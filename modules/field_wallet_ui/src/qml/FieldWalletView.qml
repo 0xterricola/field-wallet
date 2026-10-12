@@ -875,6 +875,19 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
                 Text { anchors.centerIn: parent; text: "↓  Receive"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+
+                        receiveDialog.accountId = root.liveAccountId
+                        receiveDialog.accountKind = root.accountKindLabel()
+                        receiveDialog.open()
+                    }
+                }
             }
 
             Item { Layout.fillWidth: true }
@@ -2961,6 +2974,258 @@ Repeater {
                 MouseArea {
                     cursorShape: Qt.PointingHandCursor; anchors.fill: parent
                     onClicked: root.refreshWallet()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: receiveDialog
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+        onClosed: expanded = false
+
+        property string accountId: ""
+        property string accountKind: ""
+        property bool expanded: false
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 16
+
+            Text {
+                text: "Receive"
+                color: root.primary
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                text: receiveDialog.accountKind + " identifier"
+                color: root.secondary
+                font.pixelSize: 13
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 8
+                    color: "#10151B"
+                    border.color: root.line
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 8
+                        spacing: 10
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.privacyMode
+                                ? "Hidden in Privacy Mode"
+                                : receiveDialog.accountId.length > 30
+                                    ? receiveDialog.accountId.slice(0, 18)
+                                      + "…"
+                                      + receiveDialog.accountId.slice(-12)
+                                    : receiveDialog.accountId
+                            color: root.primary
+                            font.family: "Monospace"
+                            font.pixelSize: 13
+                            elide: Text.ElideMiddle
+                            maximumLineCount: 1
+                        }
+
+                        Button {
+                            id: receiveExpandButton
+                            text: receiveDialog.expanded
+                                ? "Collapse"
+                                : "Expand ↗"
+                            enabled: !root.privacyMode
+                            implicitWidth: 95
+                            implicitHeight: 32
+
+                            background: Rectangle {
+                                radius: 8
+                                color: "#252B31"
+                                border.color: root.line
+                            }
+
+                            contentItem: Text {
+                                text: receiveExpandButton.text
+                                color: receiveExpandButton.enabled
+                                    ? root.primary : root.secondary
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            onClicked: {
+                                receiveDialog.expanded =
+                                    !receiveDialog.expanded
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: receiveDialog.expanded
+                        && !root.privacyMode
+                    spacing: 6
+
+                    Button {
+                        id: receiveScrollLeft
+                        text: "◀"
+                        implicitWidth: 36
+                        implicitHeight: 42
+                        enabled: receiveAddressScroll.contentX > 0
+                        onClicked: {
+                            receiveAddressScroll.contentX = Math.max(
+                                0, receiveAddressScroll.contentX - 120)
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 42
+                        radius: 8
+                        color: "#10151B"
+                        border.color: root.cyan
+                        clip: true
+
+                        Flickable {
+                            id: receiveAddressScroll
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            clip: true
+
+                            contentWidth: receiveAddressText.implicitWidth
+                            contentHeight: height
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            Text {
+                                id: receiveAddressText
+                                text: receiveDialog.accountId
+                                color: root.primary
+                                font.family: "Monospace"
+                                font.pixelSize: 13
+                                anchors.verticalCenter: parent.verticalCenter
+                                wrapMode: Text.NoWrap
+                            }
+                        }
+                    }
+
+                    Button {
+                        id: receiveScrollRight
+                        text: "▶"
+                        implicitWidth: 36
+                        implicitHeight: 42
+                        enabled: receiveAddressScroll.contentX
+                            < Math.max(
+                                0,
+                                receiveAddressScroll.contentWidth
+                                    - receiveAddressScroll.width)
+
+                        onClicked: {
+                            receiveAddressScroll.contentX = Math.min(
+                                Math.max(
+                                    0,
+                                    receiveAddressScroll.contentWidth
+                                        - receiveAddressScroll.width),
+                                receiveAddressScroll.contentX + 120)
+                        }
+                    }
+                }
+
+                Text {
+                    visible: receiveDialog.expanded
+                        && !root.privacyMode
+                    text: "Full identifier · scroll horizontally to inspect"
+                    color: root.secondary
+                    font.pixelSize: 11
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Verify the receiving format before transferring funds."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 12
+
+                Button {
+                    id: receiveCopyButton
+                    text: "Copy"
+                    implicitWidth: 110
+                    implicitHeight: 38
+
+                    enabled: !root.privacyMode
+                        && receiveDialog.accountId.length > 0
+
+                    background: Rectangle {
+                        radius: 10
+                        color: receiveCopyButton.enabled
+                            ? "#164039" : "#252B31"
+                        border.color: receiveCopyButton.enabled
+                            ? "#329A88" : root.line
+                    }
+
+                    contentItem: Text {
+                        text: receiveCopyButton.text
+                        color: receiveCopyButton.enabled
+                            ? root.primary : root.secondary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: {
+                        root.copyToClipboard(receiveDialog.accountId)
+                        text = "Copied"
+                    }
+                }
+
+                Button {
+                    id: receiveCloseButton
+                    text: "Close"
+                    implicitWidth: 110
+                    implicitHeight: 38
+
+                    background: Rectangle {
+                        radius: 10
+                        color: "#252B31"
+                        border.color: root.line
+                    }
+
+                    contentItem: Text {
+                        text: receiveCloseButton.text
+                        color: root.primary
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: receiveDialog.close()
                 }
             }
         }
