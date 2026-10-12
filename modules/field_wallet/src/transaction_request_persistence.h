@@ -114,11 +114,40 @@ parsePersistedAccountKind(const std::string& value)
     return std::nullopt;
 }
 
+inline const char* signingSourceName(SigningSource source)
+{
+    switch (source) {
+    case SigningSource::Unknown:
+        return "unknown";
+    case SigningSource::Software:
+        return "software";
+    case SigningSource::Keycard:
+        return "keycard";
+    }
+
+    return "unknown";
+}
+
+inline std::optional<SigningSource>
+parseSigningSource(const std::string& value)
+{
+    if (value == "unknown")
+        return SigningSource::Unknown;
+
+    if (value == "software")
+        return SigningSource::Software;
+
+    if (value == "keycard")
+        return SigningSource::Keycard;
+
+    return std::nullopt;
+}
+
 inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 1;
+    root["version"] = 2;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -132,6 +161,9 @@ inline std::string transactionStoreToJsonString(
             {"accountKind",
              persistedAccountKindName(
                  request.account_kind)},
+            {"signingSource",
+             signingSourceName(
+                 request.signing_source)},
             {"destinationAccountId",
              request.destination_account_id},
             {"amountLe16Hex",
@@ -160,11 +192,14 @@ transactionStoreFromJsonString(
         !root.is_object() ||
         !root.contains("version") ||
         !root["version"].is_number_integer() ||
-        root["version"].get<int>() != 1 ||
+        (root["version"].get<int>() != 1 &&
+         root["version"].get<int>() != 2) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
     }
+
+    const int version = root["version"].get<int>();
 
     TransactionRequestStore store;
 
@@ -233,7 +268,27 @@ transactionStoreFromJsonString(
             return std::nullopt;
         }
 
+        SigningSource signing_source = SigningSource::Unknown;
+
+        if (version == 2) {
+            if (!value.contains("signingSource") ||
+                !value["signingSource"].is_string()) {
+                return std::nullopt;
+            }
+
+            const auto parsed_source =
+                parseSigningSource(
+                    value["signingSource"].
+                        get<std::string>());
+
+            if (!parsed_source.has_value())
+                return std::nullopt;
+
+            signing_source = *parsed_source;
+        }
+
         TransactionRequest request;
+        request.signing_source = signing_source;
         request.id = id;
         request.kind = *kind;
         request.caller_key =

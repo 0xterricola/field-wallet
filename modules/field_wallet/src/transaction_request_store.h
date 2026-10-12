@@ -28,6 +28,12 @@ enum class TransactionRequestKind {
     PrivateToOwnedPrivateNativeTransfer
 };
 
+enum class SigningSource {
+    Unknown,
+    Software,
+    Keycard
+};
+
 struct TransactionRequest {
     std::uint64_t id = 0;
 
@@ -40,6 +46,9 @@ struct TransactionRequest {
 
     std::string account_id;
     AccountKind account_kind = AccountKind::Public;
+
+    // Independent of active hardware connection state.
+    SigningSource signing_source = SigningSource::Unknown;
 
     std::string destination_account_id;
     std::string amount_le16_hex;
@@ -58,7 +67,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -79,6 +89,7 @@ public:
         request.module_instance = module_instance;
         request.account_id = account_id;
         request.account_kind = AccountKind::Public;
+        request.signing_source = signing_source;
         request.destination_account_id = destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
@@ -93,7 +104,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -114,6 +126,7 @@ public:
         request.module_instance = module_instance;
         request.account_id = account_id;
         request.account_kind = AccountKind::Private;
+        request.signing_source = signing_source;
         request.destination_account_id =
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
@@ -129,7 +142,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -151,6 +165,7 @@ public:
         request.module_instance = module_instance;
         request.account_id = account_id;
         request.account_kind = AccountKind::Public;
+        request.signing_source = signing_source;
         request.destination_account_id =
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
@@ -166,7 +181,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -188,6 +204,7 @@ public:
         request.module_instance = module_instance;
         request.account_id = account_id;
         request.account_kind = AccountKind::Private;
+        request.signing_source = signing_source;
         request.destination_account_id =
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;

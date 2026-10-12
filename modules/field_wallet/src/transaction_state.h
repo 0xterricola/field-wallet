@@ -149,7 +149,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -167,7 +168,8 @@ public:
                 module_instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                    signing_source);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -185,7 +187,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -203,7 +206,8 @@ public:
                 module_instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                    signing_source);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -221,7 +225,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -240,7 +245,8 @@ public:
                     module_instance,
                     account_id,
                     destination_account_id,
-                    amount_le16_hex);
+                    amount_le16_hex,
+                    signing_source);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -258,7 +264,8 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -277,7 +284,8 @@ public:
                     module_instance,
                     account_id,
                     destination_account_id,
-                    amount_le16_hex);
+                    amount_le16_hex,
+                    signing_source);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {

@@ -1,3 +1,4 @@
+#include "transaction_signing_policy.h"
 #include "field_wallet_module.h"
 #include "provider_identity.h"
 #include "provider_access.h"
@@ -70,6 +71,46 @@ loadOwnedAccounts(
     return accounts;
 }
 
+
+
+// Determine transaction signing authority within Field Wallet.
+// The active Keycard account is hardware-backed; otherwise
+// require the account in LEZ Core's native inventory.
+std::optional<field::SigningSource> resolveSigningSource(
+    LogosModules& logos_modules,
+    const std::string& account_id,
+    field::AccountKind account_kind,
+    const std::string& keycard_account_id)
+{
+    if (!keycard_account_id.empty() &&
+        account_id == keycard_account_id) {
+        if (account_kind != field::AccountKind::Public)
+            return std::nullopt;
+
+        return field::SigningSource::Keycard;
+    }
+
+    logos::CallError error;
+    const auto raw = logos_modules.lez_core.list_accounts(&error);
+
+    if (!error.ok())
+        return std::nullopt;
+
+    const auto accounts = field::parseOwnedAccounts(raw);
+
+    if (!accounts.has_value())
+        return std::nullopt;
+
+    const auto account =
+        field::findOwnedAccount(*accounts, account_id);
+
+    if (!account.has_value() ||
+        account->account_kind != account_kind) {
+        return std::nullopt;
+    }
+
+    return field::SigningSource::Software;
+}
 
 constexpr int64_t kWalletFfiSuccess = 0;
 
@@ -2074,6 +2115,19 @@ std::string FieldWalletModule::provider_propose_public_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Public,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPublicTransfer(
             grant->caller_key,
@@ -2081,7 +2135,8 @@ std::string FieldWalletModule::provider_propose_public_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2137,6 +2192,26 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Private,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPrivateToPublicTransfer(
             grant->caller_key,
@@ -2144,7 +2219,8 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2235,6 +2311,26 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Public,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPublicToOwnedPrivateTransfer(
             grant->caller_key,
@@ -2242,7 +2338,8 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2335,6 +2432,26 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Private,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.
             createPrivateToOwnedPrivateTransfer(
@@ -2343,7 +2460,8 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
                 caller.instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                *signing_source);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2694,6 +2812,16 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (grant->account_kind != request->account_kind) {
         out["ok"] = false;
         out["code"] = "account_kind_mismatch";
+        return out.dump();
+    }
+
+    // Signing authority is persisted with the request.
+    // Connection state must never determine a fallback signer.
+    if (const char* signing_error = field::signingRouteError(
+            request->signing_source,
+            keycard_pin != nullptr)) {
+        out["ok"] = false;
+        out["code"] = signing_error;
         return out.dump();
     }
 
