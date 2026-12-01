@@ -864,7 +864,23 @@ Rectangle {
                 border.width: 1
                 border.color: "#329A88"
                 Text { anchors.centerIn: parent; text: "↗  Send"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-                opacity: 0.55
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: root.accountControlsEnabled
+
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.open()
+                        if (root.backend)
+                            root.backend.refreshPendingWalletTransactions()
+                    }
+                }
             }
 
             Rectangle {
@@ -2976,6 +2992,547 @@ Repeater {
                     cursorShape: Qt.PointingHandCursor; anchors.fill: parent
                     onClicked: root.refreshWallet()
                 }
+            }
+        }
+    }
+
+
+    Dialog {
+        id: cancelPendingDialog
+
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(480, root.width - 40)
+        padding: 24
+
+        title: ""
+
+        property var request: null
+        property string accountId: ""
+
+        closePolicy: Popup.CloseOnEscape
+
+        onClosed: {
+            request = null
+            accountId = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Cancel pending transaction?"
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: cancelPendingDialog.request
+                    ? "Request " + cancelPendingDialog.request.requestId
+                    : ""
+                color: root.primary
+                font.pixelSize: 15
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: cancelPendingDialog.request
+                    ? "Recipient:\n"
+                        + cancelPendingDialog.request.destinationAccountId
+                        + "\n\nAmount (raw LE16):\n"
+                        + cancelPendingDialog.request.amountLe16Hex
+                    : ""
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WrapAnywhere
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "This permanently rejects the pending request. "
+                    + "It does not sign, submit, or broadcast a transaction."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Keep pending request"
+                palette.buttonText: "#e5f7f1"
+
+                background: Rectangle {
+                    color: "#252b32"
+                    radius: 8
+                    border.color: root.line
+                }
+
+
+                onClicked: cancelPendingDialog.close()
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Confirm cancellation"
+                palette.buttonText: "#e5f7f1"
+
+                background: Rectangle {
+                    color: "#633638"
+                    radius: 8
+                    border.color: root.line
+                }
+
+                enabled: !!root.backend
+                    && !!cancelPendingDialog.request
+                    && !root.backend.sendCancelBusy
+                    && !root.backend.sendRecoveryBusy
+                    && !root.backend.sendBusy
+                    && root.walletState === "open"
+                    && cancelPendingDialog.accountId.toLowerCase()
+                        === root.liveAccountId.toLowerCase()
+
+                onClicked: {
+                    if (!root.backend || !cancelPendingDialog.request)
+                        return
+
+                    var id = Number(
+                        cancelPendingDialog.request.requestId)
+
+                    if (!Number.isSafeInteger(id) || id <= 0)
+                        return
+
+                    root.backend.cancelPendingWalletTransaction(id)
+                    cancelPendingDialog.close()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: sendDialog
+
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property string accountId: ""
+        property string accountKind: ""
+        property bool reviewing: false
+
+        property bool preparationRequested: false
+
+        readonly property bool preparing:
+            !!(root.backend && root.backend.sendBusy)
+
+        readonly property string preparationError:
+            preparationRequested && root.backend
+                ? root.backend.sendError || ""
+                : ""
+
+        readonly property var preparedTransaction: {
+            if (!preparationRequested || !root.backend
+                    || !root.backend.sendPreparedJson
+                    || preparing || preparationError.length)
+                return null
+
+            try {
+                var result = JSON.parse(root.backend.sendPreparedJson)
+                return result.status === "pending"
+                    && result.signingSource === "software"
+                    && result.accountId === accountId.toLowerCase()
+                    && result.destinationAccountId === sendRecipient.text.trim().toLowerCase()
+                    ? result : null
+            } catch (error) {
+                return null
+            }
+        }
+
+
+        readonly property var recoveredPending: {
+            if (!root.backend ||
+                !root.backend.sendPendingTransactionsJson)
+                return []
+
+            try {
+                var all = JSON.parse(
+                    root.backend.sendPendingTransactionsJson)
+                if (!Array.isArray(all))
+                    return []
+                return all.filter(function(request) {
+                    return request.accountId === accountId.toLowerCase()
+                        && request.status === "pending"
+                })
+            } catch (error) {
+                return []
+            }
+        }
+
+        readonly property bool recipientValid:
+            /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())
+
+        readonly property bool amountValid: {
+            var value = sendAmount.text.trim()
+
+            if (!/^[0-9]+$/.test(value))
+                return false
+
+            value = value.replace(/^0+/, "")
+
+            if (value.length === 0)
+                return false
+
+            var maximum = "340282366920938463463374607431768211455"
+
+            if (value.length > maximum.length)
+                return false
+
+            if (value.length === maximum.length && value > maximum)
+                return false
+
+            return true
+        }
+
+        onClosed: {
+            reviewing = false
+            preparationRequested = false
+            accountId = ""
+            accountKind = ""
+            sendRecipient.text = ""
+            sendAmount.text = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 16
+
+            Text {
+                text: sendDialog.reviewing ? "Review transaction" : "Send"
+                color: root.primary
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Transaction preview only — submission is not enabled."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                text: "From · " + sendDialog.accountKind
+                color: root.secondary
+                font.pixelSize: 12
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: sendDialog.accountId
+                color: root.primary
+                font.pixelSize: 11
+                wrapMode: Text.WrapAnywhere
+            }
+
+            ColumnLayout {
+                visible: !sendDialog.reviewing
+                Layout.fillWidth: true
+                spacing: 12
+
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Existing pending wallet transactions"
+                    color: root.primary
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend && root.backend.sendRecoveryBusy
+                    text: "Checking saved pending requests…"
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendRecoveryError
+                    text: root.backend
+                        ? root.backend.sendRecoveryError : ""
+                    color: "#ff8b8b"
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendCancelResult
+                    text: root.backend
+                        ? root.backend.sendCancelResult : ""
+                    color: root.primary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendCancelError
+                    text: root.backend
+                        ? root.backend.sendCancelError : ""
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Repeater {
+                    model: sendDialog.recoveredPending
+
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.WrapAnywhere
+                            text: "Request " + modelData.requestId
+                                + " · Pending · " + modelData.signingSource
+                                + "\nTo: " + modelData.destinationAccountId
+                                + "\nAmount (raw LE16): "
+                                + modelData.amountLe16Hex
+                        }
+
+                        Button {
+                            text: "Cancel pending request"
+                            enabled: !!root.backend
+                                && !root.backend.sendCancelBusy
+                                && !root.backend.sendRecoveryBusy
+                                && !root.backend.sendBusy
+                                && root.walletState === "open"
+                                && sendDialog.accountId.toLowerCase()
+                                    === root.liveAccountId.toLowerCase()
+
+                            onClicked: {
+                                cancelPendingDialog.request = modelData
+                                cancelPendingDialog.accountId =
+                                    sendDialog.accountId
+                                cancelPendingDialog.open()
+                            }
+                        }
+                    }
+                }
+
+                TextField {
+                    id: sendRecipient
+                    Layout.fillWidth: true
+                    placeholderText: "Recipient account identifier (64 hex)"
+                    selectByMouse: true
+                    maximumLength: 64
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendRecipient.activeFocus
+                            ? "#329A88" : root.line
+                    }
+                }
+
+                TextField {
+                    id: sendAmount
+                    Layout.fillWidth: true
+                    placeholderText: "Native amount (integer base units)"
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendAmount.activeFocus
+                            ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendRecipient.text.length > 0
+                        && !sendDialog.recipientValid
+                    text: "Enter a valid 64-character hexadecimal account identifier."
+                    color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendAmount.text.length > 0
+                        && !sendDialog.amountValid
+                    text: "Enter a positive integer within the 128-bit amount range."
+                    color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Review transaction"
+                    enabled: sendDialog.recipientValid
+                        && sendDialog.amountValid
+                        && sendDialog.accountId.length > 0
+
+                    onClicked: sendDialog.reviewing = true
+                }
+            }
+
+            ColumnLayout {
+                visible: sendDialog.reviewing
+                Layout.fillWidth: true
+                spacing: 12
+
+                Text {
+                    text: "Recipient"
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: sendRecipient.text.trim()
+                    color: root.primary
+                    font.pixelSize: 11
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    text: "Amount · native base units"
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: sendAmount.text.trim()
+                    color: root.primary
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Back to editing"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: !sendDialog.preparing
+                    onClicked: {
+                        sendDialog.preparationRequested = false
+                        sendDialog.reviewing = false
+                    }
+                }
+
+                Button {
+                    id: sendPrepareButton
+                    Layout.fillWidth: true
+
+                    text: sendDialog.preparing
+                        ? "Preparing transaction…"
+                        : "Prepare transaction"
+
+                    enabled: !!root.backend
+                        && !sendDialog.preparing
+                        && !sendDialog.preparationRequested
+                        && !root.backend.walletBusy
+                        && !root.backend.walletSwitchBusy
+                        && !root.backend.accountBusy
+                        && root.walletState === "open"
+                        && sendDialog.accountKind === "public"
+                        && sendDialog.accountId.toLowerCase()
+                            === root.liveAccountId.toLowerCase()
+                        && sendDialog.recipientValid
+                        && sendDialog.amountValid
+
+                    onClicked: {
+                        sendDialog.preparationRequested = true
+
+                        root.backend.prepareWalletSend(
+                            sendDialog.accountId,
+                            sendRecipient.text.trim(),
+                            sendAmount.text.trim())
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparing
+                    text: "Preparing and checking the wallet-owned request…"
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparationError.length > 0
+                    text: sendDialog.preparationError
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparedTransaction !== null
+                    text: sendDialog.preparedTransaction
+                        ? "Prepared and verified · Request "
+                            + sendDialog.preparedTransaction.requestId
+                            + " · Pending · Software signing"
+                        : ""
+                    color: root.primary
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Submission not enabled"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: false
+                }
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Cancel"
+            palette.button: "#252b32"
+            palette.buttonText: "#e5f7f1"
+                onClicked: sendDialog.close()
             }
         }
     }
