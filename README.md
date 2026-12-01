@@ -1,8 +1,8 @@
 # Field Wallet
 
 > **Testnet v0.4 migration branch:** Field's source now targets upstream
-> `lez_core` `0.8.0` / LEZ `v0.4.1` for a software-only build. The Nix lock and
-> full module build are unverified. Wallet create, restore, open, and switch return
+> `lez_core` `0.8.0` / LEZ `v0.4.1` for a software-only build. The Nix lock
+> is refreshed and the core module builds on macOS. Wallet create, restore, open, and switch return
 > `wallet_migration_review_required`; all signing/submission is gated by
 > `zone_identity_unavailable`; Keycard is unavailable in this target. Use only
 > disposable wallet data after the build and storage checks in

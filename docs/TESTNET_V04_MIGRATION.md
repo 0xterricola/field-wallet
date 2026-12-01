@@ -146,3 +146,15 @@ build, fresh encrypted wallet create/save/restart/open, incorrect-password
 case, and copied 0.3 wallet recovery have not been run. Nix cannot reach its
 daemon socket in this sandbox; do not deploy this branch or use real wallet
 files until those checks pass.
+
+## 2026-12-01 checkpoint: macOS core build
+
+The refreshed `modules/field_wallet/flake.lock` resolves `lez_core` at
+`bffb708` and LEZ at upstream `v0.4.1` revision `3478211`. The macOS Nix
+build compiled and linked `field_wallet_plugin.dylib`; its `result` symlink
+points to the installed module. The Boost policy and macOS deployment-target
+messages in the build log are warnings. This supersedes the prior lock/build
+limitation for the core module only. The app bundle, runtime lifecycle,
+encrypted storage, copied 0.3 wallet migration, Keycard, and live network
+behavior are still unvalidated. The create/restore/open/switch and execution
+review gates remain active.
