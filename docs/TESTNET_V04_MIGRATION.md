@@ -185,3 +185,13 @@ nix build -L --accept-flake-config
 Review the changed lock before committing it. Confirm the resolved Field core
 uses the upstream `bffb708` module and LEZ `3478211` release pin, then inspect
 the UI build artifact. The wallet lifecycle and execution gates stay closed.
+
+## 2026-12-01 checkpoint: macOS UI build against migrated core
+
+After `nix flake update field_wallet`, the UI lock resolves the Field core's
+upstream `lez_core` at `bffb708` and LEZ at `3478211` (`v0.4.1`). The old LEZ
+`411adc8f` and Keycard FFI input are absent from the resolved graph. The host
+Nix build installed `field_wallet_ui_plugin.dylib`, its replica factory, and
+the QML view in `logos-field_wallet_ui-module`. Linker deployment-target
+messages are warnings. This verifies the UI module build, not an app launch or
+a real wallet lifecycle. The lifecycle and execution review gates remain active.
