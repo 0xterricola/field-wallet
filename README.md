@@ -131,9 +131,12 @@ The UI flake includes Field core through `path:../field_wallet`; each module has
 
 The development wrapper supports local QML reloads, `DEV_QML_PATH` for an explicit QML directory, and `LOGOS_QML_HOT_RELOAD=0` to disable reloads. C++ changes require a rebuild and relaunch.
 
-These commands follow the upstream builder documentation and existing launcher layout. The account-management UI plugin builds, but a fresh full development bundle currently fails because the pinned LEZ interface lacks `close`, which the existing Field core uses for wallet switching. The working local core/runtime was preserved for this UI update. Clean-checkout and both-platform verification remain outstanding.
+These commands follow the upstream builder documentation and existing launcher layout. The core and UI modules build against LEZ v0.4.1 on macOS. The full `ui-dev` bundle and app launch have not been rechecked on this branch. Wallet create, restore, open, and switch remain gated until a disposable wallet lifecycle is verified. Clean-checkout and both-platform verification remain outstanding.
 
-### Current GUI walkthrough
+### Prior GUI walkthrough (0.3 baseline)
+
+The following describes the old UI flow. Wallet lifecycle actions currently return
+`wallet_migration_review_required` on the v0.4.1 migration branch.
 
 1. Launch Field. Choose an existing saved wallet or create a wallet with a password. Leaving the sequencer URL blank selects `https://testnet.lez.logos.co`.
 2. For a new wallet, record the recovery phrase, then select **I've backed it up** to continue. Seed restoration inside Field is not implemented yet.
