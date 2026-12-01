@@ -1,5 +1,11 @@
 # Field Wallet
 
+> **Testnet v0.4 migration:** This checkout still pins the older LEZ/Keycard
+> integration and has not been validated against the current testnet. LEZ
+> `v0.4.1` and `lez_core` `0.8.0` change wallet opening, fees, transaction
+> formats, and the FFI. See [the migration checkpoint](docs/TESTNET_V04_MIGRATION.md)
+> before building or using it with wallet data.
+
 Field is a desktop wallet and permissioned wallet-provider module for Logos Execution Zones (LEZ), with a Wallet Provider SDK planned for third-party Logos applications. It builds on the official `lez_core` module: LEZ handles wallet primitives and transaction execution; Field provides wallet presentation, application permissions, and the approval boundary.
 
 **Current stage: working wallet UI and provider backend, with the SDK and complete transaction experience still in development.** Field is being built toward [Logos λPrize LP-0021: LEZ Wallet and Provider SDK ($20,000)](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md).
