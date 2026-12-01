@@ -2213,19 +2213,20 @@ Repeater {
                             font.weight: Font.DemiBold
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled:
-                                root.backend
-                                && !root.backend.keycardBusy
-                            cursorShape:
-                                enabled
-                                    ? Qt.PointingHandCursor
-                                    : Qt.ArrowCursor
+                    }
 
-                            onClicked:
-                                root.backend.refreshKeycard()
-                        }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled:
+                            root.backend
+                            && !root.backend.keycardBusy
+                        cursorShape:
+                            enabled
+                                ? Qt.PointingHandCursor
+                                : Qt.ArrowCursor
+
+                        onClicked:
+                            root.backend.refreshKeycard()
                     }
                 }
 

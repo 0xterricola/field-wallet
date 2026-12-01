@@ -12,6 +12,8 @@ Item {
     }
     QtObject {
         id: fakeBackend
+        property bool ready: true
+        property string buildLabel: "test"
         property string walletState: "open"
         property string configPath: "/test/config.json"
         property string storagePath: "/test/storage.json"
@@ -22,6 +24,23 @@ Item {
         property bool accountBusy: false
         property bool walletBusy: false
         property bool walletSwitchBusy: false
+        property bool keycardAvailable: false
+        property bool keycardBusy: false
+        property string keycardAccountId: ""
+        property string keycardError: ""
+        property bool sendBusy: false
+        property string sendError: ""
+        property string sendPreparedJson: ""
+        property bool sendCancelBusy: false
+        property string sendCancelError: ""
+        property string sendCancelResult: ""
+        property bool sendRecoveryBusy: false
+        property string sendRecoveryError: ""
+        property string sendPendingTransactionsJson: "[]"
+        property string approvalTransactionsJson: "[]"
+        property bool approvalBusy: false
+        property string approvalError: ""
+        property string approvalResult: ""
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
         property string balanceRaw: "0"
@@ -33,6 +52,9 @@ Item {
         property int publicCreates: 0
         property string selected: ""
         function refreshWallet() {}
+        function refreshKeycard() {}
+        function refreshApprovals() {}
+        function refreshPendingWalletTransactions() {}
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
