@@ -169,12 +169,16 @@ built and passed using the available Qt 6.9.2 development packages; all 8 QML
 checks passed using Qt 6.11.2. Both suites use a simulated transport. No real
 wallet or testnet interaction occurred.
 
-The workspace cannot connect to the Nix daemon, so refresh and build the UI
-flake on the host Mac from this branch:
+The workspace cannot connect to the Nix daemon. A host run of `nix flake lock`
+followed by `nix build` produced a UI artifact, but `nix flake lock` did not
+update the already-locked `field_wallet` input. The resolved graph still has
+`keycard_wallet_ffi`, `nix/lez-core-keycard`, and LEZ `411adc8f`: that build
+used the old core. Force an update of the UI's `field_wallet` input on the host
+Mac before building again:
 
 ```sh
 cd modules/field_wallet_ui
-nix flake lock --accept-flake-config
+nix flake update field_wallet --accept-flake-config
 nix build -L --accept-flake-config
 ```
 
