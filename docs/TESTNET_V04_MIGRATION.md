@@ -63,3 +63,25 @@ Sources: [LEZ v0.4.0 release notes](https://github.com/logos-blockchain/logos-ex
 [LEZ v0.4.1 release notes](https://github.com/logos-blockchain/logos-execution-zone/releases/tag/v0.4.1),
 [storage encryption change](https://github.com/logos-blockchain/logos-execution-zone/pull/987),
 and the upstream module header at the reviewed commit.
+
+## 2026-12-01 checkpoint: preserved send baseline and wallet scope
+
+The October send work is preserved as separate core journal, UI backend, and
+QML commits. Send still prepares a request and can cancel it; QML does not
+submit. A fresh local helper build ran 153 core tests, the UI backend and
+amount codec test suites passed, and the QML account suite passed 7 tests.
+
+Wallet-origin requests written from this checkpoint forward record the
+canonical wallet storage path. Reuse, listing, status lookup, cancellation,
+and execution require the same open wallet path. Earlier v3 entries have no
+scope and are ineligible for those operations; the journal is preserved for
+inspection and a later explicit cleanup path.
+
+This is only the wallet-origin path boundary. A storage path can contain a
+different wallet after restore, and it does not identify the execution zone.
+Provider requests and grants remain module-scoped. Before any v0.4
+submission, bind both origins and grants to wallet identity and verified zone
+ID, quarantine old entries, and test that a replaced storage file cannot
+inherit pending authorization. The full module build still needs its
+Keycard-enabled generated SDK and Nix daemon; helper and UI tests do not
+establish v0.4 runtime compatibility.

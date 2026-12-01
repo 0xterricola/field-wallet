@@ -147,7 +147,8 @@ public:
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
-        SigningSource signing_source)
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -162,7 +163,8 @@ public:
                 request.account_id == account_id &&
                 request.destination_account_id == destination_account_id &&
                 request.amount_le16_hex == amount_le16_hex &&
-                request.signing_source == signing_source) {
+                request.signing_source == signing_source &&
+                request.wallet_storage_path == wallet_storage_path) {
                 return request.id;
             }
         }
@@ -173,7 +175,8 @@ public:
             account_id,
             destination_account_id,
             amount_le16_hex,
-            signing_source);
+            signing_source,
+            wallet_storage_path);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {

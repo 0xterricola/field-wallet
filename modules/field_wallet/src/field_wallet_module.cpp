@@ -250,6 +250,18 @@ std::string statisticsPathFor(
     ).string();
 }
 
+std::string walletStorageScope(
+    const std::string& storage_path)
+{
+    if (storage_path.empty())
+        return {};
+
+    std::error_code error;
+    const auto canonical =
+        std::filesystem::weakly_canonical(storage_path, error);
+    return error ? std::string{} : canonical.string();
+}
+
 bool writeWalletConfig(
     const std::string& config_path,
     const std::string& sequencer_addr)
@@ -2091,7 +2103,12 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return out.dump();
     }
 
-    if (!provider_state_.ready() || !transaction_state_.ready()) {
+    const std::string wallet_scope =
+        wallet_open_ ? walletStorageScope(current_storage_path_)
+                     : std::string{};
+
+    if (!provider_state_.ready() || !transaction_state_.ready() ||
+        wallet_scope.empty()) {
         out["ok"] = false;
         out["code"] = "wallet_not_ready";
         return out.dump();
@@ -2124,7 +2141,8 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
-            *signing_source);
+            *signing_source,
+            wallet_scope);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2807,6 +2825,13 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
             continue;
         }
 
+        if (!field::isWalletRequestForStorage(
+                request,
+                wallet_open_ ? walletStorageScope(current_storage_path_)
+                             : std::string{})) {
+            continue;
+        }
+
         requests.push_back({
             {"requestId", request.id},
             {"accountId", request.account_id},
@@ -2848,7 +2873,10 @@ std::string FieldWalletModule::wallet_get_transaction_status(
     const auto request = transaction_state_.find(request_id);
 
     if (!request.has_value() ||
-        request->origin != field::TransactionOrigin::Wallet) {
+        !field::isWalletRequestForStorage(
+            *request,
+            wallet_open_ ? walletStorageScope(current_storage_path_)
+                         : std::string{})) {
         out["ok"] = false;
         out["code"] = "request_not_found";
         return out.dump();
@@ -2909,6 +2937,17 @@ std::string FieldWalletModule::wallet_cancel_pending_transaction(
     if (!transaction_state_.ready()) {
         out["ok"] = false;
         out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
+    const auto request = transaction_state_.find(request_id);
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(
+            *request,
+            wallet_open_ ? walletStorageScope(current_storage_path_)
+                         : std::string{})) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
         return out.dump();
     }
 
@@ -3025,6 +3064,16 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (request->origin != required_origin) {
         out["ok"] = false;
         out["code"] = "transaction_origin_mismatch";
+        return out.dump();
+    }
+
+    if (required_origin == field::TransactionOrigin::Wallet &&
+        !field::isWalletRequestForStorage(
+            *request,
+            wallet_open_ ? walletStorageScope(current_storage_path_)
+                         : std::string{})) {
+        out["ok"] = false;
+        out["code"] = "wallet_context_mismatch";
         return out.dump();
     }
 

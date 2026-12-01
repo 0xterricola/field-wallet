@@ -147,7 +147,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 3;
+    root["version"] = 4;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -156,6 +156,7 @@ inline std::string transactionStoreToJsonString(
             {"kind", transactionKindName(request.kind)},
             {"origin", request.origin == TransactionOrigin::Wallet
                 ? "wallet" : "provider"},
+            {"walletStoragePath", request.wallet_storage_path},
             {"callerKey", request.caller_key},
             {"moduleName", request.module_name},
             {"moduleInstance", request.module_instance},
@@ -196,7 +197,8 @@ transactionStoreFromJsonString(
         !root["version"].is_number_integer() ||
         (root["version"].get<int>() != 1 &&
          root["version"].get<int>() != 2 &&
-         root["version"].get<int>() != 3) ||
+         root["version"].get<int>() != 3 &&
+         root["version"].get<int>() != 4) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -310,6 +312,14 @@ transactionStoreFromJsonString(
 
         TransactionRequest request;
         request.origin = origin;
+        if (version >= 4) {
+            if (!value.contains("walletStoragePath") ||
+                !value["walletStoragePath"].is_string()) {
+                return std::nullopt;
+            }
+            request.wallet_storage_path =
+                value["walletStoragePath"].get<std::string>();
+        }
         request.signing_source = signing_source;
         request.id = id;
         request.kind = *kind;
