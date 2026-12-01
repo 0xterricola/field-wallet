@@ -19,10 +19,6 @@
 #include <fstream>
 #include <vector>
 
-extern "C" {
-#include <wallet_ffi.h>
-}
-
 
 FieldWalletModule::FieldWalletModule() = default;
 
@@ -128,27 +124,12 @@ std::optional<field::SigningSource> resolveSigningSource(
 
 constexpr int64_t kWalletFfiSuccess = 0;
 
-std::string ffiBytes32ToHex(const FfiBytes32& bytes)
-{
-    static constexpr char kHex[] = "0123456789abcdef";
-
-    std::string result(64, '0');
-
-    for (size_t i = 0; i < 32; ++i) {
-        result[i * 2] = kHex[(bytes.data[i] >> 4) & 0x0f];
-        result[i * 2 + 1] = kHex[bytes.data[i] & 0x0f];
-    }
-
-    return result;
-}
-
 constexpr const char* kDefaultSequencer =
     "https://testnet.lez.logos.co";
 
 struct WalletPaths {
     std::string config;
     std::string storage;
-    std::string statistics;
 };
 
 bool lezDependencyReady(
@@ -181,8 +162,6 @@ std::optional<WalletPaths> defaultWalletPaths(
         (root / "config.json").string();
     paths.storage =
         (root / "storage.json").string();
-    paths.statistics =
-        (root / "statistics.json").string();
 
     return paths;
 }
@@ -198,8 +177,6 @@ WalletPaths walletPathsInDirectory(
     paths.storage =
         (root / "storage.json").string();
 
-    paths.statistics =
-        (root / "statistics.json").string();
 
     return paths;
 }
@@ -249,16 +226,6 @@ WalletPaths namedWalletPaths(
             default_paths
         ) / wallet_name
     );
-}
-
-std::string statisticsPathFor(
-    const std::string& storage_path)
-{
-    return (
-        std::filesystem::path(storage_path)
-            .parent_path() /
-        "statistics.json"
-    ).string();
 }
 
 bool writeWalletConfig(
@@ -378,47 +345,20 @@ std::string FieldWalletModule::lez_core_version() {
 }
 
 bool FieldWalletModule::keycard_available() {
-    const bool available = wallet_ffi_keycard_available();
-
-    if (!available) {
-        keycard_account_id_.clear();
-        keycard_key_path_.clear();
-    }
-
-    return available;
+    keycard_account_id_.clear();
+    keycard_key_path_.clear();
+    return false;
 }
 
 std::string FieldWalletModule::keycard_get_public_account(
     const std::string& pin,
     const std::string& key_path)
 {
+    (void)pin;
+    (void)key_path;
     keycard_account_id_.clear();
     keycard_key_path_.clear();
-
-    if (pin.empty() || key_path.empty())
-        return {};
-
-    FfiBytes32 account_id{};
-
-    const WalletFfiError error =
-        wallet_ffi_keycard_get_public_account(
-            pin.c_str(),
-            key_path.c_str(),
-            &account_id);
-
-    if (static_cast<int64_t>(error) != kWalletFfiSuccess) {
-        fprintf(
-            stderr,
-            "keycard_get_public_account: wallet FFI error %d\n",
-            static_cast<int>(error));
-        return {};
-    }
-
-    keycard_account_id_ =
-        ffiBytes32ToHex(account_id);
-    keycard_key_path_ = key_path;
-
-    return keycard_account_id_;
+    return {};
 }
 
 
@@ -764,6 +704,12 @@ std::string FieldWalletModule::wallet_create_named(
         return out.dump();
     }
 
+    if (!wallet_lifecycle_verified_) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return out.dump();
+    }
+
     if (!isSafeWalletName(wallet_name)) {
         out["ok"] = false;
         out["code"] = "invalid_wallet_name";
@@ -776,7 +722,7 @@ std::string FieldWalletModule::wallet_create_named(
         return out.dump();
     }
 
-    // LEZ 0.3 exposes one live wallet handle and no close/reset operation.
+    // LEZ exposes one live wallet handle and no close/reset operation.
     // Do not let Field clear its own state while LEZ still owns that handle.
     if (wallet_open_) {
         out["ok"] = false;
@@ -850,48 +796,14 @@ std::string FieldWalletModule::wallet_create_named(
         return out.dump();
     }
 
-    const bool had_previous_wallet =
-        wallet_open_;
-
-    const std::string previous_config =
-        current_config_path_;
-
-    const std::string previous_storage =
-        current_storage_path_;
-
-    if (wallet_open_) {
-        logos::CallError save_error;
-
-        const int64_t save_result =
-            modules().lez_core.save(
-                &save_error);
-
-        if (!save_error.ok() ||
-            save_result != kWalletFfiSuccess) {
-            std::error_code ignored;
-            std::filesystem::remove(
-                paths.config,
-                ignored);
-
-            out["ok"] = false;
-            out["code"] =
-                "current_wallet_save_failed";
-            return out.dump();
-        }
-
-        wallet_open_ = false;
-        current_config_path_.clear();
-        current_storage_path_.clear();
-    }
-
     logos::CallError create_error;
 
     const std::string mnemonic =
         modules().lez_core.create_new(
             paths.config,
             paths.storage,
-            paths.statistics,
             password,
+            true,
             &create_error,
             120000);
 
@@ -917,41 +829,9 @@ std::string FieldWalletModule::wallet_create_named(
             paths.storage,
             ignored);
 
-        std::filesystem::remove(
-            paths.statistics,
-            ignored);
-
-        bool recovered = false;
-
-        if (had_previous_wallet &&
-            !previous_config.empty() &&
-            !previous_storage.empty()) {
-            logos::CallError recovery_error;
-
-            const int64_t recovery_result =
-                modules().lez_core.open(
-                    previous_config,
-                    previous_storage,
-                    statisticsPathFor(
-                        previous_storage),
-                    &recovery_error);
-
-            if (recovery_error.ok() &&
-                recovery_result ==
-                    kWalletFfiSuccess) {
-                wallet_open_ = true;
-                current_config_path_ =
-                    previous_config;
-                current_storage_path_ =
-                    previous_storage;
-                recovered = true;
-            }
-        }
 
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
-        out["recoveredPreviousWallet"] =
-            recovered;
         return out.dump();
     }
 
@@ -1008,6 +888,12 @@ std::string FieldWalletModule::wallet_restore_named(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
+        return out.dump();
+    }
+
+    if (!wallet_lifecycle_verified_) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
         return out.dump();
     }
 
@@ -1097,8 +983,8 @@ std::string FieldWalletModule::wallet_restore_named(
         modules().lez_core.create_new(
             paths.config,
             paths.storage,
-            paths.statistics,
             password,
+            true,
             &create_error,
             120000);
 
@@ -1111,9 +997,6 @@ std::string FieldWalletModule::wallet_restore_named(
             ignored);
         std::filesystem::remove(
             paths.storage,
-            ignored);
-        std::filesystem::remove(
-            paths.statistics,
             ignored);
         std::filesystem::remove(
             std::filesystem::path(paths.config)
@@ -1132,7 +1015,6 @@ std::string FieldWalletModule::wallet_restore_named(
     const int64_t restore_result =
         modules().lez_core.restore_storage(
             mnemonic,
-            password,
             kRestoreDepth,
             &restore_error,
             120000);
@@ -1149,9 +1031,6 @@ std::string FieldWalletModule::wallet_restore_named(
             ignored);
         std::filesystem::remove(
             paths.storage,
-            ignored);
-        std::filesystem::remove(
-            paths.statistics,
             ignored);
         std::filesystem::remove(
             std::filesystem::path(paths.config)
@@ -1238,6 +1117,12 @@ std::string FieldWalletModule::wallet_create(
         return out.dump();
     }
 
+    if (!wallet_lifecycle_verified_) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return out.dump();
+    }
+
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_already_open";
@@ -1321,8 +1206,8 @@ std::string FieldWalletModule::wallet_create(
         modules().lez_core.create_new(
             paths->config,
             paths->storage,
-            paths->statistics,
             password,
+            true,
             &create_error,
             120000);
 
@@ -1478,11 +1363,9 @@ std::string FieldWalletModule::wallet_open(
         return out.dump();
     }
 
-    // The pinned 0.3 LEZ module cannot unlock encrypted storage. Never
-    // accept a password and then silently open without using it.
-    if (!password.empty()) {
+    if (!wallet_lifecycle_verified_) {
         out["ok"] = false;
-        out["code"] = "wallet_runtime_migration_required";
+        out["code"] = "wallet_migration_review_required";
         return out.dump();
     }
 
@@ -1549,8 +1432,8 @@ std::string FieldWalletModule::wallet_open(
         modules().lez_core.open(
             config_path,
             storage_path,
-            statisticsPathFor(
-                storage_path),
+            password,
+            true,
             &open_error);
 
     if (!open_error.ok() ||
@@ -1589,9 +1472,9 @@ std::string FieldWalletModule::wallet_switch(
         return out.dump();
     }
 
-    if (!password.empty()) {
+    if (!wallet_lifecycle_verified_) {
         out["ok"] = false;
-        out["code"] = "wallet_runtime_migration_required";
+        out["code"] = "wallet_migration_review_required";
         return out.dump();
     }
 
@@ -1634,9 +1517,8 @@ std::string FieldWalletModule::wallet_switch(
         return out.dump();
     }
 
-    // LEZ 0.3 does not currently expose a close/reset operation for its
-    // single live wallet handle. Never pretend the handle was closed by
-    // clearing only Field's bookkeeping.
+    // LEZ exposes one live wallet handle per module instance. Never
+    // pretend it was closed by clearing only Field's bookkeeping.
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_switch_requires_restart";
@@ -1646,66 +1528,20 @@ std::string FieldWalletModule::wallet_switch(
         return out.dump();
     }
 
-    const std::string previous_config =
-        current_config_path_;
-    const std::string previous_storage =
-        current_storage_path_;
-
-    if (wallet_open_) {
-        logos::CallError save_error;
-
-        const int64_t save_result =
-            modules().lez_core.save(
-                &save_error);
-
-        if (!save_error.ok() ||
-            save_result != kWalletFfiSuccess) {
-            out["ok"] = false;
-            out["code"] = "wallet_save_failed";
-            return out.dump();
-        }
-
-        wallet_open_ = false;
-        current_config_path_.clear();
-        current_storage_path_.clear();
-    }
-
     logos::CallError open_error;
 
     const int64_t open_result =
         modules().lez_core.open(
             config_path,
             storage_path,
-            statisticsPathFor(storage_path),
+            password,
+            true,
             &open_error);
 
     if (!open_error.ok() ||
         open_result != kWalletFfiSuccess) {
-        bool recovered = false;
-
-        if (!previous_config.empty() &&
-            !previous_storage.empty()) {
-            logos::CallError recovery_error;
-
-            const int64_t recovery_result =
-                modules().lez_core.open(
-                    previous_config,
-                    previous_storage,
-                    statisticsPathFor(previous_storage),
-                    &recovery_error);
-
-            if (recovery_error.ok() &&
-                recovery_result == kWalletFfiSuccess) {
-                wallet_open_ = true;
-                current_config_path_ = previous_config;
-                current_storage_path_ = previous_storage;
-                recovered = true;
-            }
-        }
-
         out["ok"] = false;
         out["code"] = "wallet_switch_open_failed";
-        out["recoveredPreviousWallet"] = recovered;
         return out.dump();
     }
 
@@ -3183,6 +3019,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return out.dump();
     }
 
+    if (keycard_pin != nullptr) {
+        out["ok"] = false;
+        out["code"] = "keycard_runtime_migration_required";
+        return out.dump();
+    }
+
     const bool connected_keycard_request =
         !keycard_account_id_.empty() &&
         request->account_id == keycard_account_id_;
@@ -3222,60 +3064,6 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             out["code"] = "keycard_pin_required";
             return out.dump();
         }
-    } else {
-        if (keycard_pin->empty()) {
-            out["ok"] = false;
-            out["code"] = "keycard_pin_required";
-            return out.dump();
-        }
-
-        if (keycard_account_id_.empty() ||
-            keycard_key_path_.empty()) {
-            out["ok"] = false;
-            out["code"] = "keycard_not_connected";
-            return out.dump();
-        }
-
-        if (request->kind !=
-                field::TransactionRequestKind::
-                    PublicNativeTransfer ||
-            request->account_kind !=
-                field::AccountKind::Public) {
-            out["ok"] = false;
-            out["code"] =
-                "keycard_transaction_not_supported";
-            return out.dump();
-        }
-
-        if (request->account_id !=
-            keycard_account_id_) {
-            out["ok"] = false;
-            out["code"] = "keycard_account_mismatch";
-            return out.dump();
-        }
-
-        FfiBytes32 derived_account{};
-
-        const WalletFfiError verify_error =
-            wallet_ffi_keycard_get_public_account(
-                keycard_pin->c_str(),
-                keycard_key_path_.c_str(),
-                &derived_account);
-
-        if (static_cast<int64_t>(verify_error) !=
-            kWalletFfiSuccess) {
-            out["ok"] = false;
-            out["code"] =
-                "keycard_verification_failed";
-            return out.dump();
-        }
-
-        if (ffiBytes32ToHex(derived_account) !=
-            request->account_id) {
-            out["ok"] = false;
-            out["code"] = "keycard_account_mismatch";
-            return out.dump();
-        }
     }
 
     if (!transaction_state_.beginExecution(
@@ -3290,23 +3078,13 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
     switch (request->kind) {
     case field::TransactionRequestKind::PublicNativeTransfer:
-        if (keycard_pin != nullptr) {
-            lez_result =
-                modules().lez_core.transfer_public_keycard(
-                    request->account_id,
-                    request->destination_account_id,
-                    request->amount_le16_hex,
-                    *keycard_pin,
-                    keycard_key_path_,
-                    &error);
-        } else {
-            lez_result =
-                modules().lez_core.transfer_public(
-                    request->account_id,
-                    request->destination_account_id,
-                    request->amount_le16_hex,
-                    &error);
-        }
+        lez_result =
+            modules().lez_core.transfer_public(
+                request->account_id,
+                request->destination_account_id,
+                request->amount_le16_hex,
+                "", false,
+                &error);
         break;
 
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
@@ -3315,6 +3093,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 request->account_id,
                 request->destination_account_id,
                 request->amount_le16_hex,
+                "", false,
                 &error);
         break;
 
@@ -3324,6 +3103,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 request->account_id,
                 request->destination_account_id,
                 request->amount_le16_hex,
+                "", false,
                 &error);
         break;
 
@@ -3333,6 +3113,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 request->account_id,
                 request->destination_account_id,
                 request->amount_le16_hex,
+                "", false,
                 &error);
         break;
     }

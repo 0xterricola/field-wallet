@@ -168,6 +168,8 @@ private:
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.
     std::string verified_zone_id_;
+    // Enabled only after disposable v0.4 lifecycle and migration tests.
+    bool wallet_lifecycle_verified_ = false;
 
     // Session-only Keycard metadata. No PIN or secret material is retained.
     std::string keycard_account_id_;

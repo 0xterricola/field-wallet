@@ -124,3 +124,25 @@ create/open/restore signatures, and leave Keycard unavailable in that target.
 The old Keycard patch binds to `wallet_ffi`; upstream now uses `core_ffi`.
 Port hardware signing after the disposable software wallet lifecycle works.
 Keep existing wallet files untouched during that validation.
+
+## 2026-12-01 checkpoint: software-only v0.4 source port
+
+The Field core flake now declares upstream `lez_core` at `bffb708` (module
+`0.8.0`, LEZ `v0.4.1`) and removes the legacy Keycard `wallet_ffi` link. The
+core source uses upstream's password-aware create/open API, RPC mode, restore
+signature, and transfer fee/dry-run arguments. Keycard presence and account
+derivation return unavailable; the Keycard execution route fails closed.
+This branch keeps the old patch files only as historical implementation
+references, outside the new dependency graph.
+
+Wallet create, restore, open, and switch return
+`wallet_migration_review_required` before touching storage. Transaction
+execution remains gated on a verified
+zone ID. `nix-instantiate --parse`, metadata JSON parsing, C++ syntax checking
+against a temporary header adapted to the reviewed upstream signatures,
+159 core helper tests, and the UI backend suite passed. This is source-level
+validation only. The real generated SDK, Nix lock refresh, complete module
+build, fresh encrypted wallet create/save/restart/open, incorrect-password
+case, and copied 0.3 wallet recovery have not been run. Nix cannot reach its
+daemon socket in this sandbox; do not deploy this branch or use real wallet
+files until those checks pass.
