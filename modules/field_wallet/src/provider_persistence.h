@@ -65,7 +65,7 @@ inline std::optional<Capability> parseCapability(std::string_view value)
 inline nlohmann::json permissionStoreToJson(const PermissionStore& store)
 {
     nlohmann::json root;
-    root["schemaVersion"] = 1;
+    root["schemaVersion"] = 2;
     root["grants"] = nlohmann::json::array();
 
     for (const PermissionGrant& grant : store.all()) {
@@ -77,6 +77,7 @@ inline nlohmann::json permissionStoreToJson(const PermissionStore& store)
         root["grants"].push_back({
             {"callerKey", grant.caller_key},
             {"accountId", grant.account_id},
+            {"walletStoragePath", grant.wallet_storage_path},
             {"accountKind", accountKindName(grant.account_kind)},
             {"capabilities", std::move(capabilities)},
             {"revoked", grant.revoked},
@@ -101,8 +102,11 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
 
         if (!root.contains("schemaVersion") ||
             !root["schemaVersion"].is_number_integer() ||
-            root["schemaVersion"].get<int>() != 1)
+            (root["schemaVersion"].get<int>() != 1 &&
+             root["schemaVersion"].get<int>() != 2))
             return std::nullopt;
+
+        const int version = root["schemaVersion"].get<int>();
 
         if (!root.contains("grants") || !root["grants"].is_array())
             return std::nullopt;
@@ -129,6 +133,14 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
             grant.caller_key = item["callerKey"].get<std::string>();
             grant.account_id = item["accountId"].get<std::string>();
             grant.revoked = item["revoked"].get<bool>();
+
+            if (version == 2) {
+                if (!item.contains("walletStoragePath") ||
+                    !item["walletStoragePath"].is_string())
+                    return std::nullopt;
+                grant.wallet_storage_path =
+                    item["walletStoragePath"].get<std::string>();
+            }
 
             const auto kind = parseAccountKind(
                 item["accountKind"].get<std::string>());
@@ -160,7 +172,8 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
 
             if (store.find(
                     grant.caller_key,
-                    grant.account_id).has_value())
+                    grant.account_id,
+                    grant.wallet_storage_path).has_value())
                 return std::nullopt;
 
             if (!store.put(std::move(grant)))

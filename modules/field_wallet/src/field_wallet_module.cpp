@@ -28,6 +28,17 @@ FieldWalletModule::FieldWalletModule() = default;
 
 FieldWalletModule::~FieldWalletModule() = default;
 
+std::string FieldWalletModule::activeWalletScope() const
+{
+    if (!wallet_open_ || current_storage_path_.empty())
+        return {};
+
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(
+        current_storage_path_, error);
+    return error ? std::string{} : canonical.string();
+}
+
 
 namespace {
 
@@ -248,18 +259,6 @@ std::string statisticsPathFor(
             .parent_path() /
         "statistics.json"
     ).string();
-}
-
-std::string walletStorageScope(
-    const std::string& storage_path)
-{
-    if (storage_path.empty())
-        return {};
-
-    std::error_code error;
-    const auto canonical =
-        std::filesystem::weakly_canonical(storage_path, error);
-    return error ? std::string{} : canonical.string();
 }
 
 bool writeWalletConfig(
@@ -1952,6 +1951,12 @@ std::string FieldWalletModule::provider_request_capability(
         return out.dump();
     }
 
+    if (activeWalletScope().empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
     const logos::LogosCaller caller =
         logos::currentCaller();
 
@@ -2019,7 +2024,8 @@ std::string FieldWalletModule::provider_get_accounts()
         field::authorizedGrants(
             caller,
             provider_state_.permissions(),
-            field::Capability::AccountIdentityRead);
+            field::Capability::AccountIdentityRead,
+            activeWalletScope());
 
     nlohmann::json accounts =
         nlohmann::json::array();
@@ -2056,7 +2062,8 @@ std::string FieldWalletModule::provider_get_balance(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::AccountBalanceRead);
+        field::Capability::AccountBalanceRead,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2103,9 +2110,7 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return out.dump();
     }
 
-    const std::string wallet_scope =
-        wallet_open_ ? walletStorageScope(current_storage_path_)
-                     : std::string{};
+    const std::string wallet_scope = activeWalletScope();
 
     if (!provider_state_.ready() || !transaction_state_.ready() ||
         wallet_scope.empty()) {
@@ -2175,7 +2180,8 @@ std::string FieldWalletModule::provider_propose_public_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2252,7 +2258,8 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2336,7 +2343,8 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2456,7 +2464,8 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
             caller,
             provider_state_.permissions(),
             account_id,
-            field::Capability::TransactionPropose);
+            field::Capability::TransactionPropose,
+            activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2827,8 +2836,7 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
 
         if (!field::isWalletRequestForStorage(
                 request,
-                wallet_open_ ? walletStorageScope(current_storage_path_)
-                             : std::string{})) {
+                activeWalletScope())) {
             continue;
         }
 
@@ -2875,8 +2883,7 @@ std::string FieldWalletModule::wallet_get_transaction_status(
     if (!request.has_value() ||
         !field::isWalletRequestForStorage(
             *request,
-            wallet_open_ ? walletStorageScope(current_storage_path_)
-                         : std::string{})) {
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "request_not_found";
         return out.dump();
@@ -2944,8 +2951,7 @@ std::string FieldWalletModule::wallet_cancel_pending_transaction(
     if (!request.has_value() ||
         !field::isWalletRequestForStorage(
             *request,
-            wallet_open_ ? walletStorageScope(current_storage_path_)
-                         : std::string{})) {
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "request_not_found";
         return out.dump();
@@ -3070,8 +3076,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (required_origin == field::TransactionOrigin::Wallet &&
         !field::isWalletRequestForStorage(
             *request,
-            wallet_open_ ? walletStorageScope(current_storage_path_)
-                         : std::string{})) {
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "wallet_context_mismatch";
         return out.dump();
@@ -3098,7 +3103,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 target,
                 provider_state_.permissions(),
                 request->account_id,
-                field::Capability::TransactionPropose);
+                field::Capability::TransactionPropose,
+                activeWalletScope());
 
         if (!grant.has_value()) {
             out["ok"] = false;
@@ -3363,6 +3369,12 @@ std::string FieldWalletModule::approval_grant_request(
         return out.dump();
     }
 
+    if (activeWalletScope().empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
     const logos::LogosCaller caller =
         logos::currentCaller();
 
@@ -3470,7 +3482,8 @@ std::string FieldWalletModule::approval_grant_request(
             caller_key,
             account_id,
             *kind,
-            *parsed_capability)) {
+            *parsed_capability,
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "permission_update_failed";
         return out.dump();
@@ -3541,7 +3554,8 @@ std::string FieldWalletModule::approval_revoke(
 
     if (!provider_state_.revokePermission(
             *target_key,
-            account_id)) {
+            account_id,
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "permission_update_failed";
         return out.dump();

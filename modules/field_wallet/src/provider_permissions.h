@@ -20,6 +20,8 @@ enum class Capability {
 struct PermissionGrant {
     std::string caller_key;
     std::string account_id;
+    // Empty only for legacy grants created before wallet scoping.
+    std::string wallet_storage_path;
     AccountKind account_kind = AccountKind::Public;
     std::set<Capability> capabilities;
     bool revoked = false;

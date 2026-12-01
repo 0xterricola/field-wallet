@@ -4,6 +4,8 @@
 
 namespace {
 
+constexpr const char* kWalletScope = "/wallets/one/storage.json";
+
 logos::LogosCaller moduleCaller(
     const std::string& name)
 {
@@ -20,6 +22,7 @@ field::PermissionStore grantedStore()
     field::PermissionGrant grant;
     grant.caller_key = "module|5:app_a|0:";
     grant.account_id = "account-a";
+    grant.wallet_storage_path = kWalletScope;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
 
@@ -37,7 +40,20 @@ LOGOS_TEST(provider_access_allows_matching_grant) {
             moduleCaller("app_a"),
             store,
             "account-a",
-            field::Capability::AccountBalanceRead));
+            field::Capability::AccountBalanceRead,
+            kWalletScope));
+}
+
+LOGOS_TEST(provider_access_rejects_other_or_unopened_wallet) {
+    const auto store = grantedStore();
+
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(
+        moduleCaller("app_a"), store, "account-a",
+        field::Capability::AccountBalanceRead,
+        "/wallets/two/storage.json"));
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(
+        moduleCaller("app_a"), store, "account-a",
+        field::Capability::AccountBalanceRead));
 }
 
 LOGOS_TEST(provider_access_denies_different_caller) {
@@ -102,7 +118,8 @@ LOGOS_TEST(provider_access_returns_authorized_grant) {
         moduleCaller("app_a"),
         store,
         "account-a",
-        field::Capability::AccountBalanceRead);
+        field::Capability::AccountBalanceRead,
+        kWalletScope);
 
     LOGOS_ASSERT_TRUE(grant.has_value());
 
@@ -116,6 +133,7 @@ LOGOS_TEST(provider_access_preserves_private_account_kind) {
     field::PermissionGrant grant;
     grant.caller_key = "module|5:app_a|0:";
     grant.account_id = "private-account";
+    grant.wallet_storage_path = kWalletScope;
     grant.account_kind = field::AccountKind::Private;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
@@ -126,7 +144,8 @@ LOGOS_TEST(provider_access_preserves_private_account_kind) {
         moduleCaller("app_a"),
         store,
         "private-account",
-        field::Capability::AccountBalanceRead);
+        field::Capability::AccountBalanceRead,
+        kWalletScope);
 
     LOGOS_ASSERT_TRUE(authorized.has_value());
 
@@ -173,14 +192,16 @@ LOGOS_TEST(authorized_grants_returns_only_matching_caller_and_capability) {
             *caller_key,
             "account-a",
             field::AccountKind::Public,
-            field::Capability::AccountIdentityRead));
+            field::Capability::AccountIdentityRead,
+            kWalletScope));
 
     LOGOS_ASSERT_TRUE(
         store.grantCapability(
             *caller_key,
             "account-b",
             field::AccountKind::Private,
-            field::Capability::AccountBalanceRead));
+            field::Capability::AccountBalanceRead,
+            kWalletScope));
 
     logos::LogosCaller other;
     other.kind = logos::CallerKind::Module;
@@ -196,13 +217,15 @@ LOGOS_TEST(authorized_grants_returns_only_matching_caller_and_capability) {
             *other_key,
             "account-c",
             field::AccountKind::Public,
-            field::Capability::AccountIdentityRead));
+            field::Capability::AccountIdentityRead,
+            kWalletScope));
 
     const auto grants =
         field::authorizedGrants(
             caller,
             store,
-            field::Capability::AccountIdentityRead);
+            field::Capability::AccountIdentityRead,
+            kWalletScope);
 
     LOGOS_ASSERT_EQ(
         grants.size(),

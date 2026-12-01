@@ -87,7 +87,7 @@ LOGOS_TEST(permission_store_rejects_unknown_schema_version) {
     field::PermissionStore store;
 
     auto json = field::permissionStoreToJson(store);
-    json["schemaVersion"] = 2;
+    json["schemaVersion"] = 3;
 
     LOGOS_ASSERT_FALSE(
         field::permissionStoreFromJson(json).has_value());
@@ -129,4 +129,52 @@ LOGOS_TEST(permission_store_rejects_duplicate_grants) {
 
     LOGOS_ASSERT_FALSE(
         field::permissionStoreFromJson(json).has_value());
+}
+
+LOGOS_TEST(permission_store_scopes_same_account_across_wallets) {
+    field::PermissionStore store;
+    const std::string caller = "module|5:app_a|0:";
+    const std::string first = "/wallets/one/storage.json";
+    const std::string second = "/wallets/two/storage.json";
+
+    LOGOS_ASSERT_TRUE(store.grantCapability(
+        caller, "account-a", field::AccountKind::Public,
+        field::Capability::AccountBalanceRead, first));
+    LOGOS_ASSERT_TRUE(store.grantCapability(
+        caller, "account-a", field::AccountKind::Public,
+        field::Capability::TransactionPropose, second));
+
+    const auto json = field::permissionStoreToJson(store);
+    LOGOS_ASSERT_EQ(json["schemaVersion"].get<int>(), 2);
+    const auto restored = field::permissionStoreFromJson(json);
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_EQ(restored->size(), static_cast<std::size_t>(2));
+    LOGOS_ASSERT_TRUE(restored->allows(
+        caller, "account-a", field::Capability::AccountBalanceRead,
+        first));
+    LOGOS_ASSERT_FALSE(restored->allows(
+        caller, "account-a", field::Capability::AccountBalanceRead,
+        second));
+    LOGOS_ASSERT_FALSE(restored->allows(
+        caller, "account-a", field::Capability::TransactionPropose,
+        first));
+}
+
+LOGOS_TEST(permission_store_v1_grant_is_unbound) {
+    field::PermissionStore store;
+    LOGOS_ASSERT_TRUE(store.grantCapability(
+        "module|5:app_a|0:", "account-a",
+        field::AccountKind::Public,
+        field::Capability::AccountBalanceRead));
+
+    auto json = field::permissionStoreToJson(store);
+    json["schemaVersion"] = 1;
+    json["grants"][0].erase("walletStoragePath");
+    const auto restored = field::permissionStoreFromJson(json);
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(restored->find(
+        "module|5:app_a|0:", "account-a")->wallet_storage_path.empty());
+    LOGOS_ASSERT_FALSE(restored->find(
+        "module|5:app_a|0:", "account-a",
+        "/wallets/one/storage.json").has_value());
 }

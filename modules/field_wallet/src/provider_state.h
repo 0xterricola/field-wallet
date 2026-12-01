@@ -89,7 +89,8 @@ public:
         const std::string& caller_key,
         const std::string& account_id,
         AccountKind account_kind,
-        Capability capability)
+        Capability capability,
+        const std::string& wallet_storage_path = {})
     {
         if (!ready() || !repository_.has_value())
             return false;
@@ -100,7 +101,8 @@ public:
                 caller_key,
                 account_id,
                 account_kind,
-                capability))
+                capability,
+                wallet_storage_path))
             return false;
 
         if (!repository_->save(candidate))
@@ -112,7 +114,8 @@ public:
 
     bool revokePermission(
         const std::string& caller_key,
-        const std::string& account_id)
+        const std::string& account_id,
+        const std::string& wallet_storage_path = {})
     {
         if (!ready() || !repository_.has_value())
             return false;
@@ -121,7 +124,8 @@ public:
 
         if (!candidate.revoke(
                 caller_key,
-                account_id))
+                account_id,
+                wallet_storage_path))
             return false;
 
         if (!repository_->save(candidate))

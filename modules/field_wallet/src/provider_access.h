@@ -17,9 +17,11 @@ inline std::optional<PermissionGrant> authorizedGrant(
     const logos::LogosCaller& caller,
     const PermissionStore& store,
     const std::string& account_id,
-    Capability capability)
+    Capability capability,
+    const std::string& wallet_storage_path = {})
 {
-    if (!isDappCallerEligible(caller))
+    if (wallet_storage_path.empty() ||
+        !isDappCallerEligible(caller))
         return std::nullopt;
 
     const auto key = callerKey(caller);
@@ -27,7 +29,8 @@ inline std::optional<PermissionGrant> authorizedGrant(
     if (!key.has_value())
         return std::nullopt;
 
-    const auto grant = store.find(*key, account_id);
+    const auto grant = store.find(*key, account_id,
+                                  wallet_storage_path);
 
     if (!grant.has_value())
         return std::nullopt;
@@ -41,11 +44,13 @@ inline std::optional<PermissionGrant> authorizedGrant(
 inline std::vector<PermissionGrant> authorizedGrants(
     const logos::LogosCaller& caller,
     const PermissionStore& store,
-    Capability capability)
+    Capability capability,
+    const std::string& wallet_storage_path = {})
 {
     std::vector<PermissionGrant> result;
 
-    if (!isDappCallerEligible(caller))
+    if (wallet_storage_path.empty() ||
+        !isDappCallerEligible(caller))
         return result;
 
     const auto caller_key = callerKey(caller);
@@ -55,6 +60,7 @@ inline std::vector<PermissionGrant> authorizedGrants(
 
     for (const PermissionGrant& grant : store.all()) {
         if (grant.caller_key == *caller_key &&
+            grant.wallet_storage_path == wallet_storage_path &&
             grant.allows(capability)) {
             result.push_back(grant);
         }
@@ -67,13 +73,15 @@ inline bool callerHasPermission(
     const logos::LogosCaller& caller,
     const PermissionStore& store,
     const std::string& account_id,
-    Capability capability)
+    Capability capability,
+    const std::string& wallet_storage_path = {})
 {
     return authorizedGrant(
         caller,
         store,
         account_id,
-        capability).has_value();
+        capability,
+        wallet_storage_path).has_value();
 }
 
 } // namespace field

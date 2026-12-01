@@ -161,6 +161,7 @@ protected:
 
 private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
+    std::string activeWalletScope() const;
 
     bool wallet_open_ = false;
     std::string current_config_path_;
