@@ -7,7 +7,8 @@ module pins `b89e5d24` and LEZ `411adc8f` from the 0.3 line. The release-set
 number, LEZ version, and `lez_core` package version are independent.
 
 This is an interface inventory, not a claim that Field builds or operates on
-testnet v0.4. Do not update the Nix pins alone. Do not open or rewrite an
+testnet v0.4. The later checkpoints record the core build separately from UI
+and runtime validation. Do not update the Nix pins alone. Do not open or rewrite an
 existing wallet with the new runtime until a copy and recovery path have been
 validated using disposable wallet data.
 
@@ -158,3 +159,25 @@ limitation for the core module only. The app bundle, runtime lifecycle,
 encrypted storage, copied 0.3 wallet migration, Keycard, and live network
 behavior are still unvalidated. The create/restore/open/switch and execution
 review gates remain active.
+
+## 2026-12-01 checkpoint: UI lock and simulated checks
+
+The UI flake references `path:../field_wallet`, but its committed lock still
+contains the old `nix/lez-core-keycard` input and LEZ `411adc8f`. It does not
+establish a UI build against the migrated core. The backend test executable
+built and passed using the available Qt 6.9.2 development packages; all 8 QML
+checks passed using Qt 6.11.2. Both suites use a simulated transport. No real
+wallet or testnet interaction occurred.
+
+The workspace cannot connect to the Nix daemon, so refresh and build the UI
+flake on the host Mac from this branch:
+
+```sh
+cd modules/field_wallet_ui
+nix flake lock --accept-flake-config
+nix build -L --accept-flake-config
+```
+
+Review the changed lock before committing it. Confirm the resolved Field core
+uses the upstream `bffb708` module and LEZ `3478211` release pin, then inspect
+the UI build artifact. The wallet lifecycle and execution gates stay closed.
