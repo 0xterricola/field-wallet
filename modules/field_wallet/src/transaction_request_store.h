@@ -88,6 +88,15 @@ inline bool isWalletRequestForStorage(
            request.wallet_storage_path == storage_path;
 }
 
+inline bool isProviderRequestForStorage(
+    const TransactionRequest& request,
+    const std::string& storage_path)
+{
+    return request.origin == TransactionOrigin::Provider &&
+           !storage_path.empty() &&
+           request.wallet_storage_path == storage_path;
+}
+
 
 inline bool isValidWalletExecutionRequest(
     const TransactionRequest& request)
@@ -151,7 +160,8 @@ public:
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
-        SigningSource signing_source)
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -165,6 +175,7 @@ public:
 
         TransactionRequest request;
         request.id = id;
+        request.wallet_storage_path = wallet_storage_path;
         request.kind =
             TransactionRequestKind::PublicNativeTransfer;
         request.caller_key = caller_key;
@@ -188,7 +199,8 @@ public:
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
-        SigningSource signing_source)
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -202,6 +214,7 @@ public:
 
         TransactionRequest request;
         request.id = id;
+        request.wallet_storage_path = wallet_storage_path;
         request.kind =
             TransactionRequestKind::PrivateToPublicNativeTransfer;
         request.caller_key = caller_key;
@@ -226,7 +239,8 @@ public:
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
-        SigningSource signing_source)
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -240,6 +254,7 @@ public:
 
         TransactionRequest request;
         request.id = id;
+        request.wallet_storage_path = wallet_storage_path;
         request.kind =
             TransactionRequestKind::
                 PublicToOwnedPrivateNativeTransfer;
@@ -265,7 +280,8 @@ public:
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
-        SigningSource signing_source)
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         if (caller_key.empty() ||
             module_name.empty() ||
@@ -279,6 +295,7 @@ public:
 
         TransactionRequest request;
         request.id = id;
+        request.wallet_storage_path = wallet_storage_path;
         request.kind =
             TransactionRequestKind::
                 PrivateToOwnedPrivateNativeTransfer;
@@ -447,8 +464,7 @@ public:
                 std::numeric_limits<std::uint64_t>::max() ||
             (request.origin == TransactionOrigin::Provider &&
              (request.caller_key.empty() ||
-              request.module_name.empty() ||
-              !request.wallet_storage_path.empty())) ||
+              request.module_name.empty())) ||
             (request.origin == TransactionOrigin::Wallet &&
              (!request.caller_key.empty() ||
               !request.module_name.empty() ||

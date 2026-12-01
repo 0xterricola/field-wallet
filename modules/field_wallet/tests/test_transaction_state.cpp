@@ -815,6 +815,51 @@ LOGOS_TEST(wallet_v3_pending_has_no_storage_scope) {
         *restored->find(*id), "/wallets/one/storage.json"));
 }
 
+LOGOS_TEST(provider_pending_is_scoped_across_restart) {
+    const auto dir = cleanDir("field_provider_pending_scope");
+    field::TransactionState first;
+    first.initialize(dir);
+    const auto id = first.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "",
+        std::string(64, 'a'), std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software,
+        "/wallets/one/storage.json");
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+    const auto request = restarted.find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+    LOGOS_ASSERT_TRUE(field::isProviderRequestForStorage(
+        *request, "/wallets/one/storage.json"));
+    LOGOS_ASSERT_FALSE(field::isProviderRequestForStorage(
+        *request, "/wallets/two/storage.json"));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(provider_v3_pending_is_unbound) {
+    field::TransactionRequestStore store;
+    const auto id = store.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "",
+        std::string(64, 'a'), std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    auto json = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+    json["version"] = 3;
+    json["requests"][0].erase("walletStoragePath");
+    const auto restored =
+        field::transactionStoreFromJsonString(json.dump());
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_FALSE(field::isProviderRequestForStorage(
+        *restored->find(*id), "/wallets/one/storage.json"));
+}
+
 LOGOS_TEST(wallet_prepare_reuses_pending_after_restart) {
     const auto dir = cleanDir(
         "field_wallet_idempotent_restart");

@@ -166,6 +166,8 @@ private:
     bool wallet_open_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
+    // Populated only after the runtime proves the connected v0.4 zone.
+    std::string verified_zone_id_;
 
     // Session-only Keycard metadata. No PIN or secret material is retained.
     std::string keycard_account_id_;

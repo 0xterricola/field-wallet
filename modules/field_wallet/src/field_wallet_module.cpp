@@ -2224,7 +2224,8 @@ std::string FieldWalletModule::provider_propose_public_transfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
-                *signing_source);
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2309,7 +2310,8 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
-                *signing_source);
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2429,7 +2431,8 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
-                *signing_source);
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2552,7 +2555,8 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
                 account_id,
                 destination_account_id,
                 amount_le16_hex,
-                *signing_source);
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2600,7 +2604,8 @@ std::string FieldWalletModule::provider_get_transaction_status(
 
     // Do not reveal whether another dApp's request ID exists.
     if (!request.has_value() ||
-        request->origin != field::TransactionOrigin::Provider ||
+        !field::isProviderRequestForStorage(
+            *request, activeWalletScope()) ||
         request->caller_key != *caller_key) {
         out["ok"] = false;
         out["code"] = "request_not_found";
@@ -2713,6 +2718,11 @@ std::string FieldWalletModule::approval_list_transaction_requests()
             continue;
         }
 
+        if (!field::isProviderRequestForStorage(
+                request, activeWalletScope())) {
+            continue;
+        }
+
         std::string type;
 
         switch (request.kind) {
@@ -2787,6 +2797,13 @@ std::string FieldWalletModule::approval_reject_transaction(
     if (!field::isProviderApprovalOrigin(*request)) {
         out["ok"] = false;
         out["code"] = "transaction_origin_mismatch";
+        return out.dump();
+    }
+
+    if (!field::isProviderRequestForStorage(
+            *request, activeWalletScope())) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
         return out.dump();
     }
 
@@ -3051,6 +3068,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return out.dump();
     }
 
+    // The 0.3 runtime cannot provide a verified zone identity. Leave all
+    // submission routes closed until v0.4 wallet and zone binding is wired.
+    if (verified_zone_id_.empty()) {
+        out["ok"] = false;
+        out["code"] = "zone_identity_unavailable";
+        return out.dump();
+    }
+
     const auto request =
         transaction_state_.find(request_id);
 
@@ -3073,10 +3098,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return out.dump();
     }
 
-    if (required_origin == field::TransactionOrigin::Wallet &&
-        !field::isWalletRequestForStorage(
-            *request,
-            activeWalletScope())) {
+    if ((required_origin == field::TransactionOrigin::Wallet &&
+         !field::isWalletRequestForStorage(
+             *request, activeWalletScope())) ||
+        (required_origin == field::TransactionOrigin::Provider &&
+         !field::isProviderRequestForStorage(
+             *request, activeWalletScope()))) {
         out["ok"] = false;
         out["code"] = "wallet_context_mismatch";
         return out.dump();

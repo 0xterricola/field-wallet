@@ -56,6 +56,20 @@ LOGOS_TEST(provider_access_rejects_other_or_unopened_wallet) {
         field::Capability::AccountBalanceRead));
 }
 
+LOGOS_TEST(provider_access_quarantines_legacy_unbound_grant) {
+    field::PermissionStore store;
+    field::PermissionGrant grant;
+    grant.caller_key = "module|5:app_a|0:";
+    grant.account_id = "account-a";
+    grant.capabilities.insert(field::Capability::AccountBalanceRead);
+    LOGOS_ASSERT_TRUE(store.put(grant));
+
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(
+        moduleCaller("app_a"), store, "account-a",
+        field::Capability::AccountBalanceRead,
+        kWalletScope));
+}
+
 LOGOS_TEST(provider_access_denies_different_caller) {
     const auto store = grantedStore();
 

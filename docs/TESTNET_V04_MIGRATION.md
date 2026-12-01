@@ -79,9 +79,31 @@ inspection and a later explicit cleanup path.
 
 This is only the wallet-origin path boundary. A storage path can contain a
 different wallet after restore, and it does not identify the execution zone.
-Provider requests and grants remain module-scoped. Before any v0.4
-submission, bind both origins and grants to wallet identity and verified zone
-ID, quarantine old entries, and test that a replaced storage file cannot
+At this checkpoint, provider requests and grants remained module-scoped.
+Before any v0.4 submission, bind both origins and grants to wallet identity
+and verified zone ID, quarantine old entries, and test that a replaced storage file cannot
 inherit pending authorization. The full module build still needs its
 Keycard-enabled generated SDK and Nix daemon; helper and UI tests do not
 establish v0.4 runtime compatibility.
+
+## 2026-12-01 checkpoint: provider wallet scope
+
+Grants now use wallet storage path as part of their key. Version 1 grant files
+still load, but their empty scope cannot authorize a dApp. Approving a new
+grant requires an open wallet. Account reads and all four provider proposal
+routes check that same scope; new proposals persist it. Provider request
+listing, status, rejection, and execution reject requests from another path
+and older unbound journal entries. The core helper suite passes 159 tests,
+including round trips and legacy data cases.
+
+Authorized wallet and provider execution requests now return
+`zone_identity_unavailable` before signing or submission while the runtime
+cannot supply a verified zone ID. This is an intentional migration gate in
+this branch; it also disables the older 0.3 provider execution path here.
+
+The scope is only a path boundary, not cryptographic wallet identity. It
+cannot detect a different wallet restored over the same storage file or a
+zone change at the same endpoint. The reviewed upstream module interface
+does not expose a verified zone ID. The next implementation step is to port
+the v0.4.1 runtime or add an upstream accessor for wallet identity and zone
+ID, then make both mandatory for grants and requests before submission.
