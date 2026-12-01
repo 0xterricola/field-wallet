@@ -29,20 +29,35 @@ UI backend does not yet call the latter.
 
 ## Safe implementation order
 
-1. Preserve the 0.3 Keycard baseline and the uncommitted send work. Pin a
-   specific upstream 0.4.1 module revision and inspect its generated interface
-   with a clean, disposable build environment.
-2. Port create/open/switch and password handling. Validate fresh wallet and
-   copied 0.3 wallet migration without touching the original wallet files.
-3. Port software native transfers with fee estimation and dry-run review, then
-   wire wallet-origin execute/status handling with restart and uncertain-outcome
-   tests. Treat old pending requests as incompatible until proven otherwise.
-4. Port the Keycard FFI and signing path against the new transaction format,
+Each numbered checkpoint is a separate review. Record the focused diff, tests,
+observed UI behavior, and unresolved risks before moving to the next one. Keep
+transaction submission unavailable until the wallet context and fee review
+checks pass. Use disposable wallet data for every migration or live test.
+
+1. Preserve the 0.3 Keycard baseline and separate the uncommitted send work
+   into core journal, backend, and QML changes. Keep the QML submission button
+   disabled while reviewing those changes. The old core test artifact is not
+   fresh validation of a later source change.
+2. Bind grants and pending requests to the selected wallet and target zone.
+   The current journal is module-instance scoped, and identical pending
+   requests can be reused without checking wallet or chain identity. Make
+   pre-migration requests ineligible for execution on a new chain.
+3. Pin a specific upstream 0.4.1 module revision and inspect its generated
+   interface with a clean, disposable build. Port create/open/switch and
+   password handling. Open a fresh encrypted wallet, then validate a copied
+   0.3 wallet migration without touching original files. Only after those
+   checks expose account and balance views on 0.4.
+4. Port software native transfers with fee estimation and dry-run review.
+   Compare the reviewed request and the submitted request, then wire
+   wallet-origin execute/status handling. Cover restart, timeout, and
+   indeterminate outcomes before enabling Send.
+5. Port the Keycard FFI and signing path against the new transaction format,
    verifying account identity and no software fallback. Keep it unavailable
    until physical-card and restart tests pass.
-5. Test public/private account persistence, all four native transfer routes,
-   fee reporting, sequencer interruption, and program/token compatibility on a
-   disposable 0.4.1 testnet wallet. Update the README after evidence exists.
+6. Test public/private account persistence, all four native transfer routes,
+   fee reporting, and sequencer interruption on a disposable 0.4.1 testnet
+   wallet. Revisit program/token compatibility and provider SDK exposure only
+   after the native path is verified. Update the README with observed evidence.
 
 Sources: [LEZ v0.4.0 release notes](https://github.com/logos-blockchain/logos-execution-zone/releases/tag/v0.4.0),
 [LEZ v0.4.1 release notes](https://github.com/logos-blockchain/logos-execution-zone/releases/tag/v0.4.1),
