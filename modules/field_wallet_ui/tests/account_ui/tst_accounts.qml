@@ -51,6 +51,8 @@ Item {
         property int privateCreates: 0
         property int publicCreates: 0
         property string selected: ""
+        property int opens: 0
+        property bool unlockPasswordForwarded: false
         function refreshWallet() {}
         function refreshKeycard() {}
         function refreshApprovals() {}
@@ -59,6 +61,14 @@ Item {
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
         function selectAccount(id) { selected = id; accountId = id }
+        function openWallet(config, storage, password) {
+            opens++
+            unlockPasswordForwarded =
+                password === "test-unlock-phrase"
+            walletState = "open"
+            configPath = config
+            storagePath = storage
+        }
     }
     Wallet.FieldWalletView { id: view; anchors.fill: parent }
     TestCase {
@@ -72,6 +82,8 @@ Item {
             fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
             fakeBackend.privateCreates = 0
             fakeBackend.publicCreates = 0
+            fakeBackend.opens = 0
+            fakeBackend.unlockPasswordForwarded = false
             view.operationPending = false
         }
         function cleanup() {
@@ -125,6 +137,21 @@ Item {
             fakeBackend.accountBusy = true
             verify(!findChild(view, "addAccountButton").enabled)
             verify(!findChild(view, "accountSelector").enabled)
+        }
+        function test_unlockDialogPassesPasswordAndClearsField() {
+            fakeBackend.walletState = "configured"
+            view.promptWalletUnlock("/test/config.json",
+                                    "/test/storage.json", "Test")
+            var dialog = findChild(view, "unlockWalletDialog")
+            tryCompare(dialog, "opened", true)
+            var field = findChild(view, "unlockPassword")
+            field.text = "test-unlock-phrase"
+            mouseClick(findChild(view, "unlockWalletButton"))
+            tryCompare(fakeBackend, "opens", 1)
+            verify(fakeBackend.unlockPasswordForwarded)
+            compare(field.text, "")
+            tryCompare(dialog, "opened", false)
+            fakeBackend.walletState = "open"
         }
     }
 }

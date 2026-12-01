@@ -236,7 +236,7 @@ Rectangle {
             return
         }
 
-        // LEZ 0.3 owns one live wallet handle per session.
+        // The runtime owns one live wallet handle per session.
         // Do not attempt a fake hot switch.
         if (walletState === "open") {
             walletHomeVisible = true
@@ -247,19 +247,19 @@ Rectangle {
             return
         }
 
-        // No live wallet handle yet: cold-open normally.
-        runOperation(
-            "Opening wallet…",
-            function() {
-                backend.openWallet(
-                    wallet.configPath,
-                    wallet.storagePath)
+        promptWalletUnlock(wallet.configPath,
+                           wallet.storagePath,
+                           wallet.name || "wallet")
+    }
 
-                if (!backend.walletError
-                        || backend.walletError.length === 0) {
-                    walletHomeVisible = false
-                }
-            })
+    function promptWalletUnlock(config, storage, name) {
+        if (!backend || !config || !storage)
+            return
+
+        unlockWalletDialog.configPath = config
+        unlockWalletDialog.storagePath = storage
+        unlockWalletDialog.walletName = name || "wallet"
+        unlockWalletDialog.open()
     }
 
     function activeWalletName() {
@@ -2915,15 +2915,10 @@ Repeater {
                             if (!root.backend)
                                 return
 
-                            root.runOperation(
-                                "Opening wallet…",
-                                function() {
-                                    root.backend.openWallet(
-                                        root.walletFileUrl(
-                                            "config.json"),
-                                        root.walletFileUrl(
-                                            "storage.json"))
-                                })
+                            root.promptWalletUnlock(
+                                root.walletFileUrl("config.json"),
+                                root.walletFileUrl("storage.json"),
+                                "selected wallet")
                         }
                     }
                 }
@@ -2996,6 +2991,94 @@ Repeater {
         }
     }
 
+
+    Dialog {
+        id: unlockWalletDialog
+        objectName: "unlockWalletDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 40)
+        padding: 24
+        title: ""
+        closePolicy: Popup.CloseOnEscape
+
+        property string configPath: ""
+        property string storagePath: ""
+        property string walletName: ""
+
+        onOpened: unlockPassword.forceActiveFocus()
+        onClosed: {
+            unlockPassword.text = ""
+            configPath = ""
+            storagePath = ""
+            walletName = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            Text {
+                Layout.fillWidth: true
+                text: "Unlock " + unlockWalletDialog.walletName
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Enter the wallet storage password. Leave it empty only for an older unencrypted wallet."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                id: unlockPassword
+                objectName: "unlockPassword"
+                Layout.fillWidth: true
+                placeholderText: "Wallet password"
+                echoMode: TextInput.Password
+                selectByMouse: false
+                onAccepted: unlockWalletButton.clicked()
+            }
+
+            Button {
+                id: unlockWalletButton
+                objectName: "unlockWalletButton"
+                Layout.fillWidth: true
+                text: "Open wallet"
+                enabled: !root.operationPending
+                onClicked: {
+                    var password = unlockPassword.text
+                    unlockPassword.text = ""
+                    var config = unlockWalletDialog.configPath
+                    var storage = unlockWalletDialog.storagePath
+                    unlockWalletDialog.close()
+                    root.runOperation("Opening wallet…", function() {
+                        root.backend.openWallet(config, storage, password)
+                        password = ""
+                        if (!root.backend.walletError
+                                || root.backend.walletError.length === 0)
+                            root.walletHomeVisible = false
+                    })
+                }
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Cancel"
+                onClicked: unlockWalletDialog.close()
+            }
+        }
+    }
 
     Dialog {
         id: cancelPendingDialog

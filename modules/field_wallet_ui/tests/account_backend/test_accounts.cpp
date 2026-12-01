@@ -414,7 +414,7 @@ private slots:
         QVERIFY(backend.accountBusy());
         backend.createPrivateAccount();
         QCOMPARE(account_test::state.creates, 1);
-        backend.switchWallet("ignored", "/test/vault-b/storage.json");
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
         QCOMPARE(account_test::state.switches, 0);
         account_test::finish();
         QVERIFY(!backend.accountBusy());
@@ -436,15 +436,24 @@ private slots:
             FieldWalletBackend backend;
             backend.refreshWallet();
             backend.selectAccount(privateId);
-            backend.switchWallet("ignored", "/test/vault-b/storage.json");
+            backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
             QCOMPARE(backend.accountId(), otherId);
-            backend.switchWallet("ignored", "/test/vault-a/storage.json");
+            backend.switchWallet("ignored", "/test/vault-a/storage.json", {});
             QCOMPARE(backend.accountId(), privateId);
         }
         FieldWalletBackend reopened;
         reopened.refreshWallet();
         QCOMPARE(reopened.accountId(), privateId);
         QCOMPARE(reopened.accountKind(), QString("private"));
+    }
+    void unlockPasswordReachesOpenAndSwitchCalls() {
+        FieldWalletBackend backend;
+        backend.openWallet("ignored", "/test/vault-a/storage.json",
+                           "test-unlock-phrase");
+        QVERIFY(account_test::state.openPasswordForwarded);
+        backend.switchWallet("ignored", "/test/vault-b/storage.json",
+                             "test-unlock-phrase");
+        QVERIFY(account_test::state.switchPasswordForwarded);
     }
     void accountNamesPersistAndStayScopedToTheirWallet() {
         account_test::state.inventories[account_test::state.storage].append(account_test::account(privateId, "private"));
@@ -456,11 +465,11 @@ private slots:
             backend.renameAccount(privateId, "Private savings");
             auto accounts = QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array();
             QCOMPARE(accounts.at(1).toObject().value("name").toString(), QString("Private savings"));
-            backend.switchWallet("ignored", "/test/vault-b/storage.json");
+            backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
             accounts = QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array();
             QCOMPARE(accounts.first().toObject().value("name").toString(), QString("Private account 1"));
             backend.renameAccount(privateId, "Separate wallet");
-            backend.switchWallet("ignored", "/test/vault-a/storage.json");
+            backend.switchWallet("ignored", "/test/vault-a/storage.json", {});
         }
         FieldWalletBackend reopened;
         reopened.refreshWallet();

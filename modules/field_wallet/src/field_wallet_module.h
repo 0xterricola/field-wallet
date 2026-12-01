@@ -50,8 +50,8 @@ public:
     std::string wallet_restore_named(const std::string& wallet_name, const std::string& mnemonic, const std::string& password, const std::string& sequencer_addr);
 
     /// Open an existing LEZ wallet for Field.
-    std::string wallet_open(const std::string& config_path, const std::string& storage_path);
-    std::string wallet_switch(const std::string& config_path, const std::string& storage_path);
+    std::string wallet_open(const std::string& config_path, const std::string& storage_path, const std::string& password);
+    std::string wallet_switch(const std::string& config_path, const std::string& storage_path, const std::string& password);
 
     /// List accounts owned by the underlying LEZ wallet for Field Wallet UI.
     std::string wallet_list_accounts();

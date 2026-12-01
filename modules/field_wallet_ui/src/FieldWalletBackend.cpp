@@ -902,7 +902,8 @@ void FieldWalletBackend::renameWallet(
 
 void FieldWalletBackend::openWallet(
     QString configPath,
-    QString storagePath)
+    QString storagePath,
+    QString password)
 {
     invalidateSendPreparation();
     if (accountBusy())
@@ -915,7 +916,11 @@ void FieldWalletBackend::openWallet(
             ->field_wallet
             .wallet_open(
                 configPath.trimmed(),
-                storagePath.trimmed());
+                storagePath.trimmed(),
+                password);
+
+    password.fill(QChar(0));
+    password.clear();
 
     QJsonObject result;
 
@@ -957,7 +962,8 @@ void FieldWalletBackend::openWallet(
 
 void FieldWalletBackend::switchWallet(
     QString configPath,
-    QString storagePath)
+    QString storagePath,
+    QString password)
 {
     invalidateSendPreparation();
     if (accountBusy())
@@ -971,6 +977,7 @@ void FieldWalletBackend::switchWallet(
         .wallet_switchAsyncResult(
             configPath,
             storagePath,
+            password,
             [this](logos::AsyncResult<QString> outcome) {
                 if (!outcome.ok()) {
                     refreshWallet();
@@ -1038,6 +1045,9 @@ void FieldWalletBackend::switchWallet(
                 setWalletSwitchBusy(false);
             },
             Timeout(120000));
+
+    password.fill(QChar(0));
+    password.clear();
 }
 
 void FieldWalletBackend::clearRecoveryPhrase()

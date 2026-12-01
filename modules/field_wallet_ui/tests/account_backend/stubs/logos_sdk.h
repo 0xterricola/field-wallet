@@ -33,6 +33,8 @@ struct State {
     bool creationTransportFailure = false;
     int creates = 0;
     int switches = 0;
+    bool openPasswordForwarded = false;
+    bool switchPasswordForwarded = false;
     QString balanceAccount;
 
     bool keycardAvailable = false;
@@ -226,12 +228,19 @@ struct TestFieldWallet {
         if (!s.balanceReply.isEmpty()) return s.balanceReply;
         return account_test::encode({{"ok", true}, {"balance", id.endsWith('b') ? "22" : "11"}});
     }
-    QString wallet_open(const QString&, const QString& storage) {
+    QString wallet_open(const QString&, const QString& storage,
+                        const QString& password) {
+        account_test::state.openPasswordForwarded =
+            password == QStringLiteral("test-unlock-phrase");
         account_test::state.storage = storage;
         return wallet_status();
     }
-    template<class Callback> void wallet_switchAsyncResult(const QString&, const QString& storage, Callback cb, Timeout) {
+    template<class Callback> void wallet_switchAsyncResult(
+        const QString&, const QString& storage, const QString& password,
+        Callback cb, Timeout) {
         ++account_test::state.switches;
+        account_test::state.switchPasswordForwarded =
+            password == QStringLiteral("test-unlock-phrase");
         account_test::state.storage = storage;
         cb(logos::AsyncResult<QString>{wallet_status(), {}});
     }

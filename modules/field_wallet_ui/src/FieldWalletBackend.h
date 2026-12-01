@@ -43,11 +43,13 @@ public slots:
 
     void openWallet(
         QString configPath,
-        QString storagePath) override;
+        QString storagePath,
+        QString password) override;
 
     void switchWallet(
         QString configPath,
-        QString storagePath) override;
+        QString storagePath,
+        QString password) override;
 
     void renameWallet(
         QString storagePath,

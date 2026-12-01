@@ -1464,7 +1464,8 @@ std::string FieldWalletModule::wallet_confirm_recovery_backup()
 
 std::string FieldWalletModule::wallet_open(
     const std::string& config_path,
-    const std::string& storage_path)
+    const std::string& storage_path,
+    const std::string& password)
 {
     nlohmann::json out;
 
@@ -1474,6 +1475,14 @@ std::string FieldWalletModule::wallet_open(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
+        return out.dump();
+    }
+
+    // The pinned 0.3 LEZ module cannot unlock encrypted storage. Never
+    // accept a password and then silently open without using it.
+    if (!password.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_runtime_migration_required";
         return out.dump();
     }
 
@@ -1566,7 +1575,8 @@ std::string FieldWalletModule::wallet_open(
 
 std::string FieldWalletModule::wallet_switch(
     const std::string& config_path,
-    const std::string& storage_path)
+    const std::string& storage_path,
+    const std::string& password)
 {
     nlohmann::json out;
 
@@ -1576,6 +1586,12 @@ std::string FieldWalletModule::wallet_switch(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
+        return out.dump();
+    }
+
+    if (!password.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_runtime_migration_required";
         return out.dump();
     }
 

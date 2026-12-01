@@ -107,3 +107,20 @@ zone change at the same endpoint. The reviewed upstream module interface
 does not expose a verified zone ID. The next implementation step is to port
 the v0.4.1 runtime or add an upstream accessor for wallet identity and zone
 ID, then make both mandatory for grants and requests before submission.
+
+## 2026-12-01 checkpoint: unlock contract before runtime port
+
+Field's `wallet_open` and `wallet_switch` interfaces now accept a password.
+The UI prompts for it on cold-open, passes it through the backend, and clears
+the text field after submission or cancellation. An empty value is allowed
+for a legacy unencrypted wallet. While the pinned LEZ 0.3 module remains in
+place, Field explicitly rejects a nonempty unlock password with
+`wallet_runtime_migration_required`; it never discards one and reports a
+successful open. The UI backend suite and 8 QML tests pass.
+
+This does not unlock v0.4 storage yet. The next dependency change should
+pin a separate software-only v0.4.1 `lez_core` target, adapt the
+create/open/restore signatures, and leave Keycard unavailable in that target.
+The old Keycard patch binds to `wallet_ffi`; upstream now uses `core_ffi`.
+Port hardware signing after the disposable software wallet lifecycle works.
+Keep existing wallet files untouched during that validation.
