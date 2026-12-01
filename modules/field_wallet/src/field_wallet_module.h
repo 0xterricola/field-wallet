@@ -75,6 +75,12 @@ public:
     /// Read an approved account balance for the authenticated dApp caller.
     std::string provider_get_balance(const std::string& account_id);
 
+    /// Prepare a wallet-owned public native transfer without executing it.
+    std::string wallet_prepare_public_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
     /// Propose a public native transfer for later wallet approval.
     std::string provider_propose_public_transfer(
         const std::string& account_id,
@@ -113,6 +119,22 @@ public:
     std::string approval_reject_transaction(
         uint64_t request_id);
 
+    /// Return status and exact details of a wallet-owned transaction.
+    std::string wallet_list_pending_transactions();
+    std::string wallet_get_transaction_status(uint64_t request_id);
+
+    /// Cancel a pending wallet-owned request without execution.
+    std::string wallet_cancel_pending_transaction(
+        uint64_t request_id);
+
+    /// Execute a wallet-owned transaction with its persisted software signer.
+    std::string wallet_execute_transaction(uint64_t request_id);
+
+    /// Execute a wallet-owned transaction using its persisted Keycard signer.
+    std::string wallet_execute_transaction_keycard(
+        uint64_t request_id,
+        const std::string& pin);
+
     /// Execute one approved pending transaction proposal.
     std::string approval_execute_transaction(
         uint64_t request_id);
@@ -138,7 +160,7 @@ protected:
     void onContextReady() override;
 
 private:
-    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin);
+    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
 
     bool wallet_open_ = false;
     std::string current_config_path_;

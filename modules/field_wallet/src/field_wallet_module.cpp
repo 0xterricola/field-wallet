@@ -8,6 +8,9 @@
 #include "provider_authorization.h"
 #include "provider_persistence.h"
 #include "approval_authorization.h"
+#include "approval_request_policy.h"
+#include "wallet_recovery_policy.h"
+#include "wallet_preparation_policy.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -2073,6 +2076,67 @@ std::string FieldWalletModule::provider_get_balance(
     return out.dump();
 }
 
+std::string FieldWalletModule::wallet_prepare_public_transfer(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& amount_le16_hex)
+{
+    nlohmann::json out;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return out.dump();
+    }
+
+    if (!provider_state_.ready() || !transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
+    if (!field::mayPrepareWalletPublicTransfer(
+            caller,
+            account_id,
+            destination_account_id,
+            amount_le16_hex)) {
+        out["ok"] = false;
+        out["code"] = "invalid_request";
+        return out.dump();
+    }
+
+    const auto signing_source = resolveSigningSource(
+        modules(),
+        account_id,
+        field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    const auto request_id =
+        transaction_state_.createWalletPublicTransfer(
+            account_id,
+            destination_account_id,
+            amount_le16_hex,
+            *signing_source);
+
+    if (!request_id.has_value()) {
+        out["ok"] = false;
+        out["code"] = "request_failed";
+        return out.dump();
+    }
+
+    out["ok"] = true;
+    out["requestId"] = *request_id;
+    return out.dump();
+}
+
 std::string FieldWalletModule::provider_propose_public_transfer(
     const std::string& account_id,
     const std::string& destination_account_id,
@@ -2509,6 +2573,7 @@ std::string FieldWalletModule::provider_get_transaction_status(
 
     // Do not reveal whether another dApp's request ID exists.
     if (!request.has_value() ||
+        request->origin != field::TransactionOrigin::Provider ||
         request->caller_key != *caller_key) {
         out["ok"] = false;
         out["code"] = "request_not_found";
@@ -2617,8 +2682,7 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         nlohmann::json::array();
 
     for (const auto& request : transaction_state_.all()) {
-        if (request.status !=
-            field::TransactionRequestStatus::Pending) {
+        if (!field::isPendingProviderApproval(request)) {
             continue;
         }
 
@@ -2693,6 +2757,12 @@ std::string FieldWalletModule::approval_reject_transaction(
         return out.dump();
     }
 
+    if (!field::isProviderApprovalOrigin(*request)) {
+        out["ok"] = false;
+        out["code"] = "transaction_origin_mismatch";
+        return out.dump();
+    }
+
     if (request->status !=
         field::TransactionRequestStatus::Pending) {
         out["ok"] = false;
@@ -2713,12 +2783,184 @@ std::string FieldWalletModule::approval_reject_transaction(
     return out.dump();
 }
 
-std::string FieldWalletModule::approval_execute_transaction(
+
+std::string FieldWalletModule::wallet_list_pending_transactions()
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return out.dump();
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
+    nlohmann::json requests = nlohmann::json::array();
+
+    for (const auto& request : transaction_state_.all()) {
+        if (!field::isPendingWalletRequest(request)) {
+            continue;
+        }
+
+        requests.push_back({
+            {"requestId", request.id},
+            {"accountId", request.account_id},
+            {"destinationAccountId", request.destination_account_id},
+            {"amountLe16Hex", request.amount_le16_hex},
+            {"signingSource",
+                request.signing_source == field::SigningSource::Keycard
+                    ? "keycard"
+                    : request.signing_source ==
+                              field::SigningSource::Software
+                          ? "software"
+                          : "unknown"},
+            {"status", "pending"},
+        });
+    }
+
+    out["ok"] = true;
+    out["requests"] = std::move(requests);
+    return out.dump();
+}
+
+std::string FieldWalletModule::wallet_get_transaction_status(
+    uint64_t request_id)
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return out.dump();
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
+    const auto request = transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        request->origin != field::TransactionOrigin::Wallet) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return out.dump();
+    }
+
+    out["ok"] = true;
+    out["requestId"] = request->id;
+    out["accountId"] = request->account_id;
+    out["destinationAccountId"] =
+        request->destination_account_id;
+    out["amountLe16Hex"] = request->amount_le16_hex;
+    out["signingSource"] =
+        request->signing_source == field::SigningSource::Keycard
+            ? "keycard"
+            : request->signing_source == field::SigningSource::Software
+                ? "software"
+                : "unknown";
+
+    switch (request->status) {
+    case field::TransactionRequestStatus::Pending:
+        out["status"] = "pending";
+        break;
+    case field::TransactionRequestStatus::Executing:
+        out["status"] = "executing";
+        break;
+    case field::TransactionRequestStatus::Succeeded:
+        out["status"] = "succeeded";
+        out["lezResult"] = request->result;
+        break;
+    case field::TransactionRequestStatus::Rejected:
+        out["status"] = "rejected";
+        break;
+    case field::TransactionRequestStatus::ExecutionFailed:
+        out["status"] = "execution_failed";
+        out["lezResult"] = request->result;
+        break;
+    case field::TransactionRequestStatus::Indeterminate:
+        out["status"] = "indeterminate";
+        out["lezResult"] = request->result;
+        break;
+    }
+
+    return out.dump();
+}
+
+
+std::string FieldWalletModule::wallet_cancel_pending_transaction(
+    uint64_t request_id)
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return out.dump();
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
+    // The origin and pending-status checks happen inside the
+    // locked, persisted state transition.
+    if (!transaction_state_.cancelWalletPending(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_not_cancellable";
+        return out.dump();
+    }
+
+    out["ok"] = true;
+    out["requestId"] = request_id;
+    out["status"] = "rejected";
+    return out.dump();
+}
+
+std::string FieldWalletModule::wallet_execute_transaction(
     uint64_t request_id)
 {
     return approval_execute_transaction_impl(
         request_id,
-        nullptr);
+        nullptr,
+        field::TransactionOrigin::Wallet);
+}
+
+std::string FieldWalletModule::wallet_execute_transaction_keycard(
+    uint64_t request_id,
+    const std::string& pin)
+{
+    std::string pin_copy = pin;
+
+    const std::string result =
+        approval_execute_transaction_impl(
+            request_id,
+            &pin_copy,
+            field::TransactionOrigin::Wallet);
+
+    std::fill(
+        pin_copy.begin(),
+        pin_copy.end(),
+        '\0');
+
+    pin_copy.clear();
+
+    return result;
+}
+
+std::string FieldWalletModule::approval_execute_transaction(
+    uint64_t request_id)
+{
+    return approval_execute_transaction_impl(request_id, nullptr, field::TransactionOrigin::Provider);
 }
 
 std::string FieldWalletModule::approval_execute_transaction_keycard(
@@ -2731,9 +2973,7 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
     std::string pin_copy = pin;
 
     const std::string result =
-        approval_execute_transaction_impl(
-            request_id,
-            &pin_copy);
+        approval_execute_transaction_impl(request_id, &pin_copy, field::TransactionOrigin::Provider);
 
     std::fill(
         pin_copy.begin(),
@@ -2746,7 +2986,8 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
 
 std::string FieldWalletModule::approval_execute_transaction_impl(
     uint64_t request_id,
-    const std::string* keycard_pin)
+    const std::string* keycard_pin,
+    field::TransactionOrigin required_origin)
 {
     nlohmann::json out;
 
@@ -2781,37 +3022,56 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return out.dump();
     }
 
-    logos::LogosCaller target;
-    target.kind = logos::CallerKind::Module;
-    target.name = request->module_name;
-    target.instance = request->module_instance;
-
-    const auto target_key =
-        field::callerKey(target);
-
-    if (!target_key.has_value() ||
-        *target_key != request->caller_key) {
+    if (request->origin != required_origin) {
         out["ok"] = false;
-        out["code"] = "request_identity_mismatch";
+        out["code"] = "transaction_origin_mismatch";
         return out.dump();
     }
 
-    const auto grant =
-        field::authorizedGrant(
-            target,
-            provider_state_.permissions(),
-            request->account_id,
-            field::Capability::TransactionPropose);
+    if (required_origin == field::TransactionOrigin::Provider) {
+        logos::LogosCaller target;
+        target.kind = logos::CallerKind::Module;
+        target.name = request->module_name;
+        target.instance = request->module_instance;
 
-    if (!grant.has_value()) {
-        out["ok"] = false;
-        out["code"] = "permission_denied";
-        return out.dump();
-    }
+        const auto target_key =
+            field::callerKey(target);
 
-    if (grant->account_kind != request->account_kind) {
+        if (!target_key.has_value() ||
+            *target_key != request->caller_key) {
+            out["ok"] = false;
+            out["code"] = "request_identity_mismatch";
+            return out.dump();
+        }
+
+        const auto grant =
+            field::authorizedGrant(
+                target,
+                provider_state_.permissions(),
+                request->account_id,
+                field::Capability::TransactionPropose);
+
+        if (!grant.has_value()) {
+            out["ok"] = false;
+            out["code"] = "permission_denied";
+            return out.dump();
+        }
+
+        if (grant->account_kind != request->account_kind) {
+            out["ok"] = false;
+            out["code"] = "account_kind_mismatch";
+            return out.dump();
+        }
+    } else if (required_origin ==
+               field::TransactionOrigin::Wallet) {
+        if (!field::isValidWalletExecutionRequest(*request)) {
+            out["ok"] = false;
+            out["code"] = "wallet_request_invalid";
+            return out.dump();
+        }
+    } else {
         out["ok"] = false;
-        out["code"] = "account_kind_mismatch";
+        out["code"] = "transaction_origin_mismatch";
         return out.dump();
     }
 

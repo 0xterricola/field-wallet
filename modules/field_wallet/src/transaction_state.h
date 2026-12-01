@@ -143,6 +143,48 @@ public:
     }
 
     std::optional<std::uint64_t>
+    createWalletPublicTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (!writable())
+            return std::nullopt;
+
+        // Reuse an identical pending wallet-owned request atomically.
+        // Provider requests and nonpending requests are never reused.
+        for (const auto& request : store_.all()) {
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.account_id == account_id &&
+                request.destination_account_id == destination_account_id &&
+                request.amount_le16_hex == amount_le16_hex &&
+                request.signing_source == signing_source) {
+                return request.id;
+            }
+        }
+
+        TransactionRequestStore candidate = store_;
+
+        const auto id = candidate.createWalletPublicTransfer(
+            account_id,
+            destination_account_id,
+            amount_le16_hex,
+            signing_source);
+
+        if (!id.has_value() ||
+            !repository_->save(candidate)) {
+            return std::nullopt;
+        }
+
+        store_ = std::move(candidate);
+        return id;
+    }
+
+    std::optional<std::uint64_t>
     createPublicTransfer(
         const std::string& caller_key,
         const std::string& module_name,
@@ -340,6 +382,14 @@ public:
                 return store.markIndeterminate(
                     id,
                     result);
+            });
+    }
+
+    bool cancelWalletPending(std::uint64_t id)
+    {
+        return persistMutation(
+            [id](TransactionRequestStore& store) {
+                return store.cancelWalletPending(id);
             });
     }
 

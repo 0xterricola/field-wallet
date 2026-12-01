@@ -1,6 +1,8 @@
 #ifndef FIELD_TRANSACTION_REQUEST_STORE_H
 #define FIELD_TRANSACTION_REQUEST_STORE_H
 
+#include "provider_validation.h"
+
 #include "provider_permissions.h"
 
 #include <cstdint>
@@ -28,6 +30,21 @@ enum class TransactionRequestKind {
     PrivateToOwnedPrivateNativeTransfer
 };
 
+enum class TransactionOrigin {
+    Provider,
+    Wallet
+};
+
+inline bool isProviderTransaction(TransactionOrigin origin)
+{
+    return origin == TransactionOrigin::Provider;
+}
+
+inline bool isWalletTransaction(TransactionOrigin origin)
+{
+    return origin == TransactionOrigin::Wallet;
+}
+
 enum class SigningSource {
     Unknown,
     Software,
@@ -35,6 +52,7 @@ enum class SigningSource {
 };
 
 struct TransactionRequest {
+    TransactionOrigin origin = TransactionOrigin::Provider;
     std::uint64_t id = 0;
 
     TransactionRequestKind kind =
@@ -59,8 +77,60 @@ struct TransactionRequest {
     std::string result;
 };
 
+
+inline bool isValidWalletExecutionRequest(
+    const TransactionRequest& request)
+{
+    return request.origin == TransactionOrigin::Wallet &&
+           request.kind ==
+               TransactionRequestKind::PublicNativeTransfer &&
+           request.account_kind == AccountKind::Public &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           isAccountIdHex(request.account_id) &&
+           isAccountIdHex(request.destination_account_id) &&
+           isAmountLe16Hex(request.amount_le16_hex) &&
+           request.amount_le16_hex.find_first_not_of('0') !=
+               std::string::npos &&
+           (request.signing_source == SigningSource::Software ||
+            request.signing_source == SigningSource::Keycard);
+}
+
 class TransactionRequestStore {
 public:
+
+    std::optional<std::uint64_t> createWalletPublicTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        SigningSource signing_source)
+    {
+        if (!isAccountIdHex(account_id) ||
+            !isAccountIdHex(destination_account_id) ||
+            !isAmountLe16Hex(amount_le16_hex) ||
+            amount_le16_hex.find_first_not_of('0') ==
+                std::string::npos ||
+            signing_source == SigningSource::Unknown) {
+            return std::nullopt;
+        }
+
+        const std::uint64_t id = next_id_++;
+
+        TransactionRequest request;
+        request.id = id;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind = TransactionRequestKind::PublicNativeTransfer;
+        request.account_id = account_id;
+        request.account_kind = AccountKind::Public;
+        request.signing_source = signing_source;
+        request.destination_account_id = destination_account_id;
+        request.amount_le16_hex = amount_le16_hex;
+
+        requests_.emplace(id, std::move(request));
+        return id;
+    }
+
     std::optional<std::uint64_t> createPublicTransfer(
         const std::string& caller_key,
         const std::string& module_name,
@@ -302,6 +372,23 @@ public:
         return true;
     }
 
+    bool cancelWalletPending(std::uint64_t id)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() ||
+            it->second.origin != TransactionOrigin::Wallet ||
+            it->second.status !=
+                TransactionRequestStatus::Pending) {
+            return false;
+        }
+
+        it->second.status =
+            TransactionRequestStatus::Rejected;
+
+        return true;
+    }
+
     bool reject(std::uint64_t id)
     {
         const auto it = requests_.find(id);
@@ -345,8 +432,22 @@ public:
         if (request.id == 0 ||
             request.id ==
                 std::numeric_limits<std::uint64_t>::max() ||
-            request.caller_key.empty() ||
-            request.module_name.empty() ||
+            (request.origin == TransactionOrigin::Provider &&
+             (request.caller_key.empty() ||
+              request.module_name.empty())) ||
+            (request.origin == TransactionOrigin::Wallet &&
+             (!request.caller_key.empty() ||
+              !request.module_name.empty() ||
+              !request.module_instance.empty() ||
+              request.kind !=
+                  TransactionRequestKind::PublicNativeTransfer ||
+              request.account_kind != AccountKind::Public ||
+              !isAccountIdHex(request.account_id) ||
+              !isAccountIdHex(request.destination_account_id) ||
+              !isAmountLe16Hex(request.amount_le16_hex) ||
+              request.amount_le16_hex.find_first_not_of('0') ==
+                  std::string::npos ||
+              request.signing_source == SigningSource::Unknown)) ||
             request.account_id.empty() ||
             request.destination_account_id.empty() ||
             request.amount_le16_hex.empty()) {

@@ -147,13 +147,15 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 2;
+    root["version"] = 3;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
         root["requests"].push_back({
             {"id", request.id},
             {"kind", transactionKindName(request.kind)},
+            {"origin", request.origin == TransactionOrigin::Wallet
+                ? "wallet" : "provider"},
             {"callerKey", request.caller_key},
             {"moduleName", request.module_name},
             {"moduleInstance", request.module_instance},
@@ -193,7 +195,8 @@ transactionStoreFromJsonString(
         !root.contains("version") ||
         !root["version"].is_number_integer() ||
         (root["version"].get<int>() != 1 &&
-         root["version"].get<int>() != 2) ||
+         root["version"].get<int>() != 2 &&
+         root["version"].get<int>() != 3) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -270,7 +273,7 @@ transactionStoreFromJsonString(
 
         SigningSource signing_source = SigningSource::Unknown;
 
-        if (version == 2) {
+        if (version >= 2) {
             if (!value.contains("signingSource") ||
                 !value["signingSource"].is_string()) {
                 return std::nullopt;
@@ -287,7 +290,26 @@ transactionStoreFromJsonString(
             signing_source = *parsed_source;
         }
 
+        TransactionOrigin origin = TransactionOrigin::Provider;
+
+        if (version >= 3) {
+            if (!value.contains("origin") ||
+                !value["origin"].is_string()) {
+                return std::nullopt;
+            }
+
+            const std::string origin_name =
+                value["origin"].get<std::string>();
+
+            if (origin_name == "wallet") {
+                origin = TransactionOrigin::Wallet;
+            } else if (origin_name != "provider") {
+                return std::nullopt;
+            }
+        }
+
         TransactionRequest request;
+        request.origin = origin;
         request.signing_source = signing_source;
         request.id = id;
         request.kind = *kind;

@@ -3,6 +3,7 @@
 #include "transaction_request_repository.h"
 #include "transaction_request_persistence.h"
 #include "transaction_state.h"
+#include "wallet_recovery_policy.h"
 #include "transaction_signing_policy.h"
 
 #include <filesystem>
@@ -236,7 +237,7 @@ LOGOS_TEST(transaction_signing_source_keycard_round_trip) {
     const auto raw = field::transactionStoreToJsonString(store);
     const auto json = nlohmann::json::parse(raw);
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 2);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 3);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["signingSource"].get<std::string>(),
         std::string("keycard"));
@@ -413,6 +414,571 @@ LOGOS_TEST(transaction_keycard_authority_survives_restart_and_blocks_software) {
         std::string(field::signingRouteError(
             request->signing_source, false)),
         std::string("hardware_signing_required"));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+
+LOGOS_TEST(transaction_origin_v3_defaults_to_provider) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a", "",
+        "account-a", "account-b",
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto json = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 3);
+    LOGOS_ASSERT_EQ(
+        json["requests"][0]["origin"].get<std::string>(),
+        std::string("provider"));
+
+    const auto restored =
+        field::transactionStoreFromJsonString(json.dump());
+
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(
+        restored->find(*id)->origin ==
+        field::TransactionOrigin::Provider);
+}
+
+LOGOS_TEST(transaction_origin_v2_migrates_to_provider) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a", "",
+        "account-a", "account-b",
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    auto json = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    json["version"] = 2;
+    json["requests"][0].erase("origin");
+
+    const auto restored =
+        field::transactionStoreFromJsonString(json.dump());
+
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(
+        restored->find(*id)->origin ==
+        field::TransactionOrigin::Provider);
+}
+
+LOGOS_TEST(transaction_origin_v3_rejects_invalid_origin) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a", "",
+        "account-a", "account-b",
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto baseline = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    auto missing = baseline;
+    missing["requests"][0].erase("origin");
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(
+            missing.dump()).has_value());
+
+    auto invalid = baseline;
+    invalid["requests"][0]["origin"] = "administrator";
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(
+            invalid.dump()).has_value());
+
+    auto wrong_type = baseline;
+    wrong_type["requests"][0]["origin"] = 123;
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(
+            wrong_type.dump()).has_value());
+}
+
+
+LOGOS_TEST(transaction_wallet_origin_round_trip) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto raw = field::transactionStoreToJsonString(store);
+    const auto restored =
+        field::transactionStoreFromJsonString(raw);
+
+    LOGOS_ASSERT_TRUE(restored.has_value());
+
+    const auto request = restored->find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+
+    LOGOS_ASSERT_TRUE(
+        request->origin == field::TransactionOrigin::Wallet);
+
+    LOGOS_ASSERT_TRUE(
+        request->signing_source == field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(request->caller_key.empty());
+    LOGOS_ASSERT_TRUE(request->module_name.empty());
+}
+
+LOGOS_TEST(transaction_wallet_origin_rejects_provider_identity) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    auto json = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    json["requests"][0]["callerKey"] =
+        "module|5:app_a|0:";
+    json["requests"][0]["moduleName"] = "app_a";
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(
+            json.dump()).has_value());
+}
+
+LOGOS_TEST(transaction_wallet_origin_rejects_unknown_signer) {
+    field::TransactionRequestStore store;
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            std::string(64, 'a'),
+            std::string(64, 'b'),
+            "01000000000000000000000000000000",
+            field::SigningSource::Unknown).has_value());
+}
+
+
+LOGOS_TEST(transaction_wallet_restore_rejects_invalid_fields) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto baseline = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    auto rejects = [&](const nlohmann::json& candidate) {
+        return !field::transactionStoreFromJsonString(
+            candidate.dump()).has_value();
+    };
+
+    auto bad_sender = baseline;
+    bad_sender["requests"][0]["accountId"] = "invalid";
+    LOGOS_ASSERT_TRUE(rejects(bad_sender));
+
+    auto bad_recipient = baseline;
+    bad_recipient["requests"][0]["destinationAccountId"] = "invalid";
+    LOGOS_ASSERT_TRUE(rejects(bad_recipient));
+
+    auto zero_amount = baseline;
+    zero_amount["requests"][0]["amountLe16Hex"] =
+        std::string(32, '0');
+    LOGOS_ASSERT_TRUE(rejects(zero_amount));
+
+    auto invalid_amount = baseline;
+    invalid_amount["requests"][0]["amountLe16Hex"] = "01";
+    LOGOS_ASSERT_TRUE(rejects(invalid_amount));
+
+    auto unknown_signer = baseline;
+    unknown_signer["requests"][0]["signingSource"] = "unknown";
+    LOGOS_ASSERT_TRUE(rejects(unknown_signer));
+
+    auto wrong_kind = baseline;
+    wrong_kind["requests"][0]["kind"] =
+        "private_to_public_native_transfer";
+    LOGOS_ASSERT_TRUE(rejects(wrong_kind));
+}
+
+
+LOGOS_TEST(wallet_recovery_lists_only_pending_wallet_requests) {
+    field::TransactionRequestStore store;
+
+    const auto walletId = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    const auto providerId = store.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a",
+        "",
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(walletId.has_value());
+    LOGOS_ASSERT_TRUE(providerId.has_value());
+
+    const auto wallet = store.find(*walletId);
+    const auto provider = store.find(*providerId);
+
+    LOGOS_ASSERT_TRUE(wallet.has_value());
+    LOGOS_ASSERT_TRUE(provider.has_value());
+
+    LOGOS_ASSERT_TRUE(field::isPendingWalletRequest(*wallet));
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(*provider));
+}
+
+LOGOS_TEST(wallet_recovery_excludes_nonpending_requests) {
+    field::TransactionRequest request;
+
+    request.origin = field::TransactionOrigin::Wallet;
+    request.status = field::TransactionRequestStatus::Pending;
+
+    LOGOS_ASSERT_TRUE(field::isPendingWalletRequest(request));
+
+    request.status = field::TransactionRequestStatus::Rejected;
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(request));
+
+    request.status = field::TransactionRequestStatus::Succeeded;
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(request));
+
+    request.status = field::TransactionRequestStatus::Executing;
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(request));
+
+    request.status = field::TransactionRequestStatus::ExecutionFailed;
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(request));
+
+    request.status = field::TransactionRequestStatus::Indeterminate;
+    LOGOS_ASSERT_FALSE(field::isPendingWalletRequest(request));
+}
+
+LOGOS_TEST(wallet_recovery_survives_restart) {
+    const auto dir = cleanDir(
+        "field_wallet_pending_recovery");
+
+    field::TransactionState first;
+    first.initialize(dir);
+
+    const auto id = first.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "e8030000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+
+    std::size_t pendingWalletCount = 0;
+
+    for (const auto& request : restarted.all()) {
+        if (!field::isPendingWalletRequest(request))
+            continue;
+
+        ++pendingWalletCount;
+
+        LOGOS_ASSERT_EQ(request.id, *id);
+        LOGOS_ASSERT_EQ(
+            request.amount_le16_hex,
+            std::string("e8030000000000000000000000000000"));
+    }
+
+    LOGOS_ASSERT_EQ(
+        pendingWalletCount,
+        static_cast<std::size_t>(1));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+
+LOGOS_TEST(wallet_prepare_reuses_identical_pending_request) {
+    const auto dir = cleanDir(
+        "field_wallet_idempotent_pending");
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "e8030000000000000000000000000000";
+
+    const auto first = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    const auto second = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(first.has_value());
+    LOGOS_ASSERT_TRUE(second.has_value());
+    LOGOS_ASSERT_EQ(*first, *second);
+
+    LOGOS_ASSERT_EQ(
+        state.all().size(),
+        static_cast<std::size_t>(1));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(wallet_prepare_reuses_pending_after_restart) {
+    const auto dir = cleanDir(
+        "field_wallet_idempotent_restart");
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "e8030000000000000000000000000000";
+
+    field::TransactionState firstState;
+    firstState.initialize(dir);
+
+    const auto first = firstState.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(first.has_value());
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+
+    const auto second = restarted.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(second.has_value());
+    LOGOS_ASSERT_EQ(*first, *second);
+
+    LOGOS_ASSERT_EQ(
+        restarted.all().size(),
+        static_cast<std::size_t>(1));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(wallet_prepare_distinguishes_amount_and_signer) {
+    const auto dir = cleanDir(
+        "field_wallet_idempotent_identity");
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+
+    const auto first = state.createWalletPublicTransfer(
+        sender, recipient,
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    const auto differentAmount =
+        state.createWalletPublicTransfer(
+            sender, recipient,
+            "02000000000000000000000000000000",
+            field::SigningSource::Software);
+
+    const auto differentSigner =
+        state.createWalletPublicTransfer(
+            sender, recipient,
+            "01000000000000000000000000000000",
+            field::SigningSource::Keycard);
+
+    LOGOS_ASSERT_TRUE(first.has_value());
+    LOGOS_ASSERT_TRUE(differentAmount.has_value());
+    LOGOS_ASSERT_TRUE(differentSigner.has_value());
+
+    LOGOS_ASSERT_TRUE(*first != *differentAmount);
+    LOGOS_ASSERT_TRUE(*first != *differentSigner);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(wallet_prepare_never_reuses_provider_request) {
+    const auto dir = cleanDir(
+        "field_wallet_idempotent_provider");
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "01000000000000000000000000000000";
+
+    const auto provider = state.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a",
+        "",
+        sender,
+        recipient,
+        amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(provider.has_value());
+
+    const auto wallet = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(wallet.has_value());
+    LOGOS_ASSERT_TRUE(*provider != *wallet);
+
+    const auto repeated = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(repeated.has_value());
+    LOGOS_ASSERT_EQ(*wallet, *repeated);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+
+LOGOS_TEST(wallet_cancel_pending_request_persists_after_restart) {
+    const auto dir = cleanDir(
+        "field_wallet_cancel_restart");
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "e8030000000000000000000000000000";
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const auto id = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+    LOGOS_ASSERT_TRUE(state.cancelWalletPending(*id));
+
+    const auto cancelled = state.find(*id);
+    LOGOS_ASSERT_TRUE(cancelled.has_value());
+    LOGOS_ASSERT_TRUE(
+        cancelled->status ==
+        field::TransactionRequestStatus::Rejected);
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+
+    const auto restored = restarted.find(*id);
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(
+        restored->origin == field::TransactionOrigin::Wallet);
+    LOGOS_ASSERT_TRUE(
+        restored->status ==
+        field::TransactionRequestStatus::Rejected);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(wallet_cancel_never_changes_provider_request) {
+    const auto dir = cleanDir(
+        "field_wallet_cancel_provider");
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const auto id = state.createPublicTransfer(
+        "module|5:app_a|0:",
+        "app_a",
+        "",
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    LOGOS_ASSERT_FALSE(state.cancelWalletPending(*id));
+
+    const auto provider = state.find(*id);
+    LOGOS_ASSERT_TRUE(provider.has_value());
+    LOGOS_ASSERT_TRUE(
+        provider->origin == field::TransactionOrigin::Provider);
+    LOGOS_ASSERT_TRUE(
+        provider->status ==
+        field::TransactionRequestStatus::Pending);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(wallet_cancel_requires_pending_and_allows_new_request) {
+    const auto dir = cleanDir(
+        "field_wallet_cancel_and_reprepare");
+
+    field::TransactionState state;
+    state.initialize(dir);
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "01000000000000000000000000000000";
+
+    const auto original = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(original.has_value());
+    LOGOS_ASSERT_TRUE(state.cancelWalletPending(*original));
+
+    LOGOS_ASSERT_FALSE(
+        state.cancelWalletPending(*original));
+
+    LOGOS_ASSERT_FALSE(
+        state.cancelWalletPending(999999));
+
+    const auto replacement = state.createWalletPublicTransfer(
+        sender, recipient, amount,
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(replacement.has_value());
+    LOGOS_ASSERT_TRUE(*original != *replacement);
+
+    const auto oldRequest = state.find(*original);
+    LOGOS_ASSERT_TRUE(oldRequest.has_value());
+    LOGOS_ASSERT_TRUE(
+        oldRequest->status ==
+        field::TransactionRequestStatus::Rejected);
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
