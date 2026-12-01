@@ -27,6 +27,16 @@ class FieldWalletBackend
     PROP(QString keycardAccountId READONLY)
     PROP(QString keycardError READONLY)
 
+    PROP(bool sendBusy READONLY)
+    PROP(QString sendError READONLY)
+    PROP(QString sendPreparedJson READONLY)
+    PROP(bool sendCancelBusy READONLY)
+    PROP(QString sendCancelError READONLY)
+    PROP(QString sendCancelResult READONLY)
+    PROP(bool sendRecoveryBusy READONLY)
+    PROP(QString sendRecoveryError READONLY)
+    PROP(QString sendPendingTransactionsJson READONLY)
+
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
     PROP(QString approvalError READONLY)
@@ -50,6 +60,13 @@ class FieldWalletBackend
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))
 
+    SLOT(void prepareWalletSend(
+        QString sender,
+        QString recipient,
+        QString amountBaseUnits))
+
+    SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
+    SLOT(void refreshPendingWalletTransactions())
     SLOT(void refreshApprovals())
     SLOT(void rejectTransaction(qulonglong requestId))
     SLOT(void executeTransaction(qulonglong requestId))

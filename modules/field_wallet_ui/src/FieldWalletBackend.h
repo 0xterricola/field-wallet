@@ -63,6 +63,14 @@ public slots:
     void refreshKeycard() override;
     void connectKeycard(QString pin) override;
 
+    void prepareWalletSend(
+        QString sender,
+        QString recipient,
+        QString amountBaseUnits) override;
+
+    void cancelPendingWalletTransaction(
+        qulonglong requestId) override;
+    void refreshPendingWalletTransactions() override;
     void refreshApprovals() override;
     void rejectTransaction(qulonglong requestId) override;
     void executeTransaction(qulonglong requestId) override;
@@ -76,6 +84,11 @@ private:
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;
+
+    quint64 m_sendContextGeneration = 0;
+    bool m_sendPreparedForContext = false;
+
+    void invalidateSendPreparation();
 };
 
 #endif // FIELD_WALLET_BACKEND_H

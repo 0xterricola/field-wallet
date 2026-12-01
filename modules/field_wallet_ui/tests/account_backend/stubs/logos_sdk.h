@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <functional>
+#include <vector>
 #include <string>
 
 struct Timeout { explicit Timeout(int) {} };
@@ -49,9 +50,56 @@ struct State {
     qulonglong lastApprovalRequestId = 0;
     qulonglong lastKeycardRequestId = 0;
 
+    QString sendRecoveryReply;
+    int sendCancellations = 0;
+    qulonglong lastSendCancellationId = 0;
+
+    int sendPrepares = 0;
+    int sendStatusQueries = 0;
+
+    qulonglong sendRequestId = 42;
+
+    QString sendSender;
+    QString sendRecipient;
+    QString sendAmount;
+
+    QString sendPrepareReply;
+    QString sendStatusReply;
+
+    bool sendPrepareTransportFailure = false;
+    bool sendStatusTransportFailure = false;
+
+    std::vector<std::function<void()>> pendingSendPrepares;
+    std::function<void()> pendingSendStatus;
+
     std::function<void()> pending;
 };
 inline State state;
+
+inline void finishSendPrepareAt(std::size_t index) {
+    if (index >= state.pendingSendPrepares.size())
+        return;
+
+    auto callback =
+        std::move(state.pendingSendPrepares[index]);
+
+    state.pendingSendPrepares.erase(
+        state.pendingSendPrepares.begin() + index);
+
+    if (callback)
+        callback();
+}
+
+inline void finishSendPrepare() {
+    finishSendPrepareAt(0);
+}
+
+inline void finishSendStatus() {
+    auto callback = std::move(state.pendingSendStatus);
+    state.pendingSendStatus = {};
+    if (callback) callback();
+}
+
 inline void finish() {
     auto callback = std::move(state.pending);
     state.pending = {};
@@ -60,6 +108,107 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_prepare_public_transferAsyncResult(
+        const QString& sender,
+        const QString& recipient,
+        const QString& amount,
+        Callback cb,
+        Timeout)
+    {
+        auto& st = account_test::state;
+
+        ++st.sendPrepares;
+        st.sendSender = sender;
+        st.sendRecipient = recipient;
+        st.sendAmount = amount;
+
+        const QString reply = st.sendPrepareReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true},
+                {"requestId", static_cast<qint64>(st.sendRequestId)}
+            })
+            : st.sendPrepareReply;
+
+        const bool fail = st.sendPrepareTransportFailure;
+
+        st.pendingSendPrepares.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
+    void wallet_list_pending_transactionsAsyncResult(
+        Callback cb,
+        Timeout)
+    {
+        const QString reply =
+            account_test::state.sendRecoveryReply.isEmpty()
+                ? QStringLiteral(R"({"ok":true,"requests":[]})")
+                : account_test::state.sendRecoveryReply;
+
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void wallet_cancel_pending_transactionAsyncResult(
+        qulonglong requestId,
+        Callback cb,
+        Timeout)
+    {
+        ++account_test::state.sendCancellations;
+        account_test::state.lastSendCancellationId = requestId;
+
+        cb(logos::AsyncResult<QString>{
+            account_test::encode({
+                {"ok", true},
+                {"requestId", static_cast<qint64>(requestId)},
+                {"status", "rejected"}
+            }),
+            {}
+        });
+    }
+
+    template<class Callback>
+    void wallet_get_transaction_statusAsyncResult(
+        qulonglong requestId,
+        Callback cb,
+        Timeout)
+    {
+        auto& st = account_test::state;
+
+        ++st.sendStatusQueries;
+
+        const QString reply = st.sendStatusReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true},
+                {"requestId", static_cast<qint64>(requestId)},
+                {"accountId", st.sendSender},
+                {"destinationAccountId", st.sendRecipient},
+                {"amountLe16Hex", st.sendAmount},
+                {"signingSource", "software"},
+                {"status", "pending"}
+            })
+            : st.sendStatusReply;
+
+        const bool fail = st.sendStatusTransportFailure;
+
+        st.pendingSendStatus = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
+    }
+
     QString wallet_status() {
         return account_test::encode({{"ok", true}, {"state", "open"},
             {"configPath", account_test::state.storage + ".config"},

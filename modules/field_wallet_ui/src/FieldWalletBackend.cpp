@@ -1,5 +1,7 @@
 #include "FieldWalletBackend.h"
 
+#include "SendAmountCodec.h"
+
 #include "logos_api.h"
 #include "logos_sdk.h"
 
@@ -132,6 +134,10 @@ FieldWalletBackend::FieldWalletBackend(
     setKeycardAccountId(QString());
     setKeycardError(QString());
 
+    setSendBusy(false);
+    setSendError(QString());
+    setSendPreparedJson(QString());
+
     setApprovalTransactionsJson(QStringLiteral("[]"));
     setApprovalBusy(false);
     setApprovalError(QString());
@@ -155,6 +161,7 @@ QString FieldWalletBackend::ping()
 
 void FieldWalletBackend::clearAccountData()
 {
+    invalidateSendPreparation();
     setAccountsLoaded(false);
     setAccountsJson(QStringLiteral("[]"));
     setAccountId(QString());
@@ -237,6 +244,7 @@ void FieldWalletBackend::chooseWalletFolder()
 
 void FieldWalletBackend::refreshWallet()
 {
+    invalidateSendPreparation();
     if (accountBusy())
         return;
 
@@ -896,6 +904,7 @@ void FieldWalletBackend::openWallet(
     QString configPath,
     QString storagePath)
 {
+    invalidateSendPreparation();
     if (accountBusy())
         return;
 
@@ -950,6 +959,7 @@ void FieldWalletBackend::switchWallet(
     QString configPath,
     QString storagePath)
 {
+    invalidateSendPreparation();
     if (accountBusy())
         return;
 
@@ -1066,6 +1076,7 @@ void FieldWalletBackend::clearRecoveryPhrase()
 
 void FieldWalletBackend::selectAccount(QString selectedAccountId)
 {
+    invalidateSendPreparation();
     if (accountBusy() || walletBusy() || walletSwitchBusy() ||
         walletState() != QStringLiteral("open") || !accountsLoaded()) {
         return;
@@ -1401,6 +1412,558 @@ void FieldWalletBackend::rejectTransaction(
                 setApprovalResult(outcome.value);
                 setApprovalBusy(false);
                 refreshApprovals();
+            },
+            Timeout(30000));
+}
+
+
+
+
+void FieldWalletBackend::cancelPendingWalletTransaction(
+    qulonglong requestId)
+{
+    if (sendCancelBusy())
+        return;
+
+    setSendCancelError(QString());
+    setSendCancelResult(QString());
+
+    if (requestId == 0 ||
+        requestId > 9007199254740991ULL ||
+        walletState() != QStringLiteral("open") ||
+        walletBusy() ||
+        walletSwitchBusy() ||
+        accountBusy() ||
+        sendRecoveryBusy() ||
+        sendBusy() ||
+        !accountsLoaded() ||
+        accountKind() != QStringLiteral("public")) {
+        setSendCancelError(QStringLiteral(
+            "Wallet is not ready to cancel this request."));
+        return;
+    }
+
+    const QString expectedAccount = accountId().toLower();
+    const QString expectedStorage = storagePath();
+    const quint64 generation = m_sendContextGeneration;
+
+    // Only permit cancellation of a request already recovered
+    // and associated with the currently selected account.
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(
+        sendPendingTransactionsJson().toUtf8(), &parseError);
+
+    if (parseError.error != QJsonParseError::NoError ||
+        !document.isArray()) {
+        setSendCancelError(QStringLiteral(
+            "Pending requests have not been verified."));
+        return;
+    }
+
+    bool listed = false;
+    QJsonObject listedEntry;
+    for (const QJsonValue& value : document.array()) {
+        if (!value.isObject())
+            continue;
+
+        const QJsonObject entry = value.toObject();
+        if (entry.value(QStringLiteral("requestId")).toString()
+                == QString::number(requestId) &&
+            entry.value(QStringLiteral("accountId"))
+                .toString().toLower() == expectedAccount &&
+            entry.value(QStringLiteral("status"))
+                .toString() == QStringLiteral("pending")) {
+            listed = true;
+            listedEntry = entry;
+            break;
+        }
+    }
+
+    if (!listed) {
+        setSendCancelError(QStringLiteral(
+            "Request is not in this account's recovered pending list."));
+        return;
+    }
+
+    const QString expectedRecipient = listedEntry.value(
+        QStringLiteral("destinationAccountId")).toString().toLower();
+    const QString expectedAmount = listedEntry.value(
+        QStringLiteral("amountLe16Hex")).toString().toLower();
+    const QString expectedSigner = listedEntry.value(
+        QStringLiteral("signingSource")).toString();
+
+    auto contextValid = [this, generation,
+                         expectedAccount, expectedStorage]() {
+        return generation == m_sendContextGeneration &&
+               storagePath() == expectedStorage &&
+               accountId().toLower() == expectedAccount &&
+               walletState() == QStringLiteral("open") &&
+               !walletSwitchBusy();
+    };
+
+    setSendCancelBusy(true);
+
+    // Confirm the request still exists, is pending, and belongs
+    // to the selected account before invoking cancellation.
+    m_logos->field_wallet
+        .wallet_get_transaction_statusAsyncResult(
+            requestId,
+            [this, requestId, contextValid, expectedAccount,
+             expectedRecipient, expectedAmount, expectedSigner](
+                logos::AsyncResult<QString> outcome) {
+
+                if (!contextValid())
+                    return;
+
+                QJsonObject status;
+                const bool valid =
+                    outcome.ok() &&
+                    parseObject(outcome.value, status) &&
+                    status.value(QStringLiteral("ok")).toBool() &&
+                    status.value(QStringLiteral("requestId")).isDouble() &&
+                    status.value(QStringLiteral("requestId")).toDouble()
+                        == static_cast<double>(requestId) &&
+                    status.value(QStringLiteral("accountId"))
+                        .toString().toLower() == expectedAccount &&
+                    status.value(QStringLiteral("status"))
+                        .toString() == QStringLiteral("pending") &&
+                    status.value(QStringLiteral("destinationAccountId"))
+                        .toString().toLower() == expectedRecipient &&
+                    status.value(QStringLiteral("amountLe16Hex"))
+                        .toString().toLower() == expectedAmount &&
+                    status.value(QStringLiteral("signingSource"))
+                        .toString() == expectedSigner;
+
+                if (!valid) {
+                    setSendCancelError(QStringLiteral(
+                        "Request is no longer a verified pending "
+                        "transaction for this account."));
+                    setSendCancelBusy(false);
+                    return;
+                }
+
+                m_logos->field_wallet
+                    .wallet_cancel_pending_transactionAsyncResult(
+                        requestId,
+                        [this, requestId, contextValid](
+                            logos::AsyncResult<QString> response) {
+
+                            if (!contextValid())
+                                return;
+
+                            QJsonObject result;
+                            const bool validResult =
+                                response.ok() &&
+                                parseObject(response.value, result) &&
+                                result.value(
+                                    QStringLiteral("ok")).toBool() &&
+                                result.value(
+                                    QStringLiteral("requestId"))
+                                    .isDouble() &&
+                                result.value(
+                                    QStringLiteral("requestId")).toDouble()
+                                    == static_cast<double>(requestId) &&
+                                result.value(
+                                    QStringLiteral("status")).toString()
+                                    == QStringLiteral("rejected");
+
+                            if (!validResult) {
+                                setSendCancelError(QStringLiteral(
+                                    "Cancellation was not confirmed. "
+                                    "Refresh the request status."));
+                                setSendCancelBusy(false);
+                                return;
+                            }
+
+                            setSendCancelResult(
+                                QStringLiteral("Request %1 canceled.")
+                                    .arg(requestId));
+
+                            setSendCancelBusy(false);
+                            refreshPendingWalletTransactions();
+                        },
+                        Timeout(30000));
+            },
+            Timeout(30000));
+}
+
+void FieldWalletBackend::refreshPendingWalletTransactions()
+{
+    if (sendRecoveryBusy())
+        return;
+
+    setSendRecoveryError(QString());
+    setSendPendingTransactionsJson(QStringLiteral("[]"));
+
+    if (walletState() != QStringLiteral("open") ||
+        walletBusy() ||
+        walletSwitchBusy() ||
+        accountBusy() ||
+        !accountsLoaded() ||
+        accountKind() != QStringLiteral("public") ||
+        accountId().isEmpty()) {
+        setSendRecoveryError(QStringLiteral(
+            "Select an available public account to view pending requests."));
+        return;
+    }
+
+    const quint64 generation = m_sendContextGeneration;
+    const QString expectedStorage = storagePath();
+    const QString expectedAccount = accountId().toLower();
+
+    setSendRecoveryBusy(true);
+
+    m_logos->field_wallet
+        .wallet_list_pending_transactionsAsyncResult(
+            [this, generation, expectedStorage, expectedAccount](
+                logos::AsyncResult<QString> outcome) {
+
+                if (generation != m_sendContextGeneration)
+                    return;
+
+                if (storagePath() != expectedStorage ||
+                    accountId().toLower() != expectedAccount ||
+                    walletState() != QStringLiteral("open")) {
+                    setSendRecoveryBusy(false);
+                    return;
+                }
+
+                QJsonObject response;
+
+                if (!outcome.ok() ||
+                    !parseObject(outcome.value, response) ||
+                    !response.value(QStringLiteral("ok")).toBool() ||
+                    !response.value(
+                        QStringLiteral("requests")).isArray()) {
+                    setSendRecoveryError(QStringLiteral(
+                        "Could not retrieve pending wallet transactions."));
+                    setSendRecoveryBusy(false);
+                    return;
+                }
+
+                const QJsonArray requests =
+                    response.value(
+                        QStringLiteral("requests")).toArray();
+
+                QJsonArray selected;
+
+                for (const QJsonValue& value : requests) {
+                    if (!value.isObject())
+                        continue;
+
+                    const QJsonObject request = value.toObject();
+
+                    const QString sender = request.value(
+                        QStringLiteral("accountId")).toString().toLower();
+
+                    const QString recipient = request.value(
+                        QStringLiteral("destinationAccountId"))
+                        .toString().toLower();
+
+                    const QString amount = request.value(
+                        QStringLiteral("amountLe16Hex"))
+                        .toString().toLower();
+
+                    const QString signer = request.value(
+                        QStringLiteral("signingSource")).toString();
+
+                    const QJsonValue id = request.value(
+                        QStringLiteral("requestId"));
+
+                    auto isHex = [](const QString& text, int length) {
+                        if (text.size() != length)
+                            return false;
+
+                        for (const QChar character : text) {
+                            const ushort x = character.unicode();
+                            if (!((x >= '0' && x <= '9') ||
+                                  (x >= 'a' && x <= 'f')))
+                                return false;
+                        }
+                        return true;
+                    };
+
+                    if (sender != expectedAccount ||
+                        !isHex(sender, 64) ||
+                        !isHex(recipient, 64) ||
+                        !isHex(amount, 32) ||
+                        amount == QString(32, QChar('0')) ||
+                        (signer != QStringLiteral("software") &&
+                         signer != QStringLiteral("keycard")) ||
+                        request.value(QStringLiteral("status"))
+                            .toString() != QStringLiteral("pending") ||
+                        !id.isDouble() ||
+                        id.toDouble() < 1 ||
+                        id.toDouble() > 9007199254740991.0)
+                        continue;
+
+                    const qulonglong requestId =
+                        static_cast<qulonglong>(id.toDouble());
+
+                    if (static_cast<double>(requestId) != id.toDouble())
+                        continue;
+
+                    QJsonObject display = request;
+                    display.insert(QStringLiteral("requestId"),
+                                   QString::number(requestId));
+                    selected.append(display);
+                }
+
+                setSendPendingTransactionsJson(
+                    QString::fromUtf8(
+                        QJsonDocument(selected).toJson(
+                            QJsonDocument::Compact)));
+
+                setSendRecoveryBusy(false);
+            },
+            Timeout(30000));
+}
+
+void FieldWalletBackend::invalidateSendPreparation()
+{
+    ++m_sendContextGeneration;
+    m_sendPreparedForContext = false;
+    setSendCancelBusy(false);
+    setSendCancelError(QString());
+    setSendCancelResult(QString());
+    setSendRecoveryBusy(false);
+    setSendRecoveryError(QString());
+    setSendPendingTransactionsJson(QStringLiteral("[]"));
+    setSendBusy(false);
+    setSendError(QString());
+    setSendPreparedJson(QString());
+}
+
+void FieldWalletBackend::prepareWalletSend(
+    QString sender,
+    QString recipient,
+    QString amountBaseUnits)
+{
+    if (sendBusy())
+        return;
+
+    if (m_sendPreparedForContext) {
+        setSendError(QStringLiteral(
+            "A transaction is already prepared for this account. "
+            "Switch or refresh the account before preparing another."));
+        return;
+    }
+
+    setSendError(QString());
+    setSendPreparedJson(QString());
+
+    auto validId = [](const QString& value) {
+        if (value.size() != 64)
+            return false;
+
+        for (const QChar character : value) {
+            const ushort c = character.unicode();
+
+            if (!((c >= '0' && c <= '9') ||
+                  (c >= 'a' && c <= 'f') ||
+                  (c >= 'A' && c <= 'F')))
+                return false;
+        }
+
+        return true;
+    };
+
+    const QString senderId = sender.trimmed();
+    const QString recipientId = recipient.trimmed();
+
+    const auto amount =
+        field_wallet_ui::decimalToLe16Hex(
+            amountBaseUnits.trimmed());
+
+    if (!validId(senderId) ||
+        !validId(recipientId) ||
+        !amount.has_value()) {
+        setSendError(QStringLiteral(
+            "Invalid sender, recipient, or amount."));
+        return;
+    }
+
+    if (walletState() != QStringLiteral("open") ||
+        walletBusy() ||
+        walletSwitchBusy() ||
+        accountBusy() ||
+        !accountsLoaded() ||
+        accountKind() != QStringLiteral("public") ||
+        senderId.compare(
+            accountId(),
+            Qt::CaseInsensitive) != 0) {
+        setSendError(QStringLiteral(
+            "Select an available public software account."));
+        return;
+    }
+
+    const QString expectedSender = senderId.toLower();
+    const QString expectedRecipient = recipientId.toLower();
+    const QString expectedAmount = *amount;
+
+    const QString expectedStorage = storagePath();
+    const quint64 expectedGeneration = m_sendContextGeneration;
+
+    setSendBusy(true);
+
+    m_logos->field_wallet
+        .wallet_prepare_public_transferAsyncResult(
+            expectedSender,
+            expectedRecipient,
+            expectedAmount,
+            [this, expectedSender, expectedRecipient,
+             expectedAmount, expectedStorage,
+             expectedGeneration](
+                logos::AsyncResult<QString> outcome) {
+
+                if (m_sendContextGeneration != expectedGeneration)
+                    return;
+
+                auto fail = [this](const QString& error) {
+                    setSendPreparedJson(QString());
+                    setSendError(error);
+                    setSendBusy(false);
+                };
+
+                if (m_sendContextGeneration != expectedGeneration ||
+                    storagePath() != expectedStorage ||
+                    accountId().compare(
+                        expectedSender,
+                        Qt::CaseInsensitive) != 0 ||
+                    walletSwitchBusy()) {
+                    fail(QStringLiteral(
+                        "Wallet or account changed during preparation."));
+                    return;
+                }
+
+                QJsonObject prepared;
+
+                if (!outcome.ok() ||
+                    !parseObject(outcome.value, prepared) ||
+                    !prepared.value(
+                        QStringLiteral("ok")).toBool()) {
+                    fail(QStringLiteral(
+                        "Transaction preparation failed."));
+                    return;
+                }
+
+                const QJsonValue id =
+                    prepared.value(QStringLiteral("requestId"));
+
+                if (!id.isDouble() ||
+                    id.toDouble() < 1 ||
+                    id.toDouble() > 9007199254740991.0) {
+                    fail(QStringLiteral(
+                        "Invalid transaction request ID."));
+                    return;
+                }
+
+                const qulonglong requestId =
+                    static_cast<qulonglong>(id.toDouble());
+
+                if (static_cast<double>(requestId) != id.toDouble()) {
+                    fail(QStringLiteral("Noninteger transaction request ID."));
+                    return;
+                }
+
+                m_logos->field_wallet
+                    .wallet_get_transaction_statusAsyncResult(
+                        requestId,
+                        [this, expectedSender,
+                         expectedRecipient, expectedAmount,
+                         expectedStorage, requestId,
+                         expectedGeneration](
+                            logos::AsyncResult<QString> response) {
+
+                            if (m_sendContextGeneration != expectedGeneration)
+                                return;
+
+                            auto failStatus = [this](
+                                const QString& message) {
+                                setSendPreparedJson(QString());
+                                setSendError(message);
+                                setSendBusy(false);
+                            };
+
+                            if (m_sendContextGeneration != expectedGeneration ||
+                    storagePath() != expectedStorage ||
+                                accountId().compare(
+                                    expectedSender,
+                                    Qt::CaseInsensitive) != 0 ||
+                                walletSwitchBusy()) {
+                                failStatus(QStringLiteral(
+                                    "Wallet context changed."));
+                                return;
+                            }
+
+                            QJsonObject status;
+
+                            if (!response.ok() ||
+                                !parseObject(response.value, status) ||
+                                !status.value(
+                                    QStringLiteral("ok")).toBool()) {
+                                failStatus(QStringLiteral(
+                                    "Could not verify transaction."));
+                                return;
+                            }
+
+                            const QJsonValue statusId =
+                                status.value(QStringLiteral("requestId"));
+
+                            if (!statusId.isDouble() ||
+                                statusId.toDouble() !=
+                                    static_cast<double>(requestId) ||
+                                status.value(
+                                    QStringLiteral("accountId"))
+                                    .toString().toLower() != expectedSender ||
+                                status.value(
+                                    QStringLiteral("destinationAccountId"))
+                                    .toString().toLower() != expectedRecipient ||
+                                status.value(
+                                    QStringLiteral("amountLe16Hex"))
+                                    .toString().toLower() != expectedAmount ||
+                                status.value(
+                                    QStringLiteral("signingSource"))
+                                    .toString() != QStringLiteral("software") ||
+                                status.value(
+                                    QStringLiteral("status"))
+                                    .toString() != QStringLiteral("pending")) {
+                                failStatus(QStringLiteral(
+                                    "Prepared transaction verification failed."));
+                                return;
+                            }
+
+                            QJsonObject verified;
+                            verified.insert(
+                                QStringLiteral("requestId"),
+                                QString::number(requestId));
+                            verified.insert(
+                                QStringLiteral("accountId"),
+                                expectedSender);
+                            verified.insert(
+                                QStringLiteral("destinationAccountId"),
+                                expectedRecipient);
+                            verified.insert(
+                                QStringLiteral("amountLe16Hex"),
+                                expectedAmount);
+                            verified.insert(
+                                QStringLiteral("signingSource"),
+                                QStringLiteral("software"));
+                            verified.insert(
+                                QStringLiteral("status"),
+                                QStringLiteral("pending"));
+
+                            m_sendPreparedForContext = true;
+
+                            setSendPreparedJson(
+                                QString::fromUtf8(
+                                    QJsonDocument(verified).toJson(
+                                        QJsonDocument::Compact)));
+
+                            setSendError(QString());
+                            setSendBusy(false);
+                        },
+                        Timeout(30000));
             },
             Timeout(30000));
 }
