@@ -1056,3 +1056,26 @@ Tests: blocked journal with a writable sidecar, recovered as indeterminate
 after restart, idempotent on a second start; both writes blocked, all
 execution halted even after storage recovers; a mismatched record never
 applied; a corrupt sidecar fails closed.
+
+## 2026-12-02 checkpoint: tester release and clean-checkout validation
+
+- `05dbd64`: safety banner for halted execution and unmatched quarantine
+  (recovery guidance, non-dismissible), plus the always-visible
+  "EXPERIMENTAL · TESTNET ONLY" badge.
+- `89eee0f`, `2ae6d43`: `nix build .#release` in `modules/field_wallet_ui`
+  produces `field-wallet-testnet`. It uses a dedicated, absolute testnet data
+  folder, never hot-reloads QML and never touches an existing Logos user
+  directory. `scripts/validate-clean-checkout.sh` validates a ref from a fresh
+  clone.
+- `0a07ffa`: tester guide, preview release notes, README status.
+
+Clean-checkout results (`scripts/validate-clean-checkout.sh`):
+
+- Local clone of `2ae6d43`: release built from scratch, core 215/215, startup
+  passed every check (modules loaded, session isolated, no hot-reload,
+  lifecycle `disposable_validation`, existing Logos data untouched).
+- GitHub clone of `2ae6d43` after the push: same checks passed. The release
+  store path was identical to the local build
+  (`/nix/store/2xm2xy5sx72dxf4qr0i8vy89nlkx7wzm-field-wallet-testnet`).
+- Local clone of `review/v04-lifecycle-verified` (`59e5684`): core 216/216 and
+  startup passed with lifecycle `verified`.

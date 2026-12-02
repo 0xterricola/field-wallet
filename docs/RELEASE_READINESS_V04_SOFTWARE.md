@@ -18,7 +18,8 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [x] Lifecycle writes confined to the approved paths (disposable root
   until lifecycle verification is enabled).
 - [ ] Decide whether the release enables verified lifecycle mode outside a
-  disposable root, and document the user data location.
+  disposable root (prepared on `review/v04-lifecycle-verified`, validated from
+  a clean clone), and document the user data location.
 - [ ] Recovery-phrase backup confirmation reviewed in the UI for fresh
   wallets.
 
@@ -53,8 +54,8 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [x] A possible broadcast that cannot be journaled is quarantined in memory
   and in a durable sidecar applied at the next start. If neither can be
   written, all execution halts for the process.
-- [ ] UI surfaces `executionUnsafe` and `unmatchedQuarantine` from
-  `wallet_list_transactions` (the backend currently ignores them).
+- [x] UI surfaces `executionUnsafe` and `unmatchedQuarantine` with recovery
+  guidance (red, non-dismissible banner).
 - [ ] End-to-end execution validated on a disposable wallet with the switch
   flipped in a local, unpushed build only, including the indeterminate path.
 - [ ] Reviewed commit flips the switch, updates its test, and records the
@@ -65,21 +66,25 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [x] Activity panel persists across restarts; inclusion never shown as
   success.
 - [x] Manual, single-flight status checks.
-- [ ] Release notes state that inclusion is not execution success, pending
+- [x] Release notes state that inclusion is not execution success, pending
   upstream receipts.
 
 ## F. Privacy and disclosures
 
 - [x] Diagnostics off by default with allowlisted keys.
-- [ ] Release notes disclose the plaintext, unauthenticated nullifier cache
+- [x] Release notes disclose the plaintext, unauthenticated nullifier cache
   (upstream) and that this is testnet-only software.
-- [ ] Clear "experimental, testnet only" labelling in the app.
+- [x] Clear "experimental, testnet only" labelling in the app (always-visible
+  badge, window title, launcher banner).
 
 ## G. Build, test and distribution
 
 - [x] Native regression on macOS arm64: core, UI backend, QML, `ui-dev`.
-- [ ] Release build target defined (beyond `ui-dev`), with reproducible
-  instructions.
-- [ ] Clean-checkout build from the pushed branch on a second machine.
+- [x] Release build target `.#release` with tester instructions
+  (`docs/TESTER_GUIDE.md`).
+- [x] Clean-checkout build and startup from the pushed branch
+  (`scripts/validate-clean-checkout.sh`, `2ae6d43`): local and GitHub clones
+  produced the identical release store path.
+- [ ] Same validation on a second machine.
 - [ ] PR #2 reviewed; merge only after sections C and D are complete or
   explicitly deferred with submission still disabled.
