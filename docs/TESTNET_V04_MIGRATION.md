@@ -353,3 +353,39 @@ found only staged Basecamp plugins (`field_wallet_ui`, `lez_wallet_ui`), a
 `storage.json`, so it is **not a v0.3 wallet fixture**. Copied-0.3 migration
 validation is deferred until a disposable 0.3 wallet exists. Fresh v0.4
 lifecycle validation does not depend on it.
+
+## 2026-12-01 checkpoint: Phase 2 launch, isolation gap found before any wallet action
+
+The standalone `ui-dev` app launched from HEAD `befb9ba` with `HOME` and
+`FIELD_WALLET_V04_DISPOSABLE_ROOT` pointed at a marked disposable root.
+
+- **Environment propagation: confirmed.** `ps -E` showed
+  `FIELD_WALLET_V04_DISPOSABLE_ROOT` and the disposable `HOME` in the
+  launcher and in every spawned host: `capability_module`, `modules_state`,
+  `lez_core`, `field_wallet` (`logos_host`), and `field_wallet_ui` (`ui-host`).
+  All modules loaded and the UI plugin came up.
+- **Filesystem isolation: failed for host persistence, so no wallet was
+  created.** The host logged `Session directory:
+  "~/Library/Application Support/Logos/LogosStandalone"`. On macOS, Qt's
+  application-data location ignores `$HOME`. Each module's
+  `instancePersistencePath()`, and with it `lez_core`'s `wallet_dir()`
+  (`<instance persistence>/wallet`), therefore resolves outside the
+  disposable root. Field's gate would refuse create/restore/open/switch there
+  with `wallet_outside_disposable_root`. No lifecycle action was attempted.
+  Whether this launch modified files in the real session directory is checked
+  by the post-run step when the app exits.
+- **Fix (launch configuration, no code change):** `logos-standalone-app`
+  accepts `--user-dir <dir>` ("Session data directory; isolates module state
+  for this instance") and reads `LOGOS_USER_DIR`. `run-field-wallet` forwards
+  extra arguments. The Phase 2 script now launches with
+  `--user-dir <root>/session` and `LOGOS_USER_DIR`, and kills the app before
+  any wallet action unless the logged session directory is inside the root.
+  `logos_host` receives the per-module path as `--instance-persistence-path`.
+- **Logos cache signatures:** the narinfo for `core-ffi` and
+  `lez_core-module-lib` carries `Sig: public:...`. The configured key named
+  `public` exactly matches the flake's key (it comes from
+  `/etc/nix/nix.custom.conf`, and `lumos` is a trusted user), yet Nix rejects
+  those paths as unsigned by a trusted key. There is no narinfo for
+  `core-ffi-deps`. Likely causes: the cache now signs with a different
+  key under the same name, or the running daemon has not reloaded
+  `nix.custom.conf`. Local Metal builds make this non-blocking.
