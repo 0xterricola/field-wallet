@@ -989,3 +989,15 @@ wallet but leaves room for:
 Already compatible: pins are a list keyed by endpoint, `zone_id` lives in each
 wallet config, binding fails closed, and the submission switch is independent
 of zone state.
+
+### Live validation: binding the disposable "LEZ Wallet" (2026-12-02)
+
+Isolated session, disposable root `disposable-20261201-180458`. Before binding,
+the wallet's config had no `zone_id` (config SHA-256 `ff982f1f…`, storage
+SHA-256 `00ff4121…`). The banner offered review; the dialog showed zone
+`52a0e231…6671bcb`, genesis `ecf7242b…f37096e` and channel `0404…04`;
+confirming reported "Bound. Close and reopen". After reopening, the banner was
+gone (`zone_already_bound`) and lez_core opened the bound config normally. On
+disk the only config change is the added
+`"zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"`;
+encrypted storage is byte-identical (`00ff4121…`). Nothing was signed or sent.
