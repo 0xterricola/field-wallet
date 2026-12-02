@@ -1816,6 +1816,9 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendBusy(false);
     setSendError(QString());
     setSendPreparedJson(QString());
+    setSendReviewBusy(false);
+    setSendReviewError(QString());
+    setSendFeeReviewJson(QString());
 }
 
 void FieldWalletBackend::prepareWalletSend(
@@ -1833,6 +1836,8 @@ void FieldWalletBackend::prepareWalletSend(
         return;
     }
 
+    setSendReviewError(QString());
+    setSendFeeReviewJson(QString());
     setSendError(QString());
     setSendPreparedJson(QString());
 
@@ -2050,6 +2055,107 @@ void FieldWalletBackend::prepareWalletSend(
                         Timeout(30000));
             },
             Timeout(30000));
+}
+
+namespace {
+
+bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
+{
+    if (!value.isString())
+        return false;
+    const QString text = value.toString();
+    if (text.isEmpty() || text.size() > maxDigits ||
+        (text.size() > 1 && text.startsWith(QLatin1Char('0'))))
+        return false;
+    for (const QChar c : text) {
+        if (c < QLatin1Char('0') || c > QLatin1Char('9'))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void FieldWalletBackend::reviewWalletSend(
+    qulonglong requestId)
+{
+    if (sendReviewBusy() || !m_sendPreparedForContext)
+        return;
+
+    QJsonObject prepared;
+    if (!parseObject(sendPreparedJson(), prepared) ||
+        prepared.value(QStringLiteral("requestId")).toString() !=
+            QString::number(requestId)) {
+        setSendReviewError(QStringLiteral(
+            "review: the request is not the prepared transaction"));
+        return;
+    }
+
+    setSendReviewBusy(true);
+    setSendReviewError(QString());
+    setSendFeeReviewJson(QString());
+
+    const quint64 generation = m_sendContextGeneration;
+
+    m_logos
+        ->field_wallet
+        .wallet_review_transferAsyncResult(
+            requestId,
+            [this, generation, requestId](
+                logos::AsyncResult<QString> outcome) {
+                // A newer preparation or wallet change supersedes this one.
+                if (generation != m_sendContextGeneration)
+                    return;
+
+                setSendReviewBusy(false);
+
+                QJsonObject result;
+                if (!outcome.ok() ||
+                    !parseLogged("review_transfer", outcome.value, result)) {
+                    setSendReviewError(QStringLiteral(
+                        "review: fee review unavailable"));
+                    return;
+                }
+
+                if (!result.value(QStringLiteral("ok")).toBool()) {
+                    setSendReviewError(
+                        QStringLiteral("review: ") +
+                        resultCode(result, QStringLiteral("unknown error")));
+                    return;
+                }
+
+                const QJsonValue id = result.value(QStringLiteral("requestId"));
+                const QJsonObject review =
+                    result.value(QStringLiteral("feeReview")).toObject();
+                const QString kind = review.value(QStringLiteral("kind")).toString();
+                const QString payer = review.value(QStringLiteral("payer")).toString();
+
+                if (!id.isDouble() ||
+                    id.toDouble() != static_cast<double>(requestId) ||
+                    (kind != QStringLiteral("public") &&
+                     kind != QStringLiteral("private")) ||
+                    !isCanonicalDecimal(review.value(QStringLiteral("maxCharge")), 39) ||
+                    !isCanonicalDecimal(review.value(QStringLiteral("tip")), 20) ||
+                    !isCanonicalDecimal(review.value(QStringLiteral("feeAtHead")), 39) ||
+                    payer.isEmpty() || payer.size() > 64) {
+                    setSendReviewError(QStringLiteral(
+                        "review: fee review verification failed"));
+                    return;
+                }
+
+                QJsonObject shown;
+                shown.insert(QStringLiteral("requestId"), QString::number(requestId));
+                shown.insert(QStringLiteral("kind"), kind);
+                shown.insert(QStringLiteral("maxCharge"), review.value(QStringLiteral("maxCharge")));
+                shown.insert(QStringLiteral("tip"), review.value(QStringLiteral("tip")));
+                shown.insert(QStringLiteral("feeAtHead"), review.value(QStringLiteral("feeAtHead")));
+                shown.insert(QStringLiteral("payer"), payer);
+                shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
+
+                setSendFeeReviewJson(QString::fromUtf8(
+                    QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+            },
+            Timeout(120000));
 }
 
 void FieldWalletBackend::executeTransaction(

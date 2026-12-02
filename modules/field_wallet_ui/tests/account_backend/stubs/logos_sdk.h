@@ -41,6 +41,10 @@ struct State {
     QString keycardAccountId;
 
     QString createReply;
+    QString reviewReply;
+    int reviews = 0;
+    qulonglong lastReviewId = 0;
+    std::function<void()> pendingReview;
     QString approvalListReply;
     QString approvalRejectReply;
     QString approvalExecuteReply;
@@ -111,6 +115,25 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_review_transferAsyncResult(
+        qulonglong requestId, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.reviews;
+        st.lastReviewId = requestId;
+        const QString reply = st.reviewReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"feeReview", QJsonObject{
+                    {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
+                    {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"}}}})
+            : st.reviewReply;
+        st.pendingReview = [cb, reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
+    }
 
     template<class Callback>
     void wallet_prepare_public_transferAsyncResult(

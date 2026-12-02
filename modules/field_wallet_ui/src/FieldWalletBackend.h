@@ -70,6 +70,9 @@ public slots:
         QString recipient,
         QString amountBaseUnits) override;
 
+    void reviewWalletSend(
+        qulonglong requestId) override;
+
     void cancelPendingWalletTransaction(
         qulonglong requestId) override;
     void refreshPendingWalletTransactions() override;

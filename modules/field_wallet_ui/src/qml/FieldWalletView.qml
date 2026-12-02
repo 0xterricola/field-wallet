@@ -3271,6 +3271,24 @@ Repeater {
         }
 
 
+        // Dry-run fee review for the prepared request (gate 4). Nothing is
+        // signed for submission or broadcast while reviewing.
+        readonly property var feeReview: {
+            if (!preparedTransaction || !root.backend
+                    || !root.backend.sendFeeReviewJson)
+                return null
+            try {
+                var review = JSON.parse(root.backend.sendFeeReviewJson)
+                return review.requestId === preparedTransaction.requestId
+                    ? review : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool feeReviewBusy:
+            !!(root.backend && root.backend.sendReviewBusy)
+
         readonly property var recoveredPending: {
             if (!root.backend ||
                 !root.backend.sendPendingTransactionsJson)
@@ -3625,6 +3643,83 @@ Repeater {
                     color: root.primary
                     font.pixelSize: 12
                     wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    objectName: "sendReviewFeeButton"
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparedTransaction !== null
+                    text: sendDialog.feeReviewBusy
+                        ? "Reviewing fee…"
+                        : sendDialog.feeReview ? "Review fee again" : "Review fee"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: !!root.backend
+                        && sendDialog.preparedTransaction !== null
+                        && !sendDialog.feeReviewBusy
+                    onClicked: root.backend.reviewWalletSend(
+                        Number(sendDialog.preparedTransaction.requestId))
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.feeReviewBusy
+                    text: "Simulating this exact transaction. Nothing is signed for submission or sent."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && sendDialog.preparedTransaction !== null
+                        && (root.backend.sendReviewError || "").length > 0
+                    text: root.backend ? root.backend.sendReviewError || "" : ""
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    objectName: "sendFeeReviewDetails"
+                    visible: sendDialog.feeReview !== null
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Maximum fee · " + sendDialog.feeReview.maxCharge
+                                + " base units"
+                            : ""
+                        color: root.primary
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Fee at current state · " + sendDialog.feeReview.feeAtHead
+                                + " · Tip · " + sendDialog.feeReview.tip
+                            : ""
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
+                                + " · Any surplus over the settled fee is refunded."
+                            : ""
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
                 }
 
                 Button {

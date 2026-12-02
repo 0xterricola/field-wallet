@@ -325,6 +325,101 @@ private slots:
             QString("software"));
     }
 
+    void prepareVerifiedSend(FieldWalletBackend& backend) {
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+    }
+
+    void sendFeeReviewShowsVerifiedFee() {
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+
+        backend.reviewWalletSend(42);
+        QVERIFY(backend.sendReviewBusy());
+        QCOMPARE(account_test::state.lastReviewId, 42ULL);
+        account_test::state.pendingReview();
+
+        QVERIFY(!backend.sendReviewBusy());
+        QVERIFY(backend.sendReviewError().isEmpty());
+        const auto review = QJsonDocument::fromJson(
+            backend.sendFeeReviewJson().toUtf8()).object();
+        QCOMPARE(review.value("requestId").toString(), QString("42"));
+        QCOMPARE(review.value("maxCharge").toString(), QString("1200"));
+        QCOMPARE(review.value("feeAtHead").toString(), QString("900"));
+        QCOMPARE(review.value("tip").toString(), QString("5"));
+        QCOMPARE(review.value("payer").toString(), QString("Payer1111"));
+    }
+
+    void sendFeeReviewRefusesUnpreparedOrMismatchedRequests() {
+        FieldWalletBackend backend;
+        backend.reviewWalletSend(42);  // nothing prepared
+        QCOMPARE(account_test::state.reviews, 0);
+
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(7);  // not the prepared request
+        QCOMPARE(account_test::state.reviews, 0);
+        QVERIFY(!backend.sendReviewError().isEmpty());
+    }
+
+    void sendFeeReviewRejectsMalformedOrForeignResponses() {
+        const QList<QJsonObject> bad = {
+            {{"ok", true}, {"requestId", 43}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "900"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "-1"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "900"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "sponsored"}, {"maxCharge", "1"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "1"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "0100"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "1"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1"}, {"tip", "5"},
+                {"payer", ""}, {"feeAtHead", "1"}}}},
+        };
+        for (const QJsonObject& reply : bad) {
+            init();
+            FieldWalletBackend backend;
+            prepareVerifiedSend(backend);
+            account_test::state.reviewReply = account_test::encode(reply);
+            backend.reviewWalletSend(42);
+            account_test::state.pendingReview();
+            QVERIFY(backend.sendFeeReviewJson().isEmpty());
+            QCOMPARE(backend.sendReviewError(),
+                     QString("review: fee review verification failed"));
+        }
+
+        init();
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        account_test::state.reviewReply = account_test::encode(
+            {{"ok", false}, {"code", "fee_review_would_revert"}});
+        backend.reviewWalletSend(42);
+        account_test::state.pendingReview();
+        QCOMPARE(backend.sendReviewError(), QString("review: fee_review_would_revert"));
+    }
+
+    void sendFeeReviewIgnoresStaleCallbacks() {
+        account_test::state.inventories[account_test::state.storage]
+            .append(account_test::account(otherId, "public"));
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(42);
+
+        // Switching accounts invalidates the preparation and its review.
+        backend.selectAccount(otherId);
+        account_test::state.pendingReview();
+
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(backend.sendReviewError().isEmpty());
+        QVERIFY(!backend.sendReviewBusy());
+    }
+
     void nativeSendPreparationSucceeds() {
         FieldWalletBackend backend;
         backend.refreshWallet();
