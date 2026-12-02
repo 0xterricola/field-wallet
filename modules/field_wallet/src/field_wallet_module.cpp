@@ -3129,9 +3129,10 @@ std::string FieldWalletModule::wallet_review_transfer(
     if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
         // A dry run must never yield a hash. Treat it as a possible
         // broadcast: record the request as indeterminate, never retry.
-        if (!transaction_state_.beginExecution(request_id) ||
-            !transaction_state_.markIndeterminate(request_id, lez_result))
-            transaction_state_.quarantine(request_id);
+        if ((!transaction_state_.beginExecution(request_id) ||
+             !transaction_state_.markIndeterminate(request_id, lez_result)) &&
+            !transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
         out["ok"] = false;
         out["code"] = "dry_run_returned_tx_hash";
         out["status"] = "indeterminate";
@@ -3279,6 +3280,10 @@ std::string FieldWalletModule::wallet_list_transactions()
 
     out["ok"] = true;
     out["requests"] = std::move(requests);
+    // Possible broadcasts recorded in the quarantine sidecar whose request
+    // is missing from the journal; shown so they are never silently lost.
+    out["unmatchedQuarantine"] = transaction_state_.unmatchedQuarantineCount();
+    out["executionUnsafe"] = transaction_state_.executionUnsafe();
     return diagnosticDump("list_transactions", out);
 }
 
@@ -3613,9 +3618,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
 
         if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
-            if (!transaction_state_.beginExecution(request_id) ||
-                !transaction_state_.markIndeterminate(request_id, refreshed))
-                transaction_state_.quarantine(request_id);
+            if ((!transaction_state_.beginExecution(request_id) ||
+                 !transaction_state_.markIndeterminate(request_id, refreshed)) &&
+                !transaction_state_.quarantine(request_id, refreshed))
+                out["quarantine"] = "not_durable";
             out["ok"] = false;
             out["code"] = "dry_run_returned_tx_hash";
             out["status"] = "indeterminate";
@@ -3647,7 +3653,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // sent in any case.
         const auto now = transaction_state_.find(request_id);
         out["ok"] = false;
-        out["code"] = transaction_state_.isQuarantined(request_id)
+        out["code"] = transaction_state_.isQuarantined(request_id) ||
+                transaction_state_.executionUnsafe()
             ? "request_quarantined"
             : now.has_value() && now->status == field::TransactionRequestStatus::Pending
                 ? "persistence_failed"

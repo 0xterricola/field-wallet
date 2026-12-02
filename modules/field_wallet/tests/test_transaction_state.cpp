@@ -1123,12 +1123,114 @@ LOGOS_TEST(quarantined_request_is_never_executed_cancelled_or_reviewed) {
         "e8030000000000000000000000000000", field::SigningSource::Software);
     LOGOS_ASSERT_TRUE(id.has_value());
 
-    state.quarantine(*id);
+    LOGOS_ASSERT_TRUE(state.quarantine(*id, "{\"tx_hash\":\"ab\"}"));
     LOGOS_ASSERT_TRUE(state.isQuarantined(*id));
     LOGOS_ASSERT_FALSE(state.beginExecution(*id));
     LOGOS_ASSERT_FALSE(state.cancelWalletPending(*id));
     LOGOS_ASSERT_FALSE(state.reject(*id));
     LOGOS_ASSERT_TRUE(state.find(*id)->status == field::TransactionRequestStatus::Pending);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+namespace {
+
+std::optional<std::uint64_t> pendingTransfer(field::TransactionState& state, char who)
+{
+    return state.createWalletPublicTransfer(
+        std::string(64, who), std::string(64, 'b'),
+        "e8030000000000000000000000000000", field::SigningSource::Software);
+}
+
+} // namespace
+
+LOGOS_TEST(unjournaled_possible_broadcast_stays_blocked_after_restart) {
+    const auto dir = cleanDir("field_wallet_quarantine_restart");
+    {
+        field::TransactionState state;
+        state.initialize(dir);
+        const auto id = pendingTransfer(state, 'a');
+        LOGOS_ASSERT_TRUE(id.has_value());
+
+        // The journal cannot be written; the sidecar can.
+        std::filesystem::create_directories(dir / "transactions.json.tmp");
+        LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+        LOGOS_ASSERT_TRUE(state.quarantine(*id, "{\"tx_hash\":\"ab\"}"));
+        std::filesystem::remove_all(dir / "transactions.json.tmp");
+    }
+
+    // After a restart the journal still says Pending; the sidecar wins.
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto all = restarted.all();
+    LOGOS_ASSERT_EQ(all.size(), std::size_t(1));
+    LOGOS_ASSERT_TRUE(all[0].status == field::TransactionRequestStatus::Indeterminate);
+    LOGOS_ASSERT_FALSE(restarted.beginExecution(all[0].id));
+    LOGOS_ASSERT_EQ(restarted.unmatchedQuarantineCount(), std::size_t(0));
+
+    // The recovery was journaled, and applying the sidecar again is harmless.
+    field::TransactionState again;
+    again.initialize(dir);
+    LOGOS_ASSERT_TRUE(again.ready());
+    LOGOS_ASSERT_TRUE(again.all()[0].status == field::TransactionRequestStatus::Indeterminate);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(unrecordable_possible_broadcast_halts_all_execution) {
+    const auto dir = cleanDir("field_wallet_quarantine_unsafe");
+    field::TransactionState state;
+    state.initialize(dir);
+    const auto first = pendingTransfer(state, 'a');
+    const auto second = pendingTransfer(state, 'c');
+    LOGOS_ASSERT_TRUE(first.has_value() && second.has_value());
+
+    std::filesystem::create_directories(dir / "transactions.json.tmp");
+    std::filesystem::create_directories(dir / "transactions.quarantine.json.tmp");
+    LOGOS_ASSERT_FALSE(state.quarantine(*first, "{}"));
+    LOGOS_ASSERT_TRUE(state.executionUnsafe());
+
+    // Even after storage recovers, nothing executes in this process.
+    std::filesystem::remove_all(dir / "transactions.json.tmp");
+    std::filesystem::remove_all(dir / "transactions.quarantine.json.tmp");
+    LOGOS_ASSERT_FALSE(state.beginExecution(*second));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(quarantine_sidecar_fails_closed_and_never_misapplies) {
+    const auto dir = cleanDir("field_wallet_quarantine_sidecar");
+    {
+        field::TransactionState state;
+        state.initialize(dir);
+        LOGOS_ASSERT_TRUE(pendingTransfer(state, 'a').has_value());
+    }
+
+    // A record for a request the journal does not hold (different details)
+    // is never applied to another request, but it is counted.
+    {
+        std::ofstream out(dir / "transactions.quarantine.json");
+        out << R"([{"id": 1, "accountId": "ffff", "destinationAccountId": "", )"
+               R"("amountLe16Hex": "", "walletStoragePath": "", "evidence": "{}"}])";
+    }
+    field::TransactionState mismatched;
+    mismatched.initialize(dir);
+    LOGOS_ASSERT_TRUE(mismatched.ready());
+    LOGOS_ASSERT_TRUE(mismatched.all()[0].status == field::TransactionRequestStatus::Pending);
+    LOGOS_ASSERT_EQ(mismatched.unmatchedQuarantineCount(), std::size_t(1));
+
+    // An unreadable sidecar fails initialization closed.
+    {
+        std::ofstream out(dir / "transactions.quarantine.json", std::ios::trunc);
+        out << "[{\"id\": 1, \"evid";
+    }
+    field::TransactionState corrupt;
+    corrupt.initialize(dir);
+    LOGOS_ASSERT_FALSE(corrupt.ready());
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

@@ -1026,3 +1026,33 @@ new one. Could that permit duplicate execution?
   power failure. Such filesystems now fail closed.
 - `beginExecution` failures now report `persistence_failed` or
   `request_quarantined` rather than `request_not_pending`.
+
+## 2026-12-02 review: quarantine across process restarts
+
+The in-memory quarantine (`3469f9c`) did not survive a restart. If a dry run
+returned a hash and the indeterminate record could not be journaled, the
+journal still said `Pending`, and after a restart the request could have been
+reviewed and executed again. Fixed:
+
+- `quarantine(id, evidence)` also writes a durable sidecar,
+  `transactions.quarantine.json`, holding the request's ID, wallet scope,
+  sender, recipient, amount and the evidence (the dry-run result).
+- `initialize()` applies the sidecar after the usual `Executing` recovery. A
+  matching request that is still `Pending` or `Executing` becomes
+  indeterminate, and the journal is saved. A record whose request is missing
+  or differs is never applied to another request; it is counted
+  (`unmatchedQuarantine`) and kept. A sidecar that cannot be parsed fails
+  initialization closed.
+- If neither the journal nor the sidecar can be written, `executionUnsafe`
+  is set and every `beginExecution` is refused for the rest of the process.
+  `wallet_list_transactions` reports both values.
+
+Residual risk: losing the record entirely needs all of these at once — an
+upstream dry run that returns a hash, journal and sidecar writes both
+failing, then a restart. The process halts execution in that case, but a
+fresh start has nothing to recover from. Submission is disabled in any case.
+
+Tests: blocked journal with a writable sidecar, recovered as indeterminate
+after restart, idempotent on a second start; both writes blocked, all
+execution halted even after storage recovers; a mismatched record never
+applied; a corrupt sidecar fails closed.

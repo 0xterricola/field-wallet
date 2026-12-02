@@ -57,7 +57,7 @@ Status key:
 | --- | --- | --- |
 | Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is never shown as success. |
 | Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
-| Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A request whose possible broadcast cannot be recorded is quarantined in memory. |
+| Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
 | Execution receipts (success or revert) | Unsupported | Not exposed by the wallet FFI. Requested upstream. |
 
 ## Hardware and integrations
