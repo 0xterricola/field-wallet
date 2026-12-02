@@ -396,6 +396,25 @@ public:
             });
     }
 
+    bool attachFeeReview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const FeeReview& review)
+    {
+        return persistMutation(
+            [&](TransactionRequestStore& store) {
+                return store.attachFeeReview(id, wallet_storage_path, review);
+            });
+    }
+
+    bool markIncluded(std::uint64_t id)
+    {
+        return persistMutation(
+            [id](TransactionRequestStore& store) {
+                return store.markIncluded(id);
+            });
+    }
+
     bool cancelWalletPending(std::uint64_t id)
     {
         return persistMutation(

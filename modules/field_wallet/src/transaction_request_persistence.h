@@ -65,6 +65,8 @@ inline const char* transactionStatusName(
         return "execution_failed";
     case TransactionRequestStatus::Indeterminate:
         return "indeterminate";
+    case TransactionRequestStatus::Included:
+        return "included";
     }
 
     return "";
@@ -90,6 +92,9 @@ parseTransactionStatus(const std::string& value)
 
     if (value == "indeterminate")
         return TransactionRequestStatus::Indeterminate;
+
+    if (value == "included")
+        return TransactionRequestStatus::Included;
 
     return std::nullopt;
 }
@@ -147,7 +152,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 4;
+    root["version"] = 5;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -175,6 +180,9 @@ inline std::string transactionStoreToJsonString(
              transactionStatusName(
                  request.status)},
             {"result", request.result},
+            {"feeReview", request.fee_review.has_value()
+                ? feeReviewToJson(*request.fee_review)
+                : nlohmann::json(nullptr)},
         });
     }
 
@@ -198,7 +206,8 @@ transactionStoreFromJsonString(
         (root["version"].get<int>() != 1 &&
          root["version"].get<int>() != 2 &&
          root["version"].get<int>() != 3 &&
-         root["version"].get<int>() != 4) ||
+         root["version"].get<int>() != 4 &&
+         root["version"].get<int>() != 5) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -269,7 +278,9 @@ transactionStoreFromJsonString(
 
         if (!kind.has_value() ||
             !status.has_value() ||
-            !account_kind.has_value()) {
+            !account_kind.has_value() ||
+            (version < 5 &&
+             *status == TransactionRequestStatus::Included)) {
             return std::nullopt;
         }
 
@@ -319,6 +330,16 @@ transactionStoreFromJsonString(
             }
             request.wallet_storage_path =
                 value["walletStoragePath"].get<std::string>();
+        }
+        if (version >= 5) {
+            if (!value.contains("feeReview"))
+                return std::nullopt;
+            if (!value["feeReview"].is_null()) {
+                auto review = feeReviewFromJson(value["feeReview"]);
+                if (!review.has_value())
+                    return std::nullopt;
+                request.fee_review = std::move(*review);
+            }
         }
         request.signing_source = signing_source;
         request.id = id;

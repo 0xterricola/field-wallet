@@ -2626,6 +2626,11 @@ std::string FieldWalletModule::provider_get_transaction_status(
         out["status"] = "indeterminate";
         out["lezResult"] = request->result;
         break;
+
+    case field::TransactionRequestStatus::Included:
+        out["status"] = "included";
+        out["lezResult"] = request->result;
+        break;
     }
 
     return out.dump();
@@ -2923,6 +2928,11 @@ std::string FieldWalletModule::wallet_get_transaction_status(
         break;
     case field::TransactionRequestStatus::Indeterminate:
         out["status"] = "indeterminate";
+        out["lezResult"] = request->result;
+        break;
+
+    case field::TransactionRequestStatus::Included:
+        out["status"] = "included";
         out["lezResult"] = request->result;
         break;
     }

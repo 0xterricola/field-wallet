@@ -1,6 +1,7 @@
 #ifndef FIELD_TRANSACTION_REQUEST_STORE_H
 #define FIELD_TRANSACTION_REQUEST_STORE_H
 
+#include "fee_review.h"
 #include "provider_validation.h"
 
 #include "provider_permissions.h"
@@ -20,7 +21,11 @@ enum class TransactionRequestStatus {
     Succeeded,
     Rejected,
     ExecutionFailed,
-    Indeterminate
+    Indeterminate,
+    // Seen on chain by a status poll after submission (or after an
+    // indeterminate outcome that carried a hash). Inclusion is not proof
+    // of successful execution: a reverted public action is included too.
+    Included
 };
 
 enum class TransactionRequestKind {
@@ -77,7 +82,43 @@ struct TransactionRequest {
         TransactionRequestStatus::Pending;
 
     std::string result;
+
+    // Dry-run fee review for this exact request (gate 4). Requests without
+    // one, including every request written before journal v5, are not
+    // eligible for execution.
+    std::optional<FeeReview> fee_review;
 };
+
+// The hash a submitted or indeterminate request can be polled by: the
+// stored LEZ result's 64-hex tx_hash. Requests without one stay as they are.
+inline std::optional<std::string> pollableTxHash(const TransactionRequest& request)
+{
+    if (request.status != TransactionRequestStatus::Succeeded &&
+        request.status != TransactionRequestStatus::Indeterminate)
+        return std::nullopt;
+
+    const auto doc = nlohmann::json::parse(request.result, nullptr, false);
+    if (!doc.is_object() || !doc.contains("tx_hash") || !doc["tx_hash"].is_string())
+        return std::nullopt;
+
+    const std::string hash = doc["tx_hash"].get<std::string>();
+    if (hash.size() != 64)
+        return std::nullopt;
+    for (const char c : hash) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                         (c >= 'A' && c <= 'F');
+        if (!hex)
+            return std::nullopt;
+    }
+    return hash;
+}
+
+inline TransferRoute transferRouteFor(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PublicNativeTransfer
+        ? TransferRoute::PublicTransaction
+        : TransferRoute::PrivacyPreserving;
+}
 
 inline bool isWalletRequestForStorage(
     const TransactionRequest& request,
@@ -325,6 +366,27 @@ public:
         return it->second;
     }
 
+    // Attach or replace the fee review of a pending request owned by the
+    // open wallet. Executing or finished requests keep the review they ran
+    // with.
+    bool attachFeeReview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const FeeReview& review)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() ||
+            it->second.status != TransactionRequestStatus::Pending ||
+            wallet_storage_path.empty() ||
+            it->second.wallet_storage_path != wallet_storage_path) {
+            return false;
+        }
+
+        it->second.fee_review = review;
+        return true;
+    }
+
     bool beginExecution(
         std::uint64_t id)
     {
@@ -399,6 +461,19 @@ public:
 
         it->second.result = result;
 
+        return true;
+    }
+
+    // Only a positive poll moves a request forward; nothing here ever
+    // downgrades or fails a submitted or indeterminate request.
+    bool markIncluded(std::uint64_t id)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() || !pollableTxHash(it->second).has_value())
+            return false;
+
+        it->second.status = TransactionRequestStatus::Included;
         return true;
     }
 
