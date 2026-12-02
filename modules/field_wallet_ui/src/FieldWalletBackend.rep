@@ -36,6 +36,9 @@ class FieldWalletBackend
     PROP(bool sendReviewBusy READONLY)
     PROP(QString sendReviewError READONLY)
     PROP(QString sendFeeReviewJson READONLY)
+    PROP(QString walletTransactionsJson READONLY)
+    PROP(QString walletTransactionsError READONLY)
+    PROP(bool walletPollBusy READONLY)
     PROP(bool sendRecoveryBusy READONLY)
     PROP(QString sendRecoveryError READONLY)
     PROP(QString sendPendingTransactionsJson READONLY)
@@ -70,6 +73,8 @@ class FieldWalletBackend
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void refreshWalletTransactions())
+    SLOT(void pollWalletTransaction(qulonglong requestId))
     SLOT(void refreshPendingWalletTransactions())
     SLOT(void refreshApprovals())
     SLOT(void rejectTransaction(qulonglong requestId))

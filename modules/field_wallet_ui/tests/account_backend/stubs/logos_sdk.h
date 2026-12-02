@@ -42,6 +42,11 @@ struct State {
 
     QString createReply;
     QString reviewReply;
+    QString transactionsReply;
+    int transactionLists = 0;
+    int polls = 0;
+    qulonglong lastPollId = 0;
+    std::function<void()> pendingPoll;
     int reviews = 0;
     qulonglong lastReviewId = 0;
     std::function<void()> pendingReview;
@@ -115,6 +120,30 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_list_transactionsAsyncResult(Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.transactionLists;
+        const QString reply = st.transactionsReply.isEmpty()
+            ? QStringLiteral("{\"ok\":true,\"requests\":[]}")
+            : st.transactionsReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void wallet_poll_transactionAsyncResult(qulonglong requestId, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.polls;
+        st.lastPollId = requestId;
+        st.pendingPoll = [cb, requestId]() {
+            cb(logos::AsyncResult<QString>{account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"status", "included"}}), {}});
+        };
+    }
 
     template<class Callback>
     void wallet_review_transferAsyncResult(

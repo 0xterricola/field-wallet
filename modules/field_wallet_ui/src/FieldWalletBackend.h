@@ -73,6 +73,9 @@ public slots:
     void reviewWalletSend(
         qulonglong requestId) override;
 
+    void refreshWalletTransactions() override;
+    void pollWalletTransaction(qulonglong requestId) override;
+
     void cancelPendingWalletTransaction(
         qulonglong requestId) override;
     void refreshPendingWalletTransactions() override;

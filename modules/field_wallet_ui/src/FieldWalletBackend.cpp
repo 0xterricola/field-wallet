@@ -15,6 +15,7 @@
 #include <QCryptographicHash>
 #include <QSettings>
 #include <QDebug>
+#include <optional>
 #include <QStringList>
 
 namespace {
@@ -1819,6 +1820,8 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendReviewBusy(false);
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
+    setWalletTransactionsJson(QStringLiteral("[]"));
+    setWalletTransactionsError(QString());
 }
 
 void FieldWalletBackend::prepareWalletSend(
@@ -2156,6 +2159,128 @@ void FieldWalletBackend::reviewWalletSend(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
             Timeout(120000));
+}
+
+namespace {
+
+bool isHex64(const QString& value)
+{
+    if (value.size() != 64)
+        return false;
+    for (const QChar c : value) {
+        const ushort u = c.unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+// Validated copy of wallet_list_transactions, or an empty optional if any
+// entry is malformed (nothing is shown partially).
+std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
+{
+    static const QStringList kOutcomes = {
+        QStringLiteral("pending"), QStringLiteral("executing"),
+        QStringLiteral("submitted"), QStringLiteral("included"),
+        QStringLiteral("failed"), QStringLiteral("rejected"),
+        QStringLiteral("indeterminate")};
+
+    QJsonArray out;
+    for (const QJsonValue& value : requests) {
+        const QJsonObject r = value.toObject();
+        const QJsonValue id = r.value(QStringLiteral("requestId"));
+        const QString outcome = r.value(QStringLiteral("outcome")).toString();
+        const QString hash = r.value(QStringLiteral("txHash")).toString();
+        const QString amount = r.value(QStringLiteral("amountLe16Hex")).toString();
+
+        if (!value.isObject() || !id.isDouble() || id.toDouble() < 1 ||
+            !kOutcomes.contains(outcome) ||
+            !isHex64(r.value(QStringLiteral("accountId")).toString()) ||
+            !isHex64(r.value(QStringLiteral("destinationAccountId")).toString()) ||
+            amount.size() != 32 ||
+            !r.value(QStringLiteral("txHash")).isString() ||
+            (!hash.isEmpty() && !isHex64(hash)) ||
+            !r.value(QStringLiteral("pollable")).isBool() ||
+            (r.value(QStringLiteral("pollable")).toBool() && hash.isEmpty()))
+            return std::nullopt;
+
+        QJsonObject shown;
+        shown.insert(QStringLiteral("requestId"), QString::number(static_cast<qulonglong>(id.toDouble())));
+        shown.insert(QStringLiteral("outcome"), outcome);
+        shown.insert(QStringLiteral("accountId"), r.value(QStringLiteral("accountId")).toString().toLower());
+        shown.insert(QStringLiteral("destinationAccountId"),
+                     r.value(QStringLiteral("destinationAccountId")).toString().toLower());
+        shown.insert(QStringLiteral("amountLe16Hex"), amount.toLower());
+        shown.insert(QStringLiteral("txHash"), hash.toLower());
+        shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
+        shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
+        out.append(shown);
+    }
+    return out;
+}
+
+} // namespace
+
+void FieldWalletBackend::refreshWalletTransactions()
+{
+    const quint64 generation = m_sendContextGeneration;
+
+    m_logos
+        ->field_wallet
+        .wallet_list_transactionsAsyncResult(
+            [this, generation](logos::AsyncResult<QString> outcome) {
+                if (generation != m_sendContextGeneration)
+                    return;
+
+                QJsonObject result;
+                if (!outcome.ok() ||
+                    !parseLogged("list_transactions", outcome.value, result) ||
+                    !result.value(QStringLiteral("ok")).toBool()) {
+                    setWalletTransactionsError(QStringLiteral(
+                        "Transaction history unavailable."));
+                    return;
+                }
+
+                const auto verified = verifiedWalletTransactions(
+                    result.value(QStringLiteral("requests")).toArray());
+
+                if (!verified.has_value() ||
+                    !result.value(QStringLiteral("requests")).isArray()) {
+                    setWalletTransactionsJson(QStringLiteral("[]"));
+                    setWalletTransactionsError(QStringLiteral(
+                        "Transaction history failed verification."));
+                    return;
+                }
+
+                setWalletTransactionsError(QString());
+                setWalletTransactionsJson(QString::fromUtf8(
+                    QJsonDocument(*verified).toJson(QJsonDocument::Compact)));
+            },
+            Timeout(30000));
+}
+
+void FieldWalletBackend::pollWalletTransaction(
+    qulonglong requestId)
+{
+    if (walletPollBusy())
+        return;
+
+    setWalletPollBusy(true);
+
+    // lez_core polls by waiting for blocks, so this can take a while; it
+    // never marks anything failed.
+    m_logos
+        ->field_wallet
+        .wallet_poll_transactionAsyncResult(
+            requestId,
+            [this](logos::AsyncResult<QString> outcome) {
+                setWalletPollBusy(false);
+                QJsonObject result;
+                if (outcome.ok())
+                    parseLogged("poll_transaction", outcome.value, result);
+                refreshWalletTransactions();
+            },
+            Timeout(300000));
 }
 
 void FieldWalletBackend::executeTransaction(

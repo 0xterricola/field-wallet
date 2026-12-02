@@ -87,6 +87,17 @@ void verifyNoSecrets(const QString& all) {
 
 } // namespace diag_test
 
+namespace history_test {
+QJsonObject historyEntry(const char* outcome, const QString& hash, bool pollable) {
+    return QJsonObject{
+        {"requestId", 7}, {"outcome", outcome},
+        {"accountId", QString(64, 'a')}, {"destinationAccountId", QString(64, 'b')},
+        {"amountLe16Hex", "01000000000000000000000000000000"},
+        {"txHash", hash}, {"pollable", pollable}, {"feeReviewed", true}};
+}
+
+} // namespace history_test
+
 class AccountTests : public QObject {
     Q_OBJECT
     QTemporaryDir settingsDir;
@@ -418,6 +429,67 @@ private slots:
         QVERIFY(backend.sendFeeReviewJson().isEmpty());
         QVERIFY(backend.sendReviewError().isEmpty());
         QVERIFY(!backend.sendReviewBusy());
+    }
+
+    void walletHistoryShowsVerifiedOutcomes() {
+        const QString hash(64, 'c');
+        QJsonArray requests;
+        requests.append(history_test::historyEntry("submitted", hash, true));
+        requests.append(history_test::historyEntry("included", hash, false));
+        requests.append(history_test::historyEntry("indeterminate", "", false));
+        requests.append(history_test::historyEntry("failed", "", false));
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", requests}});
+
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(
+            backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(), 4);
+        QCOMPARE(shown[0].toObject().value("outcome").toString(), QString("submitted"));
+        QCOMPARE(shown[0].toObject().value("txHash").toString(), hash);
+        QCOMPARE(shown[1].toObject().value("outcome").toString(), QString("included"));
+        QCOMPARE(shown[2].toObject().value("outcome").toString(), QString("indeterminate"));
+        QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
+    }
+
+    void walletHistoryRejectsMalformedEntriesEntirely() {
+        const QString hash(64, 'c');
+        const QList<QJsonObject> bad = {
+            history_test::historyEntry("succeeded", hash, true),      // unknown label
+            history_test::historyEntry("submitted", "xyz", true),      // bad hash
+            history_test::historyEntry("submitted", "", true),         // pollable without hash
+            [] { auto e = history_test::historyEntry("pending", "", false); e["requestId"] = "7"; return e; }(),
+            [] { auto e = history_test::historyEntry("pending", "", false); e["accountId"] = "short"; return e; }(),
+            [] { auto e = history_test::historyEntry("pending", "", false); e["amountLe16Hex"] = "01"; return e; }(),
+        };
+        for (const QJsonObject& entry : bad) {
+            init();
+            QJsonArray requests;
+            requests.append(history_test::historyEntry("pending", "", false));
+            requests.append(entry);
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", requests}});
+            FieldWalletBackend backend;
+            backend.refreshWalletTransactions();
+            QCOMPARE(backend.walletTransactionsJson(), QString("[]"));
+            QVERIFY(!backend.walletTransactionsError().isEmpty());
+        }
+    }
+
+    void walletPollRefreshesHistoryAndNeverRunsTwice() {
+        FieldWalletBackend backend;
+        backend.pollWalletTransaction(7);
+        backend.pollWalletTransaction(7);
+        QCOMPARE(account_test::state.polls, 1);
+        QVERIFY(backend.walletPollBusy());
+        QCOMPARE(account_test::state.transactionLists, 0);
+
+        account_test::state.pendingPoll();
+        QVERIFY(!backend.walletPollBusy());
+        QCOMPARE(account_test::state.transactionLists, 1);
     }
 
     void nativeSendPreparationSucceeds() {
