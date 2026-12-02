@@ -8,6 +8,8 @@
 # (VALIDATE_TESTS=1), then starts the app once with a throwaway data folder
 # and checks that it loads, stays isolated and does not hot-reload QML from a
 # working tree. It never creates a wallet and never sends anything.
+# EXPECT_LIFECYCLE (default disposable_validation; "verified" for the
+# lifecycle review branch) is the lifecycle mode the app must report.
 set -uo pipefail
 
 URL="${1:-https://github.com/0xterricola/field-wallet.git}"
@@ -76,7 +78,8 @@ check "field_wallet module loaded" 'grep -q "Module loaded: field_wallet" "$APPL
 check "UI plugin loaded" 'grep -q "Loaded UI plugin" "$APPLOG"'
 check "session directory inside the throwaway data folder" 'case "$session" in "$DATA"/*) true ;; *) false ;; esac'
 check "no QML hot-reload from a working tree" '! grep -qE "hot-reloading QML|DEV_QML_PATH override" "$APPLOG"'
-check "lifecycle confined to the testnet data folder" 'grep -q "lifecycleMode=disposable_validation" "$APPLOG"'
+EXPECT_LIFECYCLE="${EXPECT_LIFECYCLE:-disposable_validation}"
+check "lifecycle mode is $EXPECT_LIFECYCLE" 'grep -q "lifecycleMode=$EXPECT_LIFECYCLE" "$APPLOG"'
 check "testnet marker written" '[ -f "$DATA/.field-wallet-v04-disposable" ]'
 real="$HOME/Library/Application Support/Logos"
 check "existing Logos user data untouched" '[ ! -d "$real" ] || [ -z "$(find "$real" -newer "$STAMP" -print -quit 2>/dev/null)" ]'
