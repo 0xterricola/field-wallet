@@ -132,6 +132,11 @@ public:
     /// broadcasts. Requests must be reviewed before they can execute.
     std::string wallet_review_transfer(uint64_t request_id);
 
+    /// Every wallet-owned request of the open wallet with its outcome label
+    /// (pending, executing, submitted, included, failed, rejected,
+    /// indeterminate). Survives restarts via the journal.
+    std::string wallet_list_transactions();
+
     /// Poll a submitted or indeterminate wallet request by its stored hash.
     /// A positive poll records it as included; anything else leaves it
     /// unchanged (never failed, never retried).
@@ -172,12 +177,16 @@ protected:
 private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
     std::string activeWalletScope() const;
+    // Gate 2: re-evaluate zone binding for the open wallet's config.
+    void refreshZoneBinding();
 
     bool wallet_open_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.
     std::string verified_zone_id_;
+    // Why verified_zone_id_ is empty (zone_binding.h codes).
+    std::string zone_binding_code_ = "zone_pin_missing";
     // Enabled only after disposable v0.4 lifecycle and migration tests.
     bool wallet_lifecycle_verified_ = false;
 

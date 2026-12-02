@@ -14,6 +14,8 @@
 #include "wallet_lifecycle_gate.h"
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
+#include "zone_binding.h"
+#include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
 
 #include <logos_caller.h>
@@ -256,11 +258,20 @@ bool writeWalletConfig(
         }
     }
 
-    config = field::walletConfigForV04(
-        config,
+    const std::string effective_sequencer =
         sequencer_addr.empty()
             ? std::string(kDefaultSequencer)
-            : sequencer_addr);
+            : sequencer_addr;
+
+    config = field::walletConfigForV04(config, effective_sequencer);
+
+    // Bind new configs to a reviewed zone when one exists (gate 2). A
+    // config already bound to a different zone is left as is; the binding
+    // check then reports wallet_zone_mismatch and execution stays closed.
+    if (const auto pin = field::zonePinForSequencer(effective_sequencer)) {
+        if (auto pinned = field::walletConfigWithZonePin(config, *pin))
+            config = std::move(*pinned);
+    }
 
     std::error_code ec;
 
@@ -397,6 +408,42 @@ bool recoveryBackupPending(
 
 } // namespace
 
+void FieldWalletModule::refreshZoneBinding()
+{
+    verified_zone_id_.clear();
+    zone_binding_code_ = "zone_pin_missing";
+
+    if (!wallet_open_ || current_config_path_.empty())
+        return;
+
+    nlohmann::json config;
+    {
+        std::ifstream input(current_config_path_);
+        if (input)
+            config = nlohmann::json::parse(input, nullptr, false);
+    }
+
+    std::string sequencer;
+    if (config.is_object() && config.contains("sequencer") &&
+        config["sequencer"].is_object() &&
+        config["sequencer"].contains("sequencer_addr") &&
+        config["sequencer"]["sequencer_addr"].is_string()) {
+        sequencer = config["sequencer"]["sequencer_addr"].get<std::string>();
+    }
+
+    // lez_core 0.8.0 exposes no zone getter, so there is no observation to
+    // cross-check; the reviewed pin and the wallet's pinned zone decide.
+    const field::ZoneBindingResult result = field::evaluateZoneBinding(
+        field::zonePinForSequencer(sequencer), config, std::nullopt);
+
+    if (result.binding == field::ZoneBinding::Verified) {
+        verified_zone_id_ = result.verified_zone_id;
+        zone_binding_code_.clear();
+    } else {
+        zone_binding_code_ = field::zoneBindingCode(result.binding);
+    }
+}
+
 std::string FieldWalletModule::name() const {
     return "field_wallet";
 }
@@ -491,6 +538,9 @@ std::string FieldWalletModule::wallet_status()
         out["code"] = "approval_not_authorized";
         return diagnosticDump("status", out);
     }
+
+    out["zoneBinding"] =
+        verified_zone_id_.empty() ? zone_binding_code_ : std::string("verified");
 
     out["lifecycleMode"] =
         field::walletLifecycleModeName(
@@ -924,6 +974,7 @@ std::string FieldWalletModule::wallet_create_named(
 
     wallet_open_ = true;
     current_config_path_ = paths.config;
+    refreshZoneBinding();
     current_storage_path_ = paths.storage;
 
     logos::CallError save_error;
@@ -1149,6 +1200,7 @@ std::string FieldWalletModule::wallet_restore_named(
 
     wallet_open_ = true;
     current_config_path_ = paths.config;
+    refreshZoneBinding();
     current_storage_path_ = paths.storage;
 
     // Match the upstream recovery test: after rebuilding keys, sync the
@@ -1354,6 +1406,7 @@ std::string FieldWalletModule::wallet_create(
 
     wallet_open_ = true;
     current_config_path_ = paths->config;
+    refreshZoneBinding();
     current_storage_path_ = paths->storage;
 
     logos::CallError save_error;
@@ -1587,6 +1640,7 @@ std::string FieldWalletModule::wallet_open(
 
     wallet_open_ = true;
     current_config_path_ = config_path;
+    refreshZoneBinding();
     current_storage_path_ = storage_path;
 
     out["ok"] = true;
@@ -1710,6 +1764,7 @@ std::string FieldWalletModule::wallet_switch(
 
     wallet_open_ = true;
     current_config_path_ = config_path;
+    refreshZoneBinding();
     current_storage_path_ = storage_path;
 
     out["ok"] = true;
@@ -3112,6 +3167,36 @@ std::string FieldWalletModule::wallet_review_transfer(
     return diagnosticDump("review_transfer", out);
 }
 
+std::string FieldWalletModule::wallet_list_transactions()
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("list_transactions", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+
+    if (!transaction_state_.ready() || wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("list_transactions", out);
+    }
+
+    nlohmann::json requests = nlohmann::json::array();
+
+    for (const auto& request : transaction_state_.all()) {
+        if (field::isWalletRequestForStorage(request, wallet_scope))
+            requests.push_back(field::walletRequestSummary(request));
+    }
+
+    out["ok"] = true;
+    out["requests"] = std::move(requests);
+    return diagnosticDump("list_transactions", out);
+}
+
 std::string FieldWalletModule::wallet_poll_transaction(
     uint64_t request_id)
 {
@@ -3264,6 +3349,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (verified_zone_id_.empty()) {
         out["ok"] = false;
         out["code"] = "zone_identity_unavailable";
+        out["reason"] = zone_binding_code_;
         return diagnosticDump("execute_transaction", out);
     }
 

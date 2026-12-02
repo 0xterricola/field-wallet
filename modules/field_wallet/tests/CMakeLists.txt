@@ -28,6 +28,7 @@ logos_test(
         test_fee_review.cpp
         test_fee_review_journal.cpp
         test_transaction_status_view.cpp
+        test_zone_binding.cpp
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
