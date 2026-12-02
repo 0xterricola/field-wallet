@@ -925,3 +925,67 @@ so it is valid only on a branch containing them. If the channel committee does
 not sign the pin within half a block interval, the block goes out unpinned and
 the deposit waits for L1 finality. A pinned mint is itself reversible by an L1
 reorg until final.
+
+## 2026-12-02 checkpoint: user-confirmed zone binding for existing wallets
+
+Submission remains closed (`submission_gate.h`). PR #2 remains unmerged.
+
+Wallets created before the testnet pin have no `zone_id`, so lez_core signs
+for whatever zone its sequencer reports. Binding is explicit and confirmed:
+
+- `wallet_zone_binding_preview` reports what binding would do and the pin
+  details (network, sequencer, channel, genesis hash, zone, verification
+  source). The UI rejects the preview whole if any field is malformed, and
+  shows a banner only for an unbound wallet on a pinned endpoint, a conflict,
+  or a binding awaiting reopen.
+- The user reviews the full zone in a dialog and confirms. `wallet_bind_zone`
+  takes the zone ID the user saw and binds only if it equals the reviewed pin
+  for the config's exact sequencer endpoint and the config has no `zone_id`.
+  An existing `zone_id`, matching or not, valid or not, is never replaced
+  (`zone_already_bound` / `wallet_zone_conflict`). Unknown endpoints report
+  `zone_pin_missing`; legacy v0.3 configs report `legacy_wallet_unsupported`.
+- The config is replaced with a durable atomic write and re-read to confirm.
+  Encrypted storage is never opened. The same lifecycle path gate as every
+  other lifecycle write applies.
+- lez_core reads `zone_id` only at open and caches the zone, and its FFI never
+  rewrites config.json (only its CLI does). So after binding the module reports
+  `zone_bound_reopen_required` and nothing counts as verified until the wallet
+  is reopened and re-evaluated.
+
+Regression tests cover binding and reload, idempotent rebinding, unknown and
+near-miss endpoints, inexact confirmations, conflicting and malformed existing
+zones, legacy and torn configs, write failure leaving the config intact, and
+interrupted binding (stale temporary before rename; completed rename before
+success was recorded).
+
+### Durability review
+
+`durable_file.h` is now shared by the journal and wallet configs (configs were
+previously rewritten in place). Each write goes to a sibling temporary file,
+is flushed (`F_FULLFSYNC` on macOS, else `fsync`), renamed over the target, and
+the parent directory is then flushed. A failed directory flush now fails the
+write: without it the rename can be lost on power failure, and a journal that
+reverted from `Executing` to `Pending` could permit a second submit. Callers
+keep their prior in-memory state on failure, which is conservative in every
+case (a failed `beginExecution` submits nothing; failed result records recover
+as indeterminate). Filesystems that do not support directory flushes
+(`EINVAL`/`ENOTSUP`) are accepted, as no stronger guarantee exists there.
+
+## Future milestone: multi-zone wallet (out of scope for this migration)
+
+Bedrock hosts many independent zones, each with its own channel, genesis and
+zone ID; a re-genesis also yields a new zone. This migration keeps one zone per
+wallet but leaves room for:
+
+- zones as a first-class setting (name, sequencer, pin), either shipped and
+  reviewed or added and explicitly trusted by the user, clearly distinguished;
+- adding a zone only with a pin from outside the sequencer: shipped, entered by
+  the user, or verified against the user's own Bedrock node (as
+  `lez_genesis_from_l1.py` does);
+- wallets or account sets owned by a zone, with the target zone shown on every
+  review screen;
+- cross-zone movement designed separately, since signatures are zone-bound.
+
+Already compatible: pins are a list keyed by endpoint, `zone_id` lives in each
+wallet config, binding fails closed, and the submission switch is independent
+of zone state.
