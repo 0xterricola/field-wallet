@@ -13,9 +13,43 @@
   };
 
   outputs = inputs@{ logos-module-builder, ... }:
-    logos-module-builder.lib.mkLogosQmlModule {
-      src = ./.;
-      configFile = ./metadata.json;
-      flakeInputs = inputs;
+    let
+      base = logos-module-builder.lib.mkLogosQmlModule {
+        src = ./.;
+        configFile = ./metadata.json;
+        flakeInputs = inputs;
+      };
+
+      nixpkgs = logos-module-builder.inputs.nixpkgs;
+      inherit (nixpkgs) lib;
+      version = (builtins.fromJSON (builtins.readFile ./metadata.json)).version;
+
+      # Tester release: the pinned standalone app plus a launcher that always
+      # uses a dedicated testnet data folder (nix build .#release).
+      releaseFor = system: base.packages.${system}.ui-dev or null;
+      release = system:
+        import ./nix/release.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          uiDev = base.packages.${system}.ui-dev;
+          inherit version;
+        };
+    in
+    base // {
+      packages = lib.mapAttrs
+        (system: packages:
+          packages // lib.optionalAttrs (releaseFor system != null && nixpkgs.legacyPackages ? ${system}) {
+            release = release system;
+          })
+        base.packages;
+
+      apps = lib.mapAttrs
+        (system: apps:
+          apps // lib.optionalAttrs (releaseFor system != null && nixpkgs.legacyPackages ? ${system}) {
+            release = {
+              type = "app";
+              program = "${release system}/bin/field-wallet-testnet";
+            };
+          })
+        (base.apps or { });
     };
 }
