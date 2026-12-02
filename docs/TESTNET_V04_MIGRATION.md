@@ -318,3 +318,38 @@ still needs an out-of-band verified value to pin, such as a published testnet
 zone ID or a cross-check of `channel_id` and the genesis hash against Bedrock.
 Until that source is chosen, `verified_zone_id_` stays empty and execution
 stays closed.
+
+## 2026-12-01 checkpoint: native rerun passes
+
+The focused rerun on the same host (HEAD `d58cd3d` plus the QML runner, since
+committed as `dee7cce`) passed every target:
+
+| Check | Result |
+| --- | --- |
+| Core module `nix build` | Passed (includes the v0.4.1 config schema fix). |
+| Core `.#unit-tests` | Passed: **172/172** in the Logos test harness. |
+| UI `.#ui-dev` standalone bundle | Passed; `run-logos-standalone-ui` installed. |
+| QML account suite (`run-native-tests.sh qml`) | Passed: **8/8**, Qt 6.9.2. |
+
+The `lez_core` runtime was **built locally, not substituted**. The Metal
+Toolchain is now installed, and `core-ffi-deps` (`risc0-sys` with Metal
+kernels), `core-ffi`, `lez_core-module-lib`, and `logos-lez_core-module` were
+all built on the host. Nix still printed "ignoring substitute ... not signed by
+any of the keys in 'trusted-public-keys'" for `lez_core-module-lib`,
+`core-ffi`, and `core-ffi-deps` from `cache.nix.logos.co`.
+
+The rerun preflight reported `host prerequisite: cache` because its check
+found the Logos key string in `nix config show trusted-public-keys` and was
+tested before the Metal check. That check proved configuration, not
+substitution. The daemon nevertheless rejected those cache paths' signatures,
+so the build fell back to the local Metal toolchain. The signing key on the
+cache's narinfo is checked in Phase 2. The rerun scripts now report both
+prerequisites instead of choosing one.
+
+The deeper names-only search of `~/.field-wallet-basecamp-test-20260929-211033`
+found only staged Basecamp plugins (`field_wallet_ui`, `lez_wallet_ui`), a
+`field_wallet` module, a 0.3 `lez_core` `libwallet_ffi.dylib`, an empty
+`module_data/field_wallet`, and Logos Storage data. It contains no
+`storage.json`, so it is **not a v0.3 wallet fixture**. Copied-0.3 migration
+validation is deferred until a disposable 0.3 wallet exists. Fresh v0.4
+lifecycle validation does not depend on it.
