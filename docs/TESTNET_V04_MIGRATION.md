@@ -1127,3 +1127,26 @@ Review points:
   `--user-dir` would use the standard Logos user directory);
 - whether any v0.3 wallet may already sit at the default path on testers'
   machines. It would be refused, never opened or converted.
+
+## 2026-12-02 checkpoint: experimental software-wallet preview ready for testers
+
+The preview ships with sending disabled, so the pending deposit does not
+block user testing. Pushed commit `eb568bf` validated from a GitHub clone
+(`scripts/validate-clean-checkout.sh`, `VALIDATE_TESTS=1`): release built,
+core 218/218, startup passed every check (modules loaded, session isolated,
+no hot-reload, lifecycle `disposable_validation` under the launcher, existing
+Logos data untouched).
+
+Reference release store path for `eb568bf` on Apple Silicon macOS, for
+`docs/SECOND_MACHINE_VALIDATION.md`:
+`/nix/store/n64cldvv5c0w9kwan4vlnz2zp06ly7sr-field-wallet-testnet`.
+Later commits change it. Compare against the entry for the commit you built.
+
+Included since the previous checkpoint:
+- reviewed lifecycle activation (`0d271c4`, `bb648a0`);
+- confirmed recovery-phrase backup;
+- exact grouped amounts and fee totals (`0a2ddcf`);
+- second-machine procedure and updated release docs (`eb568bf`).
+
+Still waiting on the deposit: funded fee review and dry run, and
+confirmation of the max fee, payer, tip and refund semantics.
