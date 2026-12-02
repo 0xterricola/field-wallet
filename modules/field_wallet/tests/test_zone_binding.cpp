@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "submission_gate.h"
 #include "zone_binding.h"
 
 namespace {
@@ -125,4 +126,11 @@ LOGOS_TEST(wallet_config_pinning_never_overwrites_a_different_zone)
     invalid.source = "";
     LOGOS_ASSERT_FALSE(field::walletConfigWithZonePin(fresh, invalid).has_value());
     LOGOS_ASSERT_FALSE(field::walletConfigWithZonePin(json::array(), testPin()).has_value());
+}
+
+LOGOS_TEST(transaction_submission_master_switch_stays_closed)
+{
+    // A verified zone pin must not open submission on its own. Changing this
+    // assertion is part of the reviewed change that enables submission.
+    LOGOS_ASSERT_FALSE(field::kTransactionSubmissionEnabled);
 }

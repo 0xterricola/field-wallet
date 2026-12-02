@@ -14,6 +14,7 @@
 #include "wallet_lifecycle_gate.h"
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
+#include "submission_gate.h"
 #include "zone_binding.h"
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
@@ -3344,8 +3345,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
-    // The 0.3 runtime cannot provide a verified zone identity. Leave all
-    // submission routes closed until v0.4 wallet and zone binding is wired.
+    // Master switch: closed regardless of zone binding or fee review.
+    if (!field::kTransactionSubmissionEnabled) {
+        out["ok"] = false;
+        out["code"] = "submission_disabled";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // No submission without a reviewed zone pin that the wallet is bound to.
     if (verified_zone_id_.empty()) {
         out["ok"] = false;
         out["code"] = "zone_identity_unavailable";
@@ -3492,7 +3499,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     // Gate 4: execute only what was reviewed, at no more than the reviewed
-    // fee. Unreachable while zone_identity_unavailable is enforced above.
+    // fee. Unreachable while submission_disabled is enforced above.
     if (!request->fee_review.has_value()) {
         out["ok"] = false;
         out["code"] = "fee_review_required";
