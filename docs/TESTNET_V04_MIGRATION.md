@@ -1079,9 +1079,12 @@ Clean-checkout results (`scripts/validate-clean-checkout.sh`):
   (`/nix/store/2xm2xy5sx72dxf4qr0i8vy89nlkx7wzm-field-wallet-testnet`).
 - Local clone of `review/v04-lifecycle-verified` (`59e5684`): core 216/216 and
   startup passed with lifecycle `verified`.
-## Proposed (review branch): fresh v0.4 lifecycle outside the disposable root
+## Fresh v0.4 lifecycle outside the disposable root (reviewed, integrated)
 
-Branch `review/v04-lifecycle-verified`, kept out of PR #2 until reviewed.
+Prepared on `review/v04-lifecycle-verified` and reviewed. Fixes in `bb648a0`.
+A clean clone passed: core 218/218, launcher startup confined
+(`disposable_validation`), existing Logos data untouched. Fast-forwarded into
+the migration branch on 2026-12-02.
 
 - `kWalletLifecycleVerified = true` in `wallet_lifecycle_gate.h`, based on
   Gate 3 approval. Create, restore, open, reopen and switch then work on wallet

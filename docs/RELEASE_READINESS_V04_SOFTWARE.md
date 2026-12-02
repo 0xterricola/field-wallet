@@ -17,11 +17,11 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
   directory flush); filesystems without directory flush fail closed.
 - [x] Lifecycle writes confined to the approved paths (disposable root
   until lifecycle verification is enabled).
-- [ ] Decide whether the release enables verified lifecycle mode outside a
-  disposable root (prepared on `review/v04-lifecycle-verified`, validated from
-  a clean clone), and document the user data location.
-- [ ] Recovery-phrase backup confirmation reviewed in the UI for fresh
-  wallets.
+- [x] Verified lifecycle enabled for fresh v0.4 wallets outside a disposable
+  root (reviewed, `bb648a0`). A configured root still confines it, and the
+  tester launcher always configures one (its data folder).
+- [x] Recovery-phrase backup: numbered words, not selectable, confirmed by
+  three random words before the phrase is cleared.
 
 ## B. Zone integrity
 
@@ -40,8 +40,9 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [ ] **Funded fee review and dry run validated live** (blocked on deposit).
 - [ ] Reviewed max fee, payer, tip and refund semantics confirmed against
   upstream for public sends.
-- [ ] Fee review UI shows values a user can act on (units, cap versus
-  expected charge).
+- [x] Fee review shows grouped exact base units, the maximum fee, amount plus
+  maximum fee, and a warning when the balance may not cover it. No decimal
+  scale is invented: upstream defines none for the native token.
 
 ## D. Execution safety (submission still disabled)
 
@@ -85,6 +86,6 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [x] Clean-checkout build and startup from the pushed branch
   (`scripts/validate-clean-checkout.sh`, `2ae6d43`): local and GitHub clones
   produced the identical release store path.
-- [ ] Same validation on a second machine.
+- [ ] Same validation on a second machine (`docs/SECOND_MACHINE_VALIDATION.md`).
 - [ ] PR #2 reviewed; merge only after sections C and D are complete or
   explicitly deferred with submission still disabled.

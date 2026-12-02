@@ -8,7 +8,8 @@ Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
 
 ## What you can do
 
-- Create, restore, open and switch encrypted v0.4 software wallets.
+- Create, restore, open and switch encrypted v0.4 software wallets, with a
+  recovery-phrase check before the phrase is cleared.
 - Create public and private accounts, view public balances, copy
   addresses.
 - Bind a wallet to the independently verified testnet zone (shown before
@@ -38,7 +39,8 @@ Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
   them upstream.
 - Wallets created with LEZ v0.3 cannot be opened.
 - Wallet data is limited to the preview's own data folder.
-- Balances are shown in raw base units.
+- Amounts are shown as exact base units (grouped digits). Upstream defines
+  no decimal scale for the native token yet.
 - The LEZ wallet's nullifier cache is stored unencrypted and
   unauthenticated (upstream, reported).
 - Validated on macOS Apple Silicon only.

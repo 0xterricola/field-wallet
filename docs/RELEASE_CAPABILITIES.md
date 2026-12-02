@@ -15,11 +15,12 @@ Status key:
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Create v0.4 software wallet (encrypted) | Validated | Gate 3 approved. Recovery phrase shown once. |
+| Create v0.4 software wallet (encrypted) | Validated | Gate 3 approved. Recovery phrase shown once and confirmed by three random words. |
 | Restore from recovery phrase | Validated | Full sync from genesis. The phrase field is cleared on submit. |
 | Open, reopen, wrong-password rejection | Validated | FFI error 25 surfaced. |
 | Switch between named wallets | Validated | Survives restart. |
-| Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported`. No migration. |
+| Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |
+| Lifecycle outside a disposable root | Tested | Verified mode (reviewed). A configured root still confines it, including the tester launcher. |
 | Durable config and journal writes | Tested | Temp file, flush, rename, directory flush. Fails closed. |
 
 ## Accounts and balances
@@ -28,7 +29,7 @@ Status key:
 | --- | --- | --- |
 | Public accounts: create, list, rename, select | Validated | |
 | Private (shielded) accounts: create, list | Validated | Created in a live wallet; private balances not yet exercised. |
-| Public balance display | Validated | Raw base units. No decimal formatting yet. |
+| Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
 
 ## Zone integrity (Gate 2)
