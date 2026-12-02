@@ -389,3 +389,45 @@ The standalone `ui-dev` app launched from HEAD `befb9ba` with `HOME` and
   `core-ffi-deps`. Likely causes: the cache now signs with a different
   key under the same name, or the running daemon has not reloaded
   `nix.custom.conf`. Local Metal builds make this non-blocking.
+
+## 2026-12-01 checkpoint: isolated relaunch and fresh encrypted wallet (manual UI)
+
+**Isolation.** The relaunch used `--user-dir <root>/session` and
+`LOGOS_USER_DIR`. The host logged its session directory inside the
+disposable root, and all module data (`capability_module`, `modules_state`,
+`lez_core`, `field_wallet`) was created under `<root>/session/module_data/`.
+`lez_core`'s `wallet_dir()` resolved to
+`<root>/session/module_data/lez_core/<instance>/wallet`.
+
+**Earlier unisolated launch (17:56).** A read-only listing of the real
+`~/Library/Application Support/Logos/LogosStandalone` showed one change: an
+empty `module_data/lez_core/<instance>/wallet/` folder, created at startup by
+`wallet_dir()`. Existing wallets there (`wallets/main`, `wallets/switchtest`)
+kept their October timestamps. No wallet file was written, consistent with
+the gate refusing every lifecycle call outside the root. Those wallets are
+real development data, not disposable fixtures, and were not used.
+
+**Fresh encrypted wallet.** In the Field UI the operator created the default
+wallet with a throwaway password and a blank sequencer (Logos testnet), then
+confirmed the recovery phrase backup. The phrase and password were not
+written to any log, file, or screenshot.
+
+- Result: wallet open, "Field core connected", `Accounts (2)` (1 public,
+  1 private, initialized by LEZ), LEZ balance `0`, no activity. Send stays
+  preparation-only; execution is still closed by `zone_identity_unavailable`.
+- Files: only `config.json` (205 B) and `storage.json` (11,456 B) appeared in
+  the disposable `lez_core` wallet folder. The recovery-pending marker was
+  removed after confirmation. The redacted app log gained no lines and no
+  redactions.
+- Config: the v0.4.1 shape written by `walletConfigForV04`. It has
+  `sequencer.sequencer_addr = https://testnet.lez.logos.co`, no `sequencers`
+  array, no `zone_id`, and Field's poll settings. LEZ parsed it and created
+  the wallet. This validates the schema fix at runtime.
+- Storage encryption (structure only; values not read): a JSON envelope
+  `{version, kdf{salt, memory_kib, iterations, parallelism}, nonce,
+  ciphertext}`. The ciphertext is 11,248 hex characters at 4.0 bits/char, and
+  no key-material field names occur in plaintext.
+
+A balance of `0` for a new public account comes back without error. That
+does not alone prove sequencer reachability, because LEZ returns a default
+account for unknown IDs. The connectivity check follows.
