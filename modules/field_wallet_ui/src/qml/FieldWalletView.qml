@@ -4061,13 +4061,15 @@ Repeater {
                         font.pixelSize: 10
                     }
                     Text {
+                        // Hex values in monospace; prose in the app font.
+                        readonly property bool hex: modelData.label !== "Network"
+                            && modelData.label !== "Verified"
                         Layout.fillWidth: true
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: hex ? Text.WrapAnywhere : Text.WordWrap
                         text: modelData.value
                         color: root.primary
                         font.pixelSize: 12
-                        font.family: modelData.label === "Network"
-                            || modelData.label === "Verified" ? "" : "Menlo"
+                        font.family: hex ? "Menlo" : Qt.application.font.family
                     }
                 }
             }
