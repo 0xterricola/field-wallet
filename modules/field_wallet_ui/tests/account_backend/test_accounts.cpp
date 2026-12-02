@@ -68,6 +68,40 @@ private slots:
 
 
 
+    void walletResultLogNeverContainsSecrets() {
+        static QStringList captured;
+        captured.clear();
+        const QtMessageHandler previous = qInstallMessageHandler(
+            [](QtMsgType, const QMessageLogContext&, const QString& message) {
+                captured << message;
+            });
+
+        const QString phrase =
+            "zebra quartz lantern orbit maple violet ember canyon "
+            "harbor pilot meadow anchor";
+        account_test::state.createReply = account_test::encode({
+            {"ok", true}, {"state", "open"}, {"mnemonic", phrase},
+            {"configPath", "/test/config.json"},
+            {"storagePath", account_test::state.storage}});
+
+        FieldWalletBackend backend;
+        backend.createWallet("test-unlock-phrase", QString());
+        backend.openWallet("/test/config.json", account_test::state.storage,
+                           "test-unlock-phrase");
+
+        qInstallMessageHandler(previous);
+
+        const QString all = captured.join('\n');
+        QVERIFY(all.contains("field_wallet_ui result: create ok=true state=open"));
+        QVERIFY(all.contains("field_wallet_ui result: open ok=true state=open"));
+        QVERIFY(all.contains("field_wallet_ui result: accounts ok=true accounts=1"));
+        QVERIFY(!all.contains("zebra"));
+        QVERIFY(!all.contains("anchor"));
+        QVERIFY(!all.contains("mnemonic"));
+        QVERIFY(!all.contains("test-unlock-phrase"));
+        QVERIFY(!all.contains("/test/config.json"));
+    }
+
     void nativeSendCancellationRequiresRecoveredRequest() {
         FieldWalletBackend backend;
         backend.refreshWallet();

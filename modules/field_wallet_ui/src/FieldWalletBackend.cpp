@@ -14,6 +14,8 @@
 #include <QDir>
 #include <QCryptographicHash>
 #include <QSettings>
+#include <QDebug>
+#include <QStringList>
 
 namespace {
 
@@ -35,6 +37,69 @@ bool parseObject(
 
     object = document.object();
     return true;
+}
+
+// Log wallet result outcomes for runtime validation. Only allowlisted,
+// non-secret keys are written: create/restore responses can carry a
+// mnemonic, and no password or phrase ever reaches this function.
+void logWalletResult(
+    const char* operation,
+    const QJsonObject& result)
+{
+    static const char* const kKeys[] = {
+        "ok", "code", "state", "lifecycleMode", "walletId",
+        "restartRequired", "syncComplete", "ffiCode", "walletOpen",
+        "balance"};
+
+    QStringList parts;
+
+    for (const char* key : kKeys) {
+        const QJsonValue value =
+            result.value(QLatin1String(key));
+
+        if (value.isUndefined() || value.isNull())
+            continue;
+
+        QString text;
+
+        if (value.isBool())
+            text = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        else if (value.isDouble())
+            text = QString::number(value.toDouble(), 'g', 20);
+        else if (value.isString())
+            text = value.toString().left(64);
+        else
+            continue;
+
+        parts << QStringLiteral("%1=%2").arg(QLatin1String(key), text);
+    }
+
+    const QJsonValue accounts =
+        result.value(QStringLiteral("accounts"));
+
+    if (accounts.isArray())
+        parts << QStringLiteral("accounts=%1").arg(accounts.toArray().size());
+
+    qInfo().noquote()
+        << "field_wallet_ui result:"
+        << operation
+        << parts.join(QLatin1Char(' '));
+}
+
+bool parseLogged(
+    const char* operation,
+    const QString& raw,
+    QJsonObject& object)
+{
+    const bool parsed = parseObject(raw, object);
+
+    logWalletResult(
+        operation,
+        parsed
+            ? object
+            : QJsonObject{{QStringLiteral("code"), QStringLiteral("invalid_response")}});
+
+    return parsed;
 }
 
 QString walletMetadataKey(
@@ -259,7 +324,7 @@ void FieldWalletBackend::refreshWallet()
 
     QJsonObject status;
 
-    if (!parseObject(
+    if (!parseLogged("status", 
             statusRaw,
             status)) {
         setWalletState(
@@ -459,7 +524,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     QJsonObject accountsResult;
 
-    if (!parseObject(
+    if (!parseLogged("accounts", 
             accountsRaw,
             accountsResult)) {
         setWalletError(
@@ -571,7 +636,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     QJsonObject balanceResult;
 
-    if (!parseObject(
+    if (!parseLogged("balance", 
             balanceRaw,
             balanceResult)) {
         setWalletError(
@@ -627,7 +692,7 @@ void FieldWalletBackend::createWallet(
 
                 QJsonObject result;
 
-                if (!parseObject(
+                if (!parseLogged("create", 
                         outcome.value,
                         result)) {
                     setWalletError(
@@ -711,7 +776,7 @@ void FieldWalletBackend::createNamedWallet(
 
                 QJsonObject result;
 
-                if (!parseObject(
+                if (!parseLogged("create_named", 
                         outcome.value,
                         result)) {
                     setWalletError(
@@ -811,7 +876,7 @@ void FieldWalletBackend::restoreNamedWallet(
 
                 QJsonObject result;
 
-                if (!parseObject(
+                if (!parseLogged("restore_named", 
                         outcome.value,
                         result)) {
                     setWalletError(
@@ -924,7 +989,7 @@ void FieldWalletBackend::openWallet(
 
     QJsonObject result;
 
-    if (!parseObject(raw, result)) {
+    if (!parseLogged("open", raw, result)) {
         setWalletError(
             QStringLiteral(
                 "open: invalid response"));
@@ -993,7 +1058,7 @@ void FieldWalletBackend::switchWallet(
 
                 QJsonObject result;
 
-                if (!parseObject(
+                if (!parseLogged("switch", 
                         outcome.value,
                         result)) {
                     refreshWallet();
@@ -1061,7 +1126,7 @@ void FieldWalletBackend::clearRecoveryPhrase()
 
     QJsonObject result;
 
-    if (!parseObject(raw, result)) {
+    if (!parseLogged("recovery_backup", raw, result)) {
         setWalletError(
             QStringLiteral(
                 "recovery backup: invalid response"));
