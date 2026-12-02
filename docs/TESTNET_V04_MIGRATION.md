@@ -729,3 +729,30 @@ run). Execution remains closed by `zone_identity_unavailable`.
 5. Unlock order: gate 2 zone pinning first, then the gate 4 end-to-end
    checks on a disposable funded testnet account, then a reviewed change that
    enables Send.
+
+## 2026-12-02: Gate 3 approved (fresh v0.4 software wallets)
+
+The project owner approved gate 3 for the **fresh v0.4 software wallet
+lifecycle**, on the evidence in the sign-off proposal above. Conditions of
+the approval:
+
+- **Legacy v0.3 wallets stay explicitly unsupported.** `wallet_open` and
+  `wallet_switch` keep returning `legacy_wallet_unsupported` for 0.3-shaped
+  configs. Any future migration needs a disposable fixture, a copy-based
+  path that leaves originals byte-identical, and its own gate.
+- **The plaintext nullifier cache is accepted for experimental testnet
+  validation only.** Upstream concerns to raise with LEZ before any
+  non-experimental release:
+  1. *Privacy:* `storage.nullifiers` is unencrypted next to the encrypted
+     `storage.json`. Its size and record count disclose wallet presence, the
+     last synced block, and sync timing to anyone who can read the folder.
+  2. *Integrity:* it is unauthenticated and re-read on open. A writer can add
+     nullifiers so unspent notes look spent (hidden balance, denial of
+     service) or truncate it to force a rescan. It cannot move funds or
+     reveal keys.
+  3. *Request:* encrypt or MAC the cache under the storage key (or derive it
+     at runtime), and verify it against chain state on open.
+- **Unchanged locks.** `wallet_lifecycle_verified_` stays `false` in this
+  branch. Lifecycle outside disposable mode is a separate reviewed change.
+  Send stays disabled until gate 2 (authoritative zone binding) and gate 4
+  end-to-end execution validation pass.
