@@ -586,3 +586,91 @@ with switching across restart. Still open before lifting the lifecycle gate:
 copied-0.3 migration (no disposable fixture), reviewer sign-off on this
 evidence, and a decision on `storage.nullifiers` being plaintext.
 `wallet_lifecycle_verified_` stays `false`; Send and execution stay closed.
+
+## Gate 3 sign-off proposal: fresh v0.4 software wallet lifecycle
+
+**Scope.** LEZ v0.4.1 software-only wallets created or restored by Field,
+exercised in disposable mode on native macOS (standalone `ui-dev` host,
+`--user-dir` confined to a marked root). Not in scope: Keycard, legacy
+v0.3 wallets, transaction submission, provider execution.
+
+### Evidence (checkpoints above)
+
+| Requirement from gate 3 | Result | Checkpoint |
+| --- | --- | --- |
+| Pin and build upstream 0.4.1 module | `bffb708` / LEZ `3478211`; core, UI, `ui-dev` build; core 177/177, UI backend pass, QML 9/9 | native reruns |
+| Port create/open/switch and password handling | Password-aware API; unlock prompt; wrong password rejected without writes | restart / wrong-password |
+| Fresh encrypted wallet | KDF + nonce + ciphertext envelope; v0.4.1 config accepted by LEZ | fresh encrypted wallet |
+| Persistence across restart | Same accounts after restart; checksums unchanged | restart / reopen |
+| Restore | Same seed gives the same public account; 1,667-block testnet sync | seed restoration |
+| Switching | Refused in-session (`wallet_switch_requires_restart`); works across restart | wallet switching |
+| Account and balance views on 0.4 | Discovery and balance over the `lez_core` process's own testnet connection | connectivity |
+| Original files untouched | All runs isolated; one empty `wallet/` folder in the real session dir from the single unisolated launch | isolation checkpoints |
+| Copied 0.3 wallet migration | **Not validated; explicitly unsupported** | below |
+
+### Legacy v0.3 wallets: unsupported
+
+No disposable v0.3 wallet fixture exists, so no migration path has been
+validated. Field therefore refuses them explicitly: `wallet_open` and
+`wallet_switch` return `legacy_wallet_unsupported` when the wallet's
+`config.json` has the 0.3 shape (`sequencers` array, no `sequencer` object),
+before LEZ is called and before any file is touched. Field never converts
+or rewrites a legacy wallet in place (validated natively with the core
+suite, 177/177). Lifting this requires a disposable 0.3
+fixture, a copy-based migration that leaves originals byte-identical, and
+its own checkpoint.
+
+### Privacy and integrity of the plaintext nullifier cache
+
+LEZ v0.4.1 writes `storage.nullifiers` next to the encrypted
+`storage.json` (`lez/wallet/src/storage/spent_nullifiers.rs`). During sync
+it appends, for every block, a 4-byte count followed by every nullifier spent
+on chain in that block (`spent_in(&block)`). It is not filtered to the
+wallet's own notes, and it is neither encrypted nor authenticated.
+
+- **Content.** Only public chain data. The cache does not by itself reveal
+  which nullifiers belong to the wallet, any key, address, balance, or note.
+- **What it reveals at rest.** It shows that a LEZ wallet exists in that
+  folder and has synced; its record count equals the last synced block, and
+  file size and mtime track sync activity. Someone with read access to the
+  folder learns usage and sync timing, not holdings.
+- **Integrity.** Anyone who can write the folder can add nullifiers, making
+  the wallet treat unspent notes as spent (a hidden balance or denial of
+  service), or truncate it to force a rescan. This cannot move funds or
+  reveal keys, but it can mislead the balance view until a resync. LEZ
+  re-reads the cache on open and does not authenticate it.
+- **Field's position.** The file stays where LEZ puts it; Field does not
+  log or read it. Before any non-disposable release: document it in user-facing
+  backup guidance (copy it, but it holds no secrets); treat the wallet folder
+  as sensitive for metadata; and raise authenticated or encrypted storage of
+  the cache with upstream. This is accepted for gate 3 as a known metadata
+  exposure, not a key or funds exposure.
+
+### Diagnostics
+
+Outcome logging is opt-in through `FIELD_WALLET_DIAGNOSTICS` (`basic`:
+codes only; `metadata`: plus wallet name, account count, balance), in the
+core module (forwarded by the Logos host) and the UI backend. It is off by
+default. Paths, account IDs, mnemonics and passwords are never logged at any
+level.
+
+### What sign-off unlocks, and what stays locked
+
+Signing off gate 3 means fresh v0.4 software wallets have a validated
+lifecycle. It does **not** flip anything by itself:
+
+- `wallet_lifecycle_verified_` stays `false` in this branch. Enabling
+  lifecycle operations outside the disposable root is a separate, reviewed
+  change, and must keep the legacy refusal.
+- Send stays preparation-only, and execution stays behind
+  `zone_identity_unavailable` until gate 2 (authoritative zone binding) and
+  gate 4 (fee review, dry run, reviewed-vs-submitted check, uncertain-outcome
+  handling) pass.
+
+### Reviewer checklist
+
+- [ ] Evidence above is sufficient for fresh software wallets.
+- [ ] Nullifier cache exposure accepted as metadata-only for now.
+- [ ] Legacy v0.3 stays refused until a fixture-based migration checkpoint.
+- [ ] The follow-up change enabling lifecycle outside disposable mode is
+      scheduled as its own review.
