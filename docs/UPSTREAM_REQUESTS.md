@@ -133,3 +133,20 @@ exceeds the review.
 - Payer selection (`payer`, `payer_is_public`, `refund_to`) applies only to
   privacy-preserving sends. Rejecting these keys for `transfer_public`,
   instead of ignoring them, would surface caller mistakes.
+
+## Keycard signing for v0.4 public accounts
+
+LEZ v0.4.1 refuses Keycard signing ("a Keycard key cannot rotate"), and
+`core_ffi`/`lez_core` expose no Keycard functions. The card can produce
+BIP340 Schnorr signatures at any BIP-32 path, and public nonces increment by
+one, so rotation could be path-per-nonce: the key at nonce `n` is `P/n`, and
+each transaction commits to `P/(n+1)`. We request:
+
+1. a `Signer` variant that takes an external signature and next-key state;
+2. agreement on the path scheme;
+3. `core_ffi` and `lez_core` Keycard calls with the v0.4 `fee_params_json`
+   and `dry_run` shapes;
+4. confirmation that dry runs complete before signing, so fee review needs
+   no PIN.
+
+Details: `docs/KEYCARD_V04_REVIEW.md`.
