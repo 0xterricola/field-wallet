@@ -199,42 +199,78 @@ inline std::optional<DeclaredFee> parseDeclaredFee(const nlohmann::json& fee)
 struct FeeReviewResult {
     std::optional<FeeReview> review;
     FeeReviewError error = FeeReviewError::InvalidPayload;
+    // Set with DryRunFailed: a specific code from lez_core's FFI error.
+    std::string detail_code;
 };
+
+// lez_core reports operation failures as "<op>: wallet FFI error <n>"
+// (FfiOperationError, lez/core_ffi/src/error.rs).
+inline std::optional<int> lezFfiErrorNumber(const std::string& error)
+{
+    static const std::string marker = "wallet FFI error ";
+    const auto at = error.rfind(marker);
+    if (at == std::string::npos)
+        return std::nullopt;
+    const std::string digits = error.substr(at + marker.size());
+    if (digits.empty() || digits.size() > 3)
+        return std::nullopt;
+    for (const char c : digits) {
+        if (c < '0' || c > '9')
+            return std::nullopt;
+    }
+    return std::stoi(digits);
+}
+
+inline std::string dryRunFailureCode(const std::string& error)
+{
+    switch (lezFfiErrorNumber(error).value_or(-1)) {
+    case 8: return "fee_review_network_error";
+    case 10: return "fee_review_account_not_found";
+    case 11: return "fee_review_key_not_found";
+    case 12: return "fee_review_insufficient_funds";
+    case 21: return "fee_review_payer_cannot_fund";
+    case 26: return "fee_review_would_revert";
+    default: return "fee_review_dry_run_failed";
+    }
+}
 
 inline FeeReviewResult parseFeeReview(const std::string& payload)
 {
     const auto doc = nlohmann::json::parse(payload, nullptr, false);
     if (doc.is_discarded() || !doc.is_object())
-        return {std::nullopt, FeeReviewError::InvalidPayload};
+        return {std::nullopt, FeeReviewError::InvalidPayload, {}};
 
     const auto tx_hash = doc.find("tx_hash");
     if (tx_hash == doc.end() || !tx_hash->is_string())
-        return {std::nullopt, FeeReviewError::InvalidPayload};
+        return {std::nullopt, FeeReviewError::InvalidPayload, {}};
     if (!tx_hash->get<std::string>().empty())
-        return {std::nullopt, FeeReviewError::CarriesTransactionHash};
+        return {std::nullopt, FeeReviewError::CarriesTransactionHash, {}};
 
-    const auto is_dry_run = doc.find("is_dry_run");
-    if (is_dry_run == doc.end() || !is_dry_run->is_boolean() || !is_dry_run->get<bool>())
-        return {std::nullopt, FeeReviewError::NotDryRun};
-
+    // On failure lez_core returns is_dry_run=false, dry_run=null, fee=null
+    // and the error, so failure is checked before the dry-run flag.
     const auto success = doc.find("success");
     const auto error = doc.find("error");
     if (success == doc.end() || !success->is_boolean() ||
         error == doc.end() || !error->is_string())
-        return {std::nullopt, FeeReviewError::InvalidPayload};
+        return {std::nullopt, FeeReviewError::InvalidPayload, {}};
     if (!success->get<bool>() || !error->get<std::string>().empty())
-        return {std::nullopt, FeeReviewError::DryRunFailed};
+        return {std::nullopt, FeeReviewError::DryRunFailed,
+                dryRunFailureCode(error->get<std::string>())};
+
+    const auto is_dry_run = doc.find("is_dry_run");
+    if (is_dry_run == doc.end() || !is_dry_run->is_boolean() || !is_dry_run->get<bool>())
+        return {std::nullopt, FeeReviewError::NotDryRun, {}};
 
     const auto fee = doc.find("fee");
     if (fee == doc.end() || fee->is_null())
-        return {std::nullopt, FeeReviewError::MissingFee};
+        return {std::nullopt, FeeReviewError::MissingFee, {}};
     auto declared = detail::parseDeclaredFee(*fee);
     if (!declared.has_value())
-        return {std::nullopt, FeeReviewError::InvalidFee};
+        return {std::nullopt, FeeReviewError::InvalidFee, {}};
 
     const auto report = doc.find("dry_run");
     if (report == doc.end() || !report->is_object())
-        return {std::nullopt, FeeReviewError::MissingReport};
+        return {std::nullopt, FeeReviewError::MissingReport, {}};
 
     DryRunReport parsed;
     if (!detail::read(*report, "fee_at_head", parsed.fee_at_head, isU128Decimal) ||
@@ -243,7 +279,7 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
         !detail::read(*report, "headroom_reserve", parsed.headroom_reserve, isU128Decimal) ||
         !detail::read(*report, "cycles", parsed.cycles, isU64Decimal) ||
         !detail::read(*report, "wire_bytes", parsed.wire_bytes, isU64Decimal))
-        return {std::nullopt, FeeReviewError::MissingReport};
+        return {std::nullopt, FeeReviewError::MissingReport, {}};
 
     const auto state = report->find("fee_state");
     if (state != report->end() && state->is_object())
@@ -251,15 +287,15 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
 
     const auto revert = report->find("revert_reason");
     if (revert == report->end() || !(revert->is_null() || revert->is_string()))
-        return {std::nullopt, FeeReviewError::MissingReport};
+        return {std::nullopt, FeeReviewError::MissingReport, {}};
     if (revert->is_string())
-        return {std::nullopt, FeeReviewError::WouldRevert};
+        return {std::nullopt, FeeReviewError::WouldRevert, {}};
 
     if (declared->kind == FeeKind::Public &&
         !detail::decimalLessOrEqual(parsed.reserve_at_head, declared->max_fee))
-        return {std::nullopt, FeeReviewError::CapBelowReserve};
+        return {std::nullopt, FeeReviewError::CapBelowReserve, {}};
 
-    return {FeeReview{*declared, parsed}, FeeReviewError::None};
+    return {FeeReview{*declared, parsed}, FeeReviewError::None, {}};
 }
 
 // The most the payer can be charged: public max_fee, private reserve.

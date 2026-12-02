@@ -303,3 +303,41 @@ LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
     LOGOS_ASSERT_TRUE(dryHash.outcome == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_EQ(dryHash.tx_hash, std::string("ab12"));
 }
+
+LOGOS_TEST(fee_review_maps_upstream_failure_shape_to_specific_codes)
+{
+    // lez_core transferResultToJson(nullptr, error): the real failure shape.
+    const auto failure = [](const std::string& error) {
+        return json{{"success", false}, {"tx_hash", ""}, {"error", error},
+                    {"is_dry_run", false}, {"dry_run", nullptr}, {"fee", nullptr}}.dump();
+    };
+
+    const auto insufficient = field::parseFeeReview(failure("transfer_public: wallet FFI error 12"));
+    LOGOS_ASSERT_TRUE(insufficient.error == field::FeeReviewError::DryRunFailed);
+    LOGOS_ASSERT_EQ(insufficient.detail_code, std::string("fee_review_insufficient_funds"));
+    LOGOS_ASSERT_FALSE(insufficient.review.has_value());
+
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("transfer_deshielded: wallet FFI error 21")).detail_code,
+                    std::string("fee_review_payer_cannot_fund"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("transfer_public: wallet FFI error 26")).detail_code,
+                    std::string("fee_review_would_revert"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("transfer_public: wallet FFI error 8")).detail_code,
+                    std::string("fee_review_network_error"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("transfer_public: wallet FFI error 99")).detail_code,
+                    std::string("fee_review_dry_run_failed"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("transfer_public: invalid account id hex")).detail_code,
+                    std::string("fee_review_dry_run_failed"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("wallet FFI error 12345")).detail_code,
+                    std::string("fee_review_dry_run_failed"));
+    LOGOS_ASSERT_EQ(field::parseFeeReview(failure("wallet FFI error 1x")).detail_code,
+                    std::string("fee_review_dry_run_failed"));
+
+    // A failure that carries a hash is still treated as possibly sent.
+    auto hashed = json::parse(failure("transfer_public: wallet FFI error 12"));
+    hashed["tx_hash"] = std::string(64, 'a');
+    LOGOS_ASSERT_TRUE(field::parseFeeReview(hashed.dump()).error ==
+                      field::FeeReviewError::CarriesTransactionHash);
+
+    LOGOS_ASSERT_FALSE(field::lezFfiErrorNumber("no number").has_value());
+    LOGOS_ASSERT_EQ(*field::lezFfiErrorNumber("x: wallet FFI error 25"), 25);
+}

@@ -3085,7 +3085,9 @@ std::string FieldWalletModule::wallet_review_transfer(
 
     if (!parsed.review.has_value()) {
         out["ok"] = false;
-        out["code"] = field::feeReviewErrorCode(parsed.error);
+        out["code"] = parsed.detail_code.empty()
+            ? std::string(field::feeReviewErrorCode(parsed.error))
+            : parsed.detail_code;
         return diagnosticDump("review_transfer", out);
     }
 
@@ -3438,7 +3440,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
         if (!fresh.review.has_value()) {
             out["ok"] = false;
-            out["code"] = field::feeReviewErrorCode(fresh.error);
+            out["code"] = fresh.detail_code.empty()
+                ? std::string(field::feeReviewErrorCode(fresh.error))
+                : fresh.detail_code;
             return diagnosticDump("execute_transaction", out);
         }
 
