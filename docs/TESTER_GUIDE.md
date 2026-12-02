@@ -1,0 +1,84 @@
+# Field Wallet testnet preview: install and run
+
+**Experimental. LEZ testnet v0.4 only. Do not use real funds or a recovery
+phrase that protects anything of value.** Sending transactions is disabled
+in this preview.
+
+## Requirements
+
+- macOS on Apple Silicon (the only validated platform). Linux may build but
+  is untested.
+- [Nix](https://nixos.org/download) with flakes enabled. The Determinate
+  Systems installer enables them by default.
+- Several GB of free disk space. The first build compiles the LEZ core
+  locally, which can take a long time.
+- Read access to the `0xterricola/field-wallet` repository.
+
+The flake asks Nix to use the Logos binary cache
+(`https://cache.nix.logos.co/public`). Accept it when prompted, or build
+everything locally.
+
+## Install
+
+```sh
+git clone --branch chore/testnet-v04-migration https://github.com/0xterricola/field-wallet.git
+cd field-wallet/modules/field_wallet_ui
+nix build .#release --accept-flake-config -o ~/field-wallet-testnet
+```
+
+Every dependency is pinned by the committed `flake.lock` files, so the same
+commit builds the same app.
+
+## Run
+
+```sh
+~/field-wallet-testnet/bin/field-wallet-testnet
+```
+
+The launcher always uses a dedicated data folder:
+
+- macOS: `~/Library/Application Support/FieldWallet-testnet-v04`
+- Linux: `${XDG_DATA_HOME:-~/.local/share}/field-wallet-testnet-v04`
+
+To use a different folder, set `FIELD_WALLET_TESTNET_HOME`. Wallets live
+inside this folder. Deleting the folder deletes them, so write down each
+recovery phrase when it is shown.
+
+## What to try
+
+1. Create a wallet, write down the recovery phrase, then quit and reopen.
+2. Restore a wallet from that phrase into a second named wallet.
+3. Create public and private accounts; copy an address with **Receive**.
+4. If a banner says the wallet is not bound to a verified zone, open
+   **Review zone**, check the details, bind it, then reopen the wallet.
+5. With a funded public account, use **Send → Prepare → Review fee**.
+   This runs a dry run only. Nothing is broadcast.
+6. Watch **Activity**. Requests survive restarts. "On chain · outcome not
+   verified" is not the same as success.
+
+## Warnings you may see
+
+- **Red banner about a transaction that may have been sent:** do not send
+  it again. Follow the instructions in the banner, and keep
+  `transactions.quarantine.json` from the data folder if you report it.
+- **"Unknown outcome · do not resend"** in Activity: the wallet cannot tell
+  whether a transaction went through. Check the recipient's balance before
+  doing anything else.
+
+## Reporting a problem
+
+Run with diagnostics, which never include recovery phrases, passwords or
+keys:
+
+```sh
+FIELD_WALLET_DIAGNOSTICS=basic ~/field-wallet-testnet/bin/field-wallet-testnet 2>&1 | tee field-wallet.log
+```
+
+Include `field-wallet.log`, the commit (`git rev-parse HEAD`) and what you
+did. Never share your recovery phrase, password or the `storage.json` files
+in the data folder.
+
+## Uninstall
+
+Delete `~/field-wallet-testnet` (a Nix result link) and, if you no longer
+need the test wallets, the data folder above.

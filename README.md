@@ -1,13 +1,13 @@
 # Field Wallet
 
-> **Testnet v0.4 migration branch:** Field's source now targets upstream
-> `lez_core` `0.8.0` / LEZ `v0.4.1` for a software-only build. The core and UI
-> Nix locks are refreshed, and both modules build on macOS. Wallet create,
-> restore, open, and switch return
-> `wallet_migration_review_required`; all signing/submission is gated by
-> `zone_identity_unavailable`; Keycard is unavailable in this target. Use only
-> disposable wallet data after the build and storage checks in
-> [the migration checkpoints](docs/TESTNET_V04_MIGRATION.md).
+> **Testnet v0.4 preview (experimental):** this branch targets upstream
+> `lez_core` 0.8.0 / LEZ v0.4.1. Fresh v0.4 software wallets can be created,
+> restored, opened and bound to the verified testnet zone; fee review runs as
+> a dry run. Transaction submission is disabled in code, Keycard is
+> unavailable (disabled upstream in v0.4.1), and legacy v0.3 wallets are
+> refused. Testers: see [the tester guide](docs/TESTER_GUIDE.md) and
+> [release notes](docs/RELEASE_NOTES_TESTNET_PREVIEW.md); progress is recorded
+> in [the migration checkpoints](docs/TESTNET_V04_MIGRATION.md).
 
 Field is a desktop wallet and permissioned wallet-provider module for Logos Execution Zones (LEZ), with a Wallet Provider SDK planned for third-party Logos applications. It builds on the official `lez_core` module: LEZ handles wallet primitives and transaction execution; Field provides wallet presentation, application permissions, and the approval boundary.
 
