@@ -53,6 +53,16 @@ Item {
         property string selected: ""
         property int opens: 0
         property bool unlockPasswordForwarded: false
+        property int restores: 0
+        property bool restoreForwarded: false
+        function restoreNamedWallet(name, phrase, password, sequencer) {
+            restores++
+            restoreForwarded = name === "restoretest"
+                && phrase === "test seed words only"
+                && password === "test-restore-pass"
+                && sequencer === ""
+            walletBusy = true
+        }
         function refreshWallet() {}
         function refreshKeycard() {}
         function refreshApprovals() {}
@@ -138,6 +148,43 @@ Item {
             verify(!findChild(view, "addAccountButton").enabled)
             verify(!findChild(view, "accountSelector").enabled)
         }
+        function test_seedImportClearsSecretsAndShowsRestoreLabel() {
+            fakeBackend.walletState = "configured"
+            view.importMode = "seed"
+            var name = findChild(view, "seedWalletName")
+            var phrase = findChild(view, "seedPhrase")
+            var password = findChild(view, "seedPassword")
+            var button = findChild(view, "seedImportButton")
+            tryVerify(function() { return button.visible })
+            name.text = "restoretest"
+            phrase.text = "test seed words only"
+            password.text = "test-restore-pass"
+
+            mouseClick(button)
+
+            // Cleared synchronously, before the translucent overlay draws.
+            compare(phrase.text, "")
+            compare(password.text, "")
+            compare(name.text, "restoretest")
+
+            var label = findChild(view, "operationOverlayLabel")
+            compare(label.text, "Restoring wallet…")
+            tryCompare(fakeBackend, "restores", 1)
+            verify(fakeBackend.restoreForwarded)
+
+            // The async restore keeps walletBusy set after dispatch; the
+            // label must not fall back to "Creating wallet…".
+            tryCompare(view, "operationPending", false)
+            compare(label.text, "Restoring wallet…")
+
+            fakeBackend.walletBusy = false
+            compare(view.walletBusyLabel, "")
+
+            view.importMode = ""
+            name.text = ""
+            fakeBackend.walletState = "open"
+        }
+
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"
             view.promptWalletUnlock("/test/config.json",

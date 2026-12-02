@@ -167,6 +167,8 @@ Rectangle {
     }
 
     property bool operationPending: false
+    // Survives the 60 ms dispatch so long async wallet operations keep their label.
+    property string walletBusyLabel: ""
     property string operationLabel: ""
 
     readonly property string walletState:
@@ -369,6 +371,7 @@ Rectangle {
         root.forceActiveFocus()
 
         operationLabel = label
+        walletBusyLabel = label
         operationPending = true
         operationTimer.action = action
         operationTimer.restart()
@@ -390,6 +393,15 @@ Rectangle {
 
             root.operationPending = false
             root.operationLabel = ""
+        }
+    }
+
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onWalletBusyChanged() {
+            if (root.backend && !root.backend.walletBusy && !root.operationPending)
+                root.walletBusyLabel = ""
         }
     }
 
@@ -2569,6 +2581,7 @@ Repeater {
 
                 TextField {
                     id: seedWalletNameField
+                    objectName: "seedWalletName"
                     Layout.fillWidth: true
                     placeholderText: "Wallet name"
                     color: root.primary
@@ -2584,6 +2597,7 @@ Repeater {
 
                 TextArea {
                     id: seedPhraseField
+                    objectName: "seedPhrase"
 
                     Layout.fillWidth: true
                     Layout.preferredHeight: 90
@@ -2603,6 +2617,7 @@ Repeater {
 
                 TextField {
                     id: seedPasswordField
+                    objectName: "seedPassword"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet password"
@@ -2620,6 +2635,7 @@ Repeater {
 
                 TextField {
                     id: seedSequencerField
+                    objectName: "seedSequencer"
 
                     Layout.fillWidth: true
                     placeholderText: "Sequencer URL (blank = Logos testnet)"
@@ -2636,6 +2652,7 @@ Repeater {
 
                 Rectangle {
                     id: seedImportButton
+                    objectName: "seedImportButton"
 
                     property bool canImport:
                         seedWalletNameField.text.trim().length > 0
@@ -2685,14 +2702,21 @@ Repeater {
                         enabled: seedImportButton.canImport
 
                         onClicked: {
+                            // Copy, then clear the secret fields before the
+                            // overlay draws: the overlay is translucent and a
+                            // restore can run for a long time.
+                            const walletName = seedWalletNameField.text
+                            const phrase = seedPhraseField.text
+                            const password = seedPasswordField.text
+                            const sequencer = seedSequencerField.text
+                            seedPhraseField.text = ""
+                            seedPasswordField.text = ""
+
                             root.runOperation(
                                 "Restoring wallet…",
                                 function() {
                                     root.backend.restoreNamedWallet(
-                                        seedWalletNameField.text,
-                                        seedPhraseField.text,
-                                        seedPasswordField.text,
-                                        seedSequencerField.text)
+                                        walletName, phrase, password, sequencer)
                                 })
                         }
                     }
@@ -4371,12 +4395,13 @@ Repeater {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
 
+                objectName: "operationOverlayLabel"
                 text:
-                    root.backend && root.backend.walletBusy
-                            ? "Creating wallet…"
-                            : root.operationLabel.length
-                                ? root.operationLabel
-                                : "Working…"
+                    root.operationLabel.length
+                        ? root.operationLabel
+                        : root.backend && root.backend.walletBusy
+                            ? (root.walletBusyLabel.length ? root.walletBusyLabel : "Working…")
+                            : "Working…"
 
                 color: root.primary
                 font.pixelSize: 13
