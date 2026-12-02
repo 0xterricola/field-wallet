@@ -14,6 +14,7 @@
 #include "wallet_lifecycle_gate.h"
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
+#include "transaction_request_persistence.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -282,6 +283,36 @@ bool writeWalletConfig(
     output.flush();
 
     return output.good();
+}
+
+// Calls the lez_core transfer for a request's route. `dry_run` simulates;
+// `fee_params_json` is "" for wallet defaults or pinned review parameters.
+std::string runLezTransfer(
+    LogosModules& logos_modules,
+    const field::TransactionRequest& request,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    switch (request.kind) {
+    case field::TransactionRequestKind::PublicNativeTransfer:
+        return logos_modules.lez_core.transfer_public(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
+        return logos_modules.lez_core.transfer_deshielded(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+        return logos_modules.lez_core.transfer_shielded_owned(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+        return logos_modules.lez_core.transfer_private_owned(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    }
+    return {};
 }
 
 // True only when the config parses and has the LEZ 0.3 shape. An unreadable
@@ -2982,6 +3013,170 @@ std::string FieldWalletModule::wallet_cancel_pending_transaction(
     return diagnosticDump("cancel_pending_transaction", out);
 }
 
+std::string FieldWalletModule::wallet_review_transfer(
+    uint64_t request_id)
+{
+    nlohmann::json out;
+    out["requestId"] = request_id;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+
+    if (!transaction_state_.ready() || wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const auto request = transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (request->status != field::TransactionRequestStatus::Pending) {
+        out["ok"] = false;
+        out["code"] = "request_not_pending";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    logos::CallError ready_error;
+
+    if (!lezDependencyReady(modules(), ready_error)) {
+        out["ok"] = false;
+        out["code"] = "dependency_not_ready";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    // Wallet defaults for the fee; dry_run = true. The pinned parameters
+    // come from this review at execution time.
+    logos::CallError error;
+    const std::string lez_result =
+        runLezTransfer(modules(), *request, "", true, error);
+
+    if (!error.ok() || lez_result.empty()) {
+        out["ok"] = false;
+        out["code"] = "fee_review_unavailable";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const field::FeeReviewResult parsed = field::parseFeeReview(lez_result);
+
+    if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
+        // A dry run must never yield a hash. Treat it as a possible
+        // broadcast: record the request as indeterminate, never retry.
+        if (transaction_state_.beginExecution(request_id))
+            transaction_state_.markIndeterminate(request_id, lez_result);
+        out["ok"] = false;
+        out["code"] = "dry_run_returned_tx_hash";
+        out["status"] = "indeterminate";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (!parsed.review.has_value()) {
+        out["ok"] = false;
+        out["code"] = field::feeReviewErrorCode(parsed.error);
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (!transaction_state_.attachFeeReview(request_id, wallet_scope, *parsed.review)) {
+        out["ok"] = false;
+        out["code"] = "fee_review_not_saved";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const field::FeeReview& review = *parsed.review;
+    nlohmann::json shown = {
+        {"kind", review.fee.kind == field::FeeKind::Public ? "public" : "private"},
+        {"maxCharge", field::maxCharge(review)},
+        {"tip", review.fee.tip},
+        {"payer", review.fee.payer},
+        {"feeAtHead", review.report.fee_at_head},
+        {"height", review.report.fee_state_height},
+    };
+
+    out["ok"] = true;
+    out["feeReview"] = shown;
+    return diagnosticDump("review_transfer", out);
+}
+
+std::string FieldWalletModule::wallet_poll_transaction(
+    uint64_t request_id)
+{
+    nlohmann::json out;
+    out["requestId"] = request_id;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+    const auto request = wallet_scope.empty()
+        ? std::nullopt : transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    if (request->status == field::TransactionRequestStatus::Included) {
+        out["ok"] = true;
+        out["status"] = "included";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    const auto hash = field::pollableTxHash(*request);
+
+    if (!hash.has_value()) {
+        out["ok"] = true;
+        out["pollable"] = false;
+        out["status"] = field::transactionStatusName(request->status);
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    logos::CallError ready_error;
+
+    if (!lezDependencyReady(modules(), ready_error)) {
+        out["ok"] = false;
+        out["code"] = "dependency_not_ready";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    // lez_core returns false both for "not found yet" and for a failed
+    // query, so false never changes the request.
+    logos::CallError poll_error;
+    const bool found =
+        modules().lez_core.poll_transaction_status(*hash, &poll_error);
+
+    out["ok"] = true;
+    out["pollable"] = true;
+
+    if (poll_error.ok() && found && transaction_state_.markIncluded(request_id)) {
+        out["status"] = "included";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    out["status"] = field::transactionStatusName(request->status);
+    out["found"] = false;
+    return diagnosticDump("poll_transaction", out);
+}
+
 std::string FieldWalletModule::wallet_execute_transaction(
     uint64_t request_id)
 {
@@ -3208,116 +3403,122 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     }
 
-    if (!transaction_state_.beginExecution(
-            request_id)) {
+    // Gate 4: execute only what was reviewed, at no more than the reviewed
+    // fee. Unreachable while zone_identity_unavailable is enforced above.
+    if (!request->fee_review.has_value()) {
+        out["ok"] = false;
+        out["code"] = "fee_review_required";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    const field::FeeReview& reviewed = *request->fee_review;
+    const field::TransferRoute route = field::transferRouteFor(request->kind);
+
+    {
+        logos::CallError refresh_error;
+        const std::string refreshed =
+            runLezTransfer(modules(), *request, "", true, refresh_error);
+
+        if (!refresh_error.ok() || refreshed.empty()) {
+            out["ok"] = false;
+            out["code"] = "fee_review_refresh_failed";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
+
+        if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
+            if (transaction_state_.beginExecution(request_id))
+                transaction_state_.markIndeterminate(request_id, refreshed);
+            out["ok"] = false;
+            out["code"] = "dry_run_returned_tx_hash";
+            out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        if (!fresh.review.has_value()) {
+            out["ok"] = false;
+            out["code"] = field::feeReviewErrorCode(fresh.error);
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        const field::FeeCheck changed =
+            field::checkFreshReview(reviewed, *fresh.review);
+
+        if (changed != field::FeeCheck::Match) {
+            out["ok"] = false;
+            out["code"] = "fee_review_changed";
+            out["reason"] = field::feeCheckCode(changed);
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
+    if (!transaction_state_.beginExecution(request_id)) {
         out["ok"] = false;
         out["code"] = "request_not_pending";
         return diagnosticDump("execute_transaction", out);
     }
 
     logos::CallError error;
-    std::string lez_result;
+    const std::string lez_result = runLezTransfer(
+        modules(), *request,
+        field::pinnedFeeParamsJson(reviewed, route),
+        false, error);
 
-    switch (request->kind) {
-    case field::TransactionRequestKind::PublicNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_public(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                "", false,
-                &error);
-        break;
+    const field::ExecutionClassification outcome =
+        field::classifyExecutionOutcome(error.ok(), lez_result);
 
-    case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_deshielded(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                "", false,
-                &error);
-        break;
+    out["requestId"] = request_id;
 
-    case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_shielded_owned(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                "", false,
-                &error);
-        break;
-
-    case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_private_owned(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                "", false,
-                &error);
-        break;
+    if (outcome.outcome == field::ExecutionOutcome::Rejected) {
+        transaction_state_.markExecutionFailed(request_id, lez_result);
+        out["ok"] = false;
+        out["code"] = "execution_failed";
+        out["status"] = "failed";
+        out["reason"] = outcome.reason;
+        return diagnosticDump("execute_transaction", out);
     }
 
-    if (!error.ok() || lez_result.empty()) {
-        transaction_state_.markIndeterminate(
-            request_id,
-            lez_result);
-
+    if (outcome.outcome == field::ExecutionOutcome::Indeterminate) {
+        transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
         out["code"] = "execution_indeterminate";
-        out["requestId"] = request_id;
         out["status"] = "indeterminate";
+        out["reason"] = outcome.reason;
+        if (!outcome.tx_hash.empty())
+            out["txHash"] = outcome.tx_hash;
         return diagnosticDump("execute_transaction", out);
     }
 
-    const auto parsed =
-        field::parseLezTransferResult(
-            lez_result);
+    // Accepted. A declared fee above the review cannot be undone; record it
+    // as indeterminate so it needs explicit attention rather than "done".
+    const auto submitted = nlohmann::json::parse(lez_result, nullptr, false);
+    const field::FeeCheck fee_check = field::checkSubmittedFee(
+        reviewed,
+        submitted.is_object() && submitted.contains("fee")
+            ? submitted["fee"] : nlohmann::json());
 
-    if (!parsed.has_value()) {
-        transaction_state_.markIndeterminate(
-            request_id,
-            lez_result);
-
+    if (fee_check != field::FeeCheck::Match) {
+        transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "execution_indeterminate";
-        out["requestId"] = request_id;
+        out["code"] = "submitted_fee_mismatch";
+        out["reason"] = field::feeCheckCode(fee_check);
         out["status"] = "indeterminate";
-        out["lezResult"] = lez_result;
+        out["txHash"] = outcome.tx_hash;
         return diagnosticDump("execute_transaction", out);
     }
 
-    if (!field::isSuccessfulLezTransferResult(
-            *parsed)) {
-        transaction_state_.markExecutionFailed(
-            request_id,
-            lez_result);
-
+    if (!transaction_state_.markSucceeded(request_id, lez_result)) {
         out["ok"] = false;
-        out["code"] = "lez_transaction_failed";
-        out["requestId"] = request_id;
-        out["status"] = "execution_failed";
-        out["lezResult"] = lez_result;
-        return diagnosticDump("execute_transaction", out);
-    }
-
-    if (!transaction_state_.markSucceeded(
-            request_id,
-            lez_result)) {
-        out["ok"] = false;
-        out["code"] = "request_state_failed";
-        out["requestId"] = request_id;
+        out["code"] = "persistence_failed";
+        out["status"] = "submitted";
+        out["txHash"] = outcome.tx_hash;
         return diagnosticDump("execute_transaction", out);
     }
 
     out["ok"] = true;
-    out["requestId"] = request_id;
-    out["status"] = "succeeded";
-    out["txHash"] = parsed->tx_hash;
-    out["lezResult"] = lez_result;
-
+    out["status"] = "submitted";
+    out["txHash"] = outcome.tx_hash;
     return diagnosticDump("execute_transaction", out);
 }
 

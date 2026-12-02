@@ -127,6 +127,16 @@ public:
     std::string wallet_cancel_pending_transaction(
         uint64_t request_id);
 
+    /// Dry run a pending wallet-owned request exactly as prepared and store
+    /// the resulting fee review with it. Never signs for submission or
+    /// broadcasts. Requests must be reviewed before they can execute.
+    std::string wallet_review_transfer(uint64_t request_id);
+
+    /// Poll a submitted or indeterminate wallet request by its stored hash.
+    /// A positive poll records it as included; anything else leaves it
+    /// unchanged (never failed, never retried).
+    std::string wallet_poll_transaction(uint64_t request_id);
+
     /// Execute a wallet-owned transaction with its persisted software signer.
     std::string wallet_execute_transaction(uint64_t request_id);
 
