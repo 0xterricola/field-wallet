@@ -756,3 +756,66 @@ the approval:
   branch. Lifecycle outside disposable mode is a separate reviewed change.
   Send stays disabled until gate 2 (authoritative zone binding) and gate 4
   end-to-end execution validation pass.
+
+## 2026-12-02 checkpoint: Gate 4 review, pinned execution and polling (submission still locked)
+
+**Contract review of `fee_review.h` before wiring** (against
+`lez_core_ffi_marshalling.cpp` and `core_ffi.h`) found and fixed:
+`success` was not required for a dry run; payer selection was pinned for
+public transactions, where upstream ignores it (it applies to
+privacy-preserving sends, which may also declare a public fee); a public
+`max_fee` below `reserve_at_head` was not refused; and u64 fields were
+only bounded at u128.
+
+**Implemented:**
+
+- **Journal v5.** Each request can carry its fee review; a tampered review
+  rejects the journal. Requests from v4 and earlier have none and cannot
+  execute. A new `Included` status is valid only in v5.
+- **`wallet_review_transfer(requestId)`** dry runs the exact pending wallet
+  request and stores the review. A dry run that returns a hash is recorded
+  as indeterminate.
+- **Execution path** (unreachable while `zone_identity_unavailable` is
+  enforced): requires a stored review; re-runs the dry run and refuses
+  with `fee_review_changed` if kind, payer, tip, gas limit or refund
+  target change or the chargeable maximum rises; submits with the pinned
+  parameters; Accepted → `Succeeded`, Rejected → `ExecutionFailed`,
+  anything ambiguous → `Indeterminate`. An accepted send whose declared fee
+  differs from the review is recorded as indeterminate
+  (`submitted_fee_mismatch`). The old path marked a failed result
+  `ExecutionFailed` even when it carried a hash; that is gone.
+- **`wallet_poll_transaction(requestId)`** polls a submitted or hash-bearing
+  indeterminate request with `poll_transaction_status`. Only a positive
+  poll changes state (to `Included`). `false` means "not found or query
+  failed" upstream and changes nothing. Hashless indeterminate requests
+  are never resolved automatically. Restart recovery is unchanged:
+  `Executing` requests load as `Indeterminate`.
+- **UI.** The Send review screen can run "Review fee" and shows the maximum
+  fee, the fee at current state, the tip and the payer, with a note that
+  any surplus is refunded. "Submission not enabled" remains disabled.
+
+**Validation (native macOS):** core 192/192 (including adversarial tests for
+malformed fees, low caps, reverts, stale and changed reviews, changed
+payers, exceeded limits, tampered journal reviews and ambiguous outcomes),
+UI backend suite (4 fee-review tests), QML 9/9, and the `ui-dev` build
+compiling the new core methods against the generated SDK. The review and
+poll paths have not yet run against testnet.
+
+**Known limits and open items:**
+
+1. Inclusion is not success: `poll_transaction_status` reports presence
+   only. Receipts (`getTransaction`) need an embedded sequencer and are not
+   reachable from the wallet client in lez_core 0.8.0. Ask upstream for a
+   wallet-side receipt query.
+2. Whether a public `max_fee` includes the tip is to be confirmed end to end.
+   The UI labels it "Maximum fee" and shows the tip separately.
+3. The UI does not yet poll submitted or indeterminate requests, or list
+   them after restart with a poll action.
+4. No live dry run yet: the next runtime step is a disposable-root session
+   that prepares a send and runs "Review fee" against testnet. An unfunded
+   account is expected to fail review (`fee_review_dry_run_failed`), which
+   is itself a useful check. A funded disposable account is needed to see a
+   successful review.
+5. Unlock order is unchanged: gate 2 zone pinning, then gate 4 end-to-end on
+   a disposable funded testnet account, then a reviewed change that enables
+   submission.
