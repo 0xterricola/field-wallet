@@ -431,3 +431,28 @@ written to any log, file, or screenshot.
 A balance of `0` for a new public account comes back without error. That
 does not alone prove sequencer reachability, because LEZ returns a default
 account for unknown IDs. The connectivity check follows.
+
+### Observed testnet identifiers (2026-12-02T02:13:24Z)
+
+Read-only JSON-RPC against `https://testnet.lez.logos.co` (resolved
+`65.21.205.58`) from the host:
+
+| Method | Result |
+| --- | --- |
+| `checkHealth` | `null` (healthy) |
+| `getSequencerStatus` | `online`, height `1483`, `isOurTurn: false` |
+| `getLastBlockId` | `1483` |
+| `getChannelId` | `0404040404040404040404040404040404040404040404040404040404040404` |
+| `getZoneId` | `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb` |
+
+These are **observed values asserted by the endpoint, not independently
+verified trust anchors**. Field does not pin or trust them, and
+`verified_zone_id_` stays empty. The channel ID differs from the `0101…01`
+template in the pinned `networks/testnet.json`, which confirms that file is
+not the deployed testnet's identity.
+
+Wallet connectivity is **not yet passed**. At the time of the RPC check the
+`lez_core` host process had no open TCP sockets, so these results show
+only host-to-sequencer reachability. Wallet-originated requests are measured
+next with a per-process socket and byte watcher during reopen and balance
+retrieval.
