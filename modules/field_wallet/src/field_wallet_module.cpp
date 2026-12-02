@@ -284,6 +284,21 @@ bool writeWalletConfig(
     return output.good();
 }
 
+// True only when the config parses and has the LEZ 0.3 shape. An unreadable
+// config is left to LEZ, which reports its own open failure.
+bool walletConfigIsLegacyV03(const std::string& config_path)
+{
+    std::ifstream input(config_path);
+
+    if (!input)
+        return false;
+
+    const nlohmann::json parsed =
+        nlohmann::json::parse(input, nullptr, false);
+
+    return field::isLegacyV03WalletConfig(parsed);
+}
+
 // Opt-in outcome diagnostics (FIELD_WALLET_DIAGNOSTICS). Allowlisted keys
 // only; see diagnostic_log.h. Written to stdout, which the Logos host
 // forwards to its log.
@@ -1497,6 +1512,12 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    if (walletConfigIsLegacyV03(config_path)) {
+        out["ok"] = false;
+        out["code"] = "legacy_wallet_unsupported";
+        return diagnosticDump("open", out);
+    }
+
     if (recoveryBackupPending(
             storage_path)) {
         out["ok"] = false;
@@ -1599,6 +1620,12 @@ std::string FieldWalletModule::wallet_switch(
     if (!std::filesystem::exists(storage_path)) {
         out["ok"] = false;
         out["code"] = "storage_not_found";
+        return diagnosticDump("switch", out);
+    }
+
+    if (walletConfigIsLegacyV03(config_path)) {
+        out["ok"] = false;
+        out["code"] = "legacy_wallet_unsupported";
         return diagnosticDump("switch", out);
     }
 

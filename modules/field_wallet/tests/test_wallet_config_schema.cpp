@@ -82,3 +82,24 @@ LOGOS_TEST(wallet_config_ignores_non_object_input)
     LOGOS_ASSERT_TRUE(config.is_object());
     LOGOS_ASSERT_EQ(config["sequencer"]["sequencer_addr"].get<std::string>(), kAddr);
 }
+
+LOGOS_TEST(wallet_config_detects_legacy_v03_shape)
+{
+    const nlohmann::json legacy = {
+        {"seq_poll_timeout", "12s"},
+        {"sequencers", nlohmann::json::array({{{"sequencer_addr", kAddr}}})}};
+    LOGOS_ASSERT_TRUE(field::isLegacyV03WalletConfig(legacy));
+
+    LOGOS_ASSERT_FALSE(field::isLegacyV03WalletConfig(
+        field::walletConfigForV04(legacy, kAddr)));
+    LOGOS_ASSERT_FALSE(field::isLegacyV03WalletConfig(
+        {{"sequencer", {{"sequencer_addr", kAddr}}}}));
+
+    // Both keys present: the v0.4.1 object wins; not refused as legacy.
+    nlohmann::json both = legacy;
+    both["sequencer"] = {{"sequencer_addr", kAddr}};
+    LOGOS_ASSERT_FALSE(field::isLegacyV03WalletConfig(both));
+
+    LOGOS_ASSERT_FALSE(field::isLegacyV03WalletConfig(nlohmann::json()));
+    LOGOS_ASSERT_FALSE(field::isLegacyV03WalletConfig(nlohmann::json::array()));
+}

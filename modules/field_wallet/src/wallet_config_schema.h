@@ -14,6 +14,16 @@
 
 namespace field {
 
+// A LEZ 0.3 wallet config carries the `sequencers` array and no v0.4.1
+// `sequencer` object. Opening such a wallet with the v0.4 runtime is not a
+// validated migration path, so Field refuses it explicitly.
+inline bool isLegacyV03WalletConfig(const nlohmann::json& config)
+{
+    return config.is_object() &&
+           config.contains("sequencers") &&
+           !config.contains("sequencer");
+}
+
 inline nlohmann::json walletConfigForV04(
     const nlohmann::json& existing,
     const std::string& sequencer_addr)
