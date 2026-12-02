@@ -1822,6 +1822,10 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendFeeReviewJson(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
+    setZoneBindingJson(QString());
+    setZoneBindingError(QString());
+    setZoneBindingResult(QString());
+    setZoneBindingBusy(false);
 }
 
 void FieldWalletBackend::prepareWalletSend(
@@ -2281,6 +2285,129 @@ void FieldWalletBackend::pollWalletTransaction(
                 refreshWalletTransactions();
             },
             Timeout(300000));
+}
+
+namespace {
+
+// The preview is shown to the user as the basis of a trust decision, so it
+// is rejected whole unless every field has the expected shape.
+std::optional<QJsonObject> verifiedZoneBindingPreview(const QJsonObject& r)
+{
+    static const QStringList kCodes = {
+        QStringLiteral("zone_bindable"), QStringLiteral("zone_already_bound"),
+        QStringLiteral("wallet_zone_conflict"), QStringLiteral("zone_pin_missing"),
+        QStringLiteral("legacy_wallet_unsupported"),
+        QStringLiteral("wallet_config_unreadable")};
+    static const QStringList kWithPin = {
+        QStringLiteral("zone_bindable"), QStringLiteral("zone_already_bound"),
+        QStringLiteral("wallet_zone_conflict")};
+
+    const QString code = r.value(QStringLiteral("code")).toString();
+    if (!r.value(QStringLiteral("ok")).toBool() || !kCodes.contains(code) ||
+        !r.value(QStringLiteral("pendingReopen")).isBool())
+        return std::nullopt;
+
+    QJsonObject shown;
+    shown.insert(QStringLiteral("code"), code);
+    shown.insert(QStringLiteral("pendingReopen"),
+                 r.value(QStringLiteral("pendingReopen")).toBool());
+
+    if (kWithPin.contains(code)) {
+        for (const char* key : {"zoneId", "channelId", "genesisHash"}) {
+            const QString value = r.value(QLatin1String(key)).toString();
+            if (!isHex64(value) || value != value.toLower())
+                return std::nullopt;
+            shown.insert(QLatin1String(key), value);
+        }
+        for (const char* key : {"network", "sequencer", "source"}) {
+            const QString value = r.value(QLatin1String(key)).toString();
+            if (value.isEmpty() || value.size() > 512)
+                return std::nullopt;
+            shown.insert(QLatin1String(key), value);
+        }
+    }
+    return shown;
+}
+
+} // namespace
+
+void FieldWalletBackend::refreshZoneBinding()
+{
+    const quint64 generation = m_sendContextGeneration;
+
+    m_logos
+        ->field_wallet
+        .wallet_zone_binding_previewAsyncResult(
+            [this, generation](logos::AsyncResult<QString> outcome) {
+                if (generation != m_sendContextGeneration)
+                    return;
+
+                QJsonObject result;
+                const auto verified =
+                    outcome.ok() &&
+                            parseLogged("zone_binding_preview", outcome.value, result)
+                        ? verifiedZoneBindingPreview(result)
+                        : std::optional<QJsonObject>{};
+
+                if (!verified.has_value()) {
+                    setZoneBindingJson(QString());
+                    setZoneBindingError(QStringLiteral(
+                        "Zone binding status unavailable."));
+                    return;
+                }
+
+                setZoneBindingError(QString());
+                setZoneBindingJson(QString::fromUtf8(
+                    QJsonDocument(*verified).toJson(QJsonDocument::Compact)));
+            },
+            Timeout(30000));
+}
+
+void FieldWalletBackend::bindWalletZone(QString zoneId)
+{
+    if (zoneBindingBusy())
+        return;
+
+    // Only bind the zone the user was actually shown. The core re-checks
+    // this against the reviewed pin and refuses anything else.
+    const QJsonObject shown =
+        QJsonDocument::fromJson(zoneBindingJson().toUtf8()).object();
+    if (shown.value(QStringLiteral("code")).toString() !=
+            QStringLiteral("zone_bindable") ||
+        shown.value(QStringLiteral("zoneId")).toString() != zoneId) {
+        setZoneBindingResult(QStringLiteral("zone_confirmation_stale"));
+        return;
+    }
+
+    const quint64 generation = m_sendContextGeneration;
+    setZoneBindingBusy(true);
+    setZoneBindingResult(QString());
+
+    m_logos
+        ->field_wallet
+        .wallet_bind_zoneAsyncResult(
+            zoneId,
+            [this, generation](logos::AsyncResult<QString> outcome) {
+                if (generation != m_sendContextGeneration)
+                    return;
+                setZoneBindingBusy(false);
+
+                // zoneBindingResult carries the bind outcome ("zone_bound" or
+                // the refusal code); zoneBindingError is only for the preview.
+                QJsonObject result;
+                const QString code =
+                    outcome.ok() && parseLogged("bind_zone", outcome.value, result)
+                        ? result.value(QStringLiteral("code")).toString()
+                        : QString();
+                if (code == QStringLiteral("zone_bound") &&
+                    result.value(QStringLiteral("ok")).toBool())
+                    setZoneBindingResult(code);
+                else
+                    setZoneBindingResult(code.isEmpty()
+                        ? QStringLiteral("zone_binding_unconfirmed") : code);
+                refreshZoneBinding();
+            },
+            Timeout(30000));
 }
 
 void FieldWalletBackend::executeTransaction(

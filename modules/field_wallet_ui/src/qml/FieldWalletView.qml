@@ -474,6 +474,31 @@ Rectangle {
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
             root.backend.refreshWalletTransactions()
+        if (root.backend && root.walletState === "open"
+                && root.backend.refreshZoneBinding)
+            root.backend.refreshZoneBinding()
+    }
+
+    readonly property var zoneBinding: {
+        try {
+            var raw = backend && backend.zoneBindingJson ? backend.zoneBindingJson : ""
+            var parsed = raw.length ? JSON.parse(raw) : {}
+            return parsed && typeof parsed === "object" ? parsed : {}
+        } catch (e) {
+            return {}
+        }
+    }
+
+    readonly property string zoneBannerText: {
+        if (walletState !== "open")
+            return ""
+        if (zoneBinding.pendingReopen)
+            return "Zone bound. Close and reopen this wallet to apply it."
+        if (zoneBinding.code === "zone_bindable")
+            return "This wallet is not bound to a verified zone yet."
+        if (zoneBinding.code === "wallet_zone_conflict")
+            return "This wallet is bound to a different zone than the verified one. Sending stays blocked."
+        return ""
     }
 
     Connections {
@@ -1014,6 +1039,56 @@ Rectangle {
                     : root.cyan
                 opacity: 0.8
                 font.pixelSize: 11
+            }
+        }
+
+        // Gate 2: an existing wallet without a zone_id trusts whatever zone
+        // its sequencer reports until the user binds it to the reviewed pin.
+        Rectangle {
+            id: zoneBanner
+            objectName: "zoneBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: root.zoneBannerText.length > 0
+            radius: 12
+            color: "#1A1F17"
+            border.width: 1
+            border.color: root.zoneBinding.code === "wallet_zone_conflict" ? "#e07a7a" : "#5a5230"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 12
+
+                Text {
+                    objectName: "zoneBannerText"
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: root.zoneBannerText
+                    color: root.primary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    objectName: "zoneReviewButton"
+                    visible: root.zoneBinding.code === "zone_bindable"
+                        && !root.zoneBinding.pendingReopen
+                    text: "Review zone"
+                    color: zoneReviewMouse.enabled ? root.cyan : root.secondary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+
+                    MouseArea {
+                        id: zoneReviewMouse
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        enabled: root.walletState === "open" && !!root.backend
+                            && !root.backend.zoneBindingBusy
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: zoneBindDialog.open()
+                    }
+                }
             }
         }
 
@@ -3921,6 +3996,121 @@ Repeater {
             palette.button: "#252b32"
             palette.buttonText: "#e5f7f1"
                 onClicked: sendDialog.close()
+            }
+        }
+    }
+
+    Popup {
+        id: zoneBindDialog
+        objectName: "zoneBindDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(560, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        // The zone the user is looking at; only this exact ID can be bound.
+        readonly property string shownZone: root.zoneBinding.zoneId || ""
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                text: "Bind wallet to verified zone"
+                color: root.primary
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: root.secondary
+                font.pixelSize: 12
+                text: "Signatures are tied to a zone. Binding saves this reviewed zone in the "
+                    + "wallet's configuration so it can never sign for a different one. "
+                    + "Your keys and encrypted storage are not changed. Sending stays disabled."
+            }
+
+            Repeater {
+                model: [
+                    {label: "Network", value: root.zoneBinding.network || ""},
+                    {label: "Sequencer", value: root.zoneBinding.sequencer || ""},
+                    {label: "Zone ID", value: zoneBindDialog.shownZone},
+                    {label: "Genesis hash", value: root.zoneBinding.genesisHash || ""},
+                    {label: "Channel", value: root.zoneBinding.channelId || ""},
+                    {label: "Verified", value: root.zoneBinding.source || ""}
+                ]
+
+                ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        text: modelData.label
+                        color: root.secondary
+                        font.pixelSize: 10
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WrapAnywhere
+                        text: modelData.value
+                        color: root.primary
+                        font.pixelSize: 12
+                        font.family: modelData.label === "Network"
+                            || modelData.label === "Verified" ? "" : "Menlo"
+                    }
+                }
+            }
+
+            Text {
+                objectName: "zoneBindResult"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: text.length > 0
+                font.pixelSize: 12
+                color: root.backend && root.backend.zoneBindingResult === "zone_bound"
+                    ? root.cyan : "#e07a7a"
+                text: {
+                    var r = root.backend ? root.backend.zoneBindingResult : ""
+                    if (!r)
+                        return ""
+                    if (r === "zone_bound")
+                        return "Bound. Close and reopen this wallet to apply the zone."
+                    return "Not bound: " + r
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    text: root.backend && root.backend.zoneBindingResult === "zone_bound"
+                        ? "Close" : "Cancel"
+                    onClicked: zoneBindDialog.close()
+                }
+
+                Button {
+                    objectName: "zoneBindConfirmButton"
+                    text: root.backend && root.backend.zoneBindingBusy ? "Binding…" : "Bind wallet to this zone"
+                    visible: !(root.backend && root.backend.zoneBindingResult === "zone_bound")
+                    enabled: !!root.backend && !root.backend.zoneBindingBusy
+                        && root.zoneBinding.code === "zone_bindable"
+                        && zoneBindDialog.shownZone.length === 64
+                    onClicked: root.backend.bindWalletZone(zoneBindDialog.shownZone)
+                }
             }
         }
     }

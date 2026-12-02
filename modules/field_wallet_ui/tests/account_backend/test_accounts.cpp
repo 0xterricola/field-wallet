@@ -431,6 +431,83 @@ private slots:
         QVERIFY(!backend.sendReviewBusy());
     }
 
+    static QJsonObject zonePreview(const QString& code) {
+        return QJsonObject{
+            {"ok", true}, {"code", code}, {"pendingReopen", false},
+            {"network", "lez-testnet"}, {"sequencer", "https://testnet.lez.logos.co"},
+            {"channelId", QString(64, '4')}, {"genesisHash", QString(64, 'e')},
+            {"zoneId", QString(64, 'a')}, {"source", "verified from own node"}};
+    }
+
+    void zoneBindingPreviewIsVerifiedBeforeShowing() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+        QVERIFY(backend.zoneBindingError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(backend.zoneBindingJson().toUtf8()).object();
+        QCOMPARE(shown.value("code").toString(), QString("zone_bindable"));
+        QCOMPARE(shown.value("zoneId").toString(), QString(64, 'a'));
+
+        // Any malformed pin field rejects the whole preview.
+        const QList<QPair<QString, QJsonValue>> bad = {
+            {"zoneId", QString(63, 'a')}, {"zoneId", QString(64, 'A')},
+            {"genesisHash", "xyz"}, {"source", ""}, {"code", "zone_verified"},
+            {"pendingReopen", "no"}};
+        for (const auto& [key, value] : bad) {
+            QJsonObject preview = zonePreview("zone_bindable");
+            preview[key] = value;
+            account_test::state.zonePreviewReply = QString::fromUtf8(
+                QJsonDocument(preview).toJson(QJsonDocument::Compact));
+            backend.refreshZoneBinding();
+            QVERIFY(backend.zoneBindingJson().isEmpty());
+            QVERIFY(!backend.zoneBindingError().isEmpty());
+        }
+    }
+
+    void zoneBindingOnlyBindsTheZoneShown() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        account_test::state.zoneBindReply = account_test::encode(
+            {{"ok", true}, {"code", "zone_bound"}, {"reopenRequired", true}});
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+
+        backend.bindWalletZone(QString(64, 'b'));   // not the zone shown
+        QCOMPARE(account_test::state.zoneBinds, 0);
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_confirmation_stale"));
+
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(account_test::state.zoneBinds, 1);
+        QCOMPARE(account_test::state.lastBoundZone, QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_bound"));
+
+        // Already bound: nothing further can be sent.
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_already_bound")).toJson(QJsonDocument::Compact));
+        backend.refreshZoneBinding();
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(account_test::state.zoneBinds, 1);
+    }
+
+    void zoneBindingReportsCoreRefusal() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        account_test::state.zoneBindReply = account_test::encode(
+            {{"ok", false}, {"code", "wallet_zone_conflict"}});
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("wallet_zone_conflict"));
+        QVERIFY(backend.zoneBindingError().isEmpty());
+        QVERIFY(!backend.zoneBindingBusy());
+
+        // A lost or unparseable reply is never taken as success.
+        account_test::state.zoneBindReply = QStringLiteral("{oops");
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_binding_unconfirmed"));
+    }
+
     void walletHistoryShowsVerifiedOutcomes() {
         const QString hash(64, 'c');
         QJsonArray requests;

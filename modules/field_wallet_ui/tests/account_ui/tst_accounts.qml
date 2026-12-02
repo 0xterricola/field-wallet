@@ -48,6 +48,14 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property string zoneBindingJson: ""
+        property string zoneBindingResult: ""
+        property string zoneBindingError: ""
+        property bool zoneBindingBusy: false
+        property string boundZone: ""
+        property int zoneRefreshes: 0
+        function refreshZoneBinding() { zoneRefreshes++ }
+        function bindWalletZone(z) { boundZone = z; zoneBindingResult = "zone_bound" }
         property string walletTransactionsJson: "[]"
         property string walletTransactionsError: ""
         property bool walletPollBusy: false
@@ -102,6 +110,9 @@ Item {
             fakeBackend.opens = 0
             fakeBackend.unlockPasswordForwarded = false
             view.operationPending = false
+            fakeBackend.zoneBindingJson = ""
+            fakeBackend.zoneBindingResult = ""
+            fakeBackend.boundZone = ""
             fakeBackend.walletTransactionsJson = "[]"
             fakeBackend.walletTransactionsError = ""
             fakeBackend.walletPollBusy = false
@@ -111,6 +122,7 @@ Item {
             findChild(view, "accountMenu").close()
             findChild(view, "addAccountMenu").close()
             findChild(view, "accountManager").close()
+            findChild(view, "zoneBindDialog").close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
@@ -281,6 +293,46 @@ Item {
             revealInWallet(findChild(view, "activityRefreshButton"))
             mouseClick(findChild(view, "activityRefreshButton"))
             tryVerify(function() { return fakeBackend.historyRefreshes > before })
+        }
+        function zonePreview(code, pendingReopen) {
+            return JSON.stringify({code: code, pendingReopen: !!pendingReopen,
+                network: "lez-testnet", sequencer: "https://testnet.lez.logos.co",
+                channelId: "04".repeat(32), genesisHash: "ec".repeat(32),
+                zoneId: "52".repeat(32), source: "verified from own node"})
+        }
+        function test_zoneBindingIsReviewedThenConfirmed() {
+            fakeBackend.zoneBindingJson = zonePreview("zone_bindable")
+            var banner = findChild(view, "zoneBanner")
+            tryVerify(function() { return banner.visible })
+            var review = findChild(view, "zoneReviewButton")
+            verify(review.visible)
+            revealInWallet(review)
+            mouseClick(review)
+            var dialog = findChild(view, "zoneBindDialog")
+            tryCompare(dialog, "opened", true)
+            compare(fakeBackend.boundZone, "")
+            var confirm = findChild(view, "zoneBindConfirmButton")
+            verify(confirm.enabled)
+            mouseClick(confirm)
+            tryCompare(fakeBackend, "boundZone", "52".repeat(32))
+            tryVerify(function() {
+                return findChild(view, "zoneBindResult").text.indexOf("reopen") >= 0 })
+        }
+        function test_zoneBannerStates() {
+            fakeBackend.zoneBindingJson = zonePreview("zone_already_bound")
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+            fakeBackend.zoneBindingJson = zonePreview("zone_pin_missing")
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+            fakeBackend.zoneBindingJson = zonePreview("wallet_zone_conflict")
+            tryVerify(function() { return findChild(view, "zoneBanner").visible })
+            verify(findChild(view, "zoneBannerText").text.indexOf("different zone") >= 0)
+            verify(!findChild(view, "zoneReviewButton").visible)
+            fakeBackend.zoneBindingJson = zonePreview("zone_bindable", true)
+            tryVerify(function() {
+                return findChild(view, "zoneBannerText").text.indexOf("reopen") >= 0 })
+            verify(!findChild(view, "zoneReviewButton").visible)
+            fakeBackend.zoneBindingJson = "not json"
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
         }
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"

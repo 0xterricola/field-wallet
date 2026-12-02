@@ -75,6 +75,8 @@ public slots:
 
     void refreshWalletTransactions() override;
     void pollWalletTransaction(qulonglong requestId) override;
+    void refreshZoneBinding() override;
+    void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
         qulonglong requestId) override;

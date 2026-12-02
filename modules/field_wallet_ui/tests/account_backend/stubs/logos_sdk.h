@@ -43,6 +43,10 @@ struct State {
     QString createReply;
     QString reviewReply;
     QString transactionsReply;
+    QString zonePreviewReply;
+    QString zoneBindReply;
+    int zoneBinds = 0;
+    QString lastBoundZone;
     int transactionLists = 0;
     int polls = 0;
     qulonglong lastPollId = 0;
@@ -120,6 +124,21 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_zone_binding_previewAsyncResult(Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{account_test::state.zonePreviewReply, {}});
+    }
+
+    template<class Callback>
+    void wallet_bind_zoneAsyncResult(const QString& zoneId, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.zoneBinds;
+        st.lastBoundZone = zoneId;
+        cb(logos::AsyncResult<QString>{st.zoneBindReply, {}});
+    }
 
     template<class Callback>
     void wallet_list_transactionsAsyncResult(Callback cb, Timeout)
