@@ -2362,10 +2362,12 @@ Repeater {
                         backend
                         && backend.keycardAccountId.length > 0
 
+                    // backend is null while the replica attaches or detaches.
                     text:
-                        "Connected hardware account · "
-                        + root.shortAccount(
-                            backend.keycardAccountId)
+                        backend
+                            ? "Connected hardware account · "
+                              + root.shortAccount(backend.keycardAccountId)
+                            : ""
 
                     color: root.cyan
                     font.pixelSize: 12

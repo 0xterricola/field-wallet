@@ -44,6 +44,49 @@ static QString mockPendingStatus(
     });
 }
 
+namespace diag_test {
+QStringList& capturedLog() { static QStringList lines; return lines; }
+
+QString runCreateAndOpen(const QByteArray& setting) {
+    capturedLog().clear();
+    if (setting.isNull())
+        qunsetenv("FIELD_WALLET_DIAGNOSTICS");
+    else
+        qputenv("FIELD_WALLET_DIAGNOSTICS", setting);
+
+    const QtMessageHandler previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext&, const QString& message) {
+            capturedLog() << message;
+        });
+
+    account_test::state.createReply = account_test::encode({
+        {"ok", true}, {"state", "open"}, {"walletId", "vault-name"},
+        {"mnemonic", "zebra quartz lantern orbit maple violet ember canyon "
+                     "harbor pilot meadow anchor"},
+        {"configPath", "/test/config.json"},
+        {"storagePath", account_test::state.storage}});
+
+    FieldWalletBackend backend;
+    backend.createWallet("test-unlock-phrase", QString());
+    backend.openWallet("/test/config.json", account_test::state.storage,
+                       "test-unlock-phrase");
+
+    qInstallMessageHandler(previous);
+    qunsetenv("FIELD_WALLET_DIAGNOSTICS");
+    return capturedLog().join('\n');
+}
+
+void verifyNoSecrets(const QString& all) {
+    QVERIFY(!all.contains("zebra"));
+    QVERIFY(!all.contains("anchor"));
+    QVERIFY(!all.contains("mnemonic"));
+    QVERIFY(!all.contains("test-unlock-phrase"));
+    QVERIFY(!all.contains("/test/"));
+    QVERIFY(!all.contains("aaaaaaaa"));
+}
+
+} // namespace diag_test
+
 class AccountTests : public QObject {
     Q_OBJECT
     QTemporaryDir settingsDir;
@@ -68,38 +111,29 @@ private slots:
 
 
 
-    void walletResultLogNeverContainsSecrets() {
-        static QStringList captured;
-        captured.clear();
-        const QtMessageHandler previous = qInstallMessageHandler(
-            [](QtMsgType, const QMessageLogContext&, const QString& message) {
-                captured << message;
-            });
+    void walletResultLogIsOffByDefault() {
+        const QString all = diag_test::runCreateAndOpen(QByteArray());
+        QVERIFY(!all.contains("field_wallet_ui result:"));
+        QVERIFY(!diag_test::runCreateAndOpen("yes").contains("field_wallet_ui result:"));
+    }
 
-        const QString phrase =
-            "zebra quartz lantern orbit maple violet ember canyon "
-            "harbor pilot meadow anchor";
-        account_test::state.createReply = account_test::encode({
-            {"ok", true}, {"state", "open"}, {"mnemonic", phrase},
-            {"configPath", "/test/config.json"},
-            {"storagePath", account_test::state.storage}});
-
-        FieldWalletBackend backend;
-        backend.createWallet("test-unlock-phrase", QString());
-        backend.openWallet("/test/config.json", account_test::state.storage,
-                           "test-unlock-phrase");
-
-        qInstallMessageHandler(previous);
-
-        const QString all = captured.join('\n');
+    void walletResultLogBasicHasCodesOnly() {
+        const QString all = diag_test::runCreateAndOpen("basic");
         QVERIFY(all.contains("field_wallet_ui result: create ok=true state=open"));
         QVERIFY(all.contains("field_wallet_ui result: open ok=true state=open"));
-        QVERIFY(all.contains("field_wallet_ui result: accounts ok=true accounts=1"));
-        QVERIFY(!all.contains("zebra"));
-        QVERIFY(!all.contains("anchor"));
-        QVERIFY(!all.contains("mnemonic"));
-        QVERIFY(!all.contains("test-unlock-phrase"));
-        QVERIFY(!all.contains("/test/config.json"));
+        QVERIFY(all.contains("field_wallet_ui result: accounts ok=true"));
+        QVERIFY(!all.contains("vault-name"));
+        QVERIFY(!all.contains("balance="));
+        QVERIFY(!all.contains("accounts=1"));
+        diag_test::verifyNoSecrets(all);
+    }
+
+    void walletResultLogMetadataAddsCountsWithoutSecrets() {
+        const QString all = diag_test::runCreateAndOpen("metadata");
+        QVERIFY(all.contains("walletId=vault-name"));
+        QVERIFY(all.contains("accounts=1"));
+        QVERIFY(all.contains("balance="));
+        diag_test::verifyNoSecrets(all);
     }
 
     void nativeSendCancellationRequiresRecoveredRequest() {

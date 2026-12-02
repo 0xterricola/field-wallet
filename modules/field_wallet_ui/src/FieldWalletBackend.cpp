@@ -39,27 +39,30 @@ bool parseObject(
     return true;
 }
 
-// Log wallet result outcomes for runtime validation. Only allowlisted,
-// non-secret keys are written: create/restore responses can carry a
-// mnemonic, and no password or phrase ever reaches this function.
+// Opt-in wallet result diagnostics, matching the core module's policy
+// (diagnostic_log.h). FIELD_WALLET_DIAGNOSTICS: unset/"0"/unknown = off,
+// "1"/"basic" = outcome codes only, "metadata" = also wallet name, balance
+// and account count. Paths, account IDs, mnemonics and passwords are never
+// logged: create/restore responses can carry a mnemonic.
 void logWalletResult(
     const char* operation,
     const QJsonObject& result)
 {
-    static const char* const kKeys[] = {
-        "ok", "code", "state", "lifecycleMode", "walletId",
-        "restartRequired", "syncComplete", "ffiCode", "walletOpen",
-        "balance"};
+    const QByteArray setting = qgetenv("FIELD_WALLET_DIAGNOSTICS");
+    const bool metadata = setting == "metadata";
+
+    if (!metadata && setting != "1" && setting != "basic")
+        return;
+
+    static const char* const kBasicKeys[] = {
+        "ok", "code", "state", "lifecycleMode",
+        "restartRequired", "syncComplete", "ffiCode", "walletOpen"};
+    static const char* const kMetadataKeys[] = {"walletId", "balance"};
 
     QStringList parts;
 
-    for (const char* key : kKeys) {
-        const QJsonValue value =
-            result.value(QLatin1String(key));
-
-        if (value.isUndefined() || value.isNull())
-            continue;
-
+    const auto append = [&](const char* key) {
+        const QJsonValue value = result.value(QLatin1String(key));
         QString text;
 
         if (value.isBool())
@@ -67,18 +70,24 @@ void logWalletResult(
         else if (value.isDouble())
             text = QString::number(value.toDouble(), 'g', 20);
         else if (value.isString())
-            text = value.toString().left(64);
+            text = value.toString().left(64).simplified().replace(QLatin1Char(' '), QLatin1Char('_'));
         else
-            continue;
+            return;
 
         parts << QStringLiteral("%1=%2").arg(QLatin1String(key), text);
+    };
+
+    for (const char* key : kBasicKeys)
+        append(key);
+
+    if (metadata) {
+        for (const char* key : kMetadataKeys)
+            append(key);
+
+        const QJsonValue accounts = result.value(QStringLiteral("accounts"));
+        if (accounts.isArray())
+            parts << QStringLiteral("accounts=%1").arg(accounts.toArray().size());
     }
-
-    const QJsonValue accounts =
-        result.value(QStringLiteral("accounts"));
-
-    if (accounts.isArray())
-        parts << QStringLiteral("accounts=%1").arg(accounts.toArray().size());
 
     qInfo().noquote()
         << "field_wallet_ui result:"
