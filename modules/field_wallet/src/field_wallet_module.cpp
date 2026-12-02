@@ -16,6 +16,7 @@
 #include "diagnostic_log.h"
 #include "submission_gate.h"
 #include "zone_binding.h"
+#include "zone_binding_store.h"
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
 
@@ -403,6 +404,7 @@ void FieldWalletModule::refreshZoneBinding()
 {
     verified_zone_id_.clear();
     zone_binding_code_ = "zone_pin_missing";
+    zone_bound_pending_reopen_ = false;
 
     if (!wallet_open_ || current_config_path_.empty())
         return;
@@ -3156,6 +3158,84 @@ std::string FieldWalletModule::wallet_review_transfer(
     out["ok"] = true;
     out["feeReview"] = shown;
     return diagnosticDump("review_transfer", out);
+}
+
+std::string FieldWalletModule::wallet_zone_binding_preview()
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("zone_binding_preview", out);
+    }
+
+    if (!wallet_open_ || current_config_path_.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("zone_binding_preview", out);
+    }
+
+    const auto config = field::readWalletConfig(current_config_path_);
+    const field::ZoneBindingPlan plan = config.has_value()
+        ? field::planZoneBinding(*config, field::shippedZonePins())
+        : field::ZoneBindingPlan{"wallet_config_unreadable", std::nullopt, {}};
+
+    out = field::zoneBindingPreviewJson(plan);
+    out["ok"] = true;
+    out["pendingReopen"] = zone_bound_pending_reopen_;
+    return diagnosticDump("zone_binding_preview", out);
+}
+
+std::string FieldWalletModule::wallet_bind_zone(
+    const std::string& confirmed_zone_id)
+{
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("bind_zone", out);
+    }
+
+    if (!wallet_open_ || current_config_path_.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("bind_zone", out);
+    }
+
+    // Same path rules as every other lifecycle write.
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            configuredDisposableRoot(),
+            {current_config_path_});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("bind_zone", out);
+    }
+
+    const std::string code = field::bindWalletConfigZone(
+        current_config_path_, confirmed_zone_id, field::shippedZonePins());
+
+    if (code != "zone_bound") {
+        out["ok"] = false;
+        out["code"] = code;
+        return diagnosticDump("bind_zone", out);
+    }
+
+    // lez_core loaded its zone at open; report nothing as verified until the
+    // wallet is reopened and refreshZoneBinding() re-evaluates the config.
+    verified_zone_id_.clear();
+    zone_binding_code_ = "zone_bound_reopen_required";
+    zone_bound_pending_reopen_ = true;
+
+    out["ok"] = true;
+    out["code"] = code;
+    out["reopenRequired"] = true;
+    return diagnosticDump("bind_zone", out);
 }
 
 std::string FieldWalletModule::wallet_list_transactions()

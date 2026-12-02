@@ -137,6 +137,15 @@ public:
     /// indeterminate). Survives restarts via the journal.
     std::string wallet_list_transactions();
 
+    // Gate 2: what binding the open wallet to its endpoint's reviewed zone
+    // would do, with the pin details to show the user before confirming.
+    std::string wallet_zone_binding_preview();
+
+    // Gate 2: writes the reviewed zone into the open wallet's config, only
+    // when `confirmed_zone_id` is exactly the pinned zone the user accepted
+    // and the config has no zone_id. Takes effect when the wallet reopens.
+    std::string wallet_bind_zone(const std::string& confirmed_zone_id);
+
     /// Poll a submitted or indeterminate wallet request by its stored hash.
     /// A positive poll records it as included; anything else leaves it
     /// unchanged (never failed, never retried).
@@ -187,6 +196,9 @@ private:
     std::string verified_zone_id_;
     // Why verified_zone_id_ is empty (zone_binding.h codes).
     std::string zone_binding_code_ = "zone_pin_missing";
+    // Set after a binding this session: lez_core still holds the zone it
+    // loaded at open, so nothing counts as verified until a reopen.
+    bool zone_bound_pending_reopen_ = false;
     // Enabled only after disposable v0.4 lifecycle and migration tests.
     bool wallet_lifecycle_verified_ = false;
 
