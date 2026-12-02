@@ -1,22 +1,28 @@
 #pragma once
 
-// Gate 4 fee review for LEZ v0.4.1 native transfers.
+// Gate 4 fee review for LEZ v0.4.1 native transfers (lez_core 0.8.0).
 //
-// Flow (not yet wired into execution, which stays behind zone binding):
-//   1. Dry run the exact transfer (`dry_run = true`) and parse it with
-//      parseFeeReview. A dry run must never carry a transaction hash.
-//   2. Show the user the reviewed fee: maxCharge() is the most the payer can
-//      be charged (public `max_fee`, private `reserve`); any surplus over the
-//      fee settled at inclusion is refunded by LEZ.
-//   3. Submit with pinnedFeeParamsJson(review) so LEZ cannot re-estimate a
-//      higher fee, then checkSubmittedFee() against the declared fee in the
-//      submission result.
-//   4. classifyExecutionOutcome() decides accepted / rejected / indeterminate.
-//      Indeterminate outcomes are never retried automatically.
+// Upstream contract (lez_core_ffi_marshalling.cpp, core_ffi.h):
+// - fee_params_json keys: gas_limit, tip, headroom_blocks (u64), max_fee
+//   (u128) as decimal strings or numbers; payer, refund_to as base58 or hex
+//   account ids; payer_is_public, allow_revert (bool). Unknown keys are
+//   rejected. payer/payer_is_public/refund_to apply to privacy-preserving
+//   sends only; a public transaction pays from its signer.
+// - Result: {success, tx_hash, error, is_dry_run, dry_run, fee}. A dry run
+//   has an empty tx_hash. `fee` is public {kind, payer, gas_limit, tip,
+//   max_fee} or private {kind, payer, reserve, tip, refund_to|null}. A
+//   privacy-preserving send may declare either kind.
+// - Report fields marked "Public" (fee_at_head, reserve_at_head,
+//   revert_reason) are zero/null for private fees and vice versa
+//   (headroom_*, claims, swept). The sequencer rejects a public max_fee
+//   below reserve_at_head. A reverted public action still pays its fee.
 //
-// Result shape (lez_core 0.8.0 marshalling): {success, tx_hash, error,
-// is_dry_run, dry_run: report|null, fee: declared|null}; all amounts are
-// decimal strings.
+// Flow (execution stays behind zone binding):
+//   1. parseFeeReview(dry run result) -> FeeReview, stored with the request.
+//   2. Show maxCharge() (public max_fee / private reserve) and fee_at_head.
+//   3. Before submitting: dry run again and checkFreshReview(stored, fresh).
+//   4. Submit with pinnedFeeParamsJson(stored, route); checkSubmittedFee().
+//   5. classifyExecutionOutcome(); Indeterminate is never retried.
 
 #include <optional>
 #include <string>
@@ -27,27 +33,30 @@ namespace field {
 
 enum class FeeKind { Public, Private };
 
+// Which kind of LEZ transaction carries the transfer.
+enum class TransferRoute {
+    PublicTransaction,   // transfer_public
+    PrivacyPreserving,   // transfer_deshielded / _shielded_owned / _private_owned
+};
+
 struct DeclaredFee {
     FeeKind kind = FeeKind::Public;
     std::string payer;
     std::string tip;
-    // Public only.
-    std::string gas_limit;
-    std::string max_fee;
-    // Private only.
-    std::string reserve;
-    std::string refund_to;  // empty when null
+    std::string gas_limit;   // public only
+    std::string max_fee;     // public only
+    std::string reserve;     // private only
+    std::string refund_to;   // private only; empty when null
 };
 
 struct DryRunReport {
+    std::string fee_state_height;   // empty if absent
     std::string fee_at_head;
     std::string reserve_at_head;
     std::string headroom_blocks;
     std::string headroom_reserve;
     std::string cycles;
     std::string wire_bytes;
-    std::string fee_state_height;
-    std::optional<std::string> revert_reason;
 };
 
 struct FeeReview {
@@ -63,6 +72,7 @@ enum class FeeReviewError {
     DryRunFailed,
     MissingFee,
     InvalidFee,
+    CapBelowReserve,
     MissingReport,
     WouldRevert,
 };
@@ -77,43 +87,72 @@ inline const char* feeReviewErrorCode(FeeReviewError error)
     case FeeReviewError::DryRunFailed: return "fee_review_dry_run_failed";
     case FeeReviewError::MissingFee: return "fee_review_missing_fee";
     case FeeReviewError::InvalidFee: return "fee_review_invalid_fee";
+    case FeeReviewError::CapBelowReserve: return "fee_review_cap_below_reserve";
     case FeeReviewError::MissingReport: return "fee_review_missing_report";
     case FeeReviewError::WouldRevert: return "fee_review_would_revert";
     }
     return "fee_review_invalid_payload";
 }
 
-// Unsigned decimal fitting u128 (at most 39 digits, no sign or leading '+').
-inline bool isDecimalAmount(const std::string& value)
+namespace detail {
+
+inline bool decimalWithin(const std::string& value, const char* max)
 {
-    if (value.empty() || value.size() > 39)
+    const std::string limit(max);
+    if (value.empty() || value.size() > limit.size())
         return false;
     for (const char c : value) {
         if (c < '0' || c > '9')
             return false;
     }
-    if (value.size() == 39 && value > "340282366920938463463374607431768211455")
+    // Leading zeros would break length-based comparison; upstream emits none.
+    if (value.size() > 1 && value[0] == '0')
         return false;
-    return true;
+    return value.size() < limit.size() || value <= limit;
+}
+
+inline bool decimalLessOrEqual(const std::string& a, const std::string& b)
+{
+    if (a.size() != b.size())
+        return a.size() < b.size();
+    return a <= b;
+}
+
+} // namespace detail
+
+// Canonical unsigned decimals within upstream's integer widths.
+inline bool isU64Decimal(const std::string& value)
+{
+    return detail::decimalWithin(value, "18446744073709551615");
+}
+
+inline bool isU128Decimal(const std::string& value)
+{
+    return detail::decimalWithin(value, "340282366920938463463374607431768211455");
 }
 
 namespace detail {
 
-inline bool readDecimal(const nlohmann::json& obj, const char* key, std::string& out)
+inline bool read(const nlohmann::json& obj, const char* key, std::string& out,
+                 bool (*valid)(const std::string&))
 {
     const auto it = obj.find(key);
-    if (it == obj.end() || !it->is_string() || !isDecimalAmount(it->get<std::string>()))
+    if (it == obj.end() || !it->is_string() || !valid(it->get<std::string>()))
         return false;
     out = it->get<std::string>();
     return true;
 }
 
-inline bool readString(const nlohmann::json& obj, const char* key, std::string& out)
+inline bool isAccountText(const std::string& value)
 {
-    const auto it = obj.find(key);
-    if (it == obj.end() || !it->is_string() || it->get<std::string>().empty())
+    if (value.empty() || value.size() > 64)
         return false;
-    out = it->get<std::string>();
+    for (const char c : value) {
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                           (c >= 'A' && c <= 'Z');
+        if (!alnum)
+            return false;
+    }
     return true;
 }
 
@@ -123,26 +162,29 @@ inline std::optional<DeclaredFee> parseDeclaredFee(const nlohmann::json& fee)
         return std::nullopt;
 
     DeclaredFee out;
-    const std::string kind = fee.value("kind", std::string());
-
-    if (!readString(fee, "payer", out.payer) || !readDecimal(fee, "tip", out.tip))
+    const auto kind = fee.find("kind");
+    if (kind == fee.end() || !kind->is_string())
         return std::nullopt;
 
-    if (kind == "public") {
+    if (!read(fee, "payer", out.payer, isAccountText) ||
+        !read(fee, "tip", out.tip, isU64Decimal))
+        return std::nullopt;
+
+    if (*kind == "public") {
         out.kind = FeeKind::Public;
-        if (!readDecimal(fee, "gas_limit", out.gas_limit) ||
-            !readDecimal(fee, "max_fee", out.max_fee))
+        if (!read(fee, "gas_limit", out.gas_limit, isU64Decimal) ||
+            !read(fee, "max_fee", out.max_fee, isU128Decimal))
             return std::nullopt;
         return out;
     }
 
-    if (kind == "private") {
+    if (*kind == "private") {
         out.kind = FeeKind::Private;
-        if (!readDecimal(fee, "reserve", out.reserve))
+        if (!read(fee, "reserve", out.reserve, isU128Decimal))
             return std::nullopt;
         const auto refund = fee.find("refund_to");
         if (refund != fee.end() && !refund->is_null()) {
-            if (!refund->is_string() || refund->get<std::string>().empty())
+            if (!refund->is_string() || !isAccountText(refund->get<std::string>()))
                 return std::nullopt;
             out.refund_to = refund->get<std::string>();
         }
@@ -162,26 +204,30 @@ struct FeeReviewResult {
 inline FeeReviewResult parseFeeReview(const std::string& payload)
 {
     const auto doc = nlohmann::json::parse(payload, nullptr, false);
-
     if (doc.is_discarded() || !doc.is_object())
         return {std::nullopt, FeeReviewError::InvalidPayload};
 
     const auto tx_hash = doc.find("tx_hash");
-    if (tx_hash != doc.end() && tx_hash->is_string() && !tx_hash->get<std::string>().empty())
+    if (tx_hash == doc.end() || !tx_hash->is_string())
+        return {std::nullopt, FeeReviewError::InvalidPayload};
+    if (!tx_hash->get<std::string>().empty())
         return {std::nullopt, FeeReviewError::CarriesTransactionHash};
 
     const auto is_dry_run = doc.find("is_dry_run");
     if (is_dry_run == doc.end() || !is_dry_run->is_boolean() || !is_dry_run->get<bool>())
         return {std::nullopt, FeeReviewError::NotDryRun};
 
+    const auto success = doc.find("success");
     const auto error = doc.find("error");
-    if (error != doc.end() && error->is_string() && !error->get<std::string>().empty())
+    if (success == doc.end() || !success->is_boolean() ||
+        error == doc.end() || !error->is_string())
+        return {std::nullopt, FeeReviewError::InvalidPayload};
+    if (!success->get<bool>() || !error->get<std::string>().empty())
         return {std::nullopt, FeeReviewError::DryRunFailed};
 
     const auto fee = doc.find("fee");
     if (fee == doc.end() || fee->is_null())
         return {std::nullopt, FeeReviewError::MissingFee};
-
     auto declared = detail::parseDeclaredFee(*fee);
     if (!declared.has_value())
         return {std::nullopt, FeeReviewError::InvalidFee};
@@ -191,65 +237,61 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
         return {std::nullopt, FeeReviewError::MissingReport};
 
     DryRunReport parsed;
-    if (!detail::readDecimal(*report, "fee_at_head", parsed.fee_at_head) ||
-        !detail::readDecimal(*report, "reserve_at_head", parsed.reserve_at_head) ||
-        !detail::readDecimal(*report, "headroom_blocks", parsed.headroom_blocks) ||
-        !detail::readDecimal(*report, "headroom_reserve", parsed.headroom_reserve) ||
-        !detail::readDecimal(*report, "cycles", parsed.cycles) ||
-        !detail::readDecimal(*report, "wire_bytes", parsed.wire_bytes))
+    if (!detail::read(*report, "fee_at_head", parsed.fee_at_head, isU128Decimal) ||
+        !detail::read(*report, "reserve_at_head", parsed.reserve_at_head, isU128Decimal) ||
+        !detail::read(*report, "headroom_blocks", parsed.headroom_blocks, isU64Decimal) ||
+        !detail::read(*report, "headroom_reserve", parsed.headroom_reserve, isU128Decimal) ||
+        !detail::read(*report, "cycles", parsed.cycles, isU64Decimal) ||
+        !detail::read(*report, "wire_bytes", parsed.wire_bytes, isU64Decimal))
         return {std::nullopt, FeeReviewError::MissingReport};
 
     const auto state = report->find("fee_state");
     if (state != report->end() && state->is_object())
-        detail::readDecimal(*state, "height", parsed.fee_state_height);
+        detail::read(*state, "height", parsed.fee_state_height, isU64Decimal);
 
     const auto revert = report->find("revert_reason");
-    if (revert != report->end() && revert->is_string()) {
-        parsed.revert_reason = revert->get<std::string>();
+    if (revert == report->end() || !(revert->is_null() || revert->is_string()))
+        return {std::nullopt, FeeReviewError::MissingReport};
+    if (revert->is_string())
         return {std::nullopt, FeeReviewError::WouldRevert};
-    }
+
+    if (declared->kind == FeeKind::Public &&
+        !detail::decimalLessOrEqual(parsed.reserve_at_head, declared->max_fee))
+        return {std::nullopt, FeeReviewError::CapBelowReserve};
 
     return {FeeReview{*declared, parsed}, FeeReviewError::None};
 }
 
-// The most the payer can be charged for this transaction.
+// The most the payer can be charged: public max_fee, private reserve.
+// Whether a public max_fee includes the tip is to be confirmed end to end.
 inline const std::string& maxCharge(const FeeReview& review)
 {
     return review.fee.kind == FeeKind::Public ? review.fee.max_fee : review.fee.reserve;
 }
 
 // fee_params_json that pins the reviewed fee for submission.
-inline std::string pinnedFeeParamsJson(const FeeReview& review)
+inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute route)
 {
-    nlohmann::json params = {
-        {"payer", review.fee.payer},
-        {"tip", review.fee.tip},
-    };
+    const DeclaredFee& fee = review.fee;
+    nlohmann::json params = {{"tip", fee.tip}};
 
-    if (review.fee.kind == FeeKind::Public) {
-        params["gas_limit"] = review.fee.gas_limit;
-        params["max_fee"] = review.fee.max_fee;
-        params["payer_is_public"] = true;
+    if (fee.kind == FeeKind::Public) {
+        params["gas_limit"] = fee.gas_limit;
+        params["max_fee"] = fee.max_fee;
     } else {
         params["headroom_blocks"] = review.report.headroom_blocks;
-        params["payer_is_public"] = false;
-        if (!review.fee.refund_to.empty())
-            params["refund_to"] = review.fee.refund_to;
+        if (!fee.refund_to.empty())
+            params["refund_to"] = fee.refund_to;
+    }
+
+    // Payer selection exists only for privacy-preserving sends.
+    if (route == TransferRoute::PrivacyPreserving) {
+        params["payer"] = fee.payer;
+        params["payer_is_public"] = fee.kind == FeeKind::Public;
     }
 
     return params.dump();
 }
-
-namespace detail {
-
-inline bool decimalLessOrEqual(const std::string& a, const std::string& b)
-{
-    if (a.size() != b.size())
-        return a.size() < b.size();
-    return a <= b;
-}
-
-} // namespace detail
 
 enum class FeeCheck {
     Match,
@@ -266,57 +308,133 @@ inline const char* feeCheckCode(FeeCheck check)
 {
     switch (check) {
     case FeeCheck::Match: return "";
-    case FeeCheck::MissingFee: return "submitted_fee_missing";
-    case FeeCheck::KindChanged: return "submitted_fee_kind_changed";
-    case FeeCheck::PayerChanged: return "submitted_fee_payer_changed";
-    case FeeCheck::TipChanged: return "submitted_fee_tip_changed";
-    case FeeCheck::GasLimitChanged: return "submitted_fee_gas_limit_changed";
-    case FeeCheck::RefundChanged: return "submitted_fee_refund_changed";
-    case FeeCheck::ChargeExceedsReview: return "submitted_fee_exceeds_review";
+    case FeeCheck::MissingFee: return "fee_missing";
+    case FeeCheck::KindChanged: return "fee_kind_changed";
+    case FeeCheck::PayerChanged: return "fee_payer_changed";
+    case FeeCheck::TipChanged: return "fee_tip_changed";
+    case FeeCheck::GasLimitChanged: return "fee_gas_limit_changed";
+    case FeeCheck::RefundChanged: return "fee_refund_changed";
+    case FeeCheck::ChargeExceedsReview: return "fee_exceeds_review";
     }
-    return "submitted_fee_missing";
+    return "fee_missing";
 }
 
-// Compare the fee LEZ declared for a submission with the reviewed fee.
-// Payer, kind, tip, gas limit and refund target must be identical; the
-// chargeable maximum may only be equal or lower.
-inline FeeCheck checkSubmittedFee(const FeeReview& review, const nlohmann::json& submitted_fee)
+// `candidate` may only match or lower the reviewed fee: same kind, payer,
+// tip, gas limit and refund target, chargeable maximum no higher.
+inline FeeCheck compareDeclaredFees(const DeclaredFee& reviewed, const DeclaredFee& candidate)
 {
-    const auto declared = detail::parseDeclaredFee(submitted_fee);
-    if (!declared.has_value())
-        return FeeCheck::MissingFee;
-
-    const DeclaredFee& reviewed = review.fee;
-
-    if (declared->kind != reviewed.kind)
+    if (candidate.kind != reviewed.kind)
         return FeeCheck::KindChanged;
-    if (declared->payer != reviewed.payer)
+    if (candidate.payer != reviewed.payer)
         return FeeCheck::PayerChanged;
-    if (declared->tip != reviewed.tip)
+    if (candidate.tip != reviewed.tip)
         return FeeCheck::TipChanged;
 
     if (reviewed.kind == FeeKind::Public) {
-        if (declared->gas_limit != reviewed.gas_limit)
+        if (candidate.gas_limit != reviewed.gas_limit)
             return FeeCheck::GasLimitChanged;
-        if (!detail::decimalLessOrEqual(declared->max_fee, reviewed.max_fee))
+        if (!detail::decimalLessOrEqual(candidate.max_fee, reviewed.max_fee))
             return FeeCheck::ChargeExceedsReview;
     } else {
-        if (declared->refund_to != reviewed.refund_to)
+        if (candidate.refund_to != reviewed.refund_to)
             return FeeCheck::RefundChanged;
-        if (!detail::decimalLessOrEqual(declared->reserve, reviewed.reserve))
+        if (!detail::decimalLessOrEqual(candidate.reserve, reviewed.reserve))
             return FeeCheck::ChargeExceedsReview;
     }
 
     return FeeCheck::Match;
 }
 
+// The fee LEZ declared in a submission result's `fee` field.
+inline FeeCheck checkSubmittedFee(const FeeReview& review, const nlohmann::json& submitted_fee)
+{
+    const auto declared = detail::parseDeclaredFee(submitted_fee);
+    if (!declared.has_value())
+        return FeeCheck::MissingFee;
+    return compareDeclaredFees(review.fee, *declared);
+}
+
+// A fresh dry run taken just before submission must not exceed the stored
+// review. Callers re-review (and re-confirm with the user) on any mismatch.
+inline FeeCheck checkFreshReview(const FeeReview& stored, const FeeReview& fresh)
+{
+    return compareDeclaredFees(stored.fee, fresh.fee);
+}
+
+// A review whose fee state is older than `max_age_blocks` before
+// `current_height` is stale. A review without a height is always stale.
+inline bool isReviewStale(const FeeReview& review, unsigned long long current_height,
+                          unsigned long long max_age_blocks)
+{
+    if (review.report.fee_state_height.empty())
+        return true;
+    const unsigned long long height = std::stoull(review.report.fee_state_height);
+    if (height > current_height)
+        return true;
+    return current_height - height > max_age_blocks;
+}
+
+// Journal persistence.
+inline nlohmann::json feeReviewToJson(const FeeReview& review)
+{
+    const DeclaredFee& f = review.fee;
+    const DryRunReport& r = review.report;
+    nlohmann::json fee = {{"kind", f.kind == FeeKind::Public ? "public" : "private"},
+                          {"payer", f.payer}, {"tip", f.tip}};
+    if (f.kind == FeeKind::Public) {
+        fee["gas_limit"] = f.gas_limit;
+        fee["max_fee"] = f.max_fee;
+    } else {
+        fee["reserve"] = f.reserve;
+        fee["refund_to"] = f.refund_to.empty() ? nlohmann::json(nullptr) : nlohmann::json(f.refund_to);
+    }
+    return {
+        {"fee", fee},
+        {"report", {{"fee_state_height", r.fee_state_height}, {"fee_at_head", r.fee_at_head},
+                    {"reserve_at_head", r.reserve_at_head}, {"headroom_blocks", r.headroom_blocks},
+                    {"headroom_reserve", r.headroom_reserve}, {"cycles", r.cycles},
+                    {"wire_bytes", r.wire_bytes}}},
+    };
+}
+
+inline std::optional<FeeReview> feeReviewFromJson(const nlohmann::json& value)
+{
+    if (!value.is_object() || !value.contains("fee") || !value.contains("report") ||
+        !value["report"].is_object())
+        return std::nullopt;
+
+    const auto fee = detail::parseDeclaredFee(value["fee"]);
+    if (!fee.has_value())
+        return std::nullopt;
+
+    const nlohmann::json& r = value["report"];
+    DryRunReport report;
+    if (!detail::read(r, "fee_at_head", report.fee_at_head, isU128Decimal) ||
+        !detail::read(r, "reserve_at_head", report.reserve_at_head, isU128Decimal) ||
+        !detail::read(r, "headroom_blocks", report.headroom_blocks, isU64Decimal) ||
+        !detail::read(r, "headroom_reserve", report.headroom_reserve, isU128Decimal) ||
+        !detail::read(r, "cycles", report.cycles, isU64Decimal) ||
+        !detail::read(r, "wire_bytes", report.wire_bytes, isU64Decimal))
+        return std::nullopt;
+
+    const auto height = r.find("fee_state_height");
+    if (height == r.end() || !height->is_string())
+        return std::nullopt;
+    if (!height->get<std::string>().empty() && !isU64Decimal(height->get<std::string>()))
+        return std::nullopt;
+    report.fee_state_height = height->get<std::string>();
+
+    if (fee->kind == FeeKind::Public &&
+        !detail::decimalLessOrEqual(report.reserve_at_head, fee->max_fee))
+        return std::nullopt;
+
+    return FeeReview{*fee, report};
+}
+
 enum class ExecutionOutcome {
-    // Broadcast with a hash; awaiting confirmation.
-    Accepted,
-    // Definitely not broadcast; safe to report as failed.
-    Rejected,
-    // May or may not be on chain; never retry automatically.
-    Indeterminate,
+    Accepted,       // broadcast with a hash; awaiting confirmation
+    Rejected,       // definitely not broadcast
+    Indeterminate,  // may or may not be on chain; never retried automatically
 };
 
 struct ExecutionClassification {
@@ -325,13 +443,8 @@ struct ExecutionClassification {
     std::string reason;
 };
 
-// Classify a submission (dry_run = false) result. Only a well-formed result
-// that clearly failed before broadcast (no hash, explicit error, success
-// false) counts as Rejected. Transport errors, unparseable payloads, a hash
-// together with an error, or success without a hash are Indeterminate.
-inline ExecutionClassification classifyExecutionOutcome(
-    bool transport_ok,
-    const std::string& payload)
+// Classify a submission (dry_run = false) result.
+inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const std::string& payload)
 {
     if (!transport_ok || payload.empty())
         return {ExecutionOutcome::Indeterminate, "", "transport_error"};
@@ -346,7 +459,8 @@ inline ExecutionClassification classifyExecutionOutcome(
     const bool success = doc["success"].get<bool>();
     const std::string tx_hash = doc["tx_hash"].get<std::string>();
     const std::string error = doc["error"].get<std::string>();
-    const bool is_dry_run = doc.value("is_dry_run", false);
+    const auto dry = doc.find("is_dry_run");
+    const bool is_dry_run = dry != doc.end() && dry->is_boolean() && dry->get<bool>();
 
     if (is_dry_run) {
         if (tx_hash.empty())

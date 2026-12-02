@@ -8,209 +8,298 @@
 
 namespace {
 
-nlohmann::json report()
+using nlohmann::json;
+
+json report()
 {
-    return {
-        {"fee_state", {{"height", "1667"}, {"base_fee_exec", "10"}}},
-        {"cycles", "123456"},
-        {"fee_at_head", "900"},
-        {"reserve_at_head", "0"},
-        {"wire_bytes", "512"},
-        {"revert_reason", nullptr},
-        {"headroom_blocks", "4"},
-        {"exec_ceiling", "20"},
-        {"stor_ceiling", "20"},
-        {"headroom_reserve", "0"},
-        {"claims", "0"},
-        {"swept", "0"},
-    };
+    return {{"fee_state", {{"height", "1667"}, {"base_fee_exec", "10"}}},
+            {"cycles", "123456"}, {"fee_at_head", "900"}, {"reserve_at_head", "1000"},
+            {"wire_bytes", "512"}, {"revert_reason", nullptr}, {"headroom_blocks", "4"},
+            {"exec_ceiling", "20"}, {"stor_ceiling", "20"}, {"headroom_reserve", "0"},
+            {"claims", "0"}, {"swept", "0"}};
 }
 
-nlohmann::json publicFee()
+json publicFee()
 {
     return {{"kind", "public"}, {"payer", "Payer1111"}, {"gas_limit", "200000"},
             {"tip", "5"}, {"max_fee", "1200"}};
 }
 
-nlohmann::json privateFee()
+json privateFee()
 {
     return {{"kind", "private"}, {"payer", "Payer2222"}, {"reserve", "3000"},
             {"tip", "7"}, {"refund_to", nullptr}};
 }
 
-std::string dryRun(const nlohmann::json& fee, const nlohmann::json& rep = report())
+json privateReport()
 {
-    return nlohmann::json{{"success", true}, {"tx_hash", ""}, {"error", ""},
-                          {"is_dry_run", true}, {"dry_run", rep}, {"fee", fee}}
-        .dump();
+    json r = report();
+    r["fee_at_head"] = "0";
+    r["reserve_at_head"] = "0";
+    r["headroom_reserve"] = "3000";
+    return r;
+}
+
+json dryRunDoc(const json& fee, const json& rep)
+{
+    return {{"success", true}, {"tx_hash", ""}, {"error", ""},
+            {"is_dry_run", true}, {"dry_run", rep}, {"fee", fee}};
+}
+
+std::string dryRun(const json& fee, const json& rep = report())
+{
+    return dryRunDoc(fee, rep).dump();
+}
+
+field::FeeReviewError errorOf(const json& doc)
+{
+    return field::parseFeeReview(doc.dump()).error;
+}
+
+field::FeeReview reviewOf(const json& fee, const json& rep)
+{
+    return *field::parseFeeReview(dryRun(fee, rep)).review;
 }
 
 } // namespace
 
-LOGOS_TEST(fee_review_parses_public_dry_run)
+LOGOS_TEST(fee_review_parses_public_and_private_dry_runs)
 {
-    const auto result = field::parseFeeReview(dryRun(publicFee()));
-    LOGOS_ASSERT_TRUE(result.error == field::FeeReviewError::None);
-    LOGOS_ASSERT_TRUE(result.review.has_value());
-    const auto& review = *result.review;
-    LOGOS_ASSERT_TRUE(review.fee.kind == field::FeeKind::Public);
-    LOGOS_ASSERT_EQ(review.fee.gas_limit, std::string("200000"));
-    LOGOS_ASSERT_EQ(field::maxCharge(review), std::string("1200"));
-    LOGOS_ASSERT_EQ(review.report.fee_at_head, std::string("900"));
-    LOGOS_ASSERT_EQ(review.report.fee_state_height, std::string("1667"));
-    LOGOS_ASSERT_FALSE(review.report.revert_reason.has_value());
+    const auto pub = field::parseFeeReview(dryRun(publicFee()));
+    LOGOS_ASSERT_TRUE(pub.error == field::FeeReviewError::None);
+    LOGOS_ASSERT_EQ(field::maxCharge(*pub.review), std::string("1200"));
+    LOGOS_ASSERT_EQ(pub.review->report.fee_state_height, std::string("1667"));
+
+    const auto priv = field::parseFeeReview(dryRun(privateFee(), privateReport()));
+    LOGOS_ASSERT_TRUE(priv.error == field::FeeReviewError::None);
+    LOGOS_ASSERT_TRUE(priv.review->fee.kind == field::FeeKind::Private);
+    LOGOS_ASSERT_EQ(field::maxCharge(*priv.review), std::string("3000"));
+    LOGOS_ASSERT_TRUE(priv.review->fee.refund_to.empty());
 }
 
-LOGOS_TEST(fee_review_parses_private_dry_run)
+LOGOS_TEST(fee_review_refuses_sent_failed_or_non_dry_run_results)
 {
-    const auto result = field::parseFeeReview(dryRun(privateFee()));
-    LOGOS_ASSERT_TRUE(result.review.has_value());
-    LOGOS_ASSERT_TRUE(result.review->fee.kind == field::FeeKind::Private);
-    LOGOS_ASSERT_EQ(field::maxCharge(*result.review), std::string("3000"));
-    LOGOS_ASSERT_TRUE(result.review->fee.refund_to.empty());
+    json doc = dryRunDoc(publicFee(), report());
+    doc["tx_hash"] = "abcd";
+    LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::CarriesTransactionHash);
+
+    doc = dryRunDoc(publicFee(), report());
+    doc["is_dry_run"] = false;
+    LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::NotDryRun);
+    doc["is_dry_run"] = "true";
+    LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::NotDryRun);
+
+    // success=false with an empty error must not pass as a review.
+    doc = dryRunDoc(publicFee(), report());
+    doc["success"] = false;
+    LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::DryRunFailed);
+    doc = dryRunDoc(publicFee(), report());
+    doc["error"] = "insufficient balance";
+    LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::DryRunFailed);
+
+    for (const char* key : {"success", "error", "tx_hash"}) {
+        doc = dryRunDoc(publicFee(), report());
+        doc.erase(key);
+        LOGOS_ASSERT_TRUE(errorOf(doc) == field::FeeReviewError::InvalidPayload);
+    }
+    LOGOS_ASSERT_TRUE(field::parseFeeReview("[]").error == field::FeeReviewError::InvalidPayload);
+    LOGOS_ASSERT_TRUE(field::parseFeeReview("{").error == field::FeeReviewError::InvalidPayload);
 }
 
-LOGOS_TEST(fee_review_refuses_anything_that_was_sent_or_not_a_dry_run)
+LOGOS_TEST(fee_review_rejects_malformed_fees)
 {
-    auto sent = nlohmann::json::parse(dryRun(publicFee()));
-    sent["tx_hash"] = "abcd";
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(sent.dump()).error ==
-                      field::FeeReviewError::CarriesTransactionHash);
+    const auto bad = [](const char* key, const json& value) {
+        json fee = publicFee();
+        fee[key] = value;
+        return errorOf(dryRunDoc(fee, report()));
+    };
+    LOGOS_ASSERT_TRUE(bad("max_fee", "-1") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("max_fee", 1200) == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("max_fee", "01200") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("max_fee", "340282366920938463463374607431768211456") ==
+                      field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("gas_limit", "18446744073709551616") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("tip", "1e3") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("payer", "") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("payer", "has space") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("kind", "sponsored") == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(bad("kind", nullptr) == field::FeeReviewError::InvalidFee);
 
-    auto real = nlohmann::json::parse(dryRun(publicFee()));
-    real["is_dry_run"] = false;
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(real.dump()).error ==
-                      field::FeeReviewError::NotDryRun);
-
-    real.erase("is_dry_run");
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(real.dump()).error ==
-                      field::FeeReviewError::NotDryRun);
-
-    LOGOS_ASSERT_TRUE(field::parseFeeReview("not json").error ==
-                      field::FeeReviewError::InvalidPayload);
+    json noCap = publicFee();
+    noCap.erase("max_fee");
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(noCap, report())) == field::FeeReviewError::InvalidFee);
+    json privBad = privateFee();
+    privBad["refund_to"] = 5;
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(privBad, privateReport())) == field::FeeReviewError::InvalidFee);
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(nullptr, report())) == field::FeeReviewError::MissingFee);
 }
 
-LOGOS_TEST(fee_review_rejects_failed_reverting_or_malformed_results)
+LOGOS_TEST(fee_review_rejects_reverts_bad_reports_and_low_caps)
 {
-    auto failed = nlohmann::json::parse(dryRun(publicFee()));
-    failed["error"] = "insufficient balance";
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(failed.dump()).error ==
-                      field::FeeReviewError::DryRunFailed);
-
-    auto rep = report();
+    json rep = report();
     rep["revert_reason"] = "program reverted";
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(dryRun(publicFee(), rep)).error ==
-                      field::FeeReviewError::WouldRevert);
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::WouldRevert);
 
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(dryRun(nullptr)).error ==
-                      field::FeeReviewError::MissingFee);
+    rep = report();
+    rep.erase("revert_reason");
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::MissingReport);
+    rep = report();
+    rep["cycles"] = 5;
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::MissingReport);
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), nullptr)) == field::FeeReviewError::MissingReport);
 
-    auto badFee = publicFee();
-    badFee["max_fee"] = "-1";
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(dryRun(badFee)).error ==
-                      field::FeeReviewError::InvalidFee);
-    badFee = publicFee();
-    badFee["kind"] = "sponsored";
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(dryRun(badFee)).error ==
-                      field::FeeReviewError::InvalidFee);
-
-    auto noReport = nlohmann::json::parse(dryRun(publicFee()));
-    noReport["dry_run"] = nullptr;
-    LOGOS_ASSERT_TRUE(field::parseFeeReview(noReport.dump()).error ==
-                      field::FeeReviewError::MissingReport);
+    // The sequencer rejects a public cap below reserve_at_head.
+    rep = report();
+    rep["reserve_at_head"] = "1201";
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::CapBelowReserve);
+    rep["reserve_at_head"] = "1200";
+    LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::None);
 }
 
-LOGOS_TEST(fee_amounts_are_bounded_u128_decimals)
+LOGOS_TEST(pinned_fee_params_follow_route_and_upstream_keys)
 {
-    LOGOS_ASSERT_TRUE(field::isDecimalAmount("0"));
-    LOGOS_ASSERT_TRUE(field::isDecimalAmount("340282366920938463463374607431768211455"));
-    LOGOS_ASSERT_FALSE(field::isDecimalAmount("340282366920938463463374607431768211456"));
-    LOGOS_ASSERT_FALSE(field::isDecimalAmount(""));
-    LOGOS_ASSERT_FALSE(field::isDecimalAmount("+5"));
-    LOGOS_ASSERT_FALSE(field::isDecimalAmount("1.5"));
-    LOGOS_ASSERT_FALSE(field::isDecimalAmount("0x10"));
-}
+    const auto pubTx = json::parse(field::pinnedFeeParamsJson(
+        reviewOf(publicFee(), report()), field::TransferRoute::PublicTransaction));
+    LOGOS_ASSERT_EQ(pubTx["max_fee"].get<std::string>(), std::string("1200"));
+    LOGOS_ASSERT_EQ(pubTx["gas_limit"].get<std::string>(), std::string("200000"));
+    LOGOS_ASSERT_EQ(pubTx["tip"].get<std::string>(), std::string("5"));
+    // A public transaction pays from its signer: no payer selection keys.
+    LOGOS_ASSERT_FALSE(pubTx.contains("payer"));
+    LOGOS_ASSERT_FALSE(pubTx.contains("payer_is_public"));
+    LOGOS_ASSERT_FALSE(pubTx.contains("allow_revert"));
 
-LOGOS_TEST(pinned_fee_params_fix_the_reviewed_fee)
-{
-    const auto pub = *field::parseFeeReview(dryRun(publicFee())).review;
-    const auto params = nlohmann::json::parse(field::pinnedFeeParamsJson(pub));
-    LOGOS_ASSERT_EQ(params["max_fee"].get<std::string>(), std::string("1200"));
-    LOGOS_ASSERT_EQ(params["gas_limit"].get<std::string>(), std::string("200000"));
-    LOGOS_ASSERT_EQ(params["tip"].get<std::string>(), std::string("5"));
-    LOGOS_ASSERT_EQ(params["payer"].get<std::string>(), std::string("Payer1111"));
-    LOGOS_ASSERT_TRUE(params["payer_is_public"].get<bool>());
+    const auto ppPublicFee = json::parse(field::pinnedFeeParamsJson(
+        reviewOf(publicFee(), report()), field::TransferRoute::PrivacyPreserving));
+    LOGOS_ASSERT_EQ(ppPublicFee["payer"].get<std::string>(), std::string("Payer1111"));
+    LOGOS_ASSERT_TRUE(ppPublicFee["payer_is_public"].get<bool>());
 
-    auto fee = privateFee();
+    json fee = privateFee();
     fee["refund_to"] = "Refund333";
-    const auto priv = *field::parseFeeReview(dryRun(fee)).review;
-    const auto pp = nlohmann::json::parse(field::pinnedFeeParamsJson(priv));
-    LOGOS_ASSERT_EQ(pp["headroom_blocks"].get<std::string>(), std::string("4"));
-    LOGOS_ASSERT_EQ(pp["refund_to"].get<std::string>(), std::string("Refund333"));
-    LOGOS_ASSERT_FALSE(pp["payer_is_public"].get<bool>());
-    LOGOS_ASSERT_FALSE(pp.contains("max_fee"));
+    const auto ppPrivate = json::parse(field::pinnedFeeParamsJson(
+        reviewOf(fee, privateReport()), field::TransferRoute::PrivacyPreserving));
+    LOGOS_ASSERT_EQ(ppPrivate["headroom_blocks"].get<std::string>(), std::string("4"));
+    LOGOS_ASSERT_EQ(ppPrivate["refund_to"].get<std::string>(), std::string("Refund333"));
+    LOGOS_ASSERT_FALSE(ppPrivate["payer_is_public"].get<bool>());
+    LOGOS_ASSERT_FALSE(ppPrivate.contains("max_fee"));
+
+    // Every key must be one upstream's jsonToFeeParams accepts.
+    for (const auto& params : {pubTx, ppPublicFee, ppPrivate}) {
+        for (const auto& [key, value] : params.items()) {
+            (void)value;
+            LOGOS_ASSERT_TRUE(key == "gas_limit" || key == "max_fee" || key == "tip" ||
+                              key == "headroom_blocks" || key == "payer" || key == "refund_to" ||
+                              key == "payer_is_public");
+        }
+    }
 }
 
-LOGOS_TEST(submitted_fee_must_match_review)
+LOGOS_TEST(submitted_fee_rejects_changed_payer_terms_and_exceeded_limits)
 {
-    const auto review = *field::parseFeeReview(dryRun(publicFee())).review;
+    const auto review = reviewOf(publicFee(), report());
+    const auto check = [&](const char* key, const json& value) {
+        json fee = publicFee();
+        fee[key] = value;
+        return field::checkSubmittedFee(review, fee);
+    };
     LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, publicFee()) == field::FeeCheck::Match);
-
-    auto lower = publicFee(); lower["max_fee"] = "1100";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, lower) == field::FeeCheck::Match);
-
-    auto higher = publicFee(); higher["max_fee"] = "1201";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, higher) == field::FeeCheck::ChargeExceedsReview);
-    auto longer = publicFee(); longer["max_fee"] = "10000";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, longer) == field::FeeCheck::ChargeExceedsReview);
-
-    auto payer = publicFee(); payer["payer"] = "Other";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, payer) == field::FeeCheck::PayerChanged);
-    auto tip = publicFee(); tip["tip"] = "6";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, tip) == field::FeeCheck::TipChanged);
-    auto gas = publicFee(); gas["gas_limit"] = "1";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, gas) == field::FeeCheck::GasLimitChanged);
+    LOGOS_ASSERT_TRUE(check("max_fee", "1100") == field::FeeCheck::Match);
+    LOGOS_ASSERT_TRUE(check("max_fee", "1201") == field::FeeCheck::ChargeExceedsReview);
+    LOGOS_ASSERT_TRUE(check("max_fee", "10000") == field::FeeCheck::ChargeExceedsReview);
+    LOGOS_ASSERT_TRUE(check("payer", "Attacker9") == field::FeeCheck::PayerChanged);
+    LOGOS_ASSERT_TRUE(check("tip", "6") == field::FeeCheck::TipChanged);
+    LOGOS_ASSERT_TRUE(check("gas_limit", "200001") == field::FeeCheck::GasLimitChanged);
+    LOGOS_ASSERT_TRUE(check("max_fee", "-5") == field::FeeCheck::MissingFee);
     LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, privateFee()) == field::FeeCheck::KindChanged);
     LOGOS_ASSERT_TRUE(field::checkSubmittedFee(review, nullptr) == field::FeeCheck::MissingFee);
 
-    const auto privReview = *field::parseFeeReview(dryRun(privateFee())).review;
-    auto refund = privateFee(); refund["refund_to"] = "Elsewhere";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(privReview, refund) == field::FeeCheck::RefundChanged);
-    auto reserve = privateFee(); reserve["reserve"] = "3001";
-    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(privReview, reserve) == field::FeeCheck::ChargeExceedsReview);
+    const auto priv = reviewOf(privateFee(), privateReport());
+    json refund = privateFee();
+    refund["refund_to"] = "Elsewhere";
+    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(priv, refund) == field::FeeCheck::RefundChanged);
+    json reserve = privateFee();
+    reserve["reserve"] = "3001";
+    LOGOS_ASSERT_TRUE(field::checkSubmittedFee(priv, reserve) == field::FeeCheck::ChargeExceedsReview);
+}
+
+LOGOS_TEST(stale_or_changed_reviews_are_refused)
+{
+    const auto stored = reviewOf(publicFee(), report());
+
+    json raised = publicFee();
+    raised["max_fee"] = "1500";
+    json raisedReport = report();
+    raisedReport["reserve_at_head"] = "1400";
+    LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, reviewOf(raised, raisedReport)) ==
+                      field::FeeCheck::ChargeExceedsReview);
+    json payer = publicFee();
+    payer["payer"] = "Other";
+    LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, reviewOf(payer, report())) ==
+                      field::FeeCheck::PayerChanged);
+    LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, stored) == field::FeeCheck::Match);
+
+    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1667, 10));
+    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1677, 10));
+    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1678, 10));
+    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1600, 10));  // review from the future
+    json noHeight = report();
+    noHeight.erase("fee_state");
+    LOGOS_ASSERT_TRUE(field::isReviewStale(reviewOf(publicFee(), noHeight), 1667, 10));
+}
+
+LOGOS_TEST(fee_review_round_trips_through_journal_json)
+{
+    for (const auto& review : {reviewOf(publicFee(), report()),
+                               reviewOf(privateFee(), privateReport())}) {
+        const auto restored = field::feeReviewFromJson(field::feeReviewToJson(review));
+        LOGOS_ASSERT_TRUE(restored.has_value());
+        LOGOS_ASSERT_TRUE(field::checkFreshReview(review, *restored) == field::FeeCheck::Match);
+        LOGOS_ASSERT_EQ(restored->report.fee_state_height, review.report.fee_state_height);
+        LOGOS_ASSERT_EQ(field::maxCharge(*restored), field::maxCharge(review));
+    }
+
+    json tampered = field::feeReviewToJson(reviewOf(publicFee(), report()));
+    tampered["report"]["reserve_at_head"] = "999999";
+    LOGOS_ASSERT_FALSE(field::feeReviewFromJson(tampered).has_value());
+    tampered = field::feeReviewToJson(reviewOf(publicFee(), report()));
+    tampered["fee"]["max_fee"] = "lots";
+    LOGOS_ASSERT_FALSE(field::feeReviewFromJson(tampered).has_value());
+    tampered = field::feeReviewToJson(reviewOf(publicFee(), report()));
+    tampered["report"].erase("fee_state_height");
+    LOGOS_ASSERT_FALSE(field::feeReviewFromJson(tampered).has_value());
+    LOGOS_ASSERT_FALSE(field::feeReviewFromJson(json::array()).has_value());
 }
 
 LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
 {
     using field::ExecutionOutcome;
-    const auto submit = [](bool success, const char* hash, const char* error, bool dry = false) {
-        return nlohmann::json{{"success", success}, {"tx_hash", hash}, {"error", error},
-                              {"is_dry_run", dry}, {"dry_run", nullptr}, {"fee", publicFee()}}
-            .dump();
+    const auto submit = [](const json& success, const json& hash, const json& error, const json& dry) {
+        return json{{"success", success}, {"tx_hash", hash}, {"error", error},
+                    {"is_dry_run", dry}, {"dry_run", nullptr}, {"fee", publicFee()}}.dump();
+    };
+    const auto outcome = [](bool transport, const std::string& payload) {
+        return field::classifyExecutionOutcome(transport, payload).outcome;
     };
 
-    auto c = field::classifyExecutionOutcome(true, submit(true, "ab12", ""));
-    LOGOS_ASSERT_TRUE(c.outcome == ExecutionOutcome::Accepted);
-    LOGOS_ASSERT_EQ(c.tx_hash, std::string("ab12"));
+    const auto accepted = field::classifyExecutionOutcome(true, submit(true, "ab12", "", false));
+    LOGOS_ASSERT_TRUE(accepted.outcome == ExecutionOutcome::Accepted);
+    LOGOS_ASSERT_EQ(accepted.tx_hash, std::string("ab12"));
 
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, submit(false, "", "rejected")).outcome ==
-                      ExecutionOutcome::Rejected);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, submit(false, "", "", true)).outcome ==
-                      ExecutionOutcome::Rejected);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "rejected", false)) == ExecutionOutcome::Rejected);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "", true)) == ExecutionOutcome::Rejected);
 
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(false, submit(true, "ab12", "")).outcome ==
-                      ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, "").outcome ==
-                      ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, "{oops").outcome ==
-                      ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, submit(true, "", "")).outcome ==
-                      ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, submit(false, "ab12", "timeout")).outcome ==
-                      ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, submit(false, "", "")).outcome ==
-                      ExecutionOutcome::Indeterminate);
-    auto dryHash = field::classifyExecutionOutcome(true, submit(true, "ab12", "", true));
+    // Ambiguous: never treated as failed, never retried.
+    LOGOS_ASSERT_TRUE(outcome(false, submit(true, "ab12", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, "") == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, "{oops") == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(true, "", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(false, "ab12", "timeout", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(true, "ab12", "late error", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit("true", "ab12", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(true, nullptr, "", false)) == ExecutionOutcome::Indeterminate);
+    // A malformed is_dry_run flag is not trusted as a dry run.
+    LOGOS_ASSERT_TRUE(outcome(true, submit(true, "ab12", "", "yes")) == ExecutionOutcome::Accepted);
+    const auto dryHash = field::classifyExecutionOutcome(true, submit(true, "ab12", "", true));
     LOGOS_ASSERT_TRUE(dryHash.outcome == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_EQ(dryHash.tx_hash, std::string("ab12"));
 }
