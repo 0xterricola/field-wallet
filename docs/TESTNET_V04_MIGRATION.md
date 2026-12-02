@@ -195,3 +195,52 @@ Nix build installed `field_wallet_ui_plugin.dylib`, its replica factory, and
 the QML view in `logos-field_wallet_ui-module`. Linker deployment-target
 messages are warnings. This verifies the UI module build, not an app launch or
 a real wallet lifecycle. The lifecycle and execution review gates remain active.
+
+## 2026-12-01 checkpoint: disposable-root lifecycle gate (gate 3)
+
+Create, restore, open, and switch no longer refuse unconditionally. They stay
+closed (`wallet_migration_review_required`) unless the module process sees
+`FIELD_WALLET_V04_DISPOSABLE_ROOT`, set to an absolute path of a real directory
+(not a symlink) holding a regular file `.field-wallet-v04-disposable`. The
+first line of that file must be `field-wallet-v04-disposable`. With that root
+set, every config and storage path a lifecycle call would touch must resolve
+strictly inside it after following existing symlinks. If one does not, the
+call returns `wallet_outside_disposable_root` before writing a file or calling
+LEZ `open`. The root and marker are re-read on each call. `wallet_status`
+reports `lifecycleMode` as `closed`, `disposable_validation`, or `verified`.
+`wallet_lifecycle_verified_` is still `false`, and execution still returns
+`zone_identity_unavailable`.
+
+Validation: 167 core helper tests pass (159 existing plus 8 new gate tests).
+They cover a missing, relative, or unmarked root, a wrong or symlinked marker,
+a symlinked root, `..` escapes, sibling-prefix paths, and symlinks inside the
+root that point outside it. These helper tests were built with g++ 11 on
+Linux against a minimal local stand-in for `logos_test.h`, not the Logos SDK
+harness. `field_wallet_module.cpp` type-checks with `-Wall -Wextra` against
+stand-in SDK headers. The real macOS Nix module build, an app launch, and
+the propagation of the variable into the module process have not been run.
+
+Disposable lifecycle checks still to run on the host (never against real
+wallet files):
+
+1. Create the root and marker, for example
+   `mkdir -p ~/fw-v04-disposable && printf 'field-wallet-v04-disposable\n' > ~/fw-v04-disposable/.field-wallet-v04-disposable`.
+   Point LEZ's wallet directory inside it and export the variable for the app
+   that launches the module. Confirm `wallet_status` reports
+   `disposable_validation` and a `storagePath` inside the root. If that path is
+   outside the root, lifecycle calls must fail with
+   `wallet_outside_disposable_root`.
+2. Fresh encrypted wallet: create with a password, save, restart, and open it
+   with the correct password. Then confirm that an incorrect password fails
+   and leaves the wallet closed. Confirm that switching while another wallet
+   is open reports `wallet_switch_requires_restart`.
+3. Copied 0.3 wallet: copy a disposable 0.3 `config.json` and `storage.json`
+   into the root with `cp`, recording checksums of the source files first.
+   Open the copy (an empty password for an unencrypted 0.3 wallet), save,
+   restart, and reopen. Confirm that the source checksums are unchanged.
+4. Record the results here. Only after steps 2 and 3 pass, consider setting
+   `wallet_lifecycle_verified_` and exposing account and balance views on 0.4.
+
+The zone half of gate 2 is still open. The reviewed upstream interface
+exposes no verified zone ID, so grants and requests are still bound only by
+storage path.
