@@ -1,0 +1,59 @@
+#pragma once
+
+// What the wallet UI may show about a wallet-origin request. Outcome labels
+// are deliberately narrow:
+//   pending        prepared, never submitted
+//   executing      submission in progress (on restart this loads as
+//                  indeterminate)
+//   submitted      LEZ accepted it with a transaction hash; not yet seen
+//                  on chain. Not "succeeded".
+//   included       seen on chain by a poll. Inclusion is not proof of
+//                  successful execution (a reverted action is included).
+//   failed         definitely not broadcast
+//   rejected       declined before submission
+//   indeterminate  may or may not be on chain; never retried automatically
+// The raw LEZ result is never exposed; only a pollable hash is.
+
+#include <nlohmann/json.hpp>
+
+#include "transaction_request_store.h"
+
+namespace field {
+
+inline const char* walletOutcomeLabel(TransactionRequestStatus status)
+{
+    switch (status) {
+    case TransactionRequestStatus::Pending: return "pending";
+    case TransactionRequestStatus::Executing: return "executing";
+    case TransactionRequestStatus::Succeeded: return "submitted";
+    case TransactionRequestStatus::Included: return "included";
+    case TransactionRequestStatus::ExecutionFailed: return "failed";
+    case TransactionRequestStatus::Rejected: return "rejected";
+    case TransactionRequestStatus::Indeterminate: return "indeterminate";
+    }
+    return "indeterminate";
+}
+
+inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
+{
+    const auto hash = pollableTxHash(request);
+    std::string included_hash;
+    if (request.status == TransactionRequestStatus::Included) {
+        const auto doc = nlohmann::json::parse(request.result, nullptr, false);
+        if (doc.is_object() && doc.contains("tx_hash") && doc["tx_hash"].is_string())
+            included_hash = doc["tx_hash"].get<std::string>();
+    }
+
+    return {
+        {"requestId", request.id},
+        {"accountId", request.account_id},
+        {"destinationAccountId", request.destination_account_id},
+        {"amountLe16Hex", request.amount_le16_hex},
+        {"outcome", walletOutcomeLabel(request.status)},
+        {"txHash", hash.has_value() ? *hash : included_hash},
+        {"pollable", hash.has_value()},
+        {"feeReviewed", request.fee_review.has_value()},
+    };
+}
+
+} // namespace field
