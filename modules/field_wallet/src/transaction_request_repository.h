@@ -5,12 +5,32 @@
 
 #include <filesystem>
 #include <fstream>
+
+#include <fcntl.h>
+#include <unistd.h>
 #include <iterator>
 #include <string>
 #include <system_error>
 #include <utility>
 
 namespace field {
+
+// Flushes a file's (or directory's) contents to stable storage. On macOS,
+// fsync only reaches the drive cache, so F_FULLFSYNC is tried first.
+inline bool syncPathToDisk(const std::filesystem::path& path, bool directory)
+{
+    const int fd = ::open(path.c_str(), directory ? O_RDONLY : O_RDWR);
+    if (fd < 0)
+        return false;
+    bool synced = false;
+#ifdef F_FULLFSYNC
+    synced = ::fcntl(fd, F_FULLFSYNC) == 0;
+#endif
+    if (!synced)
+        synced = ::fsync(fd) == 0;
+    ::close(fd);
+    return synced;
+}
 
 enum class TransactionLoadStatus {
     Loaded,
@@ -125,6 +145,15 @@ public:
             }
         }
 
+        // The journal records Executing before a submit; it must be on disk,
+        // not only in the page cache, before anything is broadcast.
+        if (!syncPathToDisk(temporary, false)) {
+            std::filesystem::remove(
+                temporary,
+                ec);
+            return false;
+        }
+
         std::filesystem::rename(
             temporary,
             path_,
@@ -136,6 +165,13 @@ public:
                 ec);
             return false;
         }
+
+        // Best effort: persist the rename itself. The new contents are
+        // already durable, and failing here would leave memory and disk
+        // disagreeing about a save that did happen.
+        (void)syncPathToDisk(
+            parent.empty() ? std::filesystem::path(".") : parent,
+            true);
 
         return true;
     }

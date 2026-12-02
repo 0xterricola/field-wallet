@@ -507,8 +507,23 @@ inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const
     if (success && !tx_hash.empty() && error.empty())
         return {ExecutionOutcome::Accepted, tx_hash, ""};
 
-    if (!success && tx_hash.empty() && !error.empty())
-        return {ExecutionOutcome::Rejected, "", "lez_error"};
+    // A failed submit is "not sent" only for errors lez_core raises before
+    // anything reaches the sequencer, or for an explicit sequencer refusal.
+    // Network (8), storage, internal (99) and unknown errors can follow a
+    // send whose response was lost, so they stay indeterminate.
+    if (!success && tx_hash.empty() && !error.empty()) {
+        switch (lezFfiErrorNumber(error).value_or(-1)) {
+        case 10:   // AccountNotFound
+        case 11:   // KeyNotFound
+        case 12:   // InsufficientFunds (pre-send check)
+        case 21:   // PayerCannotFund ("Incorrect fee" refusal by the sequencer)
+        case 25:   // WrongPassword
+        case 26:   // WouldRevert (local simulation)
+            return {ExecutionOutcome::Rejected, "", "lez_error"};
+        default:
+            return {ExecutionOutcome::Indeterminate, "", "submit_error_may_have_sent"};
+        }
+    }
 
     return {ExecutionOutcome::Indeterminate, tx_hash, "ambiguous_result"};
 }

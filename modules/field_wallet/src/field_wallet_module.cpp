@@ -3560,19 +3560,24 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
     out["requestId"] = request_id;
 
+    // If a result cannot be journaled, the request stays Executing on disk
+    // and is recovered as indeterminate after a restart; never report it as
+    // a clean failure the user might "fix" by sending again.
     if (outcome.outcome == field::ExecutionOutcome::Rejected) {
-        transaction_state_.markExecutionFailed(request_id, lez_result);
+        const bool recorded =
+            transaction_state_.markExecutionFailed(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "execution_failed";
-        out["status"] = "failed";
+        out["code"] = recorded ? "execution_failed" : "persistence_failed";
+        out["status"] = recorded ? "failed" : "indeterminate";
         out["reason"] = outcome.reason;
         return diagnosticDump("execute_transaction", out);
     }
 
     if (outcome.outcome == field::ExecutionOutcome::Indeterminate) {
-        transaction_state_.markIndeterminate(request_id, lez_result);
+        const bool recorded =
+            transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "execution_indeterminate";
+        out["code"] = recorded ? "execution_indeterminate" : "persistence_failed";
         out["status"] = "indeterminate";
         out["reason"] = outcome.reason;
         if (!outcome.tx_hash.empty())
@@ -3589,9 +3594,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             ? submitted["fee"] : nlohmann::json());
 
     if (fee_check != field::FeeCheck::Match) {
-        transaction_state_.markIndeterminate(request_id, lez_result);
+        const bool recorded =
+            transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "submitted_fee_mismatch";
+        out["code"] = recorded ? "submitted_fee_mismatch" : "persistence_failed";
         out["reason"] = field::feeCheckCode(fee_check);
         out["status"] = "indeterminate";
         out["txHash"] = outcome.tx_hash;
