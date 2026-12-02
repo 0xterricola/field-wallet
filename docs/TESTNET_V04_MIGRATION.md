@@ -541,3 +541,48 @@ phrase recorded at creation, a new throwaway password, and a blank sequencer.
    and `restoretest` must never be funded or reused.**
 
 Both are addressed in the next commit, pending its native QML test.
+
+## 2026-12-01 checkpoint: wallet switching across restart
+
+Two isolated launches into the same disposable root (`ISOLATION OK`; the
+disposable-root variable reached the `lez_core` and `field_wallet` hosts).
+
+**Switch while a wallet is open (refused, as designed).** With `restoretest`
+open, the operator chose LEZ Wallet from the wallet menu. The chooser marked
+LEZ Wallet **Restart required** and kept `restoretest` as **Current**, with
+its accounts unchanged. LEZ keeps one live wallet handle per module instance
+and has no close operation, so Field returns `wallet_switch_requires_restart`
+instead of pretending to switch. All five wallet files (both wallets'
+`storage.json`/`config.json` and `restoretest`'s `storage.nullifiers`)
+were byte-identical before and after. The post-run check found no
+modified files under the real user directories, and the redacted log had no
+redactions.
+
+**Restart into the other wallet: passed.** After quitting and relaunching,
+the operator opened LEZ Wallet directly with its own password. It loaded with
+`Accounts (2)` (1 public, 1 private), the same public account
+(`5c79098f…b9922c`), and balance `0`; the wallet menu read LEZ Wallet. File
+checksums were unchanged and no new files appeared. The `lez_core` host
+connected to the testnet sequencer (`-> 65.21.205.58:443`, 50 samples) from
+the moment the wallet opened.
+
+**Observations:**
+- Both wallets derive from the same seed, so they show the same public account.
+  This is the expected result of the restore test, not cross-wallet leakage.
+- The allowlisted result lines from `d6ff9d9` still did not appear with
+  `QT_FORCE_STDERR_LOGGING=1`: the standalone host forwards output from
+  `logos_host` modules (`[out] [lez_core] …`) but not from `ui-host`, where
+  the UI backend runs. Next: emit the same allowlisted outcomes from the
+  `field_wallet` core module, whose output is forwarded.
+- `FieldWalletView.qml:2368` logs `TypeError: Cannot read property
+  'keycardAccountId' of null` when the backend is not yet attached. It is
+  harmless; it is fixed with a null guard in the next UI commit.
+
+**Gate 3 status.** Disposable v0.4 lifecycle checks are complete for fresh
+wallets: encrypted create, wrong-password rejection, reopen after restart,
+deterministic seed restore with testnet sync, account discovery, balance
+retrieval over the wallet's own connection, and refused in-session switching
+with switching across restart. Still open before lifting the lifecycle gate:
+copied-0.3 migration (no disposable fixture), reviewer sign-off on this
+evidence, and a decision on `storage.nullifiers` being plaintext.
+`wallet_lifecycle_verified_` stays `false`; Send and execution stay closed.
