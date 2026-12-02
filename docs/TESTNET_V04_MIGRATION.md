@@ -819,3 +819,32 @@ poll paths have not yet run against testnet.
 5. Unlock order is unchanged: gate 2 zone pinning, then gate 4 end-to-end on
    a disposable funded testnet account, then a reviewed change that enables
    submission.
+
+## 2026-12-02 checkpoint: live unfunded dry run against testnet
+
+The rebuilt app (`24407f6` failure-code mapping) ran in the disposable root
+with `FIELD_WALLET_DIAGNOSTICS=basic`. The operator opened LEZ Wallet
+(unfunded, burned test wallet) and prepared a public send of 1 base unit to a
+placeholder recipient (`bb…bb`). They then ran **Review fee**.
+
+- UI: "Prepared and verified · Request 1 · Pending · Software signing", then
+  `review: fee_review_insufficient_funds`. "Submission not enabled" stayed
+  disabled.
+- Log chain: `op=prepare_public_transfer ok=true`, then `lez_core`
+  `[ffi] Transfer failed: InsufficientFundsError` and
+  `transfer_public: wallet FFI error 12`, then
+  `op=review_transfer ok=false code=fee_review_insufficient_funds`. No
+  redactions; diagnostics carried codes only.
+- No broadcast: the journal (`transactions.json`, version 5) holds one
+  wallet-origin request in `pending`, with `feeReview: null` and an empty
+  result. No `tx_hash` appears anywhere.
+- The `lez_core` process kept its connection to the testnet sequencer
+  throughout (228 socket samples), so the simulation was evaluated against
+  live chain state.
+
+This validates the live dry-run path, the upstream failure shape (failed dry
+runs report `is_dry_run: false` with the FFI error text), Field's specific
+error mapping, and the guarantee that a failed review attaches nothing and
+leaves the request pending. A successful review needs a newly created,
+never-exposed disposable wallet funded on testnet. The burned test wallets
+must not be funded.
