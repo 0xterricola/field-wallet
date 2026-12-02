@@ -1341,6 +1341,13 @@ std::string FieldWalletModule::wallet_create(
         std::filesystem::exists(
             paths->config);
 
+    // Never turn a leftover legacy v0.3 config into a v0.4 one.
+    if (config_existed && walletConfigIsLegacyV03(paths->config)) {
+        out["ok"] = false;
+        out["code"] = "legacy_wallet_unsupported";
+        return diagnosticDump("create", out);
+    }
+
     if (!writeWalletConfig(
             paths->config,
             sequencer_addr)) {

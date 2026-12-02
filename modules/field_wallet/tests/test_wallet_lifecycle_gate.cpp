@@ -194,3 +194,12 @@ LOGOS_TEST(lifecycle_decision_verified_mode_is_unrestricted)
                         field::walletLifecycleMode(true, std::nullopt))),
                     std::string("verified"));
 }
+
+LOGOS_TEST(fresh_v04_lifecycle_is_verified_outside_disposable_root)
+{
+    // Reviewed switch (Gate 3). Changing it is part of a reviewed change.
+    LOGOS_ASSERT_TRUE(field::kWalletLifecycleVerified);
+    LOGOS_ASSERT_TRUE(field::evaluateWalletLifecyclePaths(
+        field::kWalletLifecycleVerified, std::nullopt,
+        {"/Users/someone/Library/Application Support/Logos/wallet/config.json"}).allowed);
+}

@@ -2,13 +2,19 @@
 
 // Wallet lifecycle gate for the LEZ v0.4 migration.
 //
-// Create, restore, open, and switch stay closed until the v0.4 lifecycle is
-// verified. Before then, an operator may run the lifecycle checks against
-// disposable wallet data only: a directory named by
-// FIELD_WALLET_V04_DISPOSABLE_ROOT that also contains a marker file. Every
-// config and storage path touched by a lifecycle call must resolve inside that
-// directory. Real wallet files outside it are never opened or written by the
-// v0.4 runtime. This gate does not enable transaction submission.
+// Gate 3 (approved 2026-12-02) verified the lifecycle of fresh v0.4 software
+// wallets: create, restore, open, reopen and switch. With
+// kWalletLifecycleVerified set, those operations work on wallet paths
+// outside a disposable root. Before verification, an operator could run them
+// only against disposable wallet data: a directory named by
+// FIELD_WALLET_V04_DISPOSABLE_ROOT that also contains a marker file, with
+// every config and storage path resolving inside it. That mode remains
+// available when the switch is off.
+//
+// Legacy v0.3 wallets stay refused regardless of this switch (open, switch,
+// and create over an existing legacy config all report
+// legacy_wallet_unsupported). This gate does not enable transaction
+// submission, which has its own master switch (submission_gate.h).
 
 #include <algorithm>
 #include <filesystem>
@@ -19,6 +25,9 @@
 #include <vector>
 
 namespace field {
+
+// Reviewed switch: fresh v0.4 software-wallet lifecycle is verified (Gate 3).
+inline constexpr bool kWalletLifecycleVerified = true;
 
 inline constexpr const char* kDisposableRootEnv =
     "FIELD_WALLET_V04_DISPOSABLE_ROOT";

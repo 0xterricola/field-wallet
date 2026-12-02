@@ -5,6 +5,7 @@
 #include <string>
 
 #include <logos_module_context.h>
+#include "wallet_lifecycle_gate.h"
 #include "logos_sdk.h"
 #include "provider_state.h"
 #include "access_request_store.h"
@@ -200,7 +201,7 @@ private:
     // loaded at open, so nothing counts as verified until a reopen.
     bool zone_bound_pending_reopen_ = false;
     // Enabled only after disposable v0.4 lifecycle and migration tests.
-    bool wallet_lifecycle_verified_ = false;
+    bool wallet_lifecycle_verified_ = field::kWalletLifecycleVerified;
 
     // Session-only Keycard metadata. No PIN or secret material is retained.
     std::string keycard_account_id_;

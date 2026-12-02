@@ -1079,3 +1079,26 @@ Clean-checkout results (`scripts/validate-clean-checkout.sh`):
   (`/nix/store/2xm2xy5sx72dxf4qr0i8vy89nlkx7wzm-field-wallet-testnet`).
 - Local clone of `review/v04-lifecycle-verified` (`59e5684`): core 216/216 and
   startup passed with lifecycle `verified`.
+## Proposed (review branch): fresh v0.4 lifecycle outside the disposable root
+
+Branch `review/v04-lifecycle-verified`, kept out of PR #2 until reviewed.
+
+- `kWalletLifecycleVerified = true` in `wallet_lifecycle_gate.h`, based on
+  Gate 3 approval. Create, restore, open, reopen and switch then work on wallet
+  paths outside a disposable root, such as the standard Logos user directory.
+  The disposable-root mode remains for the switch-off state. A unit test
+  asserts the switch, so changing it is a reviewed change.
+- Legacy refusal is unchanged and independent of the switch: open and
+  switch refuse v0.3 configs. Default-wallet creation now also refuses a
+  leftover legacy config instead of rewriting it into v0.4 form
+  (`legacy_wallet_unsupported`). Named create and restore already refuse
+  any existing config.
+- Unaffected: submission master switch (still closed), zone pin and binding,
+  durable writes, quarantine.
+- Tester release: the launcher keeps its dedicated data folder either way.
+
+Review points:
+- the real-user data location this enables (developer `ui-dev` runs without
+  `--user-dir` would use the standard Logos user directory);
+- whether any v0.3 wallet may already sit at the default path on testers'
+  machines. It would be refused, never opened or converted.
