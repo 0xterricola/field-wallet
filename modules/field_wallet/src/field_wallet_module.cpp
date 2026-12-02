@@ -11,10 +11,12 @@
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
+#include "wallet_lifecycle_gate.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -293,6 +295,14 @@ bool writeWalletConfig(
     return output.good();
 }
 
+// Re-read on each lifecycle call so the disposable root cannot outlive the
+// operator's environment or marker file.
+std::optional<std::filesystem::path> configuredDisposableRoot()
+{
+    return field::resolveDisposableValidationRoot(
+        std::getenv(field::kDisposableRootEnv));
+}
+
 constexpr const char* kRecoveryBackupPendingFile =
     ".field-recovery-backup-pending";
 
@@ -426,6 +436,12 @@ std::string FieldWalletModule::wallet_status()
         out["code"] = "approval_not_authorized";
         return out.dump();
     }
+
+    out["lifecycleMode"] =
+        field::walletLifecycleModeName(
+            field::walletLifecycleMode(
+                wallet_lifecycle_verified_,
+                configuredDisposableRoot()));
 
     logos::CallError ready_error;
 
@@ -704,7 +720,11 @@ std::string FieldWalletModule::wallet_create_named(
         return out.dump();
     }
 
-    if (!wallet_lifecycle_verified_) {
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_migration_review_required";
         return out.dump();
@@ -764,6 +784,18 @@ std::string FieldWalletModule::wallet_create_named(
         namedWalletPaths(
             *default_paths,
             wallet_name);
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposable_root,
+            {paths.config, paths.storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return out.dump();
+    }
 
     if (std::filesystem::exists(paths.config) ||
         std::filesystem::exists(paths.storage)) {
@@ -891,7 +923,11 @@ std::string FieldWalletModule::wallet_restore_named(
         return out.dump();
     }
 
-    if (!wallet_lifecycle_verified_) {
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_migration_review_required";
         return out.dump();
@@ -956,6 +992,18 @@ std::string FieldWalletModule::wallet_restore_named(
         namedWalletPaths(
             *default_paths,
             wallet_name);
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposable_root,
+            {paths.config, paths.storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return out.dump();
+    }
 
     if (std::filesystem::exists(paths.config) ||
         std::filesystem::exists(paths.storage)) {
@@ -1117,7 +1165,11 @@ std::string FieldWalletModule::wallet_create(
         return out.dump();
     }
 
-    if (!wallet_lifecycle_verified_) {
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_migration_review_required";
         return out.dump();
@@ -1161,6 +1213,18 @@ std::string FieldWalletModule::wallet_create(
     if (!paths.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_dir_unavailable";
+        return out.dump();
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposable_root,
+            {paths->config, paths->storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
         return out.dump();
     }
 
@@ -1363,7 +1427,11 @@ std::string FieldWalletModule::wallet_open(
         return out.dump();
     }
 
-    if (!wallet_lifecycle_verified_) {
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_migration_review_required";
         return out.dump();
@@ -1391,6 +1459,18 @@ std::string FieldWalletModule::wallet_open(
         storage_path.empty()) {
         out["ok"] = false;
         out["code"] = "wallet_paths_required";
+        return out.dump();
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposable_root,
+            {config_path, storage_path});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
         return out.dump();
     }
 
@@ -1472,7 +1552,11 @@ std::string FieldWalletModule::wallet_switch(
         return out.dump();
     }
 
-    if (!wallet_lifecycle_verified_) {
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_migration_review_required";
         return out.dump();
@@ -1482,6 +1566,18 @@ std::string FieldWalletModule::wallet_switch(
         storage_path.empty()) {
         out["ok"] = false;
         out["code"] = "wallet_paths_required";
+        return out.dump();
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposable_root,
+            {config_path, storage_path});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
         return out.dump();
     }
 
