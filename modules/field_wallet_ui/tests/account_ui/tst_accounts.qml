@@ -48,6 +48,8 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property bool walletExecutionUnsafe: false
+        property int walletUnmatchedQuarantine: 0
         property string zoneBindingJson: ""
         property string zoneBindingResult: ""
         property string zoneBindingError: ""
@@ -110,6 +112,8 @@ Item {
             fakeBackend.opens = 0
             fakeBackend.unlockPasswordForwarded = false
             view.operationPending = false
+            fakeBackend.walletExecutionUnsafe = false
+            fakeBackend.walletUnmatchedQuarantine = 0
             fakeBackend.zoneBindingJson = ""
             fakeBackend.zoneBindingResult = ""
             fakeBackend.boundZone = ""
@@ -333,6 +337,33 @@ Item {
             verify(!findChild(view, "zoneReviewButton").visible)
             fakeBackend.zoneBindingJson = "not json"
             tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+        }
+        function test_experimentalBadgeAlwaysVisible() {
+            var badge = findChild(view, "experimentalBadge")
+            verify(badge.visible)
+            verify(badge.children[0].text.indexOf("TESTNET") >= 0)
+            fakeBackend.walletState = "configured"
+            verify(badge.visible)
+            view.privacyMode = true
+            verify(badge.visible)
+            view.privacyMode = false
+            fakeBackend.walletState = "open"
+        }
+        function test_safetyBannerGivesRecoveryGuidance() {
+            var banner = findChild(view, "safetyBanner")
+            verify(!banner.visible)
+            fakeBackend.walletExecutionUnsafe = true
+            tryVerify(function() { return banner.visible })
+            var text = findChild(view, "safetyBannerText").text
+            verify(text.indexOf("halted") >= 0)
+            verify(text.indexOf("Do not send it again") >= 0)
+            fakeBackend.walletExecutionUnsafe = false
+            fakeBackend.walletUnmatchedQuarantine = 2
+            tryVerify(function() {
+                return findChild(view, "safetyBannerText").text.indexOf("2 transactions") >= 0 })
+            verify(findChild(view, "safetyBannerText").text.indexOf("transactions.quarantine.json") >= 0)
+            fakeBackend.walletUnmatchedQuarantine = 0
+            tryVerify(function() { return !banner.visible })
         }
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"

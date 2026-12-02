@@ -431,6 +431,33 @@ private slots:
         QVERIFY(!backend.sendReviewBusy());
     }
 
+    void walletHistorySurfacesSafetySignals() {
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()},
+             {"executionUnsafe", true}, {"unmatchedQuarantine", 2}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        QVERIFY(backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 2);
+
+        // Older cores omit the fields: clear.
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()}});
+        backend.refreshWalletTransactions();
+        QVERIFY(!backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 0);
+
+        // Malformed values fail toward the warning.
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()},
+             {"executionUnsafe", "no"}, {"unmatchedQuarantine", -1}});
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 1);
+        QVERIFY(!backend.walletTransactionsError().isEmpty());
+    }
+
     static QJsonObject zonePreview(const QString& code) {
         return QJsonObject{
             {"ok", true}, {"code", code}, {"pendingReopen", false},

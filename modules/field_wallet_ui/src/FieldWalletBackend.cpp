@@ -1822,6 +1822,8 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendFeeReviewJson(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
+    setWalletExecutionUnsafe(false);
+    setWalletUnmatchedQuarantine(0);
     setZoneBindingJson(QString());
     setZoneBindingError(QString());
     setZoneBindingResult(QString());
@@ -2248,8 +2250,25 @@ void FieldWalletBackend::refreshWalletTransactions()
                 const auto verified = verifiedWalletTransactions(
                     result.value(QStringLiteral("requests")).toArray());
 
+                // Safety signals: absent on older cores (treated as clear);
+                // present but malformed fails toward the warning.
+                const QJsonValue unsafeValue =
+                    result.value(QStringLiteral("executionUnsafe"));
+                const QJsonValue unmatchedValue =
+                    result.value(QStringLiteral("unmatchedQuarantine"));
+                const bool unsafeOk =
+                    unsafeValue.isUndefined() || unsafeValue.isBool();
+                const bool unmatchedOk =
+                    unmatchedValue.isUndefined() ||
+                    (unmatchedValue.isDouble() && unmatchedValue.toDouble() >= 0 &&
+                     unmatchedValue.toDouble() == static_cast<double>(unmatchedValue.toInt()));
+
+                setWalletExecutionUnsafe(!unsafeOk || unsafeValue.toBool());
+                setWalletUnmatchedQuarantine(unmatchedOk ? unmatchedValue.toInt() : 1);
+
                 if (!verified.has_value() ||
-                    !result.value(QStringLiteral("requests")).isArray()) {
+                    !result.value(QStringLiteral("requests")).isArray() ||
+                    !unsafeOk || !unmatchedOk) {
                     setWalletTransactionsJson(QStringLiteral("[]"));
                     setWalletTransactionsError(QStringLiteral(
                         "Transaction history failed verification."));

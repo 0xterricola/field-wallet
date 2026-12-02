@@ -489,6 +489,28 @@ Rectangle {
         }
     }
 
+    readonly property bool executionUnsafe:
+        !!(backend && backend.walletExecutionUnsafe)
+    readonly property int unmatchedQuarantine:
+        backend && backend.walletUnmatchedQuarantine ? backend.walletUnmatchedQuarantine : 0
+
+    readonly property string safetyBannerText: {
+        if (walletState !== "open")
+            return ""
+        var parts = []
+        if (executionUnsafe)
+            parts.push("Field Wallet could not save the record of a transaction that may have "
+                + "been sent, so all sending is halted until you restart. Do not send it again. "
+                + "Quit Field Wallet, check free disk space and folder permissions, then reopen it.")
+        if (unmatchedQuarantine > 0)
+            parts.push(unmatchedQuarantine + (unmatchedQuarantine === 1
+                    ? " transaction that may have been sent is" : " transactions that may have been sent are")
+                + " missing from your history. Do not repeat similar transfers until you have "
+                + "checked the recipient's balance. Keep transactions.quarantine.json in the "
+                + "Field Wallet data folder for support.")
+        return parts.join("\n\n")
+    }
+
     readonly property string zoneBannerText: {
         if (walletState !== "open")
             return ""
@@ -1039,6 +1061,34 @@ Rectangle {
                     : root.cyan
                 opacity: 0.8
                 font.pixelSize: 11
+            }
+        }
+
+        // A possibly sent transaction that could not be recorded. Shown above
+        // everything else, with what to do, and never dismissible.
+        Rectangle {
+            id: safetyBanner
+            objectName: "safetyBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: safetyText.implicitHeight + 24
+            visible: root.safetyBannerText.length > 0
+            radius: 12
+            color: "#2A1416"
+            border.width: 1
+            border.color: "#e07a7a"
+
+            Text {
+                id: safetyText
+                objectName: "safetyBannerText"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                wrapMode: Text.WordWrap
+                text: root.safetyBannerText
+                color: root.primary
+                font.pixelSize: 12
             }
         }
 
@@ -5155,6 +5205,32 @@ Repeater {
                     horizontalAlignment: Text.AlignHCenter
                 }
             }
+        }
+    }
+
+    // Always visible on every screen: this build is for testnet only.
+    Rectangle {
+        id: experimentalBadge
+        objectName: "experimentalBadge"
+        z: 10001
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 14
+        anchors.bottomMargin: 14
+        width: experimentalText.implicitWidth + 20
+        height: 26
+        radius: 13
+        color: "#E61A1608"
+        border.width: 1
+        border.color: "#a8863a"
+
+        Text {
+            id: experimentalText
+            anchors.centerIn: parent
+            text: "EXPERIMENTAL · TESTNET ONLY · no real funds"
+            color: "#e6c46a"
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
         }
     }
 

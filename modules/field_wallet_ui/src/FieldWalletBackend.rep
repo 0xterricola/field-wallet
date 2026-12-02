@@ -39,6 +39,8 @@ class FieldWalletBackend
     PROP(QString walletTransactionsJson READONLY)
     PROP(QString walletTransactionsError READONLY)
     PROP(bool walletPollBusy READONLY)
+    PROP(bool walletExecutionUnsafe READONLY)
+    PROP(int walletUnmatchedQuarantine READONLY)
     PROP(QString zoneBindingJson READONLY)
     PROP(QString zoneBindingError READONLY)
     PROP(QString zoneBindingResult READONLY)
