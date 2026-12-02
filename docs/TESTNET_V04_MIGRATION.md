@@ -384,7 +384,7 @@ The standalone `ui-dev` app launched from HEAD `befb9ba` with `HOME` and
 - **Logos cache signatures:** the narinfo for `core-ffi` and
   `lez_core-module-lib` carries `Sig: public:...`. The configured key named
   `public` exactly matches the flake's key (it comes from
-  `/etc/nix/nix.custom.conf`, and `lumos` is a trusted user), yet Nix rejects
+  `/etc/nix/nix.custom.conf`, and the operator account is a trusted user), yet Nix rejects
   those paths as unsigned by a trusted key. There is no narinfo for
   `core-ffi-deps`. Likely causes: the cache now signs with a different
   key under the same name, or the running daemon has not reloaded
@@ -478,7 +478,7 @@ encrypted persistence across restart, and that a rejected unlock writes
 nothing.
 
 **Wallet-originated network traffic: passed.** The `lez_core` `logos_host`
-process (not the shell or UI) held `TCP 192.168.1.178:* -> 65.21.205.58:443
+process (not the shell or UI) held `TCP <LAN address>:* -> 65.21.205.58:443
 ESTABLISHED`: 23 samples in the first relaunch and 118 in the second.
 `65.21.205.58` is the address `testnet.lez.logos.co` resolved to in the
 netcheck. `nettop` counted about 4.7 KB in and 604 B out for that process.
