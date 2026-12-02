@@ -456,3 +456,44 @@ Wallet connectivity is **not yet passed**. At the time of the RPC check the
 only host-to-sequencer reachability. Wallet-originated requests are measured
 next with a per-process socket and byte watcher during reopen and balance
 retrieval.
+
+## 2026-12-01 checkpoint: restart, wrong-password rejection, reopen, wallet connectivity
+
+The app was relaunched twice into the same disposable root
+(`--user-dir <root>/session`, `ISOLATION OK` both times) with the per-process
+network watcher running. The operator drove the UI.
+
+**Wrong password (22:46:36).** The UI showed `open: wallet_open_failed` and
+stayed on the wallet chooser with the wallet closed. `lez_core` logged
+`open: wallet_ffi_open FFI error 25`. The line before it contained a sensitive
+keyword and was replaced with `[REDACTED line: sensitive keyword]` before
+reaching disk.
+
+**Correct password.** The same wallet reopened after a full app restart with
+`Accounts (2)` (1 public, 1 private), the same public account ID as at
+creation, and balance `0`. The encrypted `storage.json` and `config.json`
+SHA-256 checksums were identical before Step 3, after the wrong-password
+attempt, and after reopening; no other file in the root changed. This shows
+encrypted persistence across restart, and that a rejected unlock writes
+nothing.
+
+**Wallet-originated network traffic: passed.** The `lez_core` `logos_host`
+process (not the shell or UI) held `TCP 192.168.1.178:* -> 65.21.205.58:443
+ESTABLISHED`: 23 samples in the first relaunch and 118 in the second.
+`65.21.205.58` is the address `testnet.lez.logos.co` resolved to in the
+netcheck. `nettop` counted about 4.7 KB in and 604 B out for that process.
+The connection first appeared after a successful unlock (22:46:52, after the
+22:46:36 rejection) and was present while the balance was displayed. TLS
+hides individual RPC calls, so balance retrieval is shown by the UI value
+together with this traffic, not by per-request capture. A new public account's
+balance of `0` is consistent with an unfunded account.
+
+**Result logging.** `d6ff9d9` adds allowlisted, non-secret result lines to
+the UI backend. They did not appear in these runs: on macOS, Qt writes `qInfo`
+to unified logging unless `QT_FORCE_STDERR_LOGGING=1`. The launch script now
+sets it for later steps. Validation: UI backend suite (including a
+no-secrets log test) passed, QML 8/8, `ui-dev` rebuilt.
+
+Remaining in this gate: seed restoration into a named wallet and switching
+between wallets. Copied-0.3 migration stays deferred, because no disposable
+0.3 fixture exists.
