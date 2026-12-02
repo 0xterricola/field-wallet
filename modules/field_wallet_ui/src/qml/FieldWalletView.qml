@@ -470,6 +470,61 @@ Rectangle {
         return digits
     }
 
+    // Exact display helpers for base-unit integers held as decimal strings.
+    // No floating point: LEZ amounts are u128 and exceed 2^53. Upstream
+    // defines no decimal scale for the native token, so amounts are shown as
+    // grouped integers in base units rather than converted to a guessed unit.
+    function isDecimalString(value) {
+        return typeof value === "string" && /^[0-9]+$/.test(value)
+    }
+
+    function stripLeadingZeros(value) {
+        var trimmed = value.replace(/^0+/, "")
+        return trimmed.length ? trimmed : "0"
+    }
+
+    function groupDigits(value) {
+        if (!isDecimalString(value))
+            return "—"
+        var digits = stripLeadingZeros(value)
+        var out = ""
+        for (var i = 0; i < digits.length; ++i) {
+            if (i > 0 && (digits.length - i) % 3 === 0)
+                out += ","
+            out += digits[i]
+        }
+        return out
+    }
+
+    function addDecimal(a, b) {
+        if (!isDecimalString(a) || !isDecimalString(b))
+            return ""
+        var result = ""
+        var carry = 0
+        for (var i = a.length - 1, j = b.length - 1; i >= 0 || j >= 0 || carry; --i, --j) {
+            var sum = carry + (i >= 0 ? a.charCodeAt(i) - 48 : 0)
+                + (j >= 0 ? b.charCodeAt(j) - 48 : 0)
+            result = String(sum % 10) + result
+            carry = sum >= 10 ? 1 : 0
+        }
+        return stripLeadingZeros(result)
+    }
+
+    // -1, 0 or 1; null when either side is not a decimal string.
+    function compareDecimal(a, b) {
+        if (!isDecimalString(a) || !isDecimalString(b))
+            return null
+        var x = stripLeadingZeros(a)
+        var y = stripLeadingZeros(b)
+        if (x.length !== y.length)
+            return x.length < y.length ? -1 : 1
+        return x === y ? 0 : (x < y ? -1 : 1)
+    }
+
+    function formatBaseUnits(value) {
+        return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
+    }
+
     function refreshActivity() {
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -975,17 +1030,16 @@ Rectangle {
 
                 ColumnLayout {
                     Text {
+                        objectName: "balanceText"
                         Layout.alignment: Qt.AlignRight
-                        text: root.displayedBalanceRaw.length
-                            ? root.displayedBalanceRaw
-                            : "—"
+                        text: root.groupDigits(root.displayedBalanceRaw)
                         color: root.primary
                         font.pixelSize: 36
                         font.weight: Font.DemiBold
                     }
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: "LEZ balance"
+                        text: "LEZ balance · base units"
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -1175,9 +1229,7 @@ Rectangle {
                             {
                                 symbol: "LGO",
                                 name: "Logos",
-                                amount: root.displayedBalanceRaw.length
-                                    ? root.displayedBalanceRaw
-                                    : "—"
+                                amount: root.groupDigits(root.displayedBalanceRaw)
                             }
                         ]
 
@@ -1319,7 +1371,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: "#" + modelData.requestId + " · "
-                                        + root.le16ToDecimal(modelData.amountLe16Hex)
+                                        + root.groupDigits(root.le16ToDecimal(modelData.amountLe16Hex))
                                         + " → " + root.shortAccount(modelData.destinationAccountId)
                                         + (modelData.txHash.length
                                             ? " · tx " + modelData.txHash.substring(0, 10) + "…"
@@ -3598,6 +3650,13 @@ Repeater {
         readonly property bool feeReviewBusy:
             !!(root.backend && root.backend.sendReviewBusy)
 
+        // Exact: amount from the prepared request plus the reviewed maximum fee.
+        readonly property string maximumDebit:
+            feeReview && preparedTransaction && preparedTransaction.amountLe16Hex
+                ? root.addDecimal(root.le16ToDecimal(preparedTransaction.amountLe16Hex),
+                                  feeReview.maxCharge)
+                : ""
+
         readonly property var recoveredPending: {
             if (!root.backend ||
                 !root.backend.sendPendingTransactionsJson)
@@ -3816,6 +3875,15 @@ Repeater {
                 }
 
                 Text {
+                    objectName: "sendAmountPreview"
+                    Layout.fillWidth: true
+                    visible: root.isDecimalString(sendAmount.text.trim())
+                    text: "= " + root.formatBaseUnits(sendAmount.text.trim())
+                    color: root.secondary
+                    font.pixelSize: 11
+                }
+
+                Text {
                     Layout.fillWidth: true
                     visible: sendRecipient.text.length > 0
                         && !sendDialog.recipientValid
@@ -3997,10 +4065,10 @@ Repeater {
                     spacing: 4
 
                     Text {
+                        objectName: "sendFeeMaximum"
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? "Maximum fee · " + sendDialog.feeReview.maxCharge
-                                + " base units"
+                            ? "Maximum fee · " + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
                             : ""
                         color: root.primary
                         font.pixelSize: 14
@@ -4009,10 +4077,34 @@ Repeater {
                     }
 
                     Text {
+                        objectName: "sendFeeTotal"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: sendDialog.maximumDebit.length
+                            ? "Amount + maximum fee · " + root.formatBaseUnits(sendDialog.maximumDebit)
+                            : ""
+                        color: root.primary
+                        font.pixelSize: 13
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        objectName: "sendFeeBalanceWarning"
+                        Layout.fillWidth: true
+                        visible: sendDialog.maximumDebit.length > 0
+                            && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
+                        text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
+                            + ") may not cover the amount plus the maximum fee."
+                        color: "#e0a458"
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? "Fee at current state · " + sendDialog.feeReview.feeAtHead
-                                + " · Tip · " + sendDialog.feeReview.tip
+                            ? "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
+                                + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
                             : ""
                         color: root.secondary
                         font.pixelSize: 12
@@ -4023,7 +4115,9 @@ Repeater {
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
                             ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
-                                + " · Any surplus over the settled fee is refunded."
+                                + (sendDialog.feeReview.kind === "private"
+                                    ? " · Any unused reserve is refunded."
+                                    : " · The fee charged cannot exceed the maximum.")
                             : ""
                         color: root.secondary
                         font.pixelSize: 12
@@ -4646,21 +4740,70 @@ Repeater {
         }
     }
 
+    // Recovery phrase backup: show the words numbered (not selectable, so
+    // they are not casually copied to the clipboard), then ask for three of
+    // them at random positions before the phrase is cleared for good.
     Rectangle {
+        id: recoveryBackup
+        objectName: "recoveryBackupOverlay"
         visible: root.recoveryPhrase.length > 0
 
         anchors.fill: parent
         color: root.color
         z: 30
 
+        readonly property var words:
+            root.recoveryPhrase.trim().length
+                ? root.recoveryPhrase.trim().split(/\s+/) : []
+        property bool verifying: false
+        property var checkIndices: []
+        property bool mismatch: false
+
+        function pickIndices() {
+            var chosen = []
+            while (chosen.length < Math.min(3, words.length)) {
+                var i = Math.floor(Math.random() * words.length)
+                if (chosen.indexOf(i) < 0)
+                    chosen.push(i)
+            }
+            chosen.sort(function(a, b) { return a - b })
+            checkIndices = chosen
+        }
+
+        function resetCheck() {
+            verifying = false
+            mismatch = false
+            checkIndices = []
+            recoveryCheck0.text = ""
+            recoveryCheck1.text = ""
+            recoveryCheck2.text = ""
+        }
+
+        function confirmWords() {
+            var fields = [recoveryCheck0, recoveryCheck1, recoveryCheck2]
+            for (var k = 0; k < checkIndices.length; ++k) {
+                if (fields[k].text.trim().toLowerCase()
+                        !== words[checkIndices[k]].toLowerCase()) {
+                    mismatch = true
+                    return
+                }
+            }
+            resetCheck()
+            if (root.backend)
+                root.backend.clearRecoveryPhrase()
+        }
+
+        onVisibleChanged: resetCheck()
+
         ColumnLayout {
-            width: Math.min(600, parent.width - 48)
+            width: Math.min(620, parent.width - 48)
             anchors.centerIn: parent
             spacing: 16
 
             Text {
                 Layout.fillWidth: true
-                text: "Back up your recovery phrase"
+                text: recoveryBackup.verifying
+                    ? "Confirm your backup" : "Back up your recovery phrase"
                 color: root.primary
                 font.pixelSize: 23
                 font.weight: Font.DemiBold
@@ -4669,71 +4812,154 @@ Repeater {
 
             Text {
                 Layout.fillWidth: true
-                text:
-                    "Write these words down and store them somewhere safe. "
-                    + "Field will clear them from this screen after you continue."
-
+                text: recoveryBackup.verifying
+                    ? "Enter the words at these positions from your written copy. "
+                        + "Field clears the phrase after this and cannot show it again."
+                    : "Write these " + recoveryBackup.words.length + " words down in order "
+                        + "and keep them somewhere safe and offline. They are the only way "
+                        + "to restore this wallet."
                 color: root.secondary
                 font.pixelSize: 14
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
             }
 
-            TextArea {
+            GridLayout {
+                objectName: "recoveryWordGrid"
+                visible: !recoveryBackup.verifying
                 Layout.fillWidth: true
-                Layout.preferredHeight: 150
+                columns: 3
+                rowSpacing: 8
+                columnSpacing: 8
 
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
+                Repeater {
+                    model: recoveryBackup.words
 
-                text: root.recoveryPhrase
-                color: root.primary
-                font.family: "Monospace"
-                font.pixelSize: 15
+                    Rectangle {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        radius: 10
+                        color: root.panel
+                        border.width: 1
+                        border.color: "#31524f"
 
-                background: Rectangle {
-                    radius: 16
-                    color: root.panel
-                    border.width: 1
-                    border.color: "#31524f"
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            text: (index + 1) + ".  " + modelData
+                            color: root.primary
+                            font.family: "Menlo"
+                            font.pixelSize: 14
+                        }
+                    }
+                }
+            }
+
+            // Three fixed fields (not created in a Repeater) so they can be
+            // cleared reliably and never keep a word after confirmation.
+            GridLayout {
+                visible: recoveryBackup.verifying
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 8
+
+                Text {
+                    text: recoveryBackup.checkIndices.length > 0
+                        ? "Word " + (recoveryBackup.checkIndices[0] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck0
+                    objectName: "recoveryCheck0"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
+                }
+                Text {
+                    text: recoveryBackup.checkIndices.length > 1
+                        ? "Word " + (recoveryBackup.checkIndices[1] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck1
+                    objectName: "recoveryCheck1"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
+                }
+                Text {
+                    text: recoveryBackup.checkIndices.length > 2
+                        ? "Word " + (recoveryBackup.checkIndices[2] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck2
+                    objectName: "recoveryCheck2"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
                 }
             }
 
             Text {
+                objectName: "recoveryMismatch"
                 Layout.fillWidth: true
-                text:
-                    "Do not share this phrase with anyone. "
-                    + "Field support will never ask for it."
-
-                color: root.cyan
+                visible: recoveryBackup.mismatch
+                text: "Those words do not match. Check your written copy, or go back to the phrase."
+                color: "#e07a7a"
                 font.pixelSize: 13
+                wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
             }
 
-            Rectangle {
+            Text {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 44
-                radius: 13
-                color: "#16302b"
-                border.width: 1
-                border.color: "#2d786b"
+                visible: !recoveryBackup.verifying
+                text: "Do not share this phrase or photograph it. Field support will never ask for it."
+                color: root.cyan
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+            }
 
-                Text {
-                    anchors.centerIn: parent
-                    text: "I've backed it up"
-                    color: root.primary
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Button {
+                    objectName: "recoveryBackButton"
+                    visible: recoveryBackup.verifying
+                    text: "Back to the phrase"
+                    onClicked: recoveryBackup.resetCheck()
                 }
 
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor; anchors.fill: parent
+                Item { Layout.fillWidth: true }
 
+                Button {
+                    objectName: "recoveryWrittenButton"
+                    visible: !recoveryBackup.verifying
+                    text: "I've written it down"
                     onClicked: {
-                        if (root.backend)
-                            root.backend.clearRecoveryPhrase()
+                        recoveryBackup.pickIndices()
+                        recoveryBackup.verifying = true
                     }
+                }
+
+                Button {
+                    objectName: "recoveryConfirmButton"
+                    visible: recoveryBackup.verifying
+                    text: "Confirm backup"
+                    enabled: recoveryCheck0.text.trim().length > 0
+                        && (recoveryBackup.checkIndices.length < 2 || recoveryCheck1.text.trim().length > 0)
+                        && (recoveryBackup.checkIndices.length < 3 || recoveryCheck2.text.trim().length > 0)
+                    onClicked: recoveryBackup.confirmWords()
                 }
             }
         }

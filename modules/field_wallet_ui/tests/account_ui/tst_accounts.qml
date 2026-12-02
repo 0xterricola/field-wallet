@@ -48,6 +48,8 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property int recoveryClears: 0
+        function clearRecoveryPhrase() { recoveryClears++; recoveryPhrase = "" }
         property bool walletExecutionUnsafe: false
         property int walletUnmatchedQuarantine: 0
         property string zoneBindingJson: ""
@@ -114,6 +116,7 @@ Item {
             view.operationPending = false
             fakeBackend.walletExecutionUnsafe = false
             fakeBackend.walletUnmatchedQuarantine = 0
+            fakeBackend.recoveryPhrase = ""
             fakeBackend.zoneBindingJson = ""
             fakeBackend.zoneBindingResult = ""
             fakeBackend.boundZone = ""
@@ -364,6 +367,54 @@ Item {
             verify(findChild(view, "safetyBannerText").text.indexOf("transactions.quarantine.json") >= 0)
             fakeBackend.walletUnmatchedQuarantine = 0
             tryVerify(function() { return !banner.visible })
+        }
+        function test_recoveryBackupRequiresWordsFromTheWrittenCopy() {
+            var words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+                         "golf", "hotel", "india", "juliet", "kilo", "lima"]
+            fakeBackend.recoveryClears = 0
+            fakeBackend.recoveryPhrase = words.join(" ")
+            var overlay = findChild(view, "recoveryBackupOverlay")
+            tryVerify(function() { return overlay.visible })
+            verify(findChild(view, "recoveryWordGrid").visible)
+
+            mouseClick(findChild(view, "recoveryWrittenButton"))
+            tryVerify(function() { return overlay.verifying })
+            compare(overlay.checkIndices.length, 3)
+
+            var f0 = findChild(view, "recoveryCheck0")
+            var f1 = findChild(view, "recoveryCheck1")
+            var f2 = findChild(view, "recoveryCheck2")
+            f0.text = words[overlay.checkIndices[0]]
+            f1.text = words[overlay.checkIndices[1]]
+            f2.text = "wrong"
+            mouseClick(findChild(view, "recoveryConfirmButton"))
+            verify(findChild(view, "recoveryMismatch").visible)
+            compare(fakeBackend.recoveryClears, 0)
+
+            // Case and surrounding spaces are forgiven; anything else is not.
+            f2.text = "  " + words[overlay.checkIndices[2]].toUpperCase() + " "
+            mouseClick(findChild(view, "recoveryConfirmButton"))
+            tryCompare(fakeBackend, "recoveryClears", 1)
+            compare(f0.text, "")
+            compare(f2.text, "")
+            tryVerify(function() { return !overlay.visible })
+        }
+        function test_amountsAreExactAndGrouped() {
+            compare(view.groupDigits("0"), "0")
+            compare(view.groupDigits("1234567"), "1,234,567")
+            compare(view.groupDigits("000999"), "999")
+            compare(view.groupDigits("340282366920938463463374607431768211455"),
+                    "340,282,366,920,938,463,463,374,607,431,768,211,455")
+            compare(view.groupDigits("12a"), "—")
+            compare(view.addDecimal("340282366920938463463374607431768211455", "1"),
+                    "340282366920938463463374607431768211456")
+            compare(view.addDecimal("999", "1"), "1000")
+            compare(view.compareDecimal("9007199254740993", "9007199254740992"), 1)
+            compare(view.compareDecimal("0005", "5"), 0)
+            compare(view.compareDecimal("x", "5"), null)
+            fakeBackend.balanceRaw = "5000000"
+            tryCompare(findChild(view, "balanceText"), "text", "5,000,000")
+            fakeBackend.balanceRaw = "0"
         }
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"
