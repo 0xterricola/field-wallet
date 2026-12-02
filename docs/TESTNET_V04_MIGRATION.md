@@ -244,3 +244,77 @@ wallet files):
 The zone half of gate 2 is still open. The reviewed upstream interface
 exposes no verified zone ID, so grants and requests are still bound only by
 storage path.
+
+## 2026-12-01 checkpoint: native macOS Phase 1 results
+
+Host: macOS 27.2.1 arm64, Determinate Nix 3.22.5 (Nix 2.35.2), HEAD `3ddf9d7`.
+
+| Check | Result |
+| --- | --- |
+| Core module `nix build` | Passed; includes the disposable-root gate. |
+| UI module `nix build` | Passed. |
+| UI backend suite (Qt 6.9.2, native) | 1/1 ctest passed. |
+| Send amount suite (native) | 1/1 ctest passed. |
+| Core `.#unit-tests` | Failed in an upstream dependency, before Field tests ran. |
+| UI `.#ui-dev` bundle | Failed on the same upstream dependency. |
+| QML account suite | Failed to load the view (test environment, below). |
+
+Both failed builds stop at `logos-execution-zone-core-ffi-deps-0.1.0`. The
+`risc0-sys` 1.5.1 build script compiles Metal kernels and fails because the
+Xcode Metal Toolchain is missing (`xcodebuild -downloadComponent
+MetalToolchain`). The target needs the full `logos-lez_core-module` runtime
+(core module and UI builds only need its headers). It is built locally because
+Nix rejects the Logos cache substitutes for `lez_core-module-lib`, `core-ffi`,
+and the Logos SDK: they are not signed by a key in the daemon's
+`trusted-public-keys`, and the flake's `extra-trusted-public-keys` does not
+take effect on this host. Fixing either host prerequisite (trust the Logos
+cache key, or install the Metal Toolchain) unblocks both targets. Field code
+is not involved.
+
+The QML failure is the test harness. The dev shell's `qmltestrunner` is not
+Qt-wrapped and searches only `<qtdeclarative>/bin/qml`, so `QtQuick.Controls`
+and `QtQuick.Layouts` are "not installed" and `Wallet.FieldWalletView` is
+unavailable. `modules/field_wallet_ui/tests/run-native-tests.sh` passes the
+real import directories.
+
+`nix flake update field_wallet` left the UI lock byte-identical. The UI's
+`field_wallet` input is a relative `path:` input with no narHash, so it always
+evaluates the current core source. The lock still resolves `lez_core`
+`bffb708` and LEZ `3478211`, with no `411adc8f` or Keycard nodes.
+
+Config schema defect found by tracing LEZ v0.4.1 `lez/wallet/src/config.rs`:
+`WalletConfig` requires one `sequencer` object and ignores unknown keys, while
+Field wrote the 0.3 `sequencers` array. Field-created configs would fail to
+parse. Fixed in `walletConfigForV04` (5 helper tests, 172 total). A copied 0.3
+wallet's own `config.json` still has the 0.3 shape and will not open on v0.4
+until its copy is converted; Field's open path does not rewrite configs.
+
+`~/.field-wallet-basecamp-test-20260929-211033` is a Basecamp sandbox HOME
+(staged UI plugin, Logos Storage node data, logs). Phase 1 found no
+`config.json`/`storage.json` wallet pair within four levels. A deeper names-only
+search is part of the rerun. No disposable 0.3 wallet is confirmed yet.
+
+### Upstream zone identity (LEZ `3478211`, `lez_core` `bffb708`)
+
+- A zone ID is `SHA-256("/LEZ/v0.4/GenesisZone" || channel_id || genesis_block_hash)`
+  (`lez/chain_state/src/apply.rs`, `genesis_zone`). A re-genesis on the same
+  channel produces a new zone, so old signatures do not replay.
+- The sequencer serves JSON-RPC `getZoneId` (`lez/sequencer/service/rpc`),
+  returning the head state's zone as 32 bytes hex.
+- The wallet signs for `WalletConfig.zone_id` when set; otherwise it uses the
+  sequencer's `getZoneId` ("Unset, the sequencer's is trusted",
+  `lez/wallet/src/lib.rs` `zone()`).
+- Neither `core_ffi.h` nor the `lez_core` 0.8.0 module API exposes a zone,
+  channel, or genesis getter to Field. The only config accessor is
+  `get_sequencer_addr`.
+- The pinned source publishes no testnet zone ID. `networks/testnet.json` is a
+  sequencer operator template: its `channel_id` (`0101…01`) matches the local
+  and docker configs, and the genesis hash exists only after the chain starts.
+
+Conclusion: `getZoneId` is asserted by the endpoint, not independently
+verified. The authoritative binding upstream supports is pinning `zone_id` in
+the wallet config, which makes LEZ refuse to sign for any other zone. Field
+still needs an out-of-band verified value to pin, such as a published testnet
+zone ID or a cross-check of `channel_id` and the genesis hash against Bedrock.
+Until that source is chosen, `verified_zone_id_` stays empty and execution
+stays closed.
