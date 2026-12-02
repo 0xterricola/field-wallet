@@ -186,11 +186,21 @@ struct ZonePin {
     std::string_view source;        // where the values were verified
 };
 
-// Reviewed pins. Intentionally empty: no zone has been verified from a
-// source independent of the sequencer yet, so execution stays closed.
-// Adding an entry requires a reviewed commit citing `source`.
+// Reviewed pins. Each entry must be verified from a source independent of
+// the sequencer and added in a reviewed commit citing `source`; see
+// docs/TESTNET_V04_MIGRATION.md. A pin never opens submission by itself
+// (submission_gate.h). If a network re-geneses, its zone changes and bound
+// wallets fail closed until the pin is re-verified and updated.
 inline constexpr ZonePin kZonePins[] = {
-    {"", "", "", "", "", ""},  // placeholder; never matches (see isValidZonePin)
+    {"lez-testnet",
+     "https://testnet.lez.logos.co",
+     "0404040404040404040404040404040404040404040404040404040404040404",
+     "ecf7242b99f61c56286c0007d13189dca873f142f46487a3c45f7dfeff37096e",
+     "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+     "2026-12-02: LEZ genesis block 1 read from an operator-run Bedrock node's "
+     "immutable L1 inscription at slot 4518176 on channel 0404..04; block hash "
+     "recomputed from its bytes; bytes, hash and derived zone match the "
+     "sequencer's getBlock(1) and getZoneId"},
 };
 
 inline bool isValidZonePin(const ZonePin& pin)

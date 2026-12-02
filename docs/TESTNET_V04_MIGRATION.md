@@ -848,3 +848,80 @@ error mapping, and the guarantee that a failed review attaches nothing and
 leaves the request pending. A successful review needs a newly created,
 never-exposed disposable wallet funded on testnet. The burned test wallets
 must not be funded.
+
+## 2026-12-02 checkpoint: wallet history, Activity panel, Gate 2 pin, execution hardening
+
+Submission remains closed. PR #2 remains unmerged.
+
+### Wallet history and Activity panel (`884a6e1`, `ad8376d`, `9c3d10a`)
+
+- `wallet_list_transactions` returns scoped request summaries from the v5
+  journal; the UI backend rejects the whole list on any malformed entry.
+- The Activity panel lists requests newest first and survives restarts. Labels:
+  pending "Prepared · not submitted" (plus "fee reviewed"), submitted
+  "Submitted · waiting to appear on chain", included "On chain · outcome not
+  verified", rejected "Rejected", failed "Not sent", indeterminate "Unknown
+  outcome · do not resend". Inclusion is never shown as success, because
+  `poll_transaction_status` reports inclusion only.
+- Chain status checks run only from a per-row "Check status" action, one at a
+  time. Natively validated: UI backend, 12/12 QML, `ui-dev`.
+
+### Gate 2: independently verified testnet zone pin
+
+Upstream derivation: the genesis block is LEZ `block_id` 1; its hash is
+`SHA-256("/LEE/v0.3/Message/Block/" ‖ 8 zero bytes ‖ borsh(HashableBlockData))`;
+the zone is `SHA-256("/LEZ/v0.4/GenesisZone" ‖ channel_id ‖ genesis_hash)`.
+The sequencer inscribes every block, genesis included (bundled with channel
+creation), on its L1 channel as `borsh(Block)`.
+
+Verification (`.v04-validation/lez_genesis_from_l1.py`, read-only, resumable)
+on the operator's own Bedrock node, which runs no LEZ software:
+
+- scanned immutable L1 blocks descending from LIB slot 4659978 via
+  `/cryptarchia/blocks_range`; 1993 inscriptions on channel `0404…04`;
+- genesis inscription at L1 slot 4518176: block_id 1, zero parent, timestamp 0,
+  stored hash equal to the hash recomputed from its bytes:
+  `ecf7242b99f61c56286c0007d13189dca873f142f46487a3c45f7dfeff37096e`;
+- inscription bytes and hash equal the sequencer's `getBlock(1)` (status byte
+  excluded);
+- derived zone `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`
+  equals the sequencer's `getZoneId`; re-derived separately during review.
+
+The pin is the single entry in `kZonePins` for `https://testnet.lez.logos.co`
+(exact endpoint match). `isValidZonePin` re-derives the zone at runtime. New
+wallets get `zone_id` written; existing configs without `zone_id` report
+`wallet_zone_unpinned` until an explicit, user-confirmed binding step exists.
+If the testnet re-geneses, bound wallets fail closed until the pin is
+re-verified. Re-run the scanner before any decision to enable submission.
+
+### Submission master switch
+
+A valid pin would previously have been the last lock on execution.
+`submission_gate.h` adds `kTransactionSubmissionEnabled = false`, checked first
+in the execution path (`submission_disabled`), independent of zone binding and
+fee review. A unit test asserts it stays closed.
+
+### Execution pipeline review
+
+Sound already: `Executing` is journaled before any submit; restart converts
+`Executing` to indeterminate; execution starts only from `Pending` under the
+store lock; indeterminate is never retried. Fixed:
+
+- Failed submits were all classified "not sent". Upstream maps sequencer
+  client errors (including lost responses) to FFI error 8, and storage or
+  unknown failures to other codes, which can follow a broadcast. Only
+  pre-send errors (10, 11, 12, 25, 26) and the sequencer's explicit fee
+  refusal (21) now count as rejected; everything else is indeterminate.
+- Journal writes are now flushed to stable storage before the rename
+  (`F_FULLFSYNC` on macOS, else `fsync`), with a best-effort directory sync.
+- A result that cannot be journaled is reported as `persistence_failed` with
+  status indeterminate, never as a clean failure.
+
+### Deposits: fast path and finality fallback
+
+LEZ v0.4.1 sequencers mint a deposit observed on the current L1 branch before
+finality in a "pinned" block, whose L1 transaction re-spends the deposit notes
+so it is valid only on a branch containing them. If the channel committee does
+not sign the pin within half a block interval, the block goes out unpinned and
+the deposit waits for L1 finality. A pinned mint is itself reversible by an L1
+reorg until final.

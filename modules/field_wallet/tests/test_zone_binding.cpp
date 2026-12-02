@@ -46,12 +46,20 @@ LOGOS_TEST(genesis_zone_derivation_matches_upstream_formula)
     LOGOS_ASSERT_FALSE(field::deriveGenesisZone(std::string(64, 'A'), kVectorGenesis).has_value());
 }
 
-LOGOS_TEST(shipped_pin_table_verifies_nothing)
+LOGOS_TEST(shipped_testnet_pin_is_the_independently_verified_zone)
 {
-    LOGOS_ASSERT_FALSE(field::zonePinForSequencer("https://testnet.lez.logos.co").has_value());
+    const auto pin = field::zonePinForSequencer("https://testnet.lez.logos.co");
+    LOGOS_ASSERT_TRUE(pin.has_value());
+    LOGOS_ASSERT_EQ(std::string(pin->zone_id),
+                    std::string("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"));
+    LOGOS_ASSERT_EQ(std::string(pin->genesis_hash),
+                    std::string("ecf7242b99f61c56286c0007d13189dca873f142f46487a3c45f7dfeff37096e"));
+    // Exact endpoint match only.
     LOGOS_ASSERT_FALSE(field::zonePinForSequencer("").has_value());
-    for (const field::ZonePin& pin : field::kZonePins)
-        LOGOS_ASSERT_FALSE(field::isValidZonePin(pin));
+    LOGOS_ASSERT_FALSE(field::zonePinForSequencer("https://testnet.lez.logos.co/").has_value());
+    LOGOS_ASSERT_FALSE(field::zonePinForSequencer("http://testnet.lez.logos.co").has_value());
+    for (const field::ZonePin& shipped : field::kZonePins)
+        LOGOS_ASSERT_TRUE(field::isValidZonePin(shipped));
 }
 
 LOGOS_TEST(pins_must_derive_their_zone)
