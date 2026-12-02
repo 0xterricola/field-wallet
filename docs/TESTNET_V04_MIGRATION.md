@@ -1097,6 +1097,28 @@ Branch `review/v04-lifecycle-verified`, kept out of PR #2 until reviewed.
   durable writes, quarantine.
 - Tester release: the launcher keeps its dedicated data folder either way.
 
+Review (2026-12-02) of every lifecycle write path with the switch on:
+
+- Named create and restore refuse any existing config or storage. Default
+  create refused existing storage but rewrote a leftover config. It now
+  refuses any existing config: `legacy_wallet_unsupported` for v0.3, else
+  `wallet_already_exists`. Cleanup after a failed create or restore only
+  removes files that the same call created.
+- Open and switch refuse v0.3 configs and write nothing to the wallet folder.
+  Zone binding never replaces a `zone_id`. Wallet display names live in UI
+  settings, not in wallet folders.
+- **Fixed:** with the switch on, a configured disposable root was ignored,
+  so the release launcher's folder no longer confined lifecycle paths. Worse,
+  an invalid root (missing or wrong marker) fell back silently to the
+  unconfined mode. Now a configured root always confines, even when verified,
+  and a configured but invalid root closes the lifecycle
+  (`disposable_root_invalid`). Only a run with no root configured gets
+  unconfined verified mode (`lifecycleMode=verified`). The launcher reports
+  `disposable_validation`.
+- Known limit: UI settings (wallet display names, last selected account) use
+  Qt's per-user preferences, which `--user-dir` does not isolate. They hold
+  no secrets or keys.
+
 Review points:
 - the real-user data location this enables (developer `ui-dev` runs without
   `--user-dir` would use the standard Logos user directory);

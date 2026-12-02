@@ -203,3 +203,40 @@ LOGOS_TEST(fresh_v04_lifecycle_is_verified_outside_disposable_root)
         field::kWalletLifecycleVerified, std::nullopt,
         {"/Users/someone/Library/Application Support/Logos/wallet/config.json"}).allowed);
 }
+
+LOGOS_TEST(configured_root_confines_even_a_verified_lifecycle)
+{
+    TempDir dir;
+    const fs::path root = markedRoot(dir);
+    const auto resolved = field::resolveDisposableValidationRoot(root.c_str());
+    LOGOS_ASSERT_TRUE(resolved.has_value());
+
+    // The tester launcher's folder still confines a verified lifecycle.
+    LOGOS_ASSERT_FALSE(field::evaluateWalletLifecyclePaths(
+        true, true, resolved, {"/elsewhere/storage.json"}).allowed);
+    LOGOS_ASSERT_EQ(field::evaluateWalletLifecyclePaths(
+        true, true, resolved, {"/elsewhere/storage.json"}).code,
+        std::string("wallet_outside_disposable_root"));
+    LOGOS_ASSERT_TRUE(field::evaluateWalletLifecyclePaths(
+        true, true, resolved, {(*resolved / "wallet" / "storage.json").string()}).allowed);
+    LOGOS_ASSERT_TRUE(field::walletLifecycleMode(true, true, resolved) ==
+                      field::WalletLifecycleMode::DisposableValidation);
+}
+
+LOGOS_TEST(invalid_configured_root_closes_instead_of_dropping_confinement)
+{
+    // Configured, but the marker is missing or wrong: never fall back to
+    // the unconfined verified mode.
+    const auto decision = field::evaluateWalletLifecyclePaths(
+        true, true, std::nullopt, {"/anywhere/storage.json"});
+    LOGOS_ASSERT_FALSE(decision.allowed);
+    LOGOS_ASSERT_EQ(decision.code, std::string("disposable_root_invalid"));
+    LOGOS_ASSERT_TRUE(field::walletLifecycleMode(true, true, std::nullopt) ==
+                      field::WalletLifecycleMode::Closed);
+
+    // Not configured at all: the verified lifecycle applies.
+    LOGOS_ASSERT_TRUE(field::evaluateWalletLifecyclePaths(
+        true, false, std::nullopt, {"/anywhere/storage.json"}).allowed);
+    LOGOS_ASSERT_TRUE(field::walletLifecycleMode(true, false, std::nullopt) ==
+                      field::WalletLifecycleMode::Verified);
+}

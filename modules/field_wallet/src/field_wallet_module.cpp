@@ -355,6 +355,13 @@ std::string diagnosticDump(
 
 // Re-read on each lifecycle call so the disposable root cannot outlive the
 // operator's environment or marker file.
+// Whether the operator configured a disposable root at all (valid or not).
+bool disposableRootRequested()
+{
+    const char* value = std::getenv(field::kDisposableRootEnv);
+    return value != nullptr && *value != '\0';
+}
+
 std::optional<std::filesystem::path> configuredDisposableRoot()
 {
     return field::resolveDisposableValidationRoot(
@@ -539,6 +546,7 @@ std::string FieldWalletModule::wallet_status()
         field::walletLifecycleModeName(
             field::walletLifecycleMode(
                 wallet_lifecycle_verified_,
+                disposableRootRequested(),
                 configuredDisposableRoot()));
 
     logos::CallError ready_error;
@@ -886,6 +894,7 @@ std::string FieldWalletModule::wallet_create_named(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             disposable_root,
             {paths.config, paths.storage});
 
@@ -1095,6 +1104,7 @@ std::string FieldWalletModule::wallet_restore_named(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             disposable_root,
             {paths.config, paths.storage});
 
@@ -1319,6 +1329,7 @@ std::string FieldWalletModule::wallet_create(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             disposable_root,
             {paths->config, paths->storage});
 
@@ -1341,10 +1352,14 @@ std::string FieldWalletModule::wallet_create(
         std::filesystem::exists(
             paths->config);
 
-    // Never turn a leftover legacy v0.3 config into a v0.4 one.
-    if (config_existed && walletConfigIsLegacyV03(paths->config)) {
+    // Never write over an existing config: a leftover legacy v0.3 config is
+    // refused as such, any other existing config as an existing wallet.
+    if (config_existed) {
         out["ok"] = false;
-        out["code"] = "legacy_wallet_unsupported";
+        out["code"] = walletConfigIsLegacyV03(paths->config)
+            ? "legacy_wallet_unsupported"
+            : "wallet_already_exists";
+        out["configPath"] = paths->config;
         return diagnosticDump("create", out);
     }
 
@@ -1573,6 +1588,7 @@ std::string FieldWalletModule::wallet_open(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             disposable_root,
             {config_path, storage_path});
 
@@ -1687,6 +1703,7 @@ std::string FieldWalletModule::wallet_switch(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             disposable_root,
             {config_path, storage_path});
 
@@ -3223,6 +3240,7 @@ std::string FieldWalletModule::wallet_bind_zone(
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
             wallet_lifecycle_verified_,
+            disposableRootRequested(),
             configuredDisposableRoot(),
             {current_config_path_});
 

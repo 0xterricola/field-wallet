@@ -139,17 +139,33 @@ inline bool isWithinDisposableRoot(
     return false;
 }
 
+// A configured disposable root always confines lifecycle operations, even
+// when the lifecycle is verified: the operator asked for isolation (the
+// tester release launcher sets one). A root that is configured but invalid
+// closes the lifecycle instead of silently dropping the confinement.
+inline WalletLifecycleMode walletLifecycleMode(
+    bool lifecycle_verified,
+    bool root_requested,
+    const std::optional<std::filesystem::path>& disposable_root)
+{
+    if (disposable_root.has_value())
+        return WalletLifecycleMode::DisposableValidation;
+
+    if (root_requested)
+        return WalletLifecycleMode::Closed;
+
+    if (lifecycle_verified)
+        return WalletLifecycleMode::Verified;
+
+    return WalletLifecycleMode::Closed;
+}
+
 inline WalletLifecycleMode walletLifecycleMode(
     bool lifecycle_verified,
     const std::optional<std::filesystem::path>& disposable_root)
 {
-    if (lifecycle_verified)
-        return WalletLifecycleMode::Verified;
-
-    if (disposable_root.has_value())
-        return WalletLifecycleMode::DisposableValidation;
-
-    return WalletLifecycleMode::Closed;
+    return walletLifecycleMode(
+        lifecycle_verified, disposable_root.has_value(), disposable_root);
 }
 
 struct WalletLifecycleDecision {
@@ -159,14 +175,18 @@ struct WalletLifecycleDecision {
 
 inline WalletLifecycleDecision evaluateWalletLifecyclePaths(
     bool lifecycle_verified,
+    bool root_requested,
     const std::optional<std::filesystem::path>& disposable_root,
     const std::vector<std::string>& wallet_paths)
 {
-    if (lifecycle_verified)
-        return {true, ""};
+    if (root_requested && !disposable_root.has_value())
+        return {false, "disposable_root_invalid"};
 
-    if (!disposable_root.has_value())
+    if (!disposable_root.has_value()) {
+        if (lifecycle_verified)
+            return {true, ""};
         return {false, "wallet_migration_review_required"};
+    }
 
     if (wallet_paths.empty())
         return {false, "wallet_outside_disposable_root"};
@@ -184,6 +204,15 @@ inline WalletLifecycleDecision evaluateWalletLifecyclePaths(
         return {false, "wallet_outside_disposable_root"};
 
     return {true, ""};
+}
+
+inline WalletLifecycleDecision evaluateWalletLifecyclePaths(
+    bool lifecycle_verified,
+    const std::optional<std::filesystem::path>& disposable_root,
+    const std::vector<std::string>& wallet_paths)
+{
+    return evaluateWalletLifecyclePaths(
+        lifecycle_verified, disposable_root.has_value(), disposable_root, wallet_paths);
 }
 
 } // namespace field
