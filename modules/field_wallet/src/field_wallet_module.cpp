@@ -284,17 +284,7 @@ bool writeWalletConfig(
     if (ec)
         return false;
 
-    std::ofstream output(
-        config_path,
-        std::ios::trunc);
-
-    if (!output)
-        return false;
-
-    output << config.dump(2) << '\n';
-    output.flush();
-
-    return output.good();
+    return field::writeFileDurably(config_path, config.dump(2) + "\n");
 }
 
 // Calls the lez_core transfer for a request's route. `dry_run` simulates;
