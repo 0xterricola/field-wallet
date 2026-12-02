@@ -674,3 +674,58 @@ lifecycle. It does **not** flip anything by itself:
 - [ ] Legacy v0.3 stays refused until a fixture-based migration checkpoint.
 - [ ] The follow-up change enabling lifecycle outside disposable mode is
       scheduled as its own review.
+
+## Gate 4 start: fee review, dry run, and execution outcomes
+
+**Upstream contract (lez_core 0.8.0, `bffb708`).** Every native transfer
+takes `fee_params_json` (`""` for wallet defaults, or any of `gas_limit`,
+`max_fee`, `tip`, `headroom_blocks` as decimal strings, `payer`,
+`refund_to`, `payer_is_public`, `allow_revert`) and `dry_run`. Every result
+is `{success, tx_hash, error, is_dry_run, dry_run, fee}`:
+
+- `dry_run`: `null` on a real send; on a dry run, a report with `fee_state`,
+  `cycles`, `fee_at_head`, `reserve_at_head`, `wire_bytes`,
+  `revert_reason`, `headroom_blocks`, `exec_ceiling`, `stor_ceiling`,
+  `headroom_reserve`, `claims`, `swept`.
+- `fee`: public `{kind, payer, gas_limit, tip, max_fee}`, private
+  `{kind, payer, reserve, tip, refund_to}`, or `null`. The surplus over the
+  fee settled at inclusion is refunded.
+
+Field still calls every transfer with `"", false` (wallet defaults, no dry
+run). Execution remains closed by `zone_identity_unavailable`.
+
+**First increment: `fee_review.h` (pure, tested, not yet wired).**
+- `parseFeeReview` accepts only a successful dry run. It refuses a result
+  with a transaction hash (`fee_review_has_tx_hash`), a non-dry-run, an
+  error, a revert reason, a missing or malformed fee, or a missing report.
+  Amounts must be u128 decimals.
+- `maxCharge` is what the user is shown as the most they can pay: public
+  `max_fee`, private `reserve`.
+- `pinnedFeeParamsJson` fixes the reviewed fee for submission (public:
+  `payer`, `tip`, `gas_limit`, `max_fee`; private: `payer`, `tip`,
+  `headroom_blocks`, `refund_to`), so LEZ cannot re-estimate higher.
+- `checkSubmittedFee` requires the same kind, payer, tip, gas limit and
+  refund target, and a chargeable maximum no higher than reviewed.
+- `classifyExecutionOutcome` reports Accepted only for success with a hash
+  and no error, and Rejected only for an explicit pre-broadcast failure with
+  no hash. A transport error, an unparseable result, a hash with an error,
+  or success without a hash is Indeterminate and is never retried
+  automatically.
+
+**Next increments (submission stays locked throughout):**
+1. Persist the fee review with the prepared request (journal schema bump;
+   pre-review requests become ineligible for execution).
+2. Add a wallet-origin `wallet_review_transfer` that runs the dry run for the
+   exact prepared request, stores the review, and shows `maxCharge`,
+   `fee_at_head`, the tip and the payer in the Send review screen.
+3. Execution path: re-run the dry run immediately before submission and
+   refuse if the review would change. Submit with `pinnedFeeParamsJson`,
+   run `checkSubmittedFee` on the declared fee, and map
+   `classifyExecutionOutcome` onto the existing
+   `Succeeded`/`ExecutionFailed`/`Indeterminate` journal states.
+4. Status handling for Indeterminate and Accepted: poll by hash
+   (`poll_transaction_status` / receipt), restart recovery, and a
+   timeout that remains Indeterminate rather than failing.
+5. Unlock order: gate 2 zone pinning first, then the gate 4 end-to-end
+   checks on a disposable funded testnet account, then a reviewed change that
+   enables Send.
