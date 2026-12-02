@@ -497,3 +497,47 @@ no-secrets log test) passed, QML 8/8, `ui-dev` rebuilt.
 Remaining in this gate: seed restoration into a named wallet and switching
 between wallets. Copied-0.3 migration stays deferred, because no disposable
 0.3 fixture exists.
+
+## 2026-12-01 checkpoint: seed restoration into a named wallet
+
+After an isolated relaunch (`ISOLATION OK`, same disposable root), the
+operator used **Import wallet** with the name `restoretest`, the recovery
+phrase recorded at creation, a new throwaway password, and a blank sequencer.
+
+- **Deterministic restore: passed.** `restoretest` opened with
+  `Accounts (2)` (1 public, 1 private) and the same public account ID as the
+  original wallet (`5c79098f…b9922c`), balance `0`.
+- **Chain sync over the wallet's own connection: passed.** `lez_core` logged
+  "Syncing to block 1666 … Synced to block 1666 in 32.3 s", then synced to
+  1667 and cleaned up its trees. Its `logos_host` process held
+  `TCP -> 65.21.205.58:443` (127 samples) and received about 2.97 MB and sent
+  9.3 KB in that window. This is wallet-originated testnet traffic tied to a
+  wallet operation.
+- **Files, all inside the root:**
+  `<root>/session/module_data/lez_core/<instance>/wallet/wallets/restoretest/`
+  holds `config.json` (205 B, v0.4.1 schema, testnet sequencer, no
+  `zone_id`), `storage.json` (11,450 B, the same encrypted envelope
+  `{version, kdf, nonce, ciphertext}`), and `storage.nullifiers` (6,668 B).
+  The original wallet's checksums were unchanged.
+- **`storage.nullifiers` is plaintext.** It is LEZ's spent-nullifier cache
+  (`lez/wallet/src/storage/spent_nullifiers.rs`): per synced block, a 4-byte
+  count followed by 32-byte nullifiers. Here it is 1,667 zero counts. It holds
+  public chain data, not key material, but it is unencrypted wallet metadata
+  next to the encrypted store.
+- **No secrets in logs:** the redacted app log had no redactions and no
+  phrase or password.
+
+**UI defects found:**
+
+1. The busy overlay said "Creating wallet…" during import. `runOperation`
+   clears `operationLabel` about 60 ms after dispatch, and the overlay then
+   fell back to a hard-coded "Creating wallet…" for the rest of the
+   asynchronous restore (~35 s).
+2. The recovery phrase stayed visible during import. The import action read
+   the fields inside the deferred operation, and the overlay is translucent
+   (`#cc0b0d10`), so the phrase remained legible behind "Creating wallet…" for
+   the whole restore. An operator screenshot captured it.
+   **The phrase for this disposable wallet is therefore exposed. The wallet
+   and `restoretest` must never be funded or reused.**
+
+Both are addressed in the next commit, pending its native QML test.
