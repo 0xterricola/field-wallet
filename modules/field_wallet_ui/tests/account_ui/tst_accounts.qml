@@ -48,6 +48,13 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property string walletTransactionsJson: "[]"
+        property string walletTransactionsError: ""
+        property bool walletPollBusy: false
+        property int historyRefreshes: 0
+        property string polledRequest: ""
+        function refreshWalletTransactions() { historyRefreshes++ }
+        function pollWalletTransaction(id) { polledRequest = String(id); walletPollBusy = true }
         property int privateCreates: 0
         property int publicCreates: 0
         property string selected: ""
@@ -95,6 +102,10 @@ Item {
             fakeBackend.opens = 0
             fakeBackend.unlockPasswordForwarded = false
             view.operationPending = false
+            fakeBackend.walletTransactionsJson = "[]"
+            fakeBackend.walletTransactionsError = ""
+            fakeBackend.walletPollBusy = false
+            fakeBackend.polledRequest = ""
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -185,6 +196,92 @@ Item {
             fakeBackend.walletState = "open"
         }
 
+        function activityEntry(id, outcome, hash, pollable) {
+            return {requestId: String(id), outcome: outcome,
+                    accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                    amountLe16Hex: "e8030000000000000000000000000000",
+                    txHash: hash, pollable: pollable, feeReviewed: false}
+        }
+        function activityStatusTexts() {
+            var list = findChild(view, "activityList")
+            var texts = []
+            for (var i = 0; i < list.count; ++i) {
+                list.positionViewAtIndex(i, ListView.Contain)
+                tryVerify(function() { return list.itemAtIndex(i) !== null })
+                texts.push(findChild(list.itemAtIndex(i), "activityStatus").text)
+            }
+            return texts
+        }
+        // The Activity panel can sit below the fold of the test window.
+        function revealInWallet(item) {
+            var scroll = findChild(view, "walletScroll")
+            var flick = scroll.contentItem
+            var p = item.mapToItem(scroll, 0, 0)
+            console.log("activity item at", p.y, "of", scroll.height)
+            if (p.y < 0 || p.y + item.height > scroll.height) {
+                flick.contentY = Math.max(0, flick.contentY + p.y - 20)
+                wait(50)
+            }
+        }
+        function test_activityNeverPresentsInclusionAsSuccess() {
+            var h = "ab".repeat(32)
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                activityEntry(1, "pending", "", false),
+                activityEntry(2, "submitted", h, true),
+                activityEntry(3, "included", h, true),
+                activityEntry(4, "rejected", "", false),
+                activityEntry(5, "indeterminate", h, true),
+                activityEntry(6, "failed", "", false)])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 6)
+            var texts = activityStatusTexts()
+            // Newest first.
+            compare(texts[0], "Not sent")
+            compare(texts[1], "Unknown outcome · do not resend")
+            compare(texts[2], "Rejected")
+            compare(texts[3], "On chain · outcome not verified")
+            compare(texts[4], "Submitted · waiting to appear on chain")
+            compare(texts[5], "Prepared · not submitted")
+            for (var i = 0; i < texts.length; ++i)
+                verify(!/succe|confirm|complete/i.test(texts[i]), texts[i])
+            compare(view.le16ToDecimal("e8030000000000000000000000000000"), "1000")
+            compare(view.le16ToDecimal("ffffffffffffffffffffffffffffffff"),
+                    "340282366920938463463374607431768211455")
+            compare(view.le16ToDecimal("zz"), "?")
+        }
+        function test_activityCheckStatusIsManualAndSingle() {
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                activityEntry(7, "submitted", "cd".repeat(32), true)])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 1)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            compare(fakeBackend.polledRequest, "")
+            var check = findChild(list.itemAtIndex(0), "activityCheckStatus")
+            verify(check.visible)
+            revealInWallet(check)
+            var area = findChild(check, "activityCheckStatusMouse")
+            var inList = check.mapToItem(list, 0, 0)
+            console.log("check x", inList.x, "w", check.width, "list w", list.width, "list h", list.height, "list y", list.mapToItem(view, 0, 0).y,
+                        "area enabled", area.enabled, "area w", area.width)
+            verify(area.enabled)
+            verify(inList.x >= 0 && inList.x + check.width <= list.width)
+            mouseClick(check)
+            tryCompare(fakeBackend, "polledRequest", "7")
+            compare(check.text, "Checking…")
+            fakeBackend.polledRequest = ""
+            mouseClick(check)
+            wait(50)
+            compare(fakeBackend.polledRequest, "")
+        }
+        function test_activityShowsErrorAndRefreshes() {
+            fakeBackend.walletTransactionsError = "Transaction history failed verification."
+            verify(findChild(view, "activityError").visible)
+            verify(!findChild(view, "activityEmpty").visible)
+            var before = fakeBackend.historyRefreshes
+            revealInWallet(findChild(view, "activityRefreshButton"))
+            mouseClick(findChild(view, "activityRefreshButton"))
+            tryVerify(function() { return fakeBackend.historyRefreshes > before })
+        }
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"
             view.promptWalletUnlock("/test/config.json",

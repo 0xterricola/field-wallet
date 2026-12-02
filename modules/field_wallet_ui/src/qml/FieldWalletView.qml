@@ -405,10 +405,94 @@ Rectangle {
         }
     }
 
+    // Activity is read from the local request journal, so it survives
+    // restarts. Status checks against the chain only run when the user asks.
+    readonly property var activityEntries:
+        parseActivity(backend && backend.walletTransactionsJson
+            ? backend.walletTransactionsJson : "[]")
+
+    function parseActivity(raw) {
+        try {
+            var list = JSON.parse(raw)
+            return Array.isArray(list) ? list.slice().reverse() : []
+        } catch (e) {
+            return []
+        }
+    }
+
+    // Inclusion only means the transaction is in a block; lez_core cannot
+    // yet tell us whether it executed, so it is never shown as success.
+    function activityLabel(outcome) {
+        switch (outcome) {
+        case "pending": return "Prepared · not submitted"
+        case "executing": return "Sending…"
+        case "submitted": return "Submitted · waiting to appear on chain"
+        case "included": return "On chain · outcome not verified"
+        case "failed": return "Not sent"
+        case "rejected": return "Rejected"
+        case "indeterminate": return "Unknown outcome · do not resend"
+        }
+        return "Unknown state"
+    }
+
+    function activityColor(outcome) {
+        if (outcome === "indeterminate")
+            return "#e0a458"
+        if (outcome === "rejected" || outcome === "failed")
+            return "#e07a7a"
+        if (outcome === "included")
+            return root.cyan
+        return root.primary
+    }
+
+    // Little-endian u128 hex to a decimal string without floating point.
+    function le16ToDecimal(hex) {
+        if (!/^[0-9a-fA-F]{32}$/.test(hex))
+            return "?"
+        var bytes = []
+        for (var i = 15; i >= 0; --i)
+            bytes.push(parseInt(hex.substr(i * 2, 2), 16))
+        var digits = ""
+        for (;;) {
+            var rem = 0
+            var nonzero = false
+            for (var j = 0; j < bytes.length; ++j) {
+                var cur = rem * 256 + bytes[j]
+                bytes[j] = Math.floor(cur / 10)
+                rem = cur % 10
+                if (bytes[j])
+                    nonzero = true
+            }
+            digits = rem + digits
+            if (!nonzero)
+                break
+        }
+        return digits
+    }
+
+    function refreshActivity() {
+        if (root.backend && root.walletState === "open"
+                && root.backend.refreshWalletTransactions)
+            root.backend.refreshWalletTransactions()
+    }
+
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
+        function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
+    }
+
+    Connections {
+        target: sendDialog
+        function onClosed() { root.refreshActivity() }
+    }
+
     Component.onCompleted: {
         Qt.callLater(function() {
             root.refreshWallet()
             root.refreshApprovals()
+            root.refreshActivity()
         })
     }
 
@@ -489,6 +573,7 @@ Rectangle {
 
     ScrollView {
         id: walletScroll
+        objectName: "walletScroll"
 
         visible:
             root.recoveryPhrase.length === 0
@@ -1018,29 +1103,128 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
 
-                Column {
+                ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 16
                     spacing: 12
 
-                    Text {
-                        text: "Activity"
-                        color: root.primary
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        Text {
+                            text: "Activity"
+                            color: root.primary
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            id: activityRefreshButton
+                            objectName: "activityRefreshButton"
+                            text: "Refresh"
+                            color: activityRefreshMouse.enabled ? root.cyan : root.secondary
+                            font.pixelSize: 11
+
+                            MouseArea {
+                                id: activityRefreshMouse
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                enabled: root.walletState === "open" && !!root.backend
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.refreshActivity()
+                            }
+                        }
                     }
-                    Rectangle { width: parent.width; height: 1; color: root.line }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
 
                     Text {
-                        text: "No activity data yet."
-                        color: root.secondary
+                        objectName: "activityError"
+                        visible: text.length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: root.backend && root.backend.walletTransactionsError
+                            ? root.backend.walletTransactionsError : ""
+                        color: "#e0a458"
                         font.pixelSize: 11
                     }
 
                     Text {
-                        text: "Field will populate this from real wallet transactions."
-                        color: "#66717e"
-                        font.pixelSize: 9
+                        objectName: "activityEmpty"
+                        visible: root.activityEntries.length === 0
+                            && !(root.backend && root.backend.walletTransactionsError)
+                        text: "No wallet transactions yet."
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+
+                    ListView {
+                        id: activityList
+                        objectName: "activityList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 8
+                        Layout.minimumHeight: 48
+                        model: root.activityEntries
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        delegate: RowLayout {
+                            required property var modelData
+                            width: activityList.width
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
+                                spacing: 2
+
+                                Text {
+                                    objectName: "activityStatus"
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: root.activityLabel(modelData.outcome)
+                                        + (modelData.outcome === "pending" && modelData.feeReviewed
+                                            ? " · fee reviewed" : "")
+                                    color: root.activityColor(modelData.outcome)
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: "#" + modelData.requestId + " · "
+                                        + root.le16ToDecimal(modelData.amountLe16Hex)
+                                        + " → " + root.shortAccount(modelData.destinationAccountId)
+                                        + (modelData.txHash.length
+                                            ? " · tx " + modelData.txHash.substring(0, 10) + "…"
+                                            : "")
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                }
+                            }
+
+                            Text {
+                                objectName: "activityCheckStatus"
+                                visible: modelData.pollable
+                                text: root.backend && root.backend.walletPollBusy
+                                    ? "Checking…" : "Check status"
+                                color: checkStatusMouse.enabled ? root.cyan : root.secondary
+                                font.pixelSize: 11
+
+                                MouseArea {
+                                    id: checkStatusMouse
+                                    objectName: "activityCheckStatusMouse"
+                                    anchors.fill: parent
+                                    anchors.margins: -6
+                                    enabled: !!root.backend && !root.backend.walletPollBusy
+                                        && root.walletState === "open"
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.backend.pollWalletTransaction(
+                                        Number(modelData.requestId))
+                                }
+                            }
+                        }
                     }
                 }
             }
