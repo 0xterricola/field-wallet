@@ -12,6 +12,7 @@
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
 #include "wallet_lifecycle_gate.h"
+#include "wallet_config_schema.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -252,25 +253,11 @@ bool writeWalletConfig(
         }
     }
 
-    if (config.empty()) {
-        config["seq_poll_timeout"] = "30s";
-        config["seq_tx_poll_max_blocks"] = 15;
-        config["seq_poll_max_retries"] = 10;
-        config["seq_block_poll_max_amount"] = 100;
-    }
-
-    config["sequencers"] =
-        nlohmann::json::array({
-            {
-                {
-                    "sequencer_addr",
-                    sequencer_addr.empty()
-                        ? kDefaultSequencer
-                        : sequencer_addr
-                },
-                {"basic_auth", nullptr}
-            }
-        });
+    config = field::walletConfigForV04(
+        config,
+        sequencer_addr.empty()
+            ? std::string(kDefaultSequencer)
+            : sequencer_addr);
 
     std::error_code ec;
 
