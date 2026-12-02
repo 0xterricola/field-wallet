@@ -3098,6 +3098,12 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    if (transaction_state_.isQuarantined(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_quarantined";
+        return diagnosticDump("review_transfer", out);
+    }
+
     logos::CallError ready_error;
 
     if (!lezDependencyReady(modules(), ready_error)) {
@@ -3123,8 +3129,9 @@ std::string FieldWalletModule::wallet_review_transfer(
     if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
         // A dry run must never yield a hash. Treat it as a possible
         // broadcast: record the request as indeterminate, never retry.
-        if (transaction_state_.beginExecution(request_id))
-            transaction_state_.markIndeterminate(request_id, lez_result);
+        if (!transaction_state_.beginExecution(request_id) ||
+            !transaction_state_.markIndeterminate(request_id, lez_result))
+            transaction_state_.quarantine(request_id);
         out["ok"] = false;
         out["code"] = "dry_run_returned_tx_hash";
         out["status"] = "indeterminate";
@@ -3259,8 +3266,15 @@ std::string FieldWalletModule::wallet_list_transactions()
     nlohmann::json requests = nlohmann::json::array();
 
     for (const auto& request : transaction_state_.all()) {
-        if (field::isWalletRequestForStorage(request, wallet_scope))
-            requests.push_back(field::walletRequestSummary(request));
+        if (!field::isWalletRequestForStorage(request, wallet_scope))
+            continue;
+        nlohmann::json summary = field::walletRequestSummary(request);
+        // A possibly broadcast request whose record could not be saved.
+        if (transaction_state_.isQuarantined(request.id)) {
+            summary["outcome"] = "indeterminate";
+            summary["pollable"] = false;
+        }
+        requests.push_back(std::move(summary));
     }
 
     out["ok"] = true;
@@ -3446,6 +3460,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    if (transaction_state_.isQuarantined(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_quarantined";
+        return diagnosticDump("execute_transaction", out);
+    }
+
     if (request->origin != required_origin) {
         out["ok"] = false;
         out["code"] = "transaction_origin_mismatch";
@@ -3593,8 +3613,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
 
         if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
-            if (transaction_state_.beginExecution(request_id))
-                transaction_state_.markIndeterminate(request_id, refreshed);
+            if (!transaction_state_.beginExecution(request_id) ||
+                !transaction_state_.markIndeterminate(request_id, refreshed))
+                transaction_state_.quarantine(request_id);
             out["ok"] = false;
             out["code"] = "dry_run_returned_tx_hash";
             out["status"] = "indeterminate";
@@ -3621,8 +3642,16 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     if (!transaction_state_.beginExecution(request_id)) {
+        // Either the request changed state concurrently, it is quarantined,
+        // or the Executing record could not be made durable. Nothing was
+        // sent in any case.
+        const auto now = transaction_state_.find(request_id);
         out["ok"] = false;
-        out["code"] = "request_not_pending";
+        out["code"] = transaction_state_.isQuarantined(request_id)
+            ? "request_quarantined"
+            : now.has_value() && now->status == field::TransactionRequestStatus::Pending
+                ? "persistence_failed"
+                : "request_not_pending";
         return diagnosticDump("execute_transaction", out);
     }
 

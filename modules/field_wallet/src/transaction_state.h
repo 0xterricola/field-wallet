@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <utility>
@@ -351,10 +352,29 @@ public:
 
     bool beginExecution(std::uint64_t id)
     {
+        if (isQuarantined(id))
+            return false;
         return persistMutation(
             [id](TransactionRequestStore& store) {
                 return store.beginExecution(id);
             });
+    }
+
+    // In-memory only. A request that may have been broadcast (a dry run
+    // returned a hash) but whose indeterminate record could not be
+    // persisted stays Pending in memory; quarantine keeps it from ever being
+    // executed or reviewed again in this process. After a restart the
+    // journal is authoritative again.
+    void quarantine(std::uint64_t id)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quarantined_.insert(id);
+    }
+
+    bool isQuarantined(std::uint64_t id) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return quarantined_.count(id) != 0;
     }
 
     bool markSucceeded(
@@ -401,6 +421,9 @@ public:
         const std::string& wallet_storage_path,
         const FeeReview& review)
     {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
         return persistMutation(
             [&](TransactionRequestStore& store) {
                 return store.attachFeeReview(id, wallet_storage_path, review);
@@ -417,6 +440,9 @@ public:
 
     bool cancelWalletPending(std::uint64_t id)
     {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
         return persistMutation(
             [id](TransactionRequestStore& store) {
                 return store.cancelWalletPending(id);
@@ -425,6 +451,9 @@ public:
 
     bool reject(std::uint64_t id)
     {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
         return persistMutation(
             [id](TransactionRequestStore& store) {
                 return store.reject(id);
@@ -467,6 +496,8 @@ private:
         TransactionStateStatus::Uninitialized;
 
     TransactionRequestStore store_;
+
+    std::set<std::uint64_t> quarantined_;
 
     std::optional<
         TransactionRequestRepository>

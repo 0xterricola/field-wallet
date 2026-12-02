@@ -1001,3 +1001,28 @@ gone (`zone_already_bound`) and lez_core opened the bound config normally. On
 disk the only config change is the added
 `"zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"`;
 encrypted storage is byte-identical (`00ff4121…`). Nothing was signed or sent.
+
+## 2026-12-02 review: directory flush failure after rename
+
+Question: if the rename succeeds but the directory flush fails, the save
+reports failure and memory keeps the prior state while the disk may hold the
+new one. Could that permit duplicate execution?
+
+- `beginExecution` fails: memory stays `Pending`, nothing is sent. Disk may
+  hold `Executing` (recovered as indeterminate) or `Pending`. Either is safe
+  because no submit happened. A later retry writes `Executing` again and
+  sends at most once.
+- A result record fails after a send: memory stays `Executing`, which blocks
+  re-execution. Disk falls back to the durable `Executing` record and is
+  recovered as indeterminate.
+- Gap found: when a dry run returned a transaction hash (a possible
+  broadcast), the request was moved to indeterminate only if both writes
+  succeeded. If either failed, it stayed `Pending` in memory and could have
+  been reviewed and executed again. Fixed: such a request is quarantined in
+  memory. It cannot be executed, reviewed, cancelled or rejected, and it is
+  listed as indeterminate for the rest of the process.
+- Gap found: filesystems without directory flush support (`EINVAL`/`ENOTSUP`)
+  were accepted, so a durable-looking `Executing` record could be lost on
+  power failure. Such filesystems now fail closed.
+- `beginExecution` failures now report `persistence_failed` or
+  `request_quarantined` rather than `request_not_pending`.

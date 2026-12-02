@@ -1089,3 +1089,47 @@ LOGOS_TEST(wallet_cancel_requires_pending_and_allows_new_request) {
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }
+
+LOGOS_TEST(failed_execution_record_never_starts_execution) {
+    const auto dir = cleanDir("field_wallet_begin_persist_fail");
+    field::TransactionState state;
+    state.initialize(dir);
+    const auto id = state.createWalletPublicTransfer(
+        std::string(64, 'a'), std::string(64, 'b'),
+        "e8030000000000000000000000000000", field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    // The journal's temporary path is blocked, so no write can complete.
+    std::filesystem::create_directories(dir / "transactions.json.tmp");
+    LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+    // Memory keeps the prior state: nothing was sent, nothing claims to be.
+    LOGOS_ASSERT_TRUE(state.find(*id)->status == field::TransactionRequestStatus::Pending);
+
+    // Once writes work again, execution can start exactly once.
+    std::filesystem::remove_all(dir / "transactions.json.tmp");
+    LOGOS_ASSERT_TRUE(state.beginExecution(*id));
+    LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(quarantined_request_is_never_executed_cancelled_or_reviewed) {
+    const auto dir = cleanDir("field_wallet_quarantine");
+    field::TransactionState state;
+    state.initialize(dir);
+    const auto id = state.createWalletPublicTransfer(
+        std::string(64, 'a'), std::string(64, 'b'),
+        "e8030000000000000000000000000000", field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    state.quarantine(*id);
+    LOGOS_ASSERT_TRUE(state.isQuarantined(*id));
+    LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+    LOGOS_ASSERT_FALSE(state.cancelWalletPending(*id));
+    LOGOS_ASSERT_FALSE(state.reject(*id));
+    LOGOS_ASSERT_TRUE(state.find(*id)->status == field::TransactionRequestStatus::Pending);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}

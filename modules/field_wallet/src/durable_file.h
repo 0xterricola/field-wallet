@@ -7,11 +7,11 @@
 // so the rename itself survives power loss. Readers therefore see either the
 // complete old contents or the complete new contents, never a torn file.
 //
-// A failed directory flush is a failed write: the caller keeps its previous
-// in-memory state, which every caller treats conservatively (an Executing
-// journal record that might not be durable is never followed by a submit).
-// Directory flushes that the filesystem does not support (EINVAL/ENOTSUP)
-// are accepted, since no stronger guarantee is available there.
+// A failed directory flush is a failed write, including on filesystems that
+// do not support directory flushes: an Executing journal record whose rename
+// might be lost must never be followed by a submit, so such filesystems fail
+// closed. The caller keeps its previous in-memory state, which every caller
+// treats conservatively.
 
 #include <cerrno>
 #include <filesystem>
@@ -40,11 +40,8 @@ inline bool syncPathToDisk(const std::filesystem::path& path, bool directory)
 #ifdef F_FULLFSYNC
     synced = ::fcntl(fd, F_FULLFSYNC) == 0;
 #endif
-    if (!synced) {
+    if (!synced)
         synced = ::fsync(fd) == 0;
-        if (!synced && directory && (errno == EINVAL || errno == ENOTSUP))
-            synced = true;
-    }
     ::close(fd);
     return synced;
 }
