@@ -211,3 +211,133 @@ until they are resolved.
 - Manual checks of the new flows (pending-backup dialog after a restart,
   second instance refused) follow `docs/SECOND_MACHINE_VALIDATION.md`. Their
   results are recorded when reported.
+
+## Re-review of preview-2 (interrupted): preliminary findings
+
+Daybreak's independent re-review of `field-wallet-testnet-preview-2`
+(`3dc8c8f`) stopped at its usage limit after reporting three preliminary
+findings. Each was reproduced before it was fixed. The review is not
+complete: Daybreak still has to finish its assessment. The `preview-2`
+tag is kept unchanged as historical evidence.
+
+### R1. Lock enforcement: reproduced, fixed in `198062b`
+
+Reproduced: when the persistence lock failed, `onContextReady` returned
+before initializing the transaction and provider states. Provider and
+journal entry points failed closed, but 16 wallet entry points never
+checked. A second process could still create, restore, open, switch, list,
+create accounts, bind zones and poll through lez_core:
+`wallet_list_saved`, `wallet_create`, `wallet_create_named`,
+`wallet_restore_named`, `wallet_confirm_recovery_backup`, `wallet_open`,
+`wallet_switch`, `wallet_list_accounts`, `wallet_get_balance`,
+`wallet_create_public_account`, `wallet_create_private_account`,
+`wallet_zone_binding_preview`, `wallet_bind_zone`, `wallet_poll_transaction`,
+and the execute wrappers before their inner checks.
+
+Remediation: every public `wallet_*`, `provider_*` and `approval_*` entry
+point (39) now begins with `refuseIfNotOperational`. It refuses unless the
+process holds the persistence lock and completed initialization, returning
+`another_instance_running` or `module_not_initialized`. The lock is taken
+before any state is initialized.
+
+Tests:
+- `every_entry_point_refuses_when_the_process_may_not_operate` scans the
+  embedded module source for the guard in every entry point. A mutation
+  check (guard removed from `wallet_open`) makes it fail.
+- `operational_guard_requires_the_lock_and_completed_initialization`.
+- The clean-checkout validator starts a second packaged instance on the
+  same data folder and requires `another_instance_running` and no
+  successful wallet operation.
+
+Limit: locks remain advisory against programs that use lez_core directly.
+
+### R2. Confinement in failure cleanup: reproduced, fixed in `7ac62d3`
+
+Reproduced:
+- Failure cleanup in create, create-named and restore removed config,
+  storage, recovery marker and the wallet folder with path-based
+  `std::filesystem::remove`. A wallet folder swapped for a symlink would
+  make cleanup delete files outside the root.
+- `writeWalletConfig` also ran `create_directories` on the config's parent
+  by path before the anchored write.
+
+Remediation:
+- Cleanup uses `removeWalletFileAnchored` and
+  `removeWalletDirectoryAnchored`. The new `removeEmptyDirectoryUnder` uses
+  `fstatat(AT_SYMLINK_NOFOLLOW)` and `unlinkat(AT_REMOVEDIR)`.
+- The path-based folder creation was removed: the anchored write creates
+  missing folders with `mkdirat`.
+
+Tests:
+- `anchored_directory_cleanup_never_follows_symlinks`: cleanup through a
+  swapped symlinked folder leaves the outside folder and sentinel untouched.
+- `module_never_removes_or_creates_wallet_paths_by_name`: the module source
+  contains no `std::filesystem::remove`, `remove_all`, `rename` or
+  `ofstream`, and only the two `create_directories` calls that create
+  anchors (the default wallet base folder and the module's persistence
+  folder).
+
+Limit: `writeFileDurably`, used for module-private files (journal,
+quarantine, permissions), still creates its own persistence folder by path
+before anchoring to it.
+
+### R3. Packaged QML integrity: reproduced, fixed in `5ef8dbc`
+
+Reproduced in the pinned code (`logos-module-builder` `4b79982`,
+`mkStandaloneApp`):
+- The release executed the `ui-dev` wrapper. Its prelude exports
+  `DEV_QML_PATH` when `$PWD/src/qml/FieldWalletView.qml` or
+  `$PWD/qml/FieldWalletView.qml` exists, regardless of the caller's
+  environment.
+- The launcher had changed into the writable testnet data folder.
+- The host's `mainwindow.cpp` loads the `DEV_QML_PATH` view whenever it is
+  set. `LOGOS_QML_HOT_RELOAD=0` only disables watching.
+
+So a file placed at `<data>/qml/FieldWalletView.qml` replaced the wallet UI.
+Packaged-app reproduction: `scripts/validate-clean-checkout.sh` (with the
+new decoy checks) against the unchanged `field-wallet-testnet-preview-2`
+tag (commit `3dc8c8f`, release
+`/nix/store/3cz3i07h880vz44j6ihrab4crglslmbz-field-wallet-testnet`) failed
+on 2026-12-03 at 02:40 UTC. The app log shows the wrapper hot-reloading
+from `<data>/src/qml`, `DEV_QML_PATH override active:
+<data>/src/qml/FieldWalletView.qml`, and the decoy marker
+`FIELD-WALLET-DECOY-QML-LOADED`. Because the decoy replaced the wallet view,
+`field_wallet` was never called: the status, lifecycle and second-instance
+checks also failed, and no `wallet_status` line was logged.
+
+Remediation: the release executes the non-developer launcher (the
+`apps.default` program, built without `asPackage`, which has no
+`DEV_QML_PATH` detection). It starts it from an empty, read-only store
+directory, with `env -i`, so `DEV_QML_PATH` is never set.
+
+Tests:
+- `.#release-launcher-test`: the working directory is under `/nix/store`,
+  and no `DEV_QML_PATH` reaches the app, even with decoy views planted in
+  the data folder.
+- Packaged-app integration (`scripts/validate-clean-checkout.sh`): before
+  launch, decoy views that log a marker are planted in `<data>/qml`,
+  `<data>/src/qml` and `<data>/session/qml`. The marker must never appear,
+  there must be no override or hot-reload log line, and the UI plugin must
+  load from `/nix/store`.
+
+### Validation of the re-review fixes
+
+Native validation on macOS (aarch64-darwin) of the tree at `5ef8dbc`
+(`rerun19`, 2026-12-03):
+- Core tests 236/236: four new, two for R1 and two for R2. UI backend and
+  QML suites 21/21.
+- `ui-dev` build, `.#release` build and `.#release-launcher-test` pass.
+
+Each commit also builds and passes alone: `198062b` 234/234 (the R2 tests
+are not present yet), `7ac62d3` 236/236.
+
+Packaged-app reproduction: against preview-2 the clean-checkout validator
+fails as recorded in R3. The earlier preview-2 validation above passed
+"no hot-reload" only because no QML was present in the data folder, and
+that check did not plant any. Clean-checkout validation of the new commit from
+GitHub is pending and will be recorded here.
+
+Status: these fixes address only the preliminary findings. Daybreak's
+re-review is not complete. Transaction submission stays disabled
+(`kTransactionSubmissionEnabled = false`), PR #2 stays unmerged, and the
+`field-wallet-testnet-preview-2` tag is unchanged.
