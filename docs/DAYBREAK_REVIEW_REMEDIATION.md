@@ -535,3 +535,123 @@ The testnet deposit to `7DyZ9S6f…` arrived (sequencer `getAccountBalance`:
 Status: `8bd360a` remains Daybreak's re-review baseline; `e11c586` adds the
 fixes above. Transaction submission stays disabled, PR #2 unmerged, preview
 tags unchanged.
+
+## Handoff for independent re-review: `eea9b89` (2026-12-03)
+
+This section supersedes the automatic-cleanup claim in F3 and the status
+sentence above. The original finding descriptions below come from the A, R
+and F records in this document, and the two findings in Daybreak's review of
+`a594b92`. The earlier text remains to preserve the review history.
+Statuses describe the implementation at `eea9b891dd03762daacd5b780ac78ebad6555747`;
+they are not a new independent release verdict. PR #2 remains unmerged,
+submission remains disabled, and the existing preview tags are unchanged.
+
+### Complete finding matrix
+
+| ID | Original reported finding | Status at `eea9b89` | Remediation and evidence to check |
+| --- | --- | --- | --- |
+| A1 | Named-wallet backup confirmation fell back to the default wallet after restart; status and switch did not consistently enforce the named wallet's pending marker. | Resolved | `f985e97`, `2bfe5bb`; per-wallet marker, list, open and switch checks; manual recovery-confirmation observations recorded above. |
+| A2 | Predictable temporary files and path-based parent creation could follow a planted symlink outside the wallet folder. | Resolved within Field's metadata operations | `f985e97`; `durable_file.h` uses descriptor-relative, no-follow traversal, exclusive random temporary files and directory flush. Upstream `lez_core` still opens wallet storage by path. |
+| A3 | The release forwarded arguments and environment overrides capable of redirecting data or loading code. | Resolved for the packaged launcher | `89639fe`; `release.nix` rejects arguments and sanitizes the child environment. Pre-launch `DYLD_*` injection into the launcher's own shell remains a documented same-user limit. |
+| A4 | Permission revocation could be reported successful without durable storage; a failed save left the grant usable in the process. | Resolved in process; restart limit documented | `df83363`; durable save and provider fail-closed state. A failed, unsaved revocation may reappear after restart; users must retry it. |
+| A5 | Two Field processes sharing a data folder could overwrite each other's journal, quarantine and permission records. | Resolved for cooperating Field processes | `0263e6c`; persistence and wallet-folder `flock` locks. Direct `lez_core` users do not honor them. |
+| Phase B: password fields | Create-password fields remained populated after dispatch. | Resolved | `2bfe5bb`; QML dispatch clearing test recorded above. |
+| Phase B: settings | Qt settings retained account identifiers and display metadata without a disclosure. | Disclosed | Tester guide and release notes list the stored metadata and removal steps. |
+| Phase B: provider controls | Provider approval controls appeared actionable while submission was disabled. | Resolved | `2bfe5bb`; approval execution control is inert. |
+| Phase B: inclusion label | UI could label sequencer inclusion as transaction success. | Resolved for the preview label | `2bfe5bb`; the label says outcome is unverified. Receipts and reorganization handling remain future submission work. |
+| Phase B: tester instructions | Tester installation instructions did not pin the reviewed release. | Resolved for preview-2 instructions | Tester guide pins `field-wallet-testnet-preview-2`; a new candidate must identify its own exact commit. |
+| R1 | A process denied the persistence lock could still enter 16 wallet APIs and reach `lez_core`. | Resolved for Field entry points | `198062b`; `refuseIfNotOperational` guards wallet, provider and approval entry points; the packaged second-instance check is repeated in the clean-checkout log below. |
+| R2 | Failure cleanup and config-parent creation used path-based filesystem operations that could act through a swapped symlink. | Resolved for the reported escape | `7ac62d3`; anchored removal and directory creation. The separate marker-based *in-folder* data-loss issue is D1 below. |
+| R3 | The packaged release used the developer wrapper, allowing writable data-folder QML to replace the wallet UI. | Resolved in the packaged release | `5ef8dbc`; non-developer app launcher and immutable working directory; clean-checkout validator plants decoy QML and rejects an override. |
+| F1 | The launcher created children and changed permissions in a Logos directory before refusing it. | Resolved | `c8e5194`; protected destinations and aliases are refused before `mkdir` or `chmod`; launcher tests snapshot rejected folders. |
+| F2 | New public/private account IDs were returned before their in-memory LEZ key tree was saved, so accounts disappeared on restart. | Resolved for the reported failure | `392ac56`; create, save and anchored storage/directory sync precede ID exposure; a failed or uncertain save blocks account inventory for the session. |
+| F3 | Seed restore timed out while upstream continued writing, leaving an untracked wallet with an unseen random seed. | Resolved in implementation; independent re-review requested | `e11c586` lengthened the restore bound and gated late work. `93a1e48` replaces its destructive restart sweep with preserved quarantine; see below. |
+| D1 | A regular restore marker authorized automatic deletion of every regular file in a wallet folder. A crash after save but before unmarking, or a planted marker in a valid wallet, could delete valid storage. | Resolved in implementation; independent re-review requested | `93a1e48`; no automatic deletion. Crash-boundary, planted-marker and symlink tests in `test_restore_guard.cpp`. |
+| D2 | A failed post-restore chain sync returned `ok=true`, `syncComplete=false` while the UI opened the wallet and could present stale balances for transaction preparation. | Resolved in implementation; independent re-review requested | `eea9b89`; persistent incomplete-sync marker, positive-tip/read-back proof, preparation and execution guards, UI warning and retry on open/switch. |
+| Phase C: private reserve | Private fee reserve caps are not enforced upstream. | Open; future submission blocker | Upstream must enforce the reviewed cap before signing. |
+| Phase C: payer | Fee-paying accounts lack explicit user authorization. | Open; future submission blocker | Require the user to confirm the actual payer. |
+| Phase C: remote refusal | Remote "Incorrect fee" responses are treated as definitely not sent. | Open; future submission blocker | Treat an unproven refusal as indeterminate. |
+| Phase C: other processes | Field's advisory locks do not serialize direct `lez_core` users. | Open; future submission blocker | Establish a shared serialization boundary. |
+| Phase C: quarantine race | Quarantine and execution checks do not share one atomic lock. | Open; future submission blocker | Make the check and execution transition atomic. |
+| Phase C: unmatched records | Other requests can execute while unmatched quarantine records remain. | Open; future submission blocker | Halt execution until records are reconciled. |
+| Phase C: receipts | Inclusion does not establish execution success and reorganizations are not reconciled. | Open; future submission blocker | Verify receipts and reconcile inclusion/reorganizations. |
+
+Phase C remains open for **future transaction submission**: upstream private
+reserve enforcement, explicit fee-payer authorization, indeterminate remote
+"Incorrect fee" responses, non-Field process serialization, atomic
+quarantine/execution checks, halting on unmatched quarantine, and inclusion,
+reorganization and execution-receipt reconciliation. See section C above and
+`docs/RELEASE_READINESS_V04_SOFTWARE.md` section H. None is counted as a
+preview fix while `kTransactionSubmissionEnabled = false`.
+
+### D1: nondestructive interrupted-restore recovery (`93a1e48`)
+
+The prior sweep in `e11c586` classified any regular `.field-restore-pending`
+file as an unfinished restore, then deleted regular files in its folder on
+the next wallet operation. Daybreak's `a594b92` review identified the crash
+window after a valid save and a planted-marker case. In `93a1e48`,
+`field_wallet_module.cpp` no longer calls a sweep. `restore_guard.h`
+(`runRestoreProcedure`, `inspectRestore`, `finishCompletedRestore`,
+`discardInterruptedRestore`) records `prepared`, `lez`, `persisted` and
+`synced` phases with durable marker replacements. A marked folder is listed
+as quarantined and is never silently opened or reused. For a quarantined
+restore, only an explicit `finish` of a proven saved restore clears its
+marker. Explicit `discard`
+is limited to a pre-LEZ `prepared` folder containing no storage and only
+Field's config and marker. Uncertain, malformed or symlinked cases remain
+preserved for manual recovery. The new tests interrupt each restore boundary
+and check that encrypted storage remains byte-identical after restart.
+
+The phrase-only recovery limit remains: LEZ discovers initialized accounts
+within a bounded tree; it does not promise the full encrypted inventory.
+Preserving uncertain storage is therefore necessary even for testnet wallets.
+
+### D2: incomplete chain sync (`eea9b89`)
+
+The `a594b92` review observed that a failed post-restore sync could return
+`ok=true` and leave the UI open with balances whose freshness was unknown.
+`syncWalletToChainTip` now requires a positive current height, a successful
+`sync_to_block`, and `get_last_synced_block` at or beyond that height;
+upstream's height zero and successful `sync_to_block(0)` no-op cannot prove
+sync. A saved restore with an unproven sync keeps `.field-sync-incomplete`.
+`sync_incomplete_` blocks wallet preparation/review, all provider proposal
+routes, and wallet/approval execution. Status, account and balance results
+carry `syncComplete`. Open/switch retry sync and clear the marker only after
+a proven sync, save and anchored storage sync. The UI shows an incomplete
+sync warning and disables Send. Core tests cover the zero-height case and
+the guarded entry points; backend and QML tests cover the warning.
+
+### Evidence provenance and validation
+
+- **Claude-reported runtime observations, not independently reproduced by
+  this documentation update:** the manual backup-recovery and cross-process
+  checks, F1 launcher reproduction, F2 account restart/save-failure checks,
+  F3 interrupted and completed restores, and funded/unfunded fee review
+  above. `eea9b89`'s commit message also reports an offline/online retry
+  test. These reports are useful leads for Daybreak, not substitutes for
+  its own runtime checks.
+- **Independent operator validation reported for the standalone `93a1e48`
+  commit:** native core 260/260, QML 22/22, release build PASS. This result
+  was supplied separately from the Claude runtime reports; no standalone
+  log was supplied with this documentation task.
+- **Independent operator clean-checkout validation of exact `eea9b89`:**
+  `/tmp/field-wallet-clean-eea9b89.log` records commit
+  `eea9b891dd03762daacd5b780ac78ebad6555747`, a clean GitHub checkout,
+  release build at
+  `/nix/store/0kx9i60dm8xijywanwljjx9s65v74lvq-field-wallet-testnet`,
+  core-test PASS, and every startup isolation check PASS: modules loaded,
+  decoy QML not loaded, plugin from the immutable store, disposable session,
+  second instance refused without a successful wallet operation, and
+  existing Logos data untouched. The log ends `RESULT: PASS` and
+  `VALIDATION_EXIT=0`. It does not provide a core test count or validate
+  funded fee behavior or the restore-recovery UI at runtime.
+- **Source checked for this handoff:** clean `eea9b89` worktree, both
+  remediation commits, `restore_guard.h`, module/backend/UI call sites,
+  `submission_gate.h`, and the clean-checkout log summary. No wallet-secret
+  contents or `.v04-validation/` evidence were opened.
+
+Daybreak should review the exact documentation commit that follows this
+record, using `eea9b89` as the fixed implementation revision and `a594b92`
+as the previous review baseline. Focus on marker transitions and explicit
+recovery permissions, save/sync crash windows, unproven-sync transaction
+guards, all earlier A/R/F findings, and continued submission disablement.
