@@ -33,12 +33,19 @@
           uiDev = base.packages.${system}.ui-dev;
           inherit version;
         };
+      # Isolation test for the packaged launcher (nix build .#release-launcher-test).
+      launcherTest = system:
+        import ./nix/release-launcher-test.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          inherit version;
+        };
     in
     base // {
       packages = lib.mapAttrs
         (system: packages:
           packages // lib.optionalAttrs (releaseFor system != null && nixpkgs.legacyPackages ? ${system}) {
             release = release system;
+            release-launcher-test = launcherTest system;
           })
         base.packages;
 
