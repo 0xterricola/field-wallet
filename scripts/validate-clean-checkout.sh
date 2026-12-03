@@ -56,6 +56,11 @@ say "--- startup smoke test (with decoy QML planted in the data folder)"
 # A writable data folder must never supply the UI. Plant decoy views where a
 # working-directory or DEV_QML_PATH lookup would find them; each one would
 # print a marker if it were ever loaded.
+# The launcher only adopts an empty folder or one that already carries the
+# disposable marker, so plant the decoys in an existing testnet data folder:
+# write the marker first, as a previous launch would have.
+mkdir -p "$DATA"
+printf 'field-wallet-v04-disposable\n' > "$DATA/.field-wallet-v04-disposable"
 mkdir -p "$DATA/qml" "$DATA/src/qml" "$DATA/session/qml"
 for decoy in "$DATA/qml" "$DATA/src/qml" "$DATA/session/qml"; do
   cat > "$decoy/FieldWalletView.qml" <<'QML'
