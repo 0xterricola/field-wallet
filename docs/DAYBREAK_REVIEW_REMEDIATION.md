@@ -198,5 +198,16 @@ until they are resolved.
   `.#release-launcher-test` PASS.
 - Index-snapshot checks per commit: core 227 (`f985e97`), 229 (`df83363`)
   and 232 (`0263e6c`), with a clean module type-check each time.
-- Clean-checkout validation of the pushed revision from GitHub: recorded in
-  the migration document once run.
+- Release for re-review: tag `field-wallet-testnet-preview-2`, an annotated
+  tag object `06664d6` pointing at commit
+  `3dc8c8fcbc36c347d8e431fa7a6424b135165d20`.
+- Clean-checkout validation of that tag from GitHub
+  (`scripts/validate-clean-checkout.sh`, `VALIDATE_TESTS=1`, 2026-12-03T00:36Z):
+  release built from scratch, core 232/232, startup passed every check
+  (modules loaded, session inside the throwaway folder, no hot-reload,
+  lifecycle `disposable_validation` under the launcher, existing Logos data
+  untouched). Release store path on Apple Silicon:
+  `/nix/store/3cz3i07h880vz44j6ihrab4crglslmbz-field-wallet-testnet`.
+- Manual checks of the new flows (pending-backup dialog after a restart,
+  second instance refused) follow `docs/SECOND_MACHINE_VALIDATION.md`. Their
+  results are recorded when reported.

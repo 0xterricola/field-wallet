@@ -1165,3 +1165,7 @@ The finding-by-finding record, with evidence and remaining limits, is in
 `docs/DAYBREAK_REVIEW_REMEDIATION.md`. Phase C items (future submission
 blockers) are tracked in `docs/RELEASE_READINESS_V04_SOFTWARE.md` section H.
 Submission remains disabled.
+
+Release for re-review: tag `field-wallet-testnet-preview-2` at commit `3dc8c8f`.
+A GitHub clean checkout of the tag passed: core 232/232, every startup check,
+release store path `/nix/store/3cz3i07h880vz44j6ihrab4crglslmbz-field-wallet-testnet`.
