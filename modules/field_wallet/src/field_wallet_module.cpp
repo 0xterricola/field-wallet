@@ -4018,7 +4018,11 @@ std::string FieldWalletModule::approval_revoke(
             account_id,
             activeWalletScope())) {
         out["ok"] = false;
-        out["code"] = "permission_update_failed";
+        // Not saved: provider access is now blocked for this session, and
+        // the revocation must be repeated after a restart.
+        out["code"] = provider_state_.ready()
+            ? "permission_update_failed"
+            : "permission_revocation_not_saved";
         return out.dump();
     }
 

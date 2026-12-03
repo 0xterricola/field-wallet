@@ -128,8 +128,14 @@ public:
                 wallet_storage_path))
             return false;
 
-        if (!repository_->save(candidate))
+        // A revocation that cannot be saved must not leave the grant usable:
+        // fail closed for the rest of the process (every provider call then
+        // reports provider_not_ready). The caller tells the user to revoke
+        // again after restarting.
+        if (!repository_->save(candidate)) {
+            status_ = ProviderStateStatus::IoError;
             return false;
+        }
 
         store_ = std::move(candidate);
         return true;
