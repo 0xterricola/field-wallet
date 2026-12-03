@@ -60,13 +60,47 @@ LOGOS_TEST(operational_guard_requires_the_lock_and_completed_initialization)
         "std::optional<std::string> FieldWalletModule::refuseIfNotOperational(");
     LOGOS_ASSERT_TRUE(at != std::string::npos);
     const std::string body = kModuleSource.substr(at, 600);
-    LOGOS_ASSERT_TRUE(body.find("instance_lock_.held() && !instance_locked_out_") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("!instance_lock_.held() || instance_locked_out_") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("account_persistence_.status()") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("accountPersistenceRefusal(op, account_status)") != std::string::npos);
     // The lock is taken before any state is initialized, and a failure
     // returns before initialization.
     const std::size_t ready = kModuleSource.find("void FieldWalletModule::onContextReady()");
     const std::size_t lock = kModuleSource.find("instance_lock_.acquire(", ready);
     const std::size_t provider = kModuleSource.find("provider_state_.initialize(", ready);
     LOGOS_ASSERT_TRUE(lock != std::string::npos && provider != std::string::npos && lock < provider);
+}
+
+LOGOS_TEST(account_entry_points_use_the_tested_persistence_state)
+{
+    for (const std::string kind : {"public", "private"}) {
+        const std::string method = "std::string FieldWalletModule::wallet_create_" + kind + "_account()";
+        const std::size_t start = kModuleSource.find(method);
+        LOGOS_ASSERT_TRUE(start != std::string::npos);
+        const std::size_t end = kModuleSource.find(
+            "\nstd::string FieldWalletModule::", start + method.size());
+        const std::string body = kModuleSource.substr(start, end - start);
+        LOGOS_ASSERT_TRUE(body.find("account_persistence_.createAndPersist(") != std::string::npos);
+        LOGOS_ASSERT_TRUE(body.find("lez_core.create_account_" + kind) != std::string::npos);
+        LOGOS_ASSERT_TRUE(body.find("lez_core.save(") != std::string::npos);
+        LOGOS_ASSERT_TRUE(body.find("syncSavedWalletStorage(") != std::string::npos);
+        LOGOS_ASSERT_TRUE(body.find("accountPersistenceRefusal(") != std::string::npos);
+    }
+}
+
+LOGOS_TEST(account_inventory_endpoints_hold_a_verified_read_guard)
+{
+    for (const std::string method : {
+             "wallet_status", "wallet_list_accounts", "wallet_get_balance",
+             "provider_get_accounts", "provider_get_balance"}) {
+        const auto start = kModuleSource.find("std::string FieldWalletModule::" + method + "(");
+        LOGOS_ASSERT_TRUE(start != std::string::npos);
+        const auto end = kModuleSource.find(
+            "\nstd::string FieldWalletModule::", start + 1);
+        const auto body = kModuleSource.substr(start, end - start);
+        LOGOS_ASSERT_TRUE(body.find("account_persistence_.read()") != std::string::npos);
+        LOGOS_ASSERT_TRUE(body.find("account_read.verified") != std::string::npos);
+    }
 }
 
 namespace {

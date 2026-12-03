@@ -12,6 +12,7 @@
 #include "provider_state.h"
 #include "access_request_store.h"
 #include "transaction_state.h"
+#include "account_persistence.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -195,6 +196,7 @@ private:
     std::optional<std::string> refuseIfNotOperational(const char* op);
 
     bool wallet_open_ = false;
+    field::AccountPersistenceState account_persistence_;
     std::string current_config_path_;
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.

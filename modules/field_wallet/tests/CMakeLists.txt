@@ -41,6 +41,7 @@ logos_test(
         test_durable_file.cpp
         test_process_lock.cpp
         test_entry_point_guards.cpp
+        test_account_persistence.cpp
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp

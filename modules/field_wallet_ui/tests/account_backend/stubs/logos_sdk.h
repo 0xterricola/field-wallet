@@ -28,6 +28,7 @@ struct State {
     QString storage = "/test/vault-a/storage.json";
     QMap<QString, QJsonArray> inventories;
     QString inventoryReply;
+    QString statusReply;
     QString balanceReply;
     QString creationReply;
     bool creationTransportFailure = false;
@@ -287,6 +288,8 @@ struct TestFieldWallet {
     }
 
     QString wallet_status() {
+        if (!account_test::state.statusReply.isEmpty())
+            return account_test::state.statusReply;
         return account_test::encode({{"ok", true}, {"state", "open"},
             {"configPath", account_test::state.storage + ".config"},
             {"storagePath", account_test::state.storage}});

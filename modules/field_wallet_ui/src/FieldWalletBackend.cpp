@@ -352,12 +352,11 @@ void FieldWalletBackend::refreshWallet()
         setWalletState(
             QStringLiteral("error"));
 
-        setWalletError(
-            QStringLiteral("wallet status: ") +
-            resultCode(
-                status,
-                QStringLiteral(
-                    "unknown error")));
+        const QString code = resultCode(
+            status, QStringLiteral("unknown error"));
+        setWalletError(code == QStringLiteral("account_persistence_unverified")
+            ? QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds.")
+            : QStringLiteral("wallet status: ") + code);
 
         clearAccountData();
         return;
@@ -1272,7 +1271,9 @@ void FieldWalletBackend::createAccount(bool isPrivate)
             return;
         }
         if (!outcome.ok()) {
-            setWalletError(kind + QStringLiteral(" account: request outcome is unknown. Refresh accounts before retrying. ") +
+            clearAccountData();
+            setWalletState(QStringLiteral("error"));
+            setWalletError(kind + QStringLiteral(" account: request outcome is unknown. Restart Field Wallet and check which accounts survived before using an address to receive funds. ") +
                 QString::fromStdString(outcome.error.message));
             setAccountBusy(false);
             return;
@@ -1280,14 +1281,27 @@ void FieldWalletBackend::createAccount(bool isPrivate)
 
         QJsonObject result;
         if (!parseObject(outcome.value, result)) {
-            setWalletError(QStringLiteral("Account creation returned an invalid response. Refresh accounts before retrying."));
+            clearAccountData();
+            setWalletState(QStringLiteral("error"));
+            setWalletError(QStringLiteral("Account creation returned an invalid response. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
         } else if (!result.value(QStringLiteral("ok")).toBool()) {
-            setWalletError(kind + QStringLiteral(" account: ") +
-                resultCode(result, QStringLiteral("unknown error")));
+            const QString code = resultCode(result, QStringLiteral("unknown error"));
+            if (code == QStringLiteral("account_persistence_unverified") ||
+                result.value(QStringLiteral("restartRequired")).toBool()) {
+                clearAccountData();
+                setWalletState(QStringLiteral("error"));
+                setWalletError(QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
+            } else if (code == QStringLiteral("account_persistence_busy")) {
+                setWalletError(QStringLiteral("Another wallet account operation is in progress. Wait and retry."));
+            } else {
+                setWalletError(kind + QStringLiteral(" account: ") + code);
+            }
         } else {
             const QString createdId = result.value(QStringLiteral("accountId")).toString();
             if (createdId.isEmpty() || result.value(QStringLiteral("accountKind")).toString() != kind) {
-                setWalletError(QStringLiteral("Account creation returned an invalid account. Refresh accounts before retrying."));
+                clearAccountData();
+                setWalletState(QStringLiteral("error"));
+                setWalletError(QStringLiteral("Account creation returned an invalid account. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
             } else {
                 // Remember success even if the following inventory refresh fails.
                 rememberWalletAccount(storagePath(), createdId, kind);

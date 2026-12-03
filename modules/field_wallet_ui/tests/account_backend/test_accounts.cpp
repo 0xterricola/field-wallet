@@ -905,6 +905,45 @@ private slots:
         QVERIFY(backend.walletError().contains("lez_error"));
         QCOMPARE(QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array().size(), 1);
     }
+    void uncertainPersistenceHidesAccountsUntilRestart() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::state.creationReply =
+            "{\"ok\":false,\"code\":\"account_persistence_unverified\",\"restartRequired\":true}";
+        backend.createPrivateAccount();
+        account_test::finish();
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
+        QVERIFY(backend.accountsJson() == QStringLiteral("[]"));
+        QVERIFY(backend.walletError().contains("Restart"));
+        const int creates = account_test::state.creates;
+        backend.createPublicAccount();
+        QCOMPARE(account_test::state.creates, creates);
+
+        // Model an unsaved account that remains in LEZ's live inventory.
+        account_test::state.inventories[account_test::state.storage].append(
+            account_test::account(privateId, "private"));
+        account_test::state.statusReply =
+            "{\"ok\":false,\"code\":\"account_persistence_unverified\",\"restartRequired\":true}";
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
+        QVERIFY(backend.walletError().contains("Restart"));
+    }
+    void busyAccountPersistenceIsRetryableWithoutClearingAccounts() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::state.creationReply =
+            "{\"ok\":false,\"code\":\"account_persistence_busy\"}";
+        backend.createPublicAccount();
+        account_test::finish();
+        QCOMPARE(backend.walletState(), QString("open"));
+        QCOMPARE(backend.accountId(), publicId);
+        QVERIFY(backend.accountsLoaded());
+        QVERIFY(backend.walletError().contains("Wait and retry"));
+    }
     void transportFailureReportsUnknownOutcome() {
         FieldWalletBackend backend;
         backend.refreshWallet();
@@ -912,7 +951,9 @@ private slots:
         backend.createPrivateAccount();
         account_test::finish();
         QVERIFY(!backend.accountBusy());
-        QCOMPARE(backend.accountId(), publicId);
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
         QVERIFY(backend.walletError().contains("unknown"));
     }
     void balanceFailureKeepsPrivateAccountAndClearsPreviousBalance() {

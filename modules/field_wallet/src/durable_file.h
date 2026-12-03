@@ -186,6 +186,42 @@ inline bool syncPathToDisk(const std::filesystem::path& path, bool directory)
     return fd.ok() && durable_detail::flushFd(fd.get());
 }
 
+// LEZ saves encrypted wallet storage through a synced temporary file and a
+// rename, but does not flush the containing directory. Complete that save
+// before an account ID is shown for receiving. Resolve every component below
+// the anchor by descriptor and refuse a symlink or a non-regular target.
+inline bool syncFileAndParentUnder(const std::filesystem::path& anchor,
+                                   const std::filesystem::path& target)
+{
+    using namespace durable_detail;
+    std::filesystem::path directory, name;
+    if (!splitUnder(anchor, target, directory, name))
+        return false;
+
+    const Fd anchor_fd = openAnchor(anchor);
+    if (!anchor_fd.ok())
+        return false;
+    const Fd dir = walkNoFollow(anchor_fd, directory, false);
+    if (!dir.ok())
+        return false;
+    const Fd file(::openat(dir.get(), name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    if (!file.ok())
+        return false;
+
+    struct stat opened {};
+    if (::fstat(file.get(), &opened) != 0 || !S_ISREG(opened.st_mode) ||
+        opened.st_size <= 0 || !flushFd(file.get()) || !flushFd(dir.get()))
+        return false;
+
+    // A replacement concurrent with the sync cannot be acknowledged as the
+    // file we flushed. The process lock excludes another Field instance;
+    // this identity check also catches an uncooperative local writer.
+    struct stat named {};
+    return ::fstatat(dir.get(), name.c_str(), &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(named.st_mode) && named.st_dev == opened.st_dev &&
+        named.st_ino == opened.st_ino;
+}
+
 // Replaces `target`, which must lie strictly inside the canonical directory
 // `anchor`, without following any symlink below the anchor.
 inline bool writeFileDurablyUnder(const std::filesystem::path& anchor,

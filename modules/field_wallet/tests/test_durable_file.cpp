@@ -158,3 +158,37 @@ LOGOS_TEST(anchored_directory_cleanup_never_follows_symlinks)
     LOGOS_ASSERT_FALSE(field::removeEmptyDirectoryUnder(box.anchor, box.anchor / "full", removed));
     LOGOS_ASSERT_TRUE(fs::exists(box.anchor / "full" / "f"));
 }
+
+LOGOS_TEST(account_storage_sync_requires_a_regular_file_inside_the_anchor)
+{
+    Sandbox box;
+    const fs::path target = box.anchor / "wallets" / "named" / "storage.json";
+    fs::create_directories(target.parent_path());
+
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(box.anchor, target));
+    std::ofstream(target) << "encrypted";
+    LOGOS_ASSERT_TRUE(field::syncFileAndParentUnder(box.anchor, target));
+
+    std::ofstream(target, std::ios::trunc);
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(box.anchor, target));
+
+    fs::remove(target);
+    fs::create_symlink(box.outside / "sentinel", target);
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(box.anchor, target));
+    LOGOS_ASSERT_EQ(box.sentinel(), std::string("untouched"));
+
+    fs::remove(target);
+    fs::create_directory(target);
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(box.anchor, target));
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(
+        box.anchor, box.outside / "sentinel"));
+}
+
+LOGOS_TEST(account_storage_sync_refuses_a_symlinked_wallet_directory)
+{
+    Sandbox box;
+    fs::create_symlink(box.outside, box.anchor / "wallets");
+    LOGOS_ASSERT_FALSE(field::syncFileAndParentUnder(
+        box.anchor, box.anchor / "wallets" / "sentinel"));
+    LOGOS_ASSERT_EQ(box.sentinel(), std::string("untouched"));
+}

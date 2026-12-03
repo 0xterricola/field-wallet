@@ -20,6 +20,7 @@
 #include "recovery_backup.h"
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
+#include "durable_file.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -361,6 +362,18 @@ std::optional<AnchoredPath> anchoredWalletPath(
     return AnchoredPath{anchor, anchor / file.filename()};
 }
 
+bool syncSavedWalletStorage(LogosModules& logos_modules,
+                            const std::string& storage_path)
+{
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(logos_modules, path_error);
+    if (!path_error.ok())
+        return false;
+    const auto anchored = anchoredWalletPath(storage_path, defaults);
+    return anchored.has_value() &&
+        field::syncFileAndParentUnder(anchored->anchor, anchored->target);
+}
+
 bool writeWalletConfig(
     const std::string& config_path,
     const std::string& sequencer_addr,
@@ -505,6 +518,21 @@ std::string diagnosticDump(
     return out.dump();
 }
 
+std::string accountPersistenceRefusal(
+    const char* operation,
+    field::AccountPersistenceState::Status status)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    const bool restart_required =
+        status == field::AccountPersistenceState::Status::Unverified;
+    out["code"] = restart_required
+        ? "account_persistence_unverified" : "account_persistence_busy";
+    if (restart_required)
+        out["restartRequired"] = true;
+    return diagnosticDump(operation, out);
+}
+
 // Re-read on each lifecycle call so the disposable root cannot outlive the
 // operator's environment or marker file.
 // Whether the operator configured a disposable root at all (valid or not).
@@ -634,13 +662,17 @@ std::string FieldWalletModule::caller_identity() {
 // lifecycle calls would otherwise reach lez_core directly.
 std::optional<std::string> FieldWalletModule::refuseIfNotOperational(const char* op)
 {
-    if (instance_lock_.held() && !instance_locked_out_)
+    nlohmann::json out;
+    if (!instance_lock_.held() || instance_locked_out_) {
+        out["ok"] = false;
+        out["code"] = instance_locked_out_ ? "another_instance_running" : "module_not_initialized";
+        return diagnosticDump(op, out);
+    }
+    const auto account_status = account_persistence_.status();
+    if (account_status == field::AccountPersistenceState::Status::Verified)
         return std::nullopt;
 
-    nlohmann::json out;
-    out["ok"] = false;
-    out["code"] = instance_locked_out_ ? "another_instance_running" : "module_not_initialized";
-    return diagnosticDump(op, out);
+    return accountPersistenceRefusal(op, account_status);
 }
 
 void FieldWalletModule::onContextReady() {
@@ -671,6 +703,10 @@ std::string FieldWalletModule::wallet_status()
 {
     if (auto refused = refuseIfNotOperational("wallet_status"))
         return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("status", account_read.status);
 
     nlohmann::json out;
 
@@ -1915,6 +1951,10 @@ std::string FieldWalletModule::wallet_list_accounts()
     if (auto refused = refuseIfNotOperational("wallet_list_accounts"))
         return *refused;
 
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("list_accounts", account_read.status);
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1978,6 +2018,10 @@ std::string FieldWalletModule::wallet_get_balance(
 {
     if (auto refused = refuseIfNotOperational("wallet_get_balance"))
         return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_balance", account_read.status);
 
     nlohmann::json out;
 
@@ -2081,28 +2125,26 @@ std::string FieldWalletModule::wallet_create_public_account()
         return diagnosticDump("create_public_account", out);
     }
 
-    logos::CallError error;
-
-    const std::string account_id =
-        modules().lez_core.create_account_public(
-            &error);
-
-    if (!error.ok() ||
-        account_id.empty()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
-        return diagnosticDump("create_public_account", out);
-    }
-
-    if (!field::isAccountIdHex(
-            account_id)) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
-        return diagnosticDump("create_public_account", out);
-    }
+    const auto account_id = account_persistence_.createAndPersist(
+        [this]() -> std::optional<std::string> {
+            logos::CallError error;
+            const std::string id = modules().lez_core.create_account_public(&error);
+            return error.ok() && field::isAccountIdHex(id)
+                ? std::optional<std::string>(id) : std::nullopt;
+        },
+        [this]() {
+            logos::CallError error;
+            const int64_t result = modules().lez_core.save(&error);
+            return error.ok() && result == kWalletFfiSuccess;
+        },
+        [this]() {
+            return syncSavedWalletStorage(modules(), current_storage_path_);
+        });
+    if (account_id.status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal("create_public_account", account_id.status);
 
     out["ok"] = true;
-    out["accountId"] = account_id;
+    out["accountId"] = account_id.account_id;
     out["accountKind"] = "public";
 
     return diagnosticDump("create_public_account", out);
@@ -2130,28 +2172,26 @@ std::string FieldWalletModule::wallet_create_private_account()
         return diagnosticDump("create_private_account", out);
     }
 
-    logos::CallError error;
-
-    const std::string account_id =
-        modules().lez_core.create_account_private(
-            &error);
-
-    if (!error.ok() ||
-        account_id.empty()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
-        return diagnosticDump("create_private_account", out);
-    }
-
-    if (!field::isAccountIdHex(
-            account_id)) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
-        return diagnosticDump("create_private_account", out);
-    }
+    const auto account_id = account_persistence_.createAndPersist(
+        [this]() -> std::optional<std::string> {
+            logos::CallError error;
+            const std::string id = modules().lez_core.create_account_private(&error);
+            return error.ok() && field::isAccountIdHex(id)
+                ? std::optional<std::string>(id) : std::nullopt;
+        },
+        [this]() {
+            logos::CallError error;
+            const int64_t result = modules().lez_core.save(&error);
+            return error.ok() && result == kWalletFfiSuccess;
+        },
+        [this]() {
+            return syncSavedWalletStorage(modules(), current_storage_path_);
+        });
+    if (account_id.status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal("create_private_account", account_id.status);
 
     out["ok"] = true;
-    out["accountId"] = account_id;
+    out["accountId"] = account_id.account_id;
     out["accountKind"] = "private";
 
     return diagnosticDump("create_private_account", out);
@@ -2226,6 +2266,10 @@ std::string FieldWalletModule::provider_get_accounts()
     if (auto refused = refuseIfNotOperational("provider_get_accounts"))
         return *refused;
 
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("provider_get_accounts", account_read.status);
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2272,6 +2316,10 @@ std::string FieldWalletModule::provider_get_balance(
 {
     if (auto refused = refuseIfNotOperational("provider_get_balance"))
         return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("provider_get_balance", account_read.status);
 
     nlohmann::json out;
 
