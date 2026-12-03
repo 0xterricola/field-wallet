@@ -435,7 +435,9 @@ Rectangle {
         case "pending": return "Prepared · not submitted"
         case "executing": return "Sending…"
         case "submitted": return "Submitted · waiting to appear on chain"
-        case "included": return "On chain · outcome not verified"
+        // Inclusion comes from the sequencer's report, not from the wallet's
+        // own verification of the chain, and says nothing about success.
+        case "included": return "Reported included by sequencer · outcome not verified"
         case "failed": return "Not sent"
         case "rejected": return "Rejected"
         case "indeterminate": return "Unknown outcome · do not resend"
@@ -551,6 +553,10 @@ Rectangle {
             return {}
         }
     }
+
+    // Mirrors the core's submission master switch (submission_gate.h): the
+    // preview never offers a control that would try to send.
+    readonly property bool submissionEnabled: false
 
     readonly property bool executionUnsafe:
         !!(backend && backend.walletExecutionUnsafe)
@@ -2176,12 +2182,18 @@ Repeater {
                             if (!root.backend)
                                 return
 
+                            // Copy, then clear the password before the
+                            // translucent overlay draws and while creation runs.
+                            const password = passwordField.text
+                            const sequencer = sequencerField.text
+                            passwordField.text = ""
+
                             root.runOperation(
                                 "Creating wallet…",
                                 function() {
                                     root.backend.createWallet(
-                                        passwordField.text,
-                                        sequencerField.text)
+                                        password,
+                                        sequencer)
                                 })
                         }
                     }
@@ -2270,6 +2282,7 @@ Repeater {
 
                 TextField {
                     id: newWalletNameField
+                    objectName: "newWalletName"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet name, e.g. switchtest"
@@ -2292,6 +2305,7 @@ Repeater {
 
                 TextField {
                     id: newWalletPasswordField
+                    objectName: "newWalletPassword"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet password"
@@ -2326,6 +2340,7 @@ Repeater {
 
                 Rectangle {
                     id: createNamedWalletButton
+                    objectName: "createNamedWalletButton"
 
                     property bool canCreate:
                         root.backend
@@ -2377,13 +2392,20 @@ Repeater {
                                 : Qt.ArrowCursor
 
                         onClicked: {
+                            // Copy, then clear the password before the
+                            // translucent overlay draws and while creation runs.
+                            const walletName = newWalletNameField.text.trim()
+                            const password = newWalletPasswordField.text
+                            const sequencer = newWalletSequencerField.text.trim()
+                            newWalletPasswordField.text = ""
+
                             root.runOperation(
                                 "Creating wallet…",
                                 function() {
                                     root.backend.createNamedWallet(
-                                        newWalletNameField.text.trim(),
-                                        newWalletPasswordField.text,
-                                        newWalletSequencerField.text.trim())
+                                        walletName,
+                                        password,
+                                        sequencer)
                                 })
                         }
                     }
@@ -5446,11 +5468,16 @@ Repeater {
                         color: "#16302b"
                         border.width: 1
                         border.color: "#2d786b"
-                        opacity: root.approvalBusy ? 0.5 : 1.0
+                        objectName: "approvalExecuteButton"
+                        // Submission is disabled in this preview: approving
+                        // would only ever fail, so the control is inert.
+                        opacity: root.approvalBusy || !root.submissionEnabled ? 0.4 : 1.0
 
                         Text {
                             anchors.centerIn: parent
-                            text: root.approvalBusy
+                            text: !root.submissionEnabled
+                                ? "Sending disabled"
+                                : root.approvalBusy
                                 ? "Working…"
                                 : root.approvalIsKeycard
                                     ? "Sign & approve"
@@ -5461,13 +5488,15 @@ Repeater {
                         }
 
                         MouseArea {
+                            objectName: "approvalExecuteMouse"
                             anchors.fill: parent
-                            enabled: !root.approvalBusy
+                            enabled: !root.approvalBusy && root.submissionEnabled
                             cursorShape: Qt.PointingHandCursor
 
                             onClicked: {
                                 if (!root.activeApproval
-                                        || !root.backend)
+                                        || !root.backend
+                                        || !root.submissionEnabled)
                                     return
 
                                 if (root.approvalIsKeycard) {
@@ -5499,7 +5528,9 @@ Repeater {
 
                 Text {
                     Layout.fillWidth: true
-                    text: root.approvalIsKeycard
+                    text: !root.submissionEnabled
+                        ? "Sending is disabled in this testnet preview. You can reject the request."
+                        : root.approvalIsKeycard
                         ? "PIN is requested only for this hardware signature."
                         : "Approve executes this pending LEZ transaction."
                     color: "#6f7b88"

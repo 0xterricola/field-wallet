@@ -48,6 +48,17 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property string confirmedBackupPath: ""
+        function confirmWalletBackup(path) { confirmedBackupPath = path }
+        property int namedCreates: 0
+        property bool namedCreatePasswordForwarded: false
+        property int executes: 0
+        function createNamedWallet(name, password, sequencer) {
+            namedCreates++
+            namedCreatePasswordForwarded = password === "test-create-pass"
+        }
+        function executeTransaction(id) { executes++ }
+        function rejectTransaction(id) {}
         property int recoveryClears: 0
         function clearRecoveryPhrase() { recoveryClears++; recoveryPhrase = "" }
         property bool walletExecutionUnsafe: false
@@ -117,6 +128,7 @@ Item {
             fakeBackend.walletExecutionUnsafe = false
             fakeBackend.walletUnmatchedQuarantine = 0
             fakeBackend.recoveryPhrase = ""
+            fakeBackend.confirmedBackupPath = ""
             fakeBackend.zoneBindingJson = ""
             fakeBackend.zoneBindingResult = ""
             fakeBackend.boundZone = ""
@@ -130,6 +142,8 @@ Item {
             findChild(view, "addAccountMenu").close()
             findChild(view, "accountManager").close()
             findChild(view, "zoneBindDialog").close()
+            findChild(view, "pendingBackupDialog").close()
+            findChild(view, "unlockWalletDialog").close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
@@ -258,7 +272,7 @@ Item {
             compare(texts[0], "Not sent")
             compare(texts[1], "Unknown outcome · do not resend")
             compare(texts[2], "Rejected")
-            compare(texts[3], "On chain · outcome not verified")
+            compare(texts[3], "Reported included by sequencer · outcome not verified")
             compare(texts[4], "Submitted · waiting to appear on chain")
             compare(texts[5], "Prepared · not submitted")
             for (var i = 0; i < texts.length; ++i)
@@ -415,6 +429,64 @@ Item {
             fakeBackend.balanceRaw = "5000000"
             tryCompare(findChild(view, "balanceText"), "text", "5,000,000")
             fakeBackend.balanceRaw = "0"
+        }
+        function test_pendingBackupIsConfirmedForThatWalletBeforeUnlock() {
+            fakeBackend.walletState = "configured"
+            var wallet = {name: "named", configPath: "/w/wallets/named/config.json",
+                          storagePath: "/w/wallets/named/storage.json", recoveryPending: true}
+            view.requestWalletOpen(wallet)
+            var pending = findChild(view, "pendingBackupDialog")
+            tryCompare(pending, "opened", true)
+            verify(!findChild(view, "unlockWalletDialog").opened)
+
+            mouseClick(findChild(view, "pendingBackupConfirmButton"))
+            tryCompare(fakeBackend, "confirmedBackupPath", "/w/wallets/named/storage.json")
+            tryCompare(findChild(view, "unlockWalletDialog"), "opened", true)
+            compare(findChild(view, "unlockWalletDialog").storagePath, "/w/wallets/named/storage.json")
+            findChild(view, "unlockWalletDialog").close()
+
+            // A confirmed wallet goes straight to unlock.
+            wallet.recoveryPending = false
+            fakeBackend.confirmedBackupPath = ""
+            view.requestWalletOpen(wallet)
+            tryCompare(findChild(view, "unlockWalletDialog"), "opened", true)
+            compare(fakeBackend.confirmedBackupPath, "")
+            fakeBackend.walletState = "open"
+        }
+        function test_createPasswordIsClearedAtDispatch() {
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            view.showCreateAnother = true
+            var name = findChild(view, "newWalletName")
+            var password = findChild(view, "newWalletPassword")
+            var button = findChild(view, "createNamedWalletButton")
+            tryVerify(function() { return button.visible })
+            name.text = "fresh"
+            password.text = "test-create-pass"
+            mouseClick(button)
+            // Cleared synchronously at the click, before creation runs.
+            compare(password.text, "")
+            tryCompare(fakeBackend, "namedCreates", 1)
+            verify(fakeBackend.namedCreatePasswordForwarded)
+            view.showCreateAnother = false
+            name.text = ""
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_approvalExecuteIsInertWhileSubmissionDisabled() {
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: "3", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
+                moduleName: "app_a", origin: "provider"}])
+            tryVerify(function() { return view.approvalVisible })
+            var mouse = findChild(view, "approvalExecuteMouse")
+            verify(!mouse.enabled)
+            verify(findChild(view, "approvalExecuteButton").children[0].text.indexOf("disabled") >= 0)
+            mouseClick(findChild(view, "approvalExecuteButton"))
+            wait(50)
+            compare(fakeBackend.executes, 0)
+            fakeBackend.approvalTransactionsJson = "[]"
+            tryVerify(function() { return !view.approvalVisible })
         }
         function test_unlockDialogPassesPasswordAndClearsField() {
             fakeBackend.walletState = "configured"
