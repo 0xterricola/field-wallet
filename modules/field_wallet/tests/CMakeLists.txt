@@ -32,6 +32,7 @@ logos_test(
         test_zone_binding_store.cpp
         test_recovery_backup.cpp
         test_durable_file.cpp
+        test_process_lock.cpp
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp

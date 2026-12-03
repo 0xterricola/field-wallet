@@ -6,6 +6,7 @@
 
 #include <logos_module_context.h>
 #include "wallet_lifecycle_gate.h"
+#include "process_lock.h"
 #include "logos_sdk.h"
 #include "provider_state.h"
 #include "access_request_store.h"
@@ -210,6 +211,11 @@ private:
     field::ProviderState provider_state_;
     field::AccessRequestStore access_requests_;
     field::TransactionState transaction_state_;
+    // Exclusive locks: the persistence folder for the life of the process,
+    // and the open wallet's folder while it is open.
+    field::ExclusiveLock instance_lock_;
+    field::ExclusiveLock wallet_lock_;
+    bool instance_locked_out_ = false;
 };
 
 #endif // FIELD_WALLET_MODULE_H

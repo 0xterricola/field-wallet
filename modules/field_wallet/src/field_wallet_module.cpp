@@ -619,6 +619,17 @@ void FieldWalletModule::onContextReady() {
         return;
     }
 
+    // One Field Wallet process per data folder: the journal, quarantine and
+    // permissions are saved whole and would overwrite each other otherwise.
+    std::error_code lock_dir_error;
+    std::filesystem::create_directories(instancePersistencePath(), lock_dir_error);
+    if (lock_dir_error ||
+        !instance_lock_.acquire(
+            std::filesystem::path(instancePersistencePath()) / field::kInstanceLockFile)) {
+        instance_locked_out_ = true;
+        return;
+    }
+
     provider_state_.initialize(
         instancePersistencePath());
 
@@ -629,6 +640,12 @@ void FieldWalletModule::onContextReady() {
 std::string FieldWalletModule::wallet_status()
 {
     nlohmann::json out;
+
+    if (instance_locked_out_) {
+        out["ok"] = false;
+        out["code"] = "another_instance_running";
+        return diagnosticDump("status", out);
+    }
 
     const logos::LogosCaller caller =
         logos::currentCaller();
@@ -1679,6 +1696,14 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    // Another Field Wallet process may not use the same wallet folder.
+    if (!wallet_lock_.acquire(
+            std::filesystem::path(storage_path).parent_path() / field::kWalletLockFile)) {
+        out["ok"] = false;
+        out["code"] = "wallet_in_use";
+        return diagnosticDump("open", out);
+    }
+
     logos::CallError open_error;
 
     const int64_t result =
@@ -1692,6 +1717,7 @@ std::string FieldWalletModule::wallet_open(
     if (!open_error.ok() ||
         result != kWalletFfiSuccess) {
         out["ok"] = false;
+        wallet_lock_.release();
         out["code"] = "wallet_open_failed";
         out["ffiCode"] = result;
         return diagnosticDump("open", out);
@@ -1812,6 +1838,14 @@ std::string FieldWalletModule::wallet_switch(
         return diagnosticDump("switch", out);
     }
 
+    // Another Field Wallet process may not use the same wallet folder.
+    if (!wallet_lock_.acquire(
+            std::filesystem::path(storage_path).parent_path() / field::kWalletLockFile)) {
+        out["ok"] = false;
+        out["code"] = "wallet_in_use";
+        return diagnosticDump("switch", out);
+    }
+
     logos::CallError open_error;
 
     const int64_t open_result =
@@ -1825,6 +1859,7 @@ std::string FieldWalletModule::wallet_switch(
     if (!open_error.ok() ||
         open_result != kWalletFfiSuccess) {
         out["ok"] = false;
+        wallet_lock_.release();
         out["code"] = "wallet_switch_open_failed";
         return diagnosticDump("switch", out);
     }
