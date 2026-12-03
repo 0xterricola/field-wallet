@@ -85,6 +85,8 @@ Item {
         property bool unlockPasswordForwarded: false
         property int restores: 0
         property bool restoreForwarded: false
+        property string resolvedRestore: ""
+        function resolveRestore(name, action) { resolvedRestore = name + ":" + action }
         function restoreNamedWallet(name, phrase, password, sequencer) {
             restores++
             restoreForwarded = name === "restoretest"
@@ -136,6 +138,7 @@ Item {
             fakeBackend.walletTransactionsError = ""
             fakeBackend.walletPollBusy = false
             fakeBackend.polledRequest = ""
+            fakeBackend.resolvedRestore = ""
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -143,6 +146,7 @@ Item {
             findChild(view, "accountManager").close()
             findChild(view, "zoneBindDialog").close()
             findChild(view, "pendingBackupDialog").close()
+            findChild(view, "restoreRecoveryDialog").close()
             findChild(view, "unlockWalletDialog").close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
@@ -451,6 +455,40 @@ Item {
             view.requestWalletOpen(wallet)
             tryCompare(findChild(view, "unlockWalletDialog"), "opened", true)
             compare(fakeBackend.confirmedBackupPath, "")
+            fakeBackend.walletState = "open"
+        }
+        function test_quarantinedRestoreIsNeverOpenedAndOffersOnlyTheSafeAction() {
+            fakeBackend.walletState = "configured"
+            var dialog = findChild(view, "restoreRecoveryDialog")
+            var finish = findChild(view, "restoreFinishButton")
+            var discard = findChild(view, "restoreDiscardButton")
+            var cases = [
+                {state: "interrupted", finish: false, discard: true},
+                {state: "incomplete", finish: false, discard: false},
+                {state: "completed_unconfirmed", finish: true, discard: false},
+                {state: "unreadable", finish: false, discard: false}]
+            for (var i = 0; i < cases.length; ++i) {
+                var wallet = {id: "kept", name: "kept", restoreState: cases[i].state,
+                              folder: "/w/wallets/kept",
+                              configPath: "/w/wallets/kept/config.json",
+                              storagePath: "/w/wallets/kept/storage.json"}
+                view.requestWalletOpen(wallet)
+                tryCompare(dialog, "opened", true)
+                verify(!findChild(view, "unlockWalletDialog").opened)
+                compare(finish.visible, cases[i].finish)
+                compare(discard.visible, cases[i].discard)
+                if (cases[i].state === "incomplete" || cases[i].state === "unreadable")
+                    verify(findChild(view, "restoreRecoveryText").text.indexOf("/w/wallets/kept") >= 0)
+                dialog.close()
+                tryCompare(dialog, "opened", false)
+            }
+            compare(fakeBackend.resolvedRestore, "")
+            view.requestWalletOpen({id: "kept", name: "kept", restoreState: "completed_unconfirmed",
+                                    folder: "/w/wallets/kept"})
+            tryCompare(dialog, "opened", true)
+            mouseClick(finish)
+            compare(fakeBackend.resolvedRestore, "kept:finish")
+            compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
         }
         function test_createPasswordIsClearedAtDispatch() {

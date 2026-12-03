@@ -287,7 +287,8 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
         if (!std::filesystem::exists(wallet_paths.config) ||
             !std::filesystem::exists(wallet_paths.storage))
             continue;
-        // An unfinished restore may hold a vault with a random, unseen seed.
+        // A restore that did not prove its outcome may hold a vault with a
+        // random, unseen seed: listed separately, never as openable.
         if (field::restorePendingAt(wallet_paths.storage))
             continue;
         wallets.push_back({wallet_name, wallet_name, wallet_paths});
@@ -378,17 +379,76 @@ bool syncSavedWalletStorage(LogosModules& logos_modules,
         field::syncFileAndParentUnder(anchored->anchor, anchored->target);
 }
 
-// Removes wallet folders left by restores that did not finish (see
-// restore_guard.h). Only safe once LEZ no longer holds the restore's handle:
-// in a fresh process, before any restore of this process has started.
-bool sweepUnfinishedRestores(const WalletPaths& defaults)
+// Syncs the open wallet to the chain tip and proves it (restore_guard.h,
+// chainSyncProven): a zero height from an unreachable chain never counts.
+bool syncWalletToChainTip(LogosModules& logos_modules, int sync_timeout_ms)
 {
-    const auto probe = anchoredWalletPath(
-        (managedWalletsRoot(defaults) / "probe").string(), defaults);
-    if (!probe.has_value())
+    logos::CallError height_error;
+    const int64_t tip = logos_modules.lez_core.get_current_block_height(&height_error, 120000);
+    if (!height_error.ok() || tip <= 0)
         return false;
-    return field::sweepUnfinishedRestoresUnder(
-        probe->anchor, probe->target.parent_path()).ok;
+    logos::CallError sync_error;
+    const int64_t synced = logos_modules.lez_core.sync_to_block(tip, &sync_error, sync_timeout_ms);
+    logos::CallError last_error;
+    const int64_t last = logos_modules.lez_core.get_last_synced_block(&last_error, 120000);
+    return field::chainSyncProven(height_error.ok(), tip, sync_error.ok(), synced,
+                                  kWalletFfiSuccess, last_error.ok(), last);
+}
+
+// Wallet folders carrying a restore marker (see restore_guard.h). They are
+// preserved in place and reported with their state; nothing here changes them.
+struct QuarantinedRestore {
+    std::string name;
+    WalletPaths paths;
+    field::RestoreInspection inspection;
+};
+
+std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
+    const WalletPaths& defaults)
+{
+    std::vector<QuarantinedRestore> found;
+    const std::filesystem::path root = managedWalletsRoot(defaults);
+    std::error_code ec;
+    const std::filesystem::file_status root_status = std::filesystem::symlink_status(root, ec);
+    if (ec)
+        return found;  // no named wallets yet
+    if (!std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status))
+        return std::nullopt;
+    std::vector<std::filesystem::path> directories;
+    std::filesystem::directory_iterator iterator(root, ec);
+    const std::filesystem::directory_iterator end;
+    while (!ec && iterator != end) {
+        std::error_code status_error;
+        const std::filesystem::file_status status = iterator->symlink_status(status_error);
+        if (!status_error && std::filesystem::is_directory(status) &&
+            !std::filesystem::is_symlink(status))
+            directories.push_back(iterator->path());
+        iterator.increment(ec);
+    }
+    if (ec)
+        return std::nullopt;
+    std::sort(directories.begin(), directories.end());
+    for (const auto& directory : directories) {
+        const std::string name = directory.filename().string();
+        if (!isSafeWalletName(name))
+            continue;
+        const WalletPaths paths = walletPathsInDirectory(directory);
+        if (!field::restorePendingAt(paths.storage))
+            continue;
+        found.push_back({name, paths, field::inspectRestore(directory)});
+    }
+    return found;
+}
+
+// A named wallet's folder, expressed under its verified anchor.
+std::optional<AnchoredPath> anchoredWalletFolder(
+    const WalletPaths& wallet_paths,
+    const WalletPaths& defaults)
+{
+    const auto storage = anchoredWalletPath(wallet_paths.storage, defaults);
+    if (!storage.has_value())
+        return std::nullopt;
+    return AnchoredPath{storage->anchor, storage->target.parent_path()};
 }
 
 bool writeWalletConfig(
@@ -937,9 +997,6 @@ std::string FieldWalletModule::wallet_list_saved()
         return out.dump();
     }
 
-    if (!restore_sweep_done_)
-        restore_sweep_done_ = sweepUnfinishedRestores(*paths);
-
     const auto managed = listManagedWallets(*paths);
     if (!managed.has_value()) {
         out["ok"] = false;
@@ -957,6 +1014,26 @@ std::string FieldWalletModule::wallet_list_saved()
             // Backup not yet confirmed: the wallet cannot be opened until
             // the user confirms it for this wallet.
             {"recoveryPending", field::recoveryBackupPendingAt(wallet.paths.storage)}
+        });
+    }
+
+    // Restores that did not prove their outcome: preserved, never openable.
+    const auto quarantined = listQuarantinedRestores(*paths);
+    if (!quarantined.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_read_failed";
+        return out.dump();
+    }
+    for (const QuarantinedRestore& restore : *quarantined) {
+        wallets.push_back({
+            {"id", restore.name},
+            {"name", restore.name},
+            {"configPath", restore.paths.config},
+            {"storagePath", restore.paths.storage},
+            {"recoveryPending", false},
+            {"restoreState", field::restoreStateName(restore.inspection.state)},
+            {"storagePresent", restore.inspection.storage_present},
+            {"folder", std::filesystem::path(restore.paths.storage).parent_path().string()}
         });
     }
 
@@ -1045,13 +1122,18 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
-    if (!restore_sweep_done_)
-        restore_sweep_done_ = sweepUnfinishedRestores(*default_paths);
-
     const WalletPaths paths =
         namedWalletPaths(
             *default_paths,
             wallet_name);
+
+    // A folder kept from an unfinished restore is never reused.
+    if (field::restorePendingAt(paths.storage)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        out["walletId"] = wallet_name;
+        return diagnosticDump("create_named", out);
+    }
 
     const field::WalletLifecycleDecision lifecycle =
         field::evaluateWalletLifecyclePaths(
@@ -1257,11 +1339,6 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
-    // A fresh process: remove what earlier unfinished restores left, so a
-    // retry under the same name is not blocked by it.
-    if (!restore_sweep_done_)
-        restore_sweep_done_ = sweepUnfinishedRestores(*default_paths);
-
     const WalletPaths paths =
         namedWalletPaths(
             *default_paths,
@@ -1280,12 +1357,28 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
+    // A folder kept from an unfinished restore is never reused or overwritten.
+    if (field::restorePendingAt(paths.storage)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        out["walletId"] = wallet_name;
+        return diagnosticDump("restore_named", out);
+    }
+
     if (std::filesystem::exists(paths.config) ||
-        std::filesystem::exists(paths.storage)) {
+        std::filesystem::exists(paths.storage) ||
+        std::filesystem::exists(std::filesystem::path(paths.storage).parent_path())) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
+        return diagnosticDump("restore_named", out);
+    }
+
+    const auto folder = anchoredWalletFolder(paths, *default_paths);
+    if (!folder.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_dir_unavailable";
         return diagnosticDump("restore_named", out);
     }
 
@@ -1297,126 +1390,81 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
-    if (!writeWalletConfig(
-            paths.config,
-            sequencer_addr,
-            *default_paths)) {
-        restore_gate_.abandonBeforeLez();
-        out["ok"] = false;
-        out["code"] = "config_write_failed";
-        return diagnosticDump("restore_named", out);
-    }
-
-    // Mark the folder before LEZ touches it. The marker is removed only once
-    // the restored wallet is saved and synced; until then the wallet is never
-    // listed or opened, and the next start removes it.
-    const auto marker = anchoredWalletPath(
-        field::restorePendingMarkerPath(paths.storage).string(), *default_paths);
-    if (!marker.has_value() ||
-        !field::writeFileDurablyUnder(marker->anchor, marker->target, "restoring\n")) {
-        removeWalletFileAnchored(paths.config, *default_paths);
-        removeWalletDirectoryAnchored(
-            std::filesystem::path(paths.config).parent_path(), *default_paths);
-        restore_gate_.abandonBeforeLez();
-        out["ok"] = false;
-        out["code"] = "restore_marker_write_failed";
-        return diagnosticDump("restore_named", out);
-    }
-
-    // Any failure from here may leave LEZ still working on the vault (a
-    // timed-out call is not cancelled), so nothing is removed now: the
-    // process latches and the next start removes the marked folder.
-    const auto unfinished = [&](const char* code) {
-        restore_gate_.markUnfinished();
-        out["ok"] = false;
-        out["code"] = code;
-        out["restartRequired"] = true;
-        return diagnosticDump("restore_named", out);
+    // The procedure (restore_guard.h) marks the folder before every
+    // boundary and never removes anything but its own marker once the save
+    // is proven. A failure leaves the folder preserved and marked.
+    field::RestoreSteps steps;
+    steps.writeConfig = [&]() {
+        return writeWalletConfig(paths.config, sequencer_addr, *default_paths);
+    };
+    steps.createVault = [&]() {
+        // restore_storage() operates on an existing wallet handle, so create
+        // the destination vault first. Its generated mnemonic is discarded
+        // after the supplied recovery phrase replaces the keychain.
+        logos::CallError error;
+        const std::string generated = modules().lez_core.create_new(
+            paths.config, paths.storage, password, true, &error, 120000);
+        return error.ok() && !generated.empty();
+    };
+    steps.restoreKeys = [&]() {
+        // One blocking upstream call: key trees, a full sync from genesis
+        // and the storage write.
+        constexpr uint32_t kRestoreDepth = 5;
+        logos::CallError error;
+        const int64_t result = modules().lez_core.restore_storage(
+            mnemonic, kRestoreDepth, &error, field::kRestoreCallTimeoutMs);
+        out["ffiCode"] = result;
+        if (!error.ok() || result != kWalletFfiSuccess)
+            return false;
+        out.erase("ffiCode");
+        wallet_open_ = true;
+        current_config_path_ = paths.config;
+        refreshZoneBinding();
+        current_storage_path_ = paths.storage;
+        return true;
+    };
+    steps.saveStorage = [&]() {
+        logos::CallError error;
+        const int64_t result = modules().lez_core.save(&error);
+        return error.ok() && result == kWalletFfiSuccess &&
+            syncSavedWalletStorage(modules(), paths.storage);
+    };
+    steps.syncChain = [&]() {
+        // Match the upstream recovery test: sync the restored wallet against
+        // current chain state so balances can recover, and prove it.
+        return syncWalletToChainTip(modules(), field::kPostRestoreSyncTimeoutMs);
     };
 
-    logos::CallError create_error;
-
-    // restore_storage() operates on an existing wallet handle, so create
-    // the destination vault first. Its generated mnemonic is intentionally
-    // discarded after the supplied recovery phrase replaces the keychain.
-    const std::string generated_mnemonic =
-        modules().lez_core.create_new(
-            paths.config,
-            paths.storage,
-            password,
-            true,
-            &create_error,
-            120000);
-
-    if (!create_error.ok() ||
-        generated_mnemonic.empty())
-        return unfinished("wallet_create_failed");
-
-    logos::CallError restore_error;
-
-    constexpr uint32_t kRestoreDepth = 5;
-
-    // One blocking upstream call: key trees, a full sync from genesis and
-    // the storage write.
-    const int64_t restore_result =
-        modules().lez_core.restore_storage(
-            mnemonic,
-            kRestoreDepth,
-            &restore_error,
-            field::kRestoreCallTimeoutMs);
-
-    if (!restore_error.ok() ||
-        restore_result != kWalletFfiSuccess) {
-        out["ffiCode"] = restore_result;
-        return unfinished("wallet_restore_failed");
+    field::RestoreRun run;
+    try {
+        run = field::runRestoreProcedure(folder->anchor, folder->target, steps);
+    } catch (...) {
+        run = {field::RestoreOutcome::Unfinished, "wallet_restore_failed"};
     }
 
-    wallet_open_ = true;
-    current_config_path_ = paths.config;
-    refreshZoneBinding();
-    current_storage_path_ = paths.storage;
-
-    // Match the upstream recovery test: after rebuilding keys, sync the
-    // restored wallet against current chain state so balances can recover.
-    bool sync_complete = false;
-
-    logos::CallError height_error;
-
-    const int64_t current_height =
-        modules().lez_core.get_current_block_height(
-            &height_error,
-            120000);
-
-    if (height_error.ok()) {
-        logos::CallError sync_error;
-
-        const int64_t sync_result =
-            modules().lez_core.sync_to_block(
-                current_height,
-                &sync_error,
-                field::kPostRestoreSyncTimeoutMs);
-
-        sync_complete =
-            sync_error.ok() &&
-            sync_result == kWalletFfiSuccess;
+    switch (run.outcome) {
+    case field::RestoreOutcome::NotStarted:
+    case field::RestoreOutcome::Interrupted:
+        // LEZ was never called: nothing to latch. The folder (if any) is kept
+        // and listed as an interrupted restore that can be discarded.
+        restore_gate_.abandonBeforeLez();
+        out["ok"] = false;
+        out["code"] = run.code;
+        return diagnosticDump("restore_named", out);
+    case field::RestoreOutcome::Unfinished:
+        restore_gate_.markUnfinished();
+        out["ok"] = false;
+        out["code"] = run.code;
+        out["restartRequired"] = true;
+        out["walletId"] = wallet_name;
+        return diagnosticDump("restore_named", out);
+    case field::RestoreOutcome::Completed:
+    case field::RestoreOutcome::CompletedSyncIncomplete:
+        break;
     }
-
-    logos::CallError save_error;
-
-    const int64_t save_result =
-        modules().lez_core.save(
-            &save_error);
-
-    if (!save_error.ok() ||
-        save_result != kWalletFfiSuccess ||
-        !syncSavedWalletStorage(modules(), paths.storage))
-        return unfinished("wallet_save_failed");
-
-    bool marker_removed = false;
-    if (!field::removeRegularFileUnder(marker->anchor, marker->target, marker_removed))
-        return unfinished("restore_finalize_failed");
 
     restore_gate_.succeed();
+    const bool sync_complete = run.outcome == field::RestoreOutcome::Completed;
 
     out["ok"] = true;
     out["state"] = "open";
@@ -1806,7 +1854,7 @@ std::string FieldWalletModule::wallet_open(
 
     if (field::restorePendingAt(storage_path)) {
         out["ok"] = false;
-        out["code"] = "wallet_restore_unfinished";
+        out["code"] = "wallet_restore_quarantined";
         return diagnosticDump("open", out);
     }
 
@@ -1858,6 +1906,65 @@ std::string FieldWalletModule::wallet_open(
     out["storagePath"] = storage_path;
 
     return diagnosticDump("open", out);
+}
+
+// Explicit recovery for a restore kept in quarantine (restore_guard.h):
+// "finish" a restore that proved its save, or "discard" one interrupted
+// before LEZ was called. Nothing else is ever changed here.
+std::string FieldWalletModule::wallet_resolve_restore(
+    const std::string& wallet_name,
+    const std::string& action)
+{
+    if (auto refused = refuseIfNotOperational("wallet_resolve_restore"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("resolve_restore", out);
+    }
+    if (!isSafeWalletName(wallet_name) || (action != "finish" && action != "discard")) {
+        out["ok"] = false;
+        out["code"] = "invalid_request";
+        return diagnosticDump("resolve_restore", out);
+    }
+    if (wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_already_open";
+        return diagnosticDump("resolve_restore", out);
+    }
+
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(modules(), path_error);
+    if (!path_error.ok() || !defaults.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_dir_unavailable";
+        return diagnosticDump("resolve_restore", out);
+    }
+    const WalletPaths paths = namedWalletPaths(*defaults, wallet_name);
+    const auto lifecycle = field::evaluateWalletLifecyclePaths(
+        wallet_lifecycle_verified_, disposableRootRequested(), configuredDisposableRoot(),
+        {paths.config, paths.storage});
+    const auto folder = anchoredWalletFolder(paths, *defaults);
+    if (!lifecycle.allowed || !folder.has_value()) {
+        out["ok"] = false;
+        out["code"] = lifecycle.allowed ? "wallet_dir_unavailable" : lifecycle.code;
+        return diagnosticDump("resolve_restore", out);
+    }
+
+    const field::RestoreActionResult result = action == "finish"
+        ? field::finishCompletedRestore(folder->anchor, folder->target)
+        : field::discardInterruptedRestore(folder->anchor, folder->target);
+    out["ok"] = result == field::RestoreActionResult::Done;
+    if (result == field::RestoreActionResult::NotAllowed)
+        out["code"] = "restore_action_not_allowed";
+    else if (result == field::RestoreActionResult::Failed)
+        out["code"] = "restore_action_failed";
+    out["action"] = action;
+    out["walletId"] = wallet_name;
+    return diagnosticDump("resolve_restore", out);
 }
 
 std::string FieldWalletModule::wallet_switch(
@@ -1936,7 +2043,7 @@ std::string FieldWalletModule::wallet_switch(
 
     if (field::restorePendingAt(storage_path)) {
         out["ok"] = false;
-        out["code"] = "wallet_restore_unfinished";
+        out["code"] = "wallet_restore_quarantined";
         return diagnosticDump("switch", out);
     }
 

@@ -932,6 +932,21 @@ private slots:
         QVERIFY(backend.accountId().isEmpty());
         QVERIFY(backend.walletError().contains("Restart"));
     }
+    void restoreRecoveryForwardsOnlyExplicitActions() {
+        FieldWalletBackend backend;
+        backend.resolveRestore("funded", "finish");
+        QCOMPARE(account_test::state.resolveRestores, 1);
+        QCOMPARE(account_test::state.lastResolveWallet, QString("funded"));
+        QCOMPARE(account_test::state.lastResolveAction, QString("finish"));
+        backend.resolveRestore("funded", "delete");
+        backend.resolveRestore("", "discard");
+        QCOMPARE(account_test::state.resolveRestores, 1);
+        account_test::state.resolveRestoreReply =
+            "{\"ok\":false,\"code\":\"restore_action_not_allowed\"}";
+        backend.resolveRestore("funded", "discard");
+        QCOMPARE(account_test::state.resolveRestores, 2);
+        QVERIFY(backend.walletError().contains("restore_action_not_allowed"));
+    }
     void busyAccountPersistenceIsRetryableWithoutClearingAccounts() {
         FieldWalletBackend backend;
         backend.refreshWallet();

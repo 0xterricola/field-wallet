@@ -1,28 +1,37 @@
 #pragma once
 
-// Restoring a wallet from a recovery phrase.
+// Restoring a wallet from a recovery phrase, without ever losing wallet data.
 //
 // Upstream LEZ (wallet_ffi_restore_data -> restore_keys) rebuilds the key
 // trees, syncs the whole chain from genesis and only then writes storage, in
 // one blocking call that cannot be split or cancelled. Before it runs, Field
 // creates the destination vault with create_new, whose storage holds a
-// random seed nobody has seen. So a restore that has not finished must never
-// become a usable wallet, and its files must not be removed while LEZ may
-// still be writing them.
+// random seed nobody has seen. So:
 //
-//  - RestoreGate: while a restore runs every other entry point is refused
-//    (restore_in_progress). A restore whose outcome is not proven latches the
-//    process (wallet_restore_unfinished, restart required).
-//  - A marker in the wallet's own folder is written before LEZ is called and
-//    removed only after restore, save and directory sync succeed. A marked
-//    wallet is never listed or opened.
-//  - At the first wallet operation after a restart (LEZ no longer holds the
-//    old handle) marked wallet folders are removed, anchored and without
-//    following symlinks.
+//  - a restore whose outcome is not proven must never become a usable
+//    wallet, and
+//  - encrypted wallet storage is never deleted on the strength of a marker:
+//    a crash after a successful save, or a marker planted in a valid wallet,
+//    must not cost a wallet.
+//
+// The wallet folder carries a marker naming the last phase the restore
+// proved. It is replaced atomically at each boundary. A marked folder is
+// classified, preserved in place and never listed as openable, opened,
+// switched to or reused. Nothing removes it automatically. Two explicit,
+// user-initiated actions exist where they cannot lose data:
+//  - finish: a restore that proved its save (phase persisted or synced) had
+//    only its marker left behind; clearing it restores normal use. Without a
+//    proven chain sync the wallet is first marked sync-incomplete.
+//  - discard: a restore interrupted before LEZ was called holds only Field's
+//    own config file; nothing encrypted exists to lose.
+// Everything else stays as it is, with manual guidance.
 
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <functional>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -32,28 +41,168 @@
 namespace field {
 
 inline constexpr const char* kRestorePendingFile = ".field-restore-pending";
+inline constexpr const char* kSyncIncompleteFile = ".field-sync-incomplete";
 
 // Field's own bounds on the long LEZ calls of a restore. The full-chain scan
-// took about three minutes on testnet at block 3695 (2026-12-03); the
-// previous two-minute bound cut it off while LEZ kept running.
+// took 75 s to three minutes on testnet around block 3,700 (2026-12-03); a
+// two-minute bound cut it off while LEZ kept running.
 inline constexpr int kRestoreCallTimeoutMs = 20 * 60 * 1000;
 inline constexpr int kPostRestoreSyncTimeoutMs = 10 * 60 * 1000;
+
+enum class RestorePhase {
+    Prepared,   // marker written; LEZ not called (no encrypted storage expected)
+    Lez,        // create_new / restore_storage called; outcome unknown
+    Persisted,  // restored storage saved and synced to disk
+    Synced,     // ...and the chain sync after it succeeded and was saved
+};
+
+inline const char* restorePhaseName(RestorePhase phase)
+{
+    switch (phase) {
+    case RestorePhase::Prepared: return "prepared";
+    case RestorePhase::Lez: return "lez";
+    case RestorePhase::Persisted: return "persisted";
+    case RestorePhase::Synced: return "synced";
+    }
+    return "invalid";
+}
+
+inline std::string restoreMarkerContents(RestorePhase phase)
+{
+    return std::string("field-restore-v1\nphase=") + restorePhaseName(phase) + "\n";
+}
+
+inline std::optional<RestorePhase> parseRestoreMarker(const std::string& contents)
+{
+    for (RestorePhase phase : {RestorePhase::Prepared, RestorePhase::Lez,
+                               RestorePhase::Persisted, RestorePhase::Synced})
+        if (contents == restoreMarkerContents(phase))
+            return phase;
+    return std::nullopt;
+}
 
 inline std::filesystem::path restorePendingMarkerPath(const std::string& storage_path)
 {
     return std::filesystem::path(storage_path).parent_path() / kRestorePendingFile;
 }
 
-// Any entry at the marker path counts (fails closed: a symlink or directory
-// there still blocks the wallet).
-inline bool restorePendingAt(const std::string& storage_path)
+inline std::filesystem::path syncIncompleteMarkerPath(const std::string& storage_path)
+{
+    return std::filesystem::path(storage_path).parent_path() / kSyncIncompleteFile;
+}
+
+namespace restore_detail {
+// Any directory entry at `path` (fails closed: an unreadable status counts).
+inline bool entryPresent(const std::filesystem::path& path)
 {
     std::error_code ec;
-    const auto status =
-        std::filesystem::symlink_status(restorePendingMarkerPath(storage_path), ec);
+    const auto status = std::filesystem::symlink_status(path, ec);
     if (ec)
         return ec != std::errc::no_such_file_or_directory;
     return status.type() != std::filesystem::file_type::not_found;
+}
+} // namespace restore_detail
+
+// Any entry at the marker path blocks the wallet (fails closed).
+inline bool restorePendingAt(const std::string& storage_path)
+{
+    return restore_detail::entryPresent(restorePendingMarkerPath(storage_path));
+}
+
+// Any entry at the sync marker path means the chain sync is not proven.
+inline bool syncIncompleteAt(const std::string& storage_path)
+{
+    return restore_detail::entryPresent(syncIncompleteMarkerPath(storage_path));
+}
+
+// Upstream lez_core returns 0 from get_current_block_height when it cannot
+// reach the chain, and sync_to_block(0) is a successful no-op. A chain sync
+// is therefore proven only by a positive tip height, a successful sync and
+// a last synced block read back at or beyond that tip.
+inline bool chainSyncProven(bool height_call_ok, int64_t tip,
+                            bool sync_call_ok, int64_t sync_result, int64_t success_code,
+                            bool last_call_ok, int64_t last_synced)
+{
+    return height_call_ok && tip > 0 &&
+        sync_call_ok && sync_result == success_code &&
+        last_call_ok && last_synced >= tip;
+}
+
+enum class RestoreState {
+    None,                  // no marker: a normal wallet
+    Interrupted,           // stopped before LEZ was called; no encrypted storage
+    Incomplete,            // LEZ was called and the outcome is not proven
+    CompletedUnconfirmed,  // the save was proven; only the marker remains
+    Unreadable,            // marker is not a file Field wrote, or says nothing known
+};
+
+inline const char* restoreStateName(RestoreState state)
+{
+    switch (state) {
+    case RestoreState::None: return "";
+    case RestoreState::Interrupted: return "interrupted";
+    case RestoreState::Incomplete: return "incomplete";
+    case RestoreState::CompletedUnconfirmed: return "completed_unconfirmed";
+    case RestoreState::Unreadable: return "unreadable";
+    }
+    return "unreadable";
+}
+
+struct RestoreInspection {
+    RestoreState state = RestoreState::None;
+    std::optional<RestorePhase> phase;
+    bool storage_present = false;
+};
+
+// Classifies a wallet folder. Reads only; never changes anything.
+inline RestoreInspection inspectRestore(const std::filesystem::path& folder)
+{
+    namespace fs = std::filesystem;
+    RestoreInspection result;
+    const fs::path marker = folder / kRestorePendingFile;
+    if (!restore_detail::entryPresent(marker))
+        return result;
+    result.storage_present = restore_detail::entryPresent(folder / "storage.json");
+
+    std::error_code ec;
+    const fs::file_status status = fs::symlink_status(marker, ec);
+    if (ec || !fs::is_regular_file(status)) {
+        result.state = RestoreState::Unreadable;
+        return result;
+    }
+    const auto size = fs::file_size(marker, ec);
+    if (ec || size > 64) {
+        result.state = RestoreState::Unreadable;
+        return result;
+    }
+    std::ifstream in(marker, std::ios::binary);
+    std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    result.phase = parseRestoreMarker(contents);
+    if (!result.phase.has_value()) {
+        result.state = RestoreState::Unreadable;
+        return result;
+    }
+
+    switch (*result.phase) {
+    case RestorePhase::Prepared:
+        // Storage beside a "prepared" marker was not written by this restore
+        // before LEZ: its origin is unknown, so it is never treated as empty.
+        result.state = result.storage_present ? RestoreState::Incomplete
+                                              : RestoreState::Interrupted;
+        break;
+    case RestorePhase::Lez:
+        result.state = RestoreState::Incomplete;
+        break;
+    case RestorePhase::Persisted:
+    case RestorePhase::Synced: {
+        const fs::file_status storage = fs::symlink_status(folder / "storage.json", ec);
+        const bool usable = !ec && fs::is_regular_file(storage) &&
+            fs::file_size(folder / "storage.json", ec) > 0 && !ec;
+        result.state = usable ? RestoreState::CompletedUnconfirmed : RestoreState::Incomplete;
+        break;
+    }
+    }
+    return result;
 }
 
 class RestoreGate {
@@ -71,7 +220,7 @@ public:
 
     // Nothing reached LEZ: back to Idle.
     void abandonBeforeLez() { finishFrom(Status::Idle); }
-    // Restore, save, sync and marker removal all succeeded.
+    // The restored wallet is proven saved and its marker is gone.
     void succeed() { finishFrom(Status::Idle); }
     // Outcome not proven: latch until restart.
     void markUnfinished() { state_.store(static_cast<int>(Status::Unfinished)); }
@@ -85,88 +234,147 @@ private:
     std::atomic<int> state_{static_cast<int>(Status::Idle)};
 };
 
-struct RestoreSweepResult {
-    bool ok = true;                    // every marked folder fully removed
-    std::vector<std::string> removed;  // wallet folder names removed
+// The boundaries of one restore, for crash-injection tests. A hook that
+// throws at a boundary leaves the files exactly as a crash there would.
+enum class RestoreBoundary {
+    MarkerPrepared,   // marker written, config not yet
+    ConfigWritten,    // config written, marker still "prepared"
+    BeforeLez,        // marker now "lez", nothing called yet
+    VaultCreated,     // create_new returned (random-seed storage exists)
+    KeysRestored,     // restore_storage returned
+    Saved,            // save + storage sync succeeded, marker still "lez"
+    MarkedPersisted,  // marker now "persisted"
+    ChainSynced,      // chain sync attempted (and saved if it succeeded)
+    BeforeUnmark,     // marker final ("persisted" or "synced"), about to clear
+    AfterUnmark,      // marker removed
 };
 
-// Removes every wallet folder directly under `wallets_root` that carries the
-// restore marker. `anchor` is the verified folder all wallet writes are
-// anchored to; `wallets_root` must lie inside it. Only regular files are
-// removed, the marker last and the folder only once empty, so anything
-// unexpected leaves the folder marked (still blocked) and reports !ok.
-inline RestoreSweepResult sweepUnfinishedRestoresUnder(
-    const std::filesystem::path& anchor,
-    const std::filesystem::path& wallets_root)
+struct RestoreSteps {
+    std::function<bool()> writeConfig;
+    std::function<bool()> createVault;
+    std::function<bool()> restoreKeys;
+    std::function<bool()> saveStorage;   // save + anchored storage sync
+    std::function<bool()> syncChain;     // height + sync_to_block
+    std::function<void(RestoreBoundary)> boundary;  // tests only; may throw
+};
+
+enum class RestoreOutcome {
+    NotStarted,            // nothing written (marker could not be created)
+    Interrupted,           // stopped before LEZ; folder marked "prepared"
+    Unfinished,            // LEZ was called; outcome not proven; folder marked
+    Completed,             // saved, chain synced, marker removed
+    CompletedSyncIncomplete,  // saved, chain sync not proven, marker removed
+};
+
+struct RestoreRun {
+    RestoreOutcome outcome = RestoreOutcome::NotStarted;
+    const char* code = "";  // failure code for the caller's response
+};
+
+// Runs one restore into `folder` (strictly inside `anchor`). Never removes
+// anything except, at the very end, its own marker once the save is proven.
+inline RestoreRun runRestoreProcedure(const std::filesystem::path& anchor,
+                                      const std::filesystem::path& folder,
+                                      const RestoreSteps& steps)
+{
+    const auto at = [&](RestoreBoundary b) { if (steps.boundary) steps.boundary(b); };
+    const std::filesystem::path marker = folder / kRestorePendingFile;
+    const auto mark = [&](RestorePhase phase) {
+        return writeFileDurablyUnder(anchor, marker, restoreMarkerContents(phase));
+    };
+
+    if (!mark(RestorePhase::Prepared))
+        return {RestoreOutcome::NotStarted, "restore_marker_write_failed"};
+    at(RestoreBoundary::MarkerPrepared);
+    if (!steps.writeConfig())
+        return {RestoreOutcome::Interrupted, "config_write_failed"};
+    at(RestoreBoundary::ConfigWritten);
+    if (!mark(RestorePhase::Lez))
+        return {RestoreOutcome::Interrupted, "restore_marker_write_failed"};
+    at(RestoreBoundary::BeforeLez);
+
+    if (!steps.createVault())
+        return {RestoreOutcome::Unfinished, "wallet_create_failed"};
+    at(RestoreBoundary::VaultCreated);
+    if (!steps.restoreKeys())
+        return {RestoreOutcome::Unfinished, "wallet_restore_failed"};
+    at(RestoreBoundary::KeysRestored);
+    if (!steps.saveStorage())
+        return {RestoreOutcome::Unfinished, "wallet_save_failed"};
+    at(RestoreBoundary::Saved);
+    if (!mark(RestorePhase::Persisted))
+        return {RestoreOutcome::Unfinished, "restore_marker_write_failed"};
+    at(RestoreBoundary::MarkedPersisted);
+
+    // The wallet is recovered. Chain sync is separate: a failure here is
+    // recorded, never hidden.
+    bool synced = steps.syncChain() && steps.saveStorage();
+    at(RestoreBoundary::ChainSynced);
+    if (synced && !mark(RestorePhase::Synced))
+        synced = false;  // marker stays "persisted": finish will mark sync-incomplete
+    if (!synced &&
+        !writeFileDurablyUnder(anchor, folder / kSyncIncompleteFile, "sync-incomplete\n"))
+        return {RestoreOutcome::Unfinished, "sync_state_write_failed"};
+    at(RestoreBoundary::BeforeUnmark);
+
+    bool removed = false;
+    if (!removeRegularFileUnder(anchor, marker, removed))
+        return {RestoreOutcome::Unfinished, "restore_finalize_failed"};
+    at(RestoreBoundary::AfterUnmark);
+    return {synced ? RestoreOutcome::Completed : RestoreOutcome::CompletedSyncIncomplete, ""};
+}
+
+enum class RestoreActionResult { Done, NotAllowed, Failed };
+
+// Explicit "finish": only for a restore that proved its save. Clears the
+// marker; without a proven chain sync the wallet is marked sync-incomplete
+// first, so it cannot prepare transactions until a sync succeeds.
+inline RestoreActionResult finishCompletedRestore(const std::filesystem::path& anchor,
+                                                  const std::filesystem::path& folder)
+{
+    const RestoreInspection inspection = inspectRestore(folder);
+    if (inspection.state != RestoreState::CompletedUnconfirmed)
+        return RestoreActionResult::NotAllowed;
+    if (inspection.phase != RestorePhase::Synced &&
+        !writeFileDurablyUnder(anchor, folder / kSyncIncompleteFile, "sync-incomplete\n"))
+        return RestoreActionResult::Failed;
+    bool removed = false;
+    return removeRegularFileUnder(anchor, folder / kRestorePendingFile, removed)
+        ? RestoreActionResult::Done : RestoreActionResult::Failed;
+}
+
+// Explicit "discard": only for a restore interrupted before LEZ was called,
+// and only while the folder holds nothing but Field's own config and marker
+// (regular files). Never touches encrypted storage, which cannot exist here.
+inline RestoreActionResult discardInterruptedRestore(const std::filesystem::path& anchor,
+                                                     const std::filesystem::path& folder)
 {
     namespace fs = std::filesystem;
-    RestoreSweepResult result;
+    if (inspectRestore(folder).state != RestoreState::Interrupted)
+        return RestoreActionResult::NotAllowed;
     std::error_code ec;
-    const fs::file_status root_status = fs::symlink_status(wallets_root, ec);
-    if (ec)
-        return result;  // no wallets folder yet
-    if (!fs::is_directory(root_status) || fs::is_symlink(root_status)) {
-        result.ok = false;
-        return result;
-    }
-
-    std::vector<fs::path> marked;
-    fs::directory_iterator it(wallets_root, ec);
+    const fs::file_status folder_status = fs::symlink_status(folder, ec);
+    if (ec || !fs::is_directory(folder_status) || fs::is_symlink(folder_status))
+        return RestoreActionResult::NotAllowed;
+    fs::directory_iterator it(folder, ec);
     const fs::directory_iterator end;
     while (!ec && it != end) {
+        const std::string name = it->path().filename().string();
         std::error_code status_error;
         const fs::file_status status = it->symlink_status(status_error);
-        if (!status_error && fs::is_directory(status) && !fs::is_symlink(status) &&
-            restorePendingAt((it->path() / "storage.json").string())) {
-            // Only a marker Field wrote (a regular file) authorizes removal.
-            // Anything else at the marker path keeps the folder blocked.
-            std::error_code marker_error;
-            const fs::file_status marker =
-                fs::symlink_status(it->path() / kRestorePendingFile, marker_error);
-            if (!marker_error && fs::is_regular_file(marker))
-                marked.push_back(it->path());
-            else
-                result.ok = false;
-        }
+        if (status_error || !fs::is_regular_file(status) ||
+            (name != "config.json" && name != kRestorePendingFile))
+            return RestoreActionResult::NotAllowed;
         it.increment(ec);
     }
-    if (ec) {
-        result.ok = false;
-        return result;
-    }
-
-    for (const fs::path& folder : marked) {
-        bool folder_ok = true;
-        std::vector<fs::path> entries;
-        std::error_code list_error;
-        fs::directory_iterator files(folder, list_error);
-        while (!list_error && files != end) {
-            if (files->path().filename() != kRestorePendingFile)
-                entries.push_back(files->path());
-            files.increment(list_error);
-        }
-        if (list_error)
-            folder_ok = false;
-
-        for (const fs::path& entry : entries) {
-            std::error_code status_error;
-            const fs::file_status status = fs::symlink_status(entry, status_error);
-            bool removed = false;
-            if (status_error || !fs::is_regular_file(status) ||
-                !removeRegularFileUnder(anchor, entry, removed))
-                folder_ok = false;
-        }
-
-        bool removed = false;
-        if (folder_ok &&
-            removeRegularFileUnder(anchor, folder / kRestorePendingFile, removed) &&
-            removeEmptyDirectoryUnder(anchor, folder, removed)) {
-            result.removed.push_back(folder.filename().string());
-        } else {
-            result.ok = false;
-        }
-    }
-    return result;
+    if (ec)
+        return RestoreActionResult::Failed;
+    bool removed = false;
+    if (!removeRegularFileUnder(anchor, folder / "config.json", removed) ||
+        !removeRegularFileUnder(anchor, folder / kRestorePendingFile, removed) ||
+        !removeEmptyDirectoryUnder(anchor, folder, removed))
+        return RestoreActionResult::Failed;
+    return RestoreActionResult::Done;
 }
 
 } // namespace field

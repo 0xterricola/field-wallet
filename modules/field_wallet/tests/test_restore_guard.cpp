@@ -3,7 +3,9 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -16,6 +18,8 @@ namespace fs = std::filesystem;
 const std::string kModuleSource =
 #include "fw_module_source.inc"
     ;
+
+struct Crash {};
 
 struct RestoreSandbox {
     fs::path base;     // canonical
@@ -40,16 +44,49 @@ struct RestoreSandbox {
         std::error_code ignored;
         fs::remove_all(base, ignored);
     }
-    fs::path wallet(const std::string& name, bool marked) const
+    // A normal, valid wallet: config and encrypted storage, no marker.
+    fs::path wallet(const std::string& name, const std::string& storage = "{\"vault\":\"valid\"}") const
     {
         const fs::path folder = wallets / name;
         fs::create_directories(folder);
         std::ofstream(folder / "config.json") << "{}";
-        std::ofstream(folder / "storage.json") << "{\"encrypted\":true}";
-        std::ofstream(folder / "storage.nullifiers") << "n";
-        if (marked)
-            std::ofstream(folder / field::kRestorePendingFile) << "restoring\n";
+        std::ofstream(folder / "storage.json") << storage;
         return folder;
+    }
+};
+
+std::string read(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void write(const fs::path& path, const std::string& contents)
+{
+    std::ofstream(path, std::ios::binary) << contents;
+}
+
+// Fake LEZ steps writing the files the real ones write, in the same order.
+struct FakeLez {
+    fs::path folder;
+    bool sync_ok = true;
+    bool crash_inside_restore = false;
+    field::RestoreSteps steps(std::function<void(field::RestoreBoundary)> boundary = {})
+    {
+        field::RestoreSteps s;
+        s.writeConfig = [this] { write(folder / "config.json", "{\"seq\":1}"); return true; };
+        s.createVault = [this] { write(folder / "storage.json", "random-seed-vault"); return true; };
+        s.restoreKeys = [this] {
+            write(folder / "storage.json", "restored-keys-partial");
+            if (crash_inside_restore)
+                throw Crash{};
+            write(folder / "storage.json", "restored-keys");
+            return true;
+        };
+        s.saveStorage = [this] { write(folder / "storage.json", "restored-and-saved"); return true; };
+        s.syncChain = [this] { return sync_ok; };
+        s.boundary = std::move(boundary);
+        return s;
     }
 };
 
@@ -67,153 +104,334 @@ std::string body(const std::string& method)
 LOGOS_TEST(restore_gate_refuses_concurrent_restores_and_latches_unfinished_outcomes)
 {
     field::RestoreGate gate;
-    LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Idle);
     LOGOS_ASSERT_TRUE(gate.begin());
-    LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Running);
     LOGOS_ASSERT_FALSE(gate.begin());
     gate.abandonBeforeLez();
     LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Idle);
-
-    LOGOS_ASSERT_TRUE(gate.begin());
-    gate.succeed();
-    LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Idle);
-
     LOGOS_ASSERT_TRUE(gate.begin());
     gate.markUnfinished();
-    LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Unfinished);
-    // Latched until restart: nothing returns it to Idle.
     LOGOS_ASSERT_FALSE(gate.begin());
     gate.succeed();
-    gate.abandonBeforeLez();
     LOGOS_ASSERT_TRUE(gate.status() == field::RestoreGate::Status::Unfinished);
 }
 
-LOGOS_TEST(restore_marker_blocks_its_wallet_and_fails_closed)
+// A crash at every boundary, then a restart: the folder is classified and
+// kept, and any encrypted storage is exactly what the crash left.
+LOGOS_TEST(crash_at_every_restore_boundary_preserves_storage_after_restart)
+{
+    using B = field::RestoreBoundary;
+    using S = field::RestoreState;
+    struct Case { B boundary; S expected; bool storage; };
+    const std::vector<Case> cases = {
+        {B::MarkerPrepared, S::Interrupted, false},
+        {B::ConfigWritten, S::Interrupted, false},
+        {B::BeforeLez, S::Incomplete, false},           // before upstream restore starts
+        {B::VaultCreated, S::Incomplete, true},         // after encrypted storage creation
+        {B::KeysRestored, S::Incomplete, true},
+        {B::Saved, S::Incomplete, true},                // after successful save
+        {B::MarkedPersisted, S::CompletedUnconfirmed, true},  // after storage synchronization
+        {B::ChainSynced, S::CompletedUnconfirmed, true},
+        {B::BeforeUnmark, S::CompletedUnconfirmed, true},     // before marker removal
+        {B::AfterUnmark, S::None, true},                      // after marker removal
+    };
+    for (const Case& c : cases) {
+        RestoreSandbox box;
+        const fs::path unrelated = box.wallet("unrelated", "unrelated-vault");
+        FakeLez lez{box.wallets / "restored"};
+        bool crashed = false;
+        try {
+            field::runRestoreProcedure(box.anchor, lez.folder, lez.steps([&](B at) {
+                if (at == c.boundary)
+                    throw Crash{};
+            }));
+        } catch (const Crash&) {
+            crashed = true;
+        }
+        LOGOS_ASSERT_TRUE(crashed);
+        const std::string storage_at_crash =
+            fs::exists(lez.folder / "storage.json") ? read(lez.folder / "storage.json") : "";
+
+        // Restart: inspect repeatedly. Inspection never changes anything.
+        for (int restart = 0; restart < 3; ++restart) {
+            const field::RestoreInspection inspection = field::inspectRestore(lez.folder);
+            LOGOS_ASSERT_TRUE(inspection.state == c.expected);
+            LOGOS_ASSERT_EQ(fs::exists(lez.folder / "storage.json"), c.storage);
+            if (c.storage)
+                LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage_at_crash);
+        }
+        // Discard is refused wherever encrypted storage exists.
+        if (c.storage)
+            LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) !=
+                              field::RestoreActionResult::Done);
+        if (c.storage)
+            LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage_at_crash);
+        LOGOS_ASSERT_EQ(read(unrelated / "storage.json"), std::string("unrelated-vault"));
+    }
+}
+
+LOGOS_TEST(crash_inside_upstream_restore_keeps_the_partial_vault_marked_incomplete)
 {
     RestoreSandbox box;
-    const fs::path clean = box.wallet("clean", false);
-    const fs::path marked = box.wallet("marked", true);
-    LOGOS_ASSERT_FALSE(field::restorePendingAt((clean / "storage.json").string()));
-    LOGOS_ASSERT_TRUE(field::restorePendingAt((marked / "storage.json").string()));
+    FakeLez lez{box.wallets / "restored"};
+    lez.crash_inside_restore = true;
+    bool crashed = false;
+    try {
+        field::runRestoreProcedure(box.anchor, lez.folder, lez.steps());
+    } catch (const Crash&) {
+        crashed = true;
+    }
+    LOGOS_ASSERT_TRUE(crashed);
+    LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state == field::RestoreState::Incomplete);
+    LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-keys-partial"));
+    LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, lez.folder) ==
+                      field::RestoreActionResult::NotAllowed);
+    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
+                      field::RestoreActionResult::NotAllowed);
+    LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-keys-partial"));
+}
 
-    // A symlink or directory at the marker path still blocks the wallet.
-    const fs::path link = box.wallet("link", false);
-    fs::create_symlink(box.outside / "nothing", link / field::kRestorePendingFile);
-    LOGOS_ASSERT_TRUE(field::restorePendingAt((link / "storage.json").string()));
-    const fs::path dir = box.wallet("dir", false);
+LOGOS_TEST(failed_steps_never_remove_anything)
+{
+    // Each step failing in turn: the folder stays, marked, storage intact.
+    for (int failing = 0; failing < 4; ++failing) {
+        RestoreSandbox box;
+        FakeLez lez{box.wallets / "restored"};
+        field::RestoreSteps steps = lez.steps();
+        auto fail = [](auto original) { return [original] { original(); return false; }; };
+        if (failing == 0) steps.createVault = fail(steps.createVault);
+        if (failing == 1) steps.restoreKeys = fail(steps.restoreKeys);
+        if (failing == 2) steps.saveStorage = fail(steps.saveStorage);
+        if (failing == 3) steps.writeConfig = fail(steps.writeConfig);
+        const field::RestoreRun run = field::runRestoreProcedure(box.anchor, lez.folder, steps);
+        LOGOS_ASSERT_TRUE(run.outcome == (failing == 3 ? field::RestoreOutcome::Interrupted
+                                                       : field::RestoreOutcome::Unfinished));
+        LOGOS_ASSERT_TRUE(field::restorePendingAt((lez.folder / "storage.json").string()));
+        if (failing != 3)
+            LOGOS_ASSERT_TRUE(fs::exists(lez.folder / "storage.json"));
+    }
+}
+
+LOGOS_TEST(completed_restore_clears_only_its_marker)
+{
+    RestoreSandbox box;
+    FakeLez lez{box.wallets / "restored"};
+    const field::RestoreRun run = field::runRestoreProcedure(box.anchor, lez.folder, lez.steps());
+    LOGOS_ASSERT_TRUE(run.outcome == field::RestoreOutcome::Completed);
+    LOGOS_ASSERT_FALSE(field::restorePendingAt((lez.folder / "storage.json").string()));
+    LOGOS_ASSERT_FALSE(field::syncIncompleteAt((lez.folder / "storage.json").string()));
+    LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-and-saved"));
+    LOGOS_ASSERT_TRUE(fs::exists(lez.folder / "config.json"));
+}
+
+LOGOS_TEST(failed_chain_sync_is_recorded_not_reported_as_complete)
+{
+    RestoreSandbox box;
+    FakeLez lez{box.wallets / "restored"};
+    lez.sync_ok = false;
+    const field::RestoreRun run = field::runRestoreProcedure(box.anchor, lez.folder, lez.steps());
+    LOGOS_ASSERT_TRUE(run.outcome == field::RestoreOutcome::CompletedSyncIncomplete);
+    const std::string storage = (lez.folder / "storage.json").string();
+    LOGOS_ASSERT_FALSE(field::restorePendingAt(storage));
+    LOGOS_ASSERT_TRUE(field::syncIncompleteAt(storage));
+    LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-and-saved"));
+}
+
+LOGOS_TEST(finishing_a_stale_marker_keeps_the_wallet_and_flags_an_unproven_sync)
+{
+    using B = field::RestoreBoundary;
+    for (B crash_at : {B::MarkedPersisted, B::BeforeUnmark}) {
+        RestoreSandbox box;
+        FakeLez lez{box.wallets / "restored"};
+        lez.sync_ok = crash_at == B::BeforeUnmark;  // synced in one case, not the other
+        try {
+            field::runRestoreProcedure(box.anchor, lez.folder, lez.steps([&](B at) {
+                if (at == crash_at)
+                    throw Crash{};
+            }));
+        } catch (const Crash&) {
+        }
+        const std::string storage_before = read(lez.folder / "storage.json");
+        LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state ==
+                          field::RestoreState::CompletedUnconfirmed);
+        LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, lez.folder) ==
+                          field::RestoreActionResult::Done);
+        const std::string storage = (lez.folder / "storage.json").string();
+        LOGOS_ASSERT_FALSE(field::restorePendingAt(storage));
+        LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage_before);
+        // "persisted" proved the save but not the chain sync.
+        LOGOS_ASSERT_EQ(field::syncIncompleteAt(storage), crash_at == B::MarkedPersisted);
+        // Finishing twice is refused; nothing changes.
+        LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, lez.folder) ==
+                          field::RestoreActionResult::NotAllowed);
+    }
+}
+
+LOGOS_TEST(planted_markers_never_cost_a_valid_wallet)
+{
+    for (const auto phase : {field::RestorePhase::Prepared, field::RestorePhase::Lez,
+                             field::RestorePhase::Persisted, field::RestorePhase::Synced}) {
+        RestoreSandbox box;
+        const fs::path valid = box.wallet("valid");
+        const fs::path other = box.wallet("other", "other-vault");
+        write(valid / field::kRestorePendingFile, field::restoreMarkerContents(phase));
+
+        const field::RestoreInspection inspection = field::inspectRestore(valid);
+        LOGOS_ASSERT_TRUE(inspection.state != field::RestoreState::None);
+        LOGOS_ASSERT_TRUE(inspection.state != field::RestoreState::Interrupted);
+        // Discard is never allowed beside existing storage.
+        LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, valid) !=
+                          field::RestoreActionResult::Done);
+        // Finish is allowed only for persisted/synced, and keeps the wallet.
+        field::finishCompletedRestore(box.anchor, valid);
+        LOGOS_ASSERT_EQ(read(valid / "storage.json"), std::string("{\"vault\":\"valid\"}"));
+        LOGOS_ASSERT_TRUE(fs::exists(valid / "config.json"));
+        LOGOS_ASSERT_EQ(read(other / "storage.json"), std::string("other-vault"));
+    }
+}
+
+LOGOS_TEST(malformed_markers_are_unreadable_and_change_nothing)
+{
+    const std::vector<std::string> contents = {
+        "", "restoring\n", "field-restore-v1\nphase=done\n", "field-restore-v1\nphase=lez",
+        std::string(200, 'x'), "field-restore-v2\nphase=synced\n"};
+    for (const std::string& marker : contents) {
+        RestoreSandbox box;
+        const fs::path valid = box.wallet("valid");
+        write(valid / field::kRestorePendingFile, marker);
+        LOGOS_ASSERT_TRUE(field::inspectRestore(valid).state == field::RestoreState::Unreadable);
+        LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, valid) ==
+                          field::RestoreActionResult::NotAllowed);
+        LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, valid) ==
+                          field::RestoreActionResult::NotAllowed);
+        LOGOS_ASSERT_EQ(read(valid / "storage.json"), std::string("{\"vault\":\"valid\"}"));
+        LOGOS_ASSERT_EQ(read(valid / field::kRestorePendingFile), marker);
+    }
+    // A directory or symlink at the marker path also blocks, and is never acted on.
+    RestoreSandbox box;
+    const fs::path dir = box.wallet("dir");
     fs::create_directories(dir / field::kRestorePendingFile);
-    LOGOS_ASSERT_TRUE(field::restorePendingAt((dir / "storage.json").string()));
+    const fs::path link = box.wallet("link");
+    write(box.outside / "marker", field::restoreMarkerContents(field::RestorePhase::Synced));
+    fs::create_symlink(box.outside / "marker", link / field::kRestorePendingFile);
+    for (const fs::path& folder : {dir, link}) {
+        LOGOS_ASSERT_TRUE(field::restorePendingAt((folder / "storage.json").string()));
+        LOGOS_ASSERT_TRUE(field::inspectRestore(folder).state == field::RestoreState::Unreadable);
+        LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, folder) ==
+                          field::RestoreActionResult::NotAllowed);
+        LOGOS_ASSERT_TRUE(fs::exists(folder / "storage.json"));
+    }
+    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "marker"));
 }
 
-LOGOS_TEST(sweep_removes_only_marked_wallet_folders)
+LOGOS_TEST(discard_removes_only_an_interrupted_restore_with_nothing_encrypted)
 {
     RestoreSandbox box;
-    const fs::path keep = box.wallet("keep", false);
-    box.wallet("unfinished", true);
-    box.wallet("unfinished2", true);
+    FakeLez lez{box.wallets / "interrupted"};
+    try {
+        field::runRestoreProcedure(box.anchor, lez.folder, lez.steps([](field::RestoreBoundary at) {
+            if (at == field::RestoreBoundary::ConfigWritten)
+                throw Crash{};
+        }));
+    } catch (const Crash&) {
+    }
+    const fs::path keep = box.wallet("keep");
+    LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state == field::RestoreState::Interrupted);
 
-    const auto result = field::sweepUnfinishedRestoresUnder(box.anchor, box.wallets);
-    LOGOS_ASSERT_TRUE(result.ok);
-    LOGOS_ASSERT_EQ(result.removed.size(), std::size_t(2));
-    LOGOS_ASSERT_FALSE(fs::exists(box.wallets / "unfinished"));
-    LOGOS_ASSERT_FALSE(fs::exists(box.wallets / "unfinished2"));
-    LOGOS_ASSERT_TRUE(fs::exists(keep / "config.json"));
-    LOGOS_ASSERT_TRUE(fs::exists(keep / "storage.json"));
-    LOGOS_ASSERT_TRUE(fs::exists(keep / "storage.nullifiers"));
+    // Anything unexpected in the folder blocks the discard.
+    write(lez.folder / "notes.txt", "x");
+    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
+                      field::RestoreActionResult::NotAllowed);
+    fs::remove(lez.folder / "notes.txt");
 
-    // Idempotent: nothing left to remove.
-    const auto again = field::sweepUnfinishedRestoresUnder(box.anchor, box.wallets);
-    LOGOS_ASSERT_TRUE(again.ok);
-    LOGOS_ASSERT_TRUE(again.removed.empty());
+    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
+                      field::RestoreActionResult::Done);
+    LOGOS_ASSERT_FALSE(fs::exists(lez.folder));
+    LOGOS_ASSERT_EQ(read(keep / "storage.json"), std::string("{\"vault\":\"valid\"}"));
+    // A second discard has nothing to act on.
+    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
+                      field::RestoreActionResult::NotAllowed);
 }
 
-LOGOS_TEST(sweep_never_follows_symlinks_or_acts_on_foreign_markers)
+LOGOS_TEST(recovery_actions_never_follow_symlinks_out_of_the_data_folder)
 {
     RestoreSandbox box;
-    // A wallet folder that is a symlink to an outside folder carrying a marker.
+    // A wallet folder that is a symlink to an outside folder with a
+    // completed-looking restore and an interrupted-looking one.
     fs::create_directories(box.outside / "victim");
-    std::ofstream(box.outside / "victim" / "storage.json") << "keep";
-    std::ofstream(box.outside / "victim" / field::kRestorePendingFile) << "restoring\n";
+    write(box.outside / "victim" / "storage.json", "victim-vault");
+    write(box.outside / "victim" / field::kRestorePendingFile,
+          field::restoreMarkerContents(field::RestorePhase::Persisted));
     fs::create_symlink(box.outside / "victim", box.wallets / "aliased");
+    fs::create_directories(box.outside / "victim2");
+    write(box.outside / "victim2" / "config.json", "{}");
+    write(box.outside / "victim2" / field::kRestorePendingFile,
+          field::restoreMarkerContents(field::RestorePhase::Prepared));
+    fs::create_symlink(box.outside / "victim2", box.wallets / "aliased2");
 
-    // A real wallet whose marker is a symlink, not a file Field wrote.
-    const fs::path foreign = box.wallet("foreign", false);
-    fs::create_symlink(box.outside / "nothing", foreign / field::kRestorePendingFile);
-
-    const auto result = field::sweepUnfinishedRestoresUnder(box.anchor, box.wallets);
-    LOGOS_ASSERT_FALSE(result.ok);  // the foreign marker is reported
-    LOGOS_ASSERT_TRUE(result.removed.empty());
-    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim" / "storage.json"));
+    LOGOS_ASSERT_TRUE(field::finishCompletedRestore(box.anchor, box.wallets / "aliased") !=
+                      field::RestoreActionResult::Done);
+    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, box.wallets / "aliased2") !=
+                      field::RestoreActionResult::Done);
+    LOGOS_ASSERT_EQ(read(box.outside / "victim" / "storage.json"), std::string("victim-vault"));
     LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim" / field::kRestorePendingFile));
-    LOGOS_ASSERT_TRUE(fs::is_symlink(fs::symlink_status(box.wallets / "aliased")));
-    LOGOS_ASSERT_TRUE(fs::exists(foreign / "storage.json"));
-    LOGOS_ASSERT_TRUE(fs::exists(foreign / "config.json"));
-
-    // A symlinked wallets root is refused outright.
-    RestoreSandbox other;
-    fs::remove_all(other.wallets);
-    fs::create_symlink(box.outside, other.wallets);
-    LOGOS_ASSERT_FALSE(field::sweepUnfinishedRestoresUnder(other.anchor, other.wallets).ok);
-    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim" / "storage.json"));
+    LOGOS_ASSERT_FALSE(fs::exists(box.outside / "victim" / field::kSyncIncompleteFile));
+    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim2" / "config.json"));
+    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim2" / field::kRestorePendingFile));
 }
 
-LOGOS_TEST(sweep_leaves_a_folder_marked_when_it_holds_anything_unexpected)
+LOGOS_TEST(module_never_deletes_restores_and_refuses_quarantined_names)
 {
-    RestoreSandbox box;
-    const fs::path odd = box.wallet("odd", true);
-    fs::create_directories(odd / "subfolder");
-    std::ofstream(odd / "subfolder" / "data") << "x";
-
-    const auto result = field::sweepUnfinishedRestoresUnder(box.anchor, box.wallets);
-    LOGOS_ASSERT_FALSE(result.ok);
-    // The regular files went, but the marker stays so the wallet stays blocked.
-    LOGOS_ASSERT_TRUE(fs::exists(odd / field::kRestorePendingFile));
-    LOGOS_ASSERT_TRUE(fs::exists(odd / "subfolder" / "data"));
-    LOGOS_ASSERT_TRUE(field::restorePendingAt((odd / "storage.json").string()));
-
-    // No wallets folder yet is fine.
-    RestoreSandbox empty;
-    fs::remove_all(empty.wallets);
-    LOGOS_ASSERT_TRUE(field::sweepUnfinishedRestoresUnder(empty.anchor, empty.wallets).ok);
-}
-
-LOGOS_TEST(restore_marks_the_wallet_before_lez_and_never_cleans_up_after_it)
-{
+    // No automatic cleanup anywhere in the module.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("sweep") == std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("sweepUnfinishedRestores") == std::string::npos);
+    // The restore runs the tested procedure and refuses a quarantined name
+    // before anything else is checked or written.
     const std::string restore = body("wallet_restore_named");
-    LOGOS_ASSERT_FALSE(restore.empty());
-    const auto gate = restore.find("restore_gate_.begin()");
-    const auto marker = restore.find("field::restorePendingMarkerPath(paths.storage)");
-    const auto create = restore.find("lez_core.create_new(");
-    const auto lez_restore = restore.find("lez_core.restore_storage(");
-    const auto save = restore.find("lez_core.save(");
-    const auto unmark = restore.find("field::removeRegularFileUnder(marker->anchor, marker->target");
-    const auto succeed = restore.find("restore_gate_.succeed()");
-    LOGOS_ASSERT_TRUE(gate != std::string::npos && marker != std::string::npos &&
-                      create != std::string::npos && lez_restore != std::string::npos &&
-                      save != std::string::npos && unmark != std::string::npos &&
-                      succeed != std::string::npos);
-    LOGOS_ASSERT_TRUE(gate < marker && marker < create && create < lez_restore &&
-                      lez_restore < save && save < unmark && unmark < succeed);
-    // The long call uses Field's restore bound, not the two-minute default.
-    LOGOS_ASSERT_TRUE(restore.find("field::kRestoreCallTimeoutMs", lez_restore) != std::string::npos);
-    // Once LEZ has been called nothing is removed in this process.
-    LOGOS_ASSERT_TRUE(restore.find("removeWallet", create) == std::string::npos);
-    LOGOS_ASSERT_TRUE(restore.find("markUnfinished", create) != std::string::npos ||
-                      restore.find("unfinished(", create) != std::string::npos);
-    // Folders left by an earlier unfinished restore are swept before checking the name.
-    const auto sweep = restore.find("sweepUnfinishedRestores(*default_paths)");
+    const auto quarantined = restore.find("wallet_restore_quarantined");
     const auto exists = restore.find("wallet_already_exists");
-    LOGOS_ASSERT_TRUE(sweep != std::string::npos && exists != std::string::npos && sweep < exists);
-}
-
-LOGOS_TEST(unfinished_restores_are_never_listed_opened_or_switched_to)
-{
-    LOGOS_ASSERT_TRUE(body("wallet_list_saved").find("sweepUnfinishedRestores(*paths)") != std::string::npos);
+    const auto run = restore.find("field::runRestoreProcedure(");
+    LOGOS_ASSERT_TRUE(quarantined != std::string::npos && exists != std::string::npos &&
+                      run != std::string::npos && quarantined < exists && exists < run);
+    LOGOS_ASSERT_TRUE(restore.find("field::kRestoreCallTimeoutMs") != std::string::npos);
+    LOGOS_ASSERT_TRUE(restore.find("removeWallet") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_create_named").find("wallet_restore_quarantined") != std::string::npos);
+    // Quarantined wallets are never opened or switched to.
     LOGOS_ASSERT_TRUE(body("wallet_open").find("field::restorePendingAt(storage_path)") != std::string::npos);
     LOGOS_ASSERT_TRUE(body("wallet_switch").find("field::restorePendingAt(storage_path)") != std::string::npos);
-    const auto list = kModuleSource.find("listManagedWallets(\n    const WalletPaths& default_paths)");
-    LOGOS_ASSERT_TRUE(list != std::string::npos);
-    LOGOS_ASSERT_TRUE(kModuleSource.find("field::restorePendingAt(wallet_paths.storage)", list) != std::string::npos);
-    const auto guard = kModuleSource.find("FieldWalletModule::refuseIfNotOperational(");
-    LOGOS_ASSERT_TRUE(kModuleSource.find("restoreRefusal(op, restore_gate_.status())", guard) != std::string::npos);
+    // The only changes to a quarantined folder are the two explicit actions.
+    const std::string resolve = body("wallet_resolve_restore");
+    LOGOS_ASSERT_TRUE(resolve.find("field::finishCompletedRestore(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(resolve.find("field::discardInterruptedRestore(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_list_saved").find("restoreState") != std::string::npos);
+}
+
+LOGOS_TEST(chain_sync_is_proven_only_by_reaching_a_positive_tip)
+{
+    constexpr int64_t ok = 0;
+    // Unreachable chain: upstream reports height 0 and sync_to_block(0) succeeds.
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, 0, true, ok, ok, true, 0));
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, -1, true, ok, ok, true, 5));
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(false, 3797, true, ok, ok, true, 3797));
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, 3797, false, ok, ok, true, 3797));
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, 3797, true, 7, ok, true, 3797));
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, 3797, true, ok, ok, false, 3797));
+    // The sync call claims success but the wallet did not reach the tip.
+    LOGOS_ASSERT_FALSE(field::chainSyncProven(true, 3797, true, ok, ok, true, 3737));
+    LOGOS_ASSERT_TRUE(field::chainSyncProven(true, 3797, true, ok, ok, true, 3797));
+    LOGOS_ASSERT_TRUE(field::chainSyncProven(true, 3797, true, ok, ok, true, 3800));
+
+    // Both the restore and the reopen retry use the proven sync.
+    const auto helper = kModuleSource.find("bool syncWalletToChainTip(");
+    LOGOS_ASSERT_TRUE(helper != std::string::npos);
+    const std::string h = kModuleSource.substr(helper, 1200);
+    LOGOS_ASSERT_TRUE(h.find("tip <= 0") != std::string::npos);
+    LOGOS_ASSERT_TRUE(h.find("get_last_synced_block(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(h.find("field::chainSyncProven(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_restore_named").find("syncWalletToChainTip(") != std::string::npos);
+    // No other caller syncs to an unchecked height.
+    std::size_t calls = 0;
+    for (auto at = kModuleSource.find("lez_core.sync_to_block("); at != std::string::npos;
+         at = kModuleSource.find("lez_core.sync_to_block(", at + 1))
+        ++calls;
+    LOGOS_ASSERT_EQ(calls, std::size_t(1));
 }

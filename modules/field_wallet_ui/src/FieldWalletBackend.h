@@ -57,6 +57,7 @@ public slots:
 
     void clearRecoveryPhrase() override;
     void confirmWalletBackup(QString storagePath) override;
+    void resolveRestore(QString walletName, QString action) override;
 
     void selectAccount(QString accountId) override;
     void renameAccount(QString accountId, QString displayName) override;

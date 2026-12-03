@@ -225,6 +225,37 @@ Rectangle {
             && wallet.storagePath === backend.storagePath
     }
 
+    function restoreStateLabel(state) {
+        if (state === "interrupted") return "  ·  restore interrupted"
+        if (state === "incomplete") return "  ·  restore not finished"
+        if (state === "completed_unconfirmed") return "  ·  restore not confirmed"
+        if (state === "unreadable") return "  ·  restore state unreadable"
+        return ""
+    }
+
+    function restoreStateExplanation(wallet) {
+        if (!wallet)
+            return ""
+        var name = wallet.name || "this wallet"
+        var folder = wallet.folder || ""
+        if (wallet.restoreState === "interrupted")
+            return "The restore of " + name + " stopped before any wallet was created. "
+                + "No encrypted wallet exists in its folder. You can discard it and restore again."
+        if (wallet.restoreState === "completed_unconfirmed")
+            return "The restore of " + name + " saved the wallet, but Field closed before "
+                + "confirming it. Finish the restore to use the wallet. If its chain sync was "
+                + "not confirmed, Field retries it when you open the wallet, and sending stays "
+                + "disabled until it succeeds."
+        if (wallet.restoreState === "incomplete")
+            return "The restore of " + name + " did not finish, so the wallet in its folder may "
+                + "not hold the keys of your recovery phrase. Field keeps it unchanged and will "
+                + "not open it. Restore again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
+        return "The restore marker of " + name + " is not one Field wrote or understands. "
+            + "Field keeps the wallet unchanged and will not open it. Restore again under a new "
+            + "name, or inspect the folder yourself: " + folder + "."
+    }
+
     function requestWalletOpen(wallet) {
         if (!backend || !wallet)
             return
@@ -246,6 +277,14 @@ Rectangle {
                 "Restart Field Wallet, then open "
                 + (wallet.name || "this wallet")
                 + "."
+            return
+        }
+
+        // A restore that did not prove its outcome is kept as it is and never
+        // opened; explain its state and offer only the safe action, if any.
+        if (wallet.restoreState) {
+            restoreRecoveryDialog.wallet = wallet
+            restoreRecoveryDialog.open()
             return
         }
 
@@ -1758,6 +1797,7 @@ Repeater {
                                                     : modelData.name)
                                                 + (modelData.recoveryPending === true
                                                     ? "  ·  backup not confirmed" : "")
+                                                + root.restoreStateLabel(modelData.restoreState)
 
                                             visible: !walletCard.renaming
                                             color: root.primary
@@ -3410,6 +3450,82 @@ Repeater {
         }
     }
 
+
+    Popup {
+        id: restoreRecoveryDialog
+        objectName: "restoreRecoveryDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(560, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property var wallet: null
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Restore of "
+                    + (restoreRecoveryDialog.wallet ? restoreRecoveryDialog.wallet.name : "this wallet")
+                    + root.restoreStateLabel(restoreRecoveryDialog.wallet
+                        ? restoreRecoveryDialog.wallet.restoreState : "")
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                objectName: "restoreRecoveryText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: root.secondary
+                font.pixelSize: 13
+                text: root.restoreStateExplanation(restoreRecoveryDialog.wallet)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Close"
+                    onClicked: restoreRecoveryDialog.close()
+                }
+                Button {
+                    objectName: "restoreDiscardButton"
+                    text: "Discard"
+                    visible: !!restoreRecoveryDialog.wallet
+                        && restoreRecoveryDialog.wallet.restoreState === "interrupted"
+                    onClicked: {
+                        var w = restoreRecoveryDialog.wallet
+                        restoreRecoveryDialog.close()
+                        root.backend.resolveRestore(w.id, "discard")
+                    }
+                }
+                Button {
+                    objectName: "restoreFinishButton"
+                    text: "Finish restore"
+                    visible: !!restoreRecoveryDialog.wallet
+                        && restoreRecoveryDialog.wallet.restoreState === "completed_unconfirmed"
+                    onClicked: {
+                        var w = restoreRecoveryDialog.wallet
+                        restoreRecoveryDialog.close()
+                        root.backend.resolveRestore(w.id, "finish")
+                    }
+                }
+            }
+        }
+    }
 
     Popup {
         id: pendingBackupDialog

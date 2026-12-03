@@ -357,7 +357,7 @@ void FieldWalletBackend::refreshWallet()
         if (code == QStringLiteral("account_persistence_unverified"))
             setWalletError(QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
         else if (code == QStringLiteral("wallet_restore_unfinished"))
-            setWalletError(QStringLiteral("A wallet restore did not finish. Restart Field Wallet: the unfinished wallet is removed automatically, then restore it again."));
+            setWalletError(QStringLiteral("A wallet restore did not finish. Restart Field Wallet. The unfinished restore is kept unchanged and listed with its state; nothing is deleted. Restore again under a new name."));
         else if (code == QStringLiteral("restore_in_progress"))
             setWalletError(QStringLiteral("A wallet restore is still running. Keep Field Wallet open until it finishes."));
         else
@@ -884,7 +884,7 @@ void FieldWalletBackend::restoreNamedWallet(
                     setWalletError(
                         QStringLiteral("Restore outcome unknown (") +
                         QString::fromStdString(outcome.error.message) +
-                        QStringLiteral("). Restart Field Wallet: an unfinished restore is removed automatically, then restore again."));
+                        QStringLiteral("). Restart Field Wallet. The unfinished restore is kept unchanged and listed with its state; nothing is deleted. Restore again under a new name."));
                     setWalletBusy(false);
                     return;
                 }
@@ -918,7 +918,7 @@ void FieldWalletBackend::restoreNamedWallet(
                             .toBool()) {
                         message +=
                             QStringLiteral(
-                                " — restart Field Wallet: the unfinished restore is removed automatically, then restore again");
+                                " — Restart Field Wallet. The unfinished restore is kept unchanged and listed with its state; nothing is deleted. Restore again under a new name.");
                     }
 
                     setWalletError(message);
@@ -1185,6 +1185,25 @@ void FieldWalletBackend::confirmWalletBackup(QString storagePath)
     }
 
     refreshWallet();
+}
+
+void FieldWalletBackend::resolveRestore(QString walletName, QString action)
+{
+    setWalletError(QString());
+    if (walletBusy() || walletSwitchBusy() || walletName.isEmpty() ||
+        (action != QStringLiteral("finish") && action != QStringLiteral("discard")))
+        return;
+
+    QJsonObject result;
+    if (!parseLogged("resolve_restore",
+            m_logos->field_wallet.wallet_resolve_restore(walletName, action),
+            result)) {
+        setWalletError(QStringLiteral("restore recovery: invalid response"));
+    } else if (!result.value(QStringLiteral("ok")).toBool()) {
+        setWalletError(QStringLiteral("restore recovery: ") +
+            resultCode(result, QStringLiteral("unknown error")));
+    }
+    loadSavedWallets();
 }
 
 void FieldWalletBackend::selectAccount(QString selectedAccountId)

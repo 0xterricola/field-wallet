@@ -44,6 +44,9 @@ public:
 
     /// Confirm that the recovery phrase has been backed up.
     std::string wallet_confirm_recovery_backup(const std::string& storage_path);
+    // Explicit recovery for a restore kept in quarantine: action "finish"
+    // (save proven, only the marker left) or "discard" (stopped before LEZ).
+    std::string wallet_resolve_restore(const std::string& wallet_name, const std::string& action);
 
     /// List Field-managed wallet vaults available on disk.
     std::string wallet_list_saved();
@@ -200,8 +203,6 @@ private:
     field::AccountPersistenceState account_persistence_;
     // Restore from a recovery phrase in progress or unfinished (restore_guard.h).
     field::RestoreGate restore_gate_;
-    // Set once unfinished-restore folders were removed in this process.
-    bool restore_sweep_done_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.
