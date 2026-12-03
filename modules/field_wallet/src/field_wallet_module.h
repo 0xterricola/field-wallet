@@ -2,6 +2,7 @@
 #define FIELD_WALLET_MODULE_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <logos_module_context.h>
@@ -190,6 +191,8 @@ private:
     std::string activeWalletScope() const;
     // Gate 2: re-evaluate zone binding for the open wallet's config.
     void refreshZoneBinding();
+    // Refusal for any entry point when this process may not operate.
+    std::optional<std::string> refuseIfNotOperational(const char* op);
 
     bool wallet_open_ = false;
     std::string current_config_path_;

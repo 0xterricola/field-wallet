@@ -613,6 +613,21 @@ std::string FieldWalletModule::caller_identity() {
     return out.dump();
 }
 
+// Every wallet, provider and approval entry point starts here. A process
+// that did not acquire the persistence lock (another instance owns the data
+// folder) or never completed initialization must not touch wallets at all:
+// lifecycle calls would otherwise reach lez_core directly.
+std::optional<std::string> FieldWalletModule::refuseIfNotOperational(const char* op)
+{
+    if (instance_lock_.held() && !instance_locked_out_)
+        return std::nullopt;
+
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = instance_locked_out_ ? "another_instance_running" : "module_not_initialized";
+    return diagnosticDump(op, out);
+}
+
 void FieldWalletModule::onContextReady() {
     if (!isContextReady() ||
         instancePersistencePath().empty()) {
@@ -639,13 +654,10 @@ void FieldWalletModule::onContextReady() {
 
 std::string FieldWalletModule::wallet_status()
 {
-    nlohmann::json out;
+    if (auto refused = refuseIfNotOperational("wallet_status"))
+        return *refused;
 
-    if (instance_locked_out_) {
-        out["ok"] = false;
-        out["code"] = "another_instance_running";
-        return diagnosticDump("status", out);
-    }
+    nlohmann::json out;
 
     const logos::LogosCaller caller =
         logos::currentCaller();
@@ -798,6 +810,9 @@ std::string FieldWalletModule::wallet_status()
 
 std::string FieldWalletModule::wallet_list_saved()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_saved"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -869,6 +884,9 @@ std::string FieldWalletModule::wallet_create_named(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_named"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1076,6 +1094,9 @@ std::string FieldWalletModule::wallet_restore_named(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_restore_named"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1321,6 +1342,9 @@ std::string FieldWalletModule::wallet_create(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_create"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1515,6 +1539,9 @@ std::string FieldWalletModule::wallet_create(
 std::string FieldWalletModule::wallet_confirm_recovery_backup(
     const std::string& storage_path)
 {
+    if (auto refused = refuseIfNotOperational("wallet_confirm_recovery_backup"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1599,6 +1626,9 @@ std::string FieldWalletModule::wallet_open(
     const std::string& storage_path,
     const std::string& password)
 {
+    if (auto refused = refuseIfNotOperational("wallet_open"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1741,6 +1771,9 @@ std::string FieldWalletModule::wallet_switch(
     const std::string& storage_path,
     const std::string& password)
 {
+    if (auto refused = refuseIfNotOperational("wallet_switch"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1879,6 +1912,9 @@ std::string FieldWalletModule::wallet_switch(
 
 std::string FieldWalletModule::wallet_list_accounts()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_accounts"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1940,6 +1976,9 @@ std::string FieldWalletModule::wallet_list_accounts()
 std::string FieldWalletModule::wallet_get_balance(
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_get_balance"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -2022,6 +2061,9 @@ std::string FieldWalletModule::wallet_get_balance(
 
 std::string FieldWalletModule::wallet_create_public_account()
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_public_account"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -2068,6 +2110,9 @@ std::string FieldWalletModule::wallet_create_public_account()
 
 std::string FieldWalletModule::wallet_create_private_account()
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_private_account"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -2115,6 +2160,9 @@ std::string FieldWalletModule::wallet_create_private_account()
 std::string FieldWalletModule::provider_request_capability(
     const std::string& capability)
 {
+    if (auto refused = refuseIfNotOperational("provider_request_capability"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2175,6 +2223,9 @@ std::string FieldWalletModule::provider_request_capability(
 
 std::string FieldWalletModule::provider_get_accounts()
 {
+    if (auto refused = refuseIfNotOperational("provider_get_accounts"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2219,6 +2270,9 @@ std::string FieldWalletModule::provider_get_accounts()
 std::string FieldWalletModule::provider_get_balance(
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("provider_get_balance"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2272,6 +2326,9 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("wallet_prepare_public_transfer"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller = logos::currentCaller();
@@ -2337,6 +2394,9 @@ std::string FieldWalletModule::provider_propose_public_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_public_transfer"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2416,6 +2476,9 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_private_to_public_transfer"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2502,6 +2565,9 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_public_to_private_transfer"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2623,6 +2689,9 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_private_to_private_transfer"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2745,6 +2814,9 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
 std::string FieldWalletModule::provider_get_transaction_status(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("provider_get_transaction_status"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2826,6 +2898,9 @@ std::string FieldWalletModule::provider_get_transaction_status(
 
 std::string FieldWalletModule::approval_list_requests()
 {
+    if (auto refused = refuseIfNotOperational("approval_list_requests"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2870,6 +2945,9 @@ std::string FieldWalletModule::approval_list_requests()
 
 std::string FieldWalletModule::approval_list_transaction_requests()
 {
+    if (auto refused = refuseIfNotOperational("approval_list_transaction_requests"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2945,6 +3023,9 @@ std::string FieldWalletModule::approval_list_transaction_requests()
 std::string FieldWalletModule::approval_reject_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("approval_reject_transaction"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -3007,6 +3088,9 @@ std::string FieldWalletModule::approval_reject_transaction(
 
 std::string FieldWalletModule::wallet_list_pending_transactions()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_pending_transactions"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3058,6 +3142,9 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
 std::string FieldWalletModule::wallet_get_transaction_status(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_get_transaction_status"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3132,6 +3219,9 @@ std::string FieldWalletModule::wallet_get_transaction_status(
 std::string FieldWalletModule::wallet_cancel_pending_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_cancel_pending_transaction"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3173,6 +3263,9 @@ std::string FieldWalletModule::wallet_cancel_pending_transaction(
 std::string FieldWalletModule::wallet_review_transfer(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
+        return *refused;
+
     nlohmann::json out;
     out["requestId"] = request_id;
 
@@ -3279,6 +3372,9 @@ std::string FieldWalletModule::wallet_review_transfer(
 
 std::string FieldWalletModule::wallet_zone_binding_preview()
 {
+    if (auto refused = refuseIfNotOperational("wallet_zone_binding_preview"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3307,6 +3403,9 @@ std::string FieldWalletModule::wallet_zone_binding_preview()
 std::string FieldWalletModule::wallet_bind_zone(
     const std::string& confirmed_zone_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_bind_zone"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3368,6 +3467,9 @@ std::string FieldWalletModule::wallet_bind_zone(
 
 std::string FieldWalletModule::wallet_list_transactions()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_transactions"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
@@ -3410,6 +3512,9 @@ std::string FieldWalletModule::wallet_list_transactions()
 std::string FieldWalletModule::wallet_poll_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_poll_transaction"))
+        return *refused;
+
     nlohmann::json out;
     out["requestId"] = request_id;
 
@@ -3477,6 +3582,9 @@ std::string FieldWalletModule::wallet_poll_transaction(
 std::string FieldWalletModule::wallet_execute_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_execute_transaction"))
+        return *refused;
+
     return approval_execute_transaction_impl(
         request_id,
         nullptr,
@@ -3487,6 +3595,9 @@ std::string FieldWalletModule::wallet_execute_transaction_keycard(
     uint64_t request_id,
     const std::string& pin)
 {
+    if (auto refused = refuseIfNotOperational("wallet_execute_transaction_keycard"))
+        return *refused;
+
     std::string pin_copy = pin;
 
     const std::string result =
@@ -3508,6 +3619,9 @@ std::string FieldWalletModule::wallet_execute_transaction_keycard(
 std::string FieldWalletModule::approval_execute_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction"))
+        return *refused;
+
     return approval_execute_transaction_impl(request_id, nullptr, field::TransactionOrigin::Provider);
 }
 
@@ -3515,6 +3629,9 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
     uint64_t request_id,
     const std::string& pin)
 {
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction_keycard"))
+        return *refused;
+
     // The generated RPC/QML layers may make additional string copies, so this
     // is best-effort lifetime reduction rather than an absolute zeroization
     // guarantee. The Rust FFI wraps its own PIN copy in Zeroizing<String>.
@@ -3537,6 +3654,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     const std::string* keycard_pin,
     field::TransactionOrigin required_origin)
 {
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction_impl"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -3857,6 +3977,9 @@ std::string FieldWalletModule::approval_grant_request(
     const std::string& account_kind,
     const std::string& capability)
 {
+    if (auto refused = refuseIfNotOperational("approval_grant_request"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -4005,6 +4128,9 @@ std::string FieldWalletModule::approval_revoke(
     const std::string& module_instance,
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("approval_revoke"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
