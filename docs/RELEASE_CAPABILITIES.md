@@ -21,7 +21,8 @@ Status key:
 | Switch between named wallets | Validated | Survives restart. |
 | Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |
 | Lifecycle outside a disposable root | Tested | Verified mode (reviewed). A configured root still confines it, including the tester launcher. |
-| Durable config and journal writes | Tested | Temp file, flush, rename, directory flush. Fails closed. |
+| Durable config and journal writes | Tested | Anchored to a verified folder, no symlinks followed, unpredictable exclusive temporary files, flush, rename, directory flush. Fails closed. |
+| Single process per data folder and wallet | Tested | Exclusive locks; a second instance reports `another_instance_running` or `wallet_in_use`. |
 
 ## Accounts and balances
 
@@ -56,7 +57,7 @@ Status key:
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is never shown as success. |
+| Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is labelled as the sequencer's report and is never shown as success. |
 | Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
 | Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
 | Execution receipts (success or revert) | Unsupported | Not exposed by the wallet FFI. Requested upstream. |
@@ -66,7 +67,7 @@ Status key:
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Keycard account read and signing | Unsupported | Disabled upstream in v0.4.1; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Wallet-scoped grants and proposals ported. Not validated live. Execution disabled. |
+| Provider (dApp) permissions and proposals | Present | Wallet-scoped grants and proposals ported. Durable revocation, fail-closed on save failure. Not validated live. Approval controls are inert while submission is disabled. |
 | Provider and approval execution | Disabled | Same master switch. |
 
 ## Privacy and diagnostics

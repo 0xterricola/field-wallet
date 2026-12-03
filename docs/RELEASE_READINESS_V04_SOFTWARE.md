@@ -89,3 +89,28 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [ ] Same validation on a second machine (`docs/SECOND_MACHINE_VALIDATION.md`).
 - [ ] PR #2 reviewed; merge only after sections C and D are complete or
   explicitly deferred with submission still disabled.
+
+## H. Future submission blockers (Daybreak Phase C)
+
+These must be resolved before the submission master switch can be turned on.
+None of them is addressed by checks made after a transaction is sent:
+those cannot prevent the harm.
+
+- [ ] **Private fee reserve caps enforced upstream.** The wallet cannot
+  bound a privacy-preserving transfer's reserve on its own. LEZ must enforce
+  the reviewed cap before signing.
+- [ ] **Explicit authorization of fee-paying accounts.** The account that
+  pays the fee must be confirmed by the user, not inferred.
+- [ ] **Remote "Incorrect fee" responses treated as indeterminate.** A
+  sequencer refusal reported through a client error cannot prove nothing was
+  accepted. Today code 21 counts as "not sent".
+- [ ] **Cross-process journal serialization and wallet-directory locking.**
+  In place for cooperating Field processes (`flock` on the persistence and
+  wallet folders). Other programs that use lez_core directly are not covered.
+- [ ] **Atomic quarantine and execution checks under one lock.** The
+  quarantine check and `beginExecution` take the state lock separately.
+- [ ] **Halt execution when unmatched quarantine records exist.** Today
+  they are surfaced with a warning, but other requests can still execute.
+- [ ] **Inclusion reconciliation, reorganization handling and execution
+  receipts.** Inclusion is the sequencer's report. Reorgs and revert
+  outcomes are not reconciled.

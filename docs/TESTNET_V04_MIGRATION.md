@@ -1150,3 +1150,18 @@ Included since the previous checkpoint:
 
 Still waiting on the deposit: funded fee review and dry run, and
 confirmation of the max fee, payer, tip and refund semantics.
+
+## 2026-12-02: Daybreak review remediation (Phase A and B)
+
+Daybreak's source-level review of `922e1e8` returned NO-GO for the preview.
+Each finding was verified before it was fixed:
+- `f985e97`: per-wallet recovery confirmation; anchored no-follow writes;
+- `df83363`: durable permission revocation;
+- `0263e6c`: process locks;
+- `89639fe`: launcher isolation;
+- `2bfe5bb`: UI fixes.
+
+The finding-by-finding record, with evidence and remaining limits, is in
+`docs/DAYBREAK_REVIEW_REMEDIATION.md`. Phase C items (future submission
+blockers) are tracked in `docs/RELEASE_READINESS_V04_SOFTWARE.md` section H.
+Submission remains disabled.

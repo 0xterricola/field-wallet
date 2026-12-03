@@ -20,9 +20,16 @@ everything locally.
 
 ## Install
 
+Install the reviewed release revision, not the moving branch. Each preview
+is a tag. Its commit hash is published with the release announcement and on
+pull request #2.
+
 ```sh
-git clone --branch chore/testnet-v04-migration https://github.com/0xterricola/field-wallet.git
-cd field-wallet/modules/field_wallet_ui
+git clone https://github.com/0xterricola/field-wallet.git
+cd field-wallet
+git checkout --detach field-wallet-testnet-preview-2
+git rev-parse HEAD        # must equal the published commit hash
+cd modules/field_wallet_ui
 nix build .#release --accept-flake-config -o ~/field-wallet-testnet
 ```
 
@@ -34,6 +41,11 @@ commit builds the same app.
 ```sh
 ~/field-wallet-testnet/bin/field-wallet-testnet
 ```
+
+The launcher takes no arguments and ignores the caller's environment except
+for locale, display and diagnostics settings, so the data folder cannot be
+redirected by accident. Only one Field Wallet instance can use a data folder
+at a time. A second one reports `another_instance_running`.
 
 The launcher always uses a dedicated data folder:
 
@@ -53,8 +65,9 @@ recovery phrase when it is shown.
    **Review zone**, check the details, bind it, then reopen the wallet.
 5. With a funded public account, use **Send → Prepare → Review fee**.
    This runs a dry run only. Nothing is broadcast.
-6. Watch **Activity**. Requests survive restarts. "On chain · outcome not
-   verified" is not the same as success.
+6. Watch **Activity**. Requests survive restarts. "Reported included by
+   sequencer · outcome not verified" is the sequencer's report, not the
+   wallet's own check of the chain, and is not the same as success.
 
 ## Warnings you may see
 
@@ -64,6 +77,28 @@ recovery phrase when it is shown.
 - **"Unknown outcome · do not resend"** in Activity: the wallet cannot tell
   whether a transaction went through. Check the recipient's balance before
   doing anything else.
+
+## What is stored outside the data folder
+
+Field Wallet's interface keeps a few preferences in the Logos standalone
+app's per-user settings, which the launcher cannot redirect:
+
+- each wallet's display name;
+- the last selected account identifier for each wallet;
+- the account type.
+
+Account identifiers are public addresses, but they could link your test
+wallets to this computer. No recovery phrases, passwords or keys are stored
+there. To remove the settings:
+
+- macOS: `defaults delete com.logos.LogosStandalone` (this also clears other
+  settings of the Logos standalone app);
+- Linux: delete `~/.config/Logos/LogosStandalone.conf`.
+
+If a wallet was created but Field closed before you confirmed its recovery
+phrase, the wallet list shows "backup not confirmed". Opening it asks you to
+confirm for that wallet only. If you did not write the phrase down, do not
+keep funds in that wallet.
 
 ## Reporting a problem
 

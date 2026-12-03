@@ -1,6 +1,8 @@
 # Field Wallet: LEZ testnet v0.4 preview (experimental)
 
-Built from `chore/testnet-v04-migration`. Targets `lez_core` 0.8.0
+Release tag `field-wallet-testnet-preview-2` on `chore/testnet-v04-migration`.
+The tagged commit hash is published with the release announcement and on
+pull request #2. Targets `lez_core` 0.8.0
 (`bffb708`) and LEZ v0.4.1 (`3478211`). Install: `docs/TESTER_GUIDE.md`.
 Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
 
@@ -30,15 +32,32 @@ Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
 - Diagnostics are off by default and never log recovery phrases, passwords
   or keys.
 
+## Changes since the first preview (Daybreak review)
+
+- Recovery-phrase confirmation is scoped to each wallet, including after a
+  restart. Opening and switching both refuse an unconfirmed wallet.
+- Wallet metadata writes are confined to a verified folder. Symlinks are
+  never followed, and temporary files have unpredictable names.
+- The release launcher accepts no arguments and drops environment
+  overrides.
+- Permission revocations are durable, or fail closed.
+- Only one Field Wallet process can use a data folder or a wallet at a time.
+- Create-wallet passwords are cleared immediately. Provider approval
+  controls are inert while sending is disabled.
+
 ## Known limitations
 
 - Sending is disabled; fee review is a dry run only.
-- "On chain" means included in a block. The wallet cannot yet confirm
-  whether a transaction succeeded or reverted (upstream limitation).
+- "Reported included by sequencer" means the sequencer reported the
+  transaction in a block. The wallet does not verify this independently and
+  cannot yet tell whether a transaction succeeded or reverted (upstream
+  limitation).
 - Keycard and other hardware signers are unavailable. LEZ v0.4.1 disables
   them upstream.
 - Wallets created with LEZ v0.3 cannot be opened.
-- Wallet data is limited to the preview's own data folder.
+- Wallet data is limited to the preview's own data folder. Display names and
+  the last selected account identifiers are kept in the Logos standalone
+  app's user settings (see the tester guide).
 - Amounts are shown as exact base units (grouped digits). Upstream defines
   no decimal scale for the native token yet.
 - The LEZ wallet's nullifier cache is stored unencrypted and
