@@ -932,6 +932,29 @@ private slots:
         QVERIFY(backend.accountId().isEmpty());
         QVERIFY(backend.walletError().contains("Restart"));
     }
+    void incompleteChainSyncIsShownAndBlocksPreparation() {
+        FieldWalletBackend backend;
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", account_test::state.storage + ".config"},
+            {"storagePath", account_test::state.storage}, {"syncComplete", false}});
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("open"));
+        QVERIFY(backend.syncIncomplete());
+        backend.prepareWalletSend(publicId, QString(64, 'e'), "100");
+        QCOMPARE(account_test::state.sendPrepares, 0);
+        QVERIFY(backend.sendError().contains("sync"));
+        QVERIFY(!backend.sendBusy());
+
+        // A proven sync (or a status without the key) clears the state.
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", account_test::state.storage + ".config"},
+            {"storagePath", account_test::state.storage}, {"syncComplete", true}});
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        account_test::state.statusReply.clear();
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+    }
     void restoreRecoveryForwardsOnlyExplicitActions() {
         FieldWalletBackend backend;
         backend.resolveRestore("funded", "finish");

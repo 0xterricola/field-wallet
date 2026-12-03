@@ -627,6 +627,15 @@ std::optional<std::string> restoreRefusal(
     return diagnosticDump(operation, out);
 }
 
+std::string syncIncompleteRefusal(const char* operation)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = "wallet_sync_incomplete";
+    out["syncComplete"] = false;
+    return diagnosticDump(operation, out);
+}
+
 // Re-read on each lifecycle call so the disposable root cannot outlive the
 // operator's environment or marker file.
 // Whether the operator configured a disposable root at all (valid or not).
@@ -949,6 +958,7 @@ std::string FieldWalletModule::wallet_status()
         out["state"] = "incomplete";
     }
 
+    out["syncComplete"] = !sync_incomplete_;
     return diagnosticDump("status", out);
 }
 
@@ -1465,6 +1475,7 @@ std::string FieldWalletModule::wallet_restore_named(
 
     restore_gate_.succeed();
     const bool sync_complete = run.outcome == field::RestoreOutcome::Completed;
+    sync_incomplete_ = !sync_complete;
 
     out["ok"] = true;
     out["state"] = "open";
@@ -1900,12 +1911,37 @@ std::string FieldWalletModule::wallet_open(
     refreshZoneBinding();
     current_storage_path_ = storage_path;
 
+    // A restored wallet whose chain sync was not proven retries it here, and
+    // stays unable to prepare transactions until a sync succeeds and is saved.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path) &&
+        !retryIncompleteSync(storage_path);
+    out["syncComplete"] = !sync_incomplete_;
+
     out["ok"] = true;
     out["state"] = "open";
     out["configPath"] = config_path;
     out["storagePath"] = storage_path;
 
     return diagnosticDump("open", out);
+}
+
+bool FieldWalletModule::retryIncompleteSync(const std::string& storage_path)
+{
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(modules(), path_error);
+    const auto marker = anchoredWalletPath(
+        field::syncIncompleteMarkerPath(storage_path).string(), defaults);
+    if (!path_error.ok() || !marker.has_value())
+        return false;
+    if (!syncWalletToChainTip(modules(), field::kPostRestoreSyncTimeoutMs))
+        return false;
+    logos::CallError save_error;
+    const int64_t saved = modules().lez_core.save(&save_error);
+    if (!save_error.ok() || saved != kWalletFfiSuccess ||
+        !syncSavedWalletStorage(modules(), storage_path))
+        return false;
+    bool removed = false;
+    return field::removeRegularFileUnder(marker->anchor, marker->target, removed);
 }
 
 // Explicit recovery for a restore kept in quarantine (restore_guard.h):
@@ -2109,6 +2145,12 @@ std::string FieldWalletModule::wallet_switch(
     refreshZoneBinding();
     current_storage_path_ = storage_path;
 
+    // Same rule as open: an unproven chain sync is retried, and blocks
+    // transaction preparation until it succeeds.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path) &&
+        !retryIncompleteSync(storage_path);
+    out["syncComplete"] = !sync_incomplete_;
+
     out["ok"] = true;
     out["state"] = "open";
     out["configPath"] = config_path;
@@ -2181,6 +2223,7 @@ std::string FieldWalletModule::wallet_list_accounts()
     out["accounts"] =
         std::move(accounts);
 
+    out["syncComplete"] = !sync_incomplete_;
     return diagnosticDump("list_accounts", out);
 }
 
@@ -2271,6 +2314,7 @@ std::string FieldWalletModule::wallet_get_balance(
             account->account_kind);
     out["balance"] = balance;
 
+    out["syncComplete"] = !sync_incomplete_;
     return diagnosticDump("get_balance", out);
 }
 
@@ -2547,6 +2591,8 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_prepare_public_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_public_transfer");
 
     nlohmann::json out;
 
@@ -2615,6 +2661,8 @@ std::string FieldWalletModule::provider_propose_public_transfer(
 {
     if (auto refused = refuseIfNotOperational("provider_propose_public_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_public_transfer");
 
     nlohmann::json out;
 
@@ -2697,6 +2745,8 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
 {
     if (auto refused = refuseIfNotOperational("provider_propose_private_to_public_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_private_to_public_transfer");
 
     nlohmann::json out;
 
@@ -2786,6 +2836,8 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
 {
     if (auto refused = refuseIfNotOperational("provider_propose_public_to_private_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_public_to_private_transfer");
 
     nlohmann::json out;
 
@@ -2910,6 +2962,8 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
 {
     if (auto refused = refuseIfNotOperational("provider_propose_private_to_private_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_private_to_private_transfer");
 
     nlohmann::json out;
 
@@ -3484,6 +3538,8 @@ std::string FieldWalletModule::wallet_review_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_review_transfer");
 
     nlohmann::json out;
     out["requestId"] = request_id;
@@ -3803,6 +3859,8 @@ std::string FieldWalletModule::wallet_execute_transaction(
 {
     if (auto refused = refuseIfNotOperational("wallet_execute_transaction"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_execute_transaction");
 
     return approval_execute_transaction_impl(
         request_id,
@@ -3816,6 +3874,8 @@ std::string FieldWalletModule::wallet_execute_transaction_keycard(
 {
     if (auto refused = refuseIfNotOperational("wallet_execute_transaction_keycard"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_execute_transaction_keycard");
 
     std::string pin_copy = pin;
 
@@ -3840,6 +3900,8 @@ std::string FieldWalletModule::approval_execute_transaction(
 {
     if (auto refused = refuseIfNotOperational("approval_execute_transaction"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("approval_execute_transaction");
 
     return approval_execute_transaction_impl(request_id, nullptr, field::TransactionOrigin::Provider);
 }
@@ -3850,6 +3912,8 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
 {
     if (auto refused = refuseIfNotOperational("approval_execute_transaction_keycard"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("approval_execute_transaction_keycard");
 
     // The generated RPC/QML layers may make additional string copies, so this
     // is best-effort lifetime reduction rather than an absolute zeroization

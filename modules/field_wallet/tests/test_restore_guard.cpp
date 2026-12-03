@@ -428,10 +428,34 @@ LOGOS_TEST(chain_sync_is_proven_only_by_reaching_a_positive_tip)
     LOGOS_ASSERT_TRUE(h.find("get_last_synced_block(") != std::string::npos);
     LOGOS_ASSERT_TRUE(h.find("field::chainSyncProven(") != std::string::npos);
     LOGOS_ASSERT_TRUE(body("wallet_restore_named").find("syncWalletToChainTip(") != std::string::npos);
+    const auto retry = kModuleSource.find("bool FieldWalletModule::retryIncompleteSync(");
+    LOGOS_ASSERT_TRUE(kModuleSource.substr(retry, 900).find("syncWalletToChainTip(") != std::string::npos);
     // No other caller syncs to an unchecked height.
     std::size_t calls = 0;
     for (auto at = kModuleSource.find("lez_core.sync_to_block("); at != std::string::npos;
          at = kModuleSource.find("lez_core.sync_to_block(", at + 1))
         ++calls;
     LOGOS_ASSERT_EQ(calls, std::size_t(1));
+}
+
+LOGOS_TEST(unproven_chain_sync_blocks_every_transaction_preparation_path)
+{
+    for (const std::string method : {
+             "wallet_prepare_public_transfer", "provider_propose_public_transfer",
+             "provider_propose_private_to_public_transfer",
+             "provider_propose_public_to_private_transfer",
+             "provider_propose_private_to_private_transfer", "wallet_review_transfer",
+             "wallet_execute_transaction", "wallet_execute_transaction_keycard",
+             "approval_execute_transaction", "approval_execute_transaction_keycard"}) {
+        const std::string b = body(method);
+        LOGOS_ASSERT_FALSE(b.empty());
+        LOGOS_ASSERT_TRUE(b.find("if (sync_incomplete_)") != std::string::npos);
+        LOGOS_ASSERT_TRUE(b.find("syncIncompleteRefusal(") != std::string::npos);
+    }
+    for (const std::string method : {"wallet_get_balance", "wallet_list_accounts", "wallet_status"})
+        LOGOS_ASSERT_TRUE(body(method).find("out[\"syncComplete\"] = !sync_incomplete_;") != std::string::npos);
+    for (const std::string method : {"wallet_open", "wallet_switch"})
+        LOGOS_ASSERT_TRUE(body(method).find("!retryIncompleteSync(storage_path)") != std::string::npos);
+    const std::string restore = body("wallet_restore_named");
+    LOGOS_ASSERT_TRUE(restore.find("sync_incomplete_ = !sync_complete;") != std::string::npos);
 }

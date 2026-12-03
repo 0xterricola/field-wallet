@@ -358,6 +358,8 @@ void FieldWalletBackend::refreshWallet()
             setWalletError(QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
         else if (code == QStringLiteral("wallet_restore_unfinished"))
             setWalletError(QStringLiteral("A wallet restore did not finish. Restart Field Wallet. The unfinished restore is kept unchanged and listed with its state; nothing is deleted. Restore again under a new name."));
+        else if (code == QStringLiteral("wallet_sync_incomplete"))
+            setWalletError(QStringLiteral("Chain sync is incomplete for this wallet. Restart Field Wallet and reopen it to retry."));
         else if (code == QStringLiteral("restore_in_progress"))
             setWalletError(QStringLiteral("A wallet restore is still running. Keep Field Wallet open until it finishes."));
         else
@@ -388,11 +390,22 @@ void FieldWalletBackend::refreshWallet()
             .toString());
 
     if (state != QStringLiteral("open")) {
+        setSyncIncomplete(false);
         clearAccountData();
         return;
     }
 
+    applySyncState(status);
     loadAccountsAndBalance();
+}
+
+// A restored wallet whose chain sync is not proven: balances may be stale
+// and the module refuses transaction preparation until a sync succeeds.
+void FieldWalletBackend::applySyncState(const QJsonObject& result)
+{
+    setSyncIncomplete(
+        result.contains(QStringLiteral("syncComplete")) &&
+        !result.value(QStringLiteral("syncComplete")).toBool());
 }
 
 void FieldWalletBackend::loadSavedWallets()
@@ -740,6 +753,7 @@ void FieldWalletBackend::createWallet(
 
                 setWalletState(
                     QStringLiteral("open"));
+                applySyncState(result);
 
                 setConfigPath(
                     result.value(
@@ -824,6 +838,7 @@ void FieldWalletBackend::createNamedWallet(
 
                 setWalletState(
                     QStringLiteral("open"));
+                applySyncState(result);
 
                 setConfigPath(
                     result.value(
@@ -928,6 +943,7 @@ void FieldWalletBackend::restoreNamedWallet(
 
                 setWalletState(
                     QStringLiteral("open"));
+                applySyncState(result);
 
                 setConfigPath(
                     result.value(
@@ -1025,6 +1041,7 @@ void FieldWalletBackend::openWallet(
 
     setWalletState(
         QStringLiteral("open"));
+    applySyncState(result);
 
     setConfigPath(
         result.value(
@@ -1104,6 +1121,7 @@ void FieldWalletBackend::switchWallet(
 
                 setWalletState(
                     QStringLiteral("open"));
+                applySyncState(result);
 
                 setConfigPath(
                     result.value(
@@ -1899,6 +1917,13 @@ void FieldWalletBackend::prepareWalletSend(
 {
     if (sendBusy())
         return;
+
+    if (syncIncomplete()) {
+        setSendError(QStringLiteral(
+            "Chain sync is incomplete for this wallet, so balances may be out of date. "
+            "Restart Field Wallet and reopen the wallet to retry before sending."));
+        return;
+    }
 
     if (m_sendPreparedForContext) {
         setSendError(QStringLiteral(

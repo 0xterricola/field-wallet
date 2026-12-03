@@ -205,6 +205,11 @@ Rectangle {
         walletState === "open" && backend && !operationPending
         && !backend.walletBusy && !backend.accountBusy
 
+    // A restored wallet whose chain sync is not proven: balances may be stale
+    // and the module refuses transaction preparation.
+    readonly property bool syncIncomplete:
+        walletState === "open" && !!backend && backend.syncIncomplete === true
+
     readonly property string liveAccountId:
         (backend && backend.accountId) ? backend.accountId : ""
 
@@ -1111,15 +1116,18 @@ Rectangle {
                 Layout.preferredWidth: 150
                 Layout.fillHeight: true
                 radius: 15
+                objectName: "sendButton"
                 color: "#164039"
                 border.width: 1
                 border.color: "#329A88"
+                // Visibly disabled while the chain sync is not proven.
+                opacity: root.syncIncomplete ? 0.4 : 1
                 Text { anchors.centerIn: parent; text: "↗  Send"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
 
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    enabled: root.accountControlsEnabled
+                    enabled: root.accountControlsEnabled && !root.syncIncomplete
 
                     onClicked: {
                         if (!root.liveAccountId.length)
@@ -1194,6 +1202,30 @@ Rectangle {
                 anchors.rightMargin: 14
                 wrapMode: Text.WordWrap
                 text: root.safetyBannerText
+                color: root.primary
+                font.pixelSize: 12
+            }
+        }
+
+        Rectangle {
+            id: syncBanner
+            objectName: "syncIncompleteBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: root.syncIncomplete
+            radius: 12
+            color: "#1F1A17"
+            border.width: 1
+            border.color: "#8a6a3a"
+
+            Text {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                text: "Chain sync incomplete: balances may be out of date and sending is disabled. "
+                    + "Restart Field Wallet and reopen this wallet to retry."
                 color: root.primary
                 font.pixelSize: 12
             }

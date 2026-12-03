@@ -21,6 +21,8 @@ class FieldWalletBackend
     PROP(bool walletFolderHasStorage READONLY)
     PROP(bool walletBusy READONLY)
     PROP(bool walletSwitchBusy READONLY)
+    // The open wallet's chain sync after a restore is not proven.
+    PROP(bool syncIncomplete READONLY)
 
     PROP(bool keycardAvailable READONLY)
     PROP(bool keycardBusy READONLY)

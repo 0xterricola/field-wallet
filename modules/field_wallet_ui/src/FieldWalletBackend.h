@@ -2,6 +2,7 @@
 #define FIELD_WALLET_BACKEND_H
 
 #include <QObject>
+#include <QJsonObject>
 #include <QString>
 
 #include "rep_FieldWalletBackend_source.h"
@@ -93,6 +94,7 @@ private:
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);
     void loadSavedWallets();
+    void applySyncState(const QJsonObject& result);
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;

@@ -198,11 +198,17 @@ private:
     void refreshZoneBinding();
     // Refusal for any entry point when this process may not operate.
     std::optional<std::string> refuseIfNotOperational(const char* op);
+    // Retries the chain sync of a wallet marked sync-incomplete; clears the
+    // marker only after sync, save and storage sync all succeed.
+    bool retryIncompleteSync(const std::string& storage_path);
 
     bool wallet_open_ = false;
     field::AccountPersistenceState account_persistence_;
     // Restore from a recovery phrase in progress or unfinished (restore_guard.h).
     field::RestoreGate restore_gate_;
+    // The open wallet's chain sync after a restore is not proven: balances
+    // may be stale and no transaction can be prepared (restore_guard.h).
+    bool sync_incomplete_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.

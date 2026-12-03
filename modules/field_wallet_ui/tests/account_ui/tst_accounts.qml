@@ -85,6 +85,7 @@ Item {
         property bool unlockPasswordForwarded: false
         property int restores: 0
         property bool restoreForwarded: false
+        property bool syncIncomplete: false
         property string resolvedRestore: ""
         function resolveRestore(name, action) { resolvedRestore = name + ":" + action }
         function restoreNamedWallet(name, phrase, password, sequencer) {
@@ -138,6 +139,7 @@ Item {
             fakeBackend.walletTransactionsError = ""
             fakeBackend.walletPollBusy = false
             fakeBackend.polledRequest = ""
+            fakeBackend.syncIncomplete = false
             fakeBackend.resolvedRestore = ""
         }
         function cleanup() {
@@ -490,6 +492,18 @@ Item {
             compare(fakeBackend.resolvedRestore, "kept:finish")
             compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
+        }
+        function test_incompleteChainSyncShowsBannerAndDisablesSend() {
+            var banner = findChild(view, "syncIncompleteBanner")
+            verify(!banner.visible)
+            verify(!view.syncIncomplete)
+            compare(findChild(view, "sendButton").opacity, 1)
+            fakeBackend.syncIncomplete = true
+            tryCompare(banner, "visible", true)
+            verify(view.syncIncomplete)
+            verify(findChild(view, "sendButton").opacity < 1)
+            fakeBackend.syncIncomplete = false
+            tryCompare(banner, "visible", false)
         }
         function test_createPasswordIsClearedAtDispatch() {
             fakeBackend.walletState = "configured"
