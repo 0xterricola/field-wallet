@@ -26,7 +26,7 @@ let
 in
 pkgs.writeShellApplication {
   name = "field-wallet-testnet";
-  runtimeInputs = [ pkgs.coreutils ];
+  runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
   text = ''
     if [ "$#" -ne 0 ]; then
       echo "field-wallet-testnet takes no arguments (set FIELD_WALLET_TESTNET_HOME to choose the data folder)." >&2
@@ -38,19 +38,78 @@ pkgs.writeShellApplication {
       /*) ;;
       *) echo "FIELD_WALLET_TESTNET_HOME must be an absolute path." >&2; exit 64 ;;
     esac
-    mkdir -p "$DATA/session" "$DATA/home" "$DATA/lee-home"
-    chmod 700 "$DATA"
-    # Absolute and symlink-free, so the lifecycle path checks compare like with like.
-    DATA="$(cd "$DATA" && pwd -P)"
+
+    # Resolve existing symlinks and `..` before touching the destination.
+    # `realpath -m` also handles a data folder that does not exist yet.
+    DATA="$(realpath -m -- "$DATA")"
+    for reserved in / "$HOME" "$HOME/Library/Application Support" \
+                    "''${XDG_DATA_HOME:-$HOME/.local/share}"; do
+      reserved="$(realpath -m -- "$reserved")"
+      if [ "$DATA" = "$reserved" ]; then
+        echo "Refusing to use a shared user directory: $DATA" >&2
+        exit 64
+      fi
+    done
+    for protected in "$HOME/Library/Application Support/Logos" \
+                     "''${XDG_DATA_HOME:-$HOME/.local/share}/Logos"; do
+      protected="$(realpath -m -- "$protected")"
+      if [ "$DATA" = "$protected" ] || [[ "$DATA" == "$protected/"* ]]; then
+        echo "Refusing to use a standard Logos user directory: $DATA" >&2
+        exit 64
+      fi
+    done
     case "$DATA" in
       */Library/Application\ Support/Logos|*/Library/Application\ Support/Logos/*|*/.local/share/Logos|*/.local/share/Logos/*)
         echo "Refusing to use a standard Logos user directory: $DATA" >&2; exit 64 ;;
     esac
 
+    # A preexisting child symlink could redirect the isolated runtime into an
+    # unrelated installation. Reject it before mkdir or chmod changes anything.
+    for child in session home lee-home .field-wallet-v04-disposable; do
+      if [ -L "$DATA/$child" ]; then
+        echo "Refusing a symlink in the Field Wallet data folder: $child" >&2
+        exit 64
+      fi
+    done
+
+    marker="$DATA/.field-wallet-v04-disposable"
+    if [ -e "$DATA" ]; then
+      if [ ! -d "$DATA" ]; then
+        echo "Field Wallet data path is not a directory: $DATA" >&2
+        exit 64
+      fi
+      if [ -e "$marker" ]; then
+        if [ ! -f "$marker" ]; then
+          echo "Refusing a non-file disposable marker: $DATA" >&2
+          exit 64
+        fi
+        marker_line=""
+        IFS= read -r marker_line < "$marker" || true
+        if [ "$marker_line" != field-wallet-v04-disposable ]; then
+          echo "Refusing a data folder with an invalid disposable marker: $DATA" >&2
+          exit 64
+        fi
+      else
+        first_entry="$(find "$DATA" -mindepth 1 -maxdepth 1 -print -quit)" || {
+          echo "Cannot inspect Field Wallet data folder: $DATA" >&2
+          exit 64
+        }
+        if [ -n "$first_entry" ]; then
+          echo "Refusing a populated data folder without a disposable marker: $DATA" >&2
+          exit 64
+        fi
+      fi
+    fi
+
+    mkdir -p "$DATA/session" "$DATA/home" "$DATA/lee-home"
+    chmod 700 "$DATA"
+
     # Testnet-only data folder. The marker lets the v0.4 lifecycle gate
     # confine wallet operations to this folder.
-    marker="$DATA/.field-wallet-v04-disposable"
-    [ -f "$marker" ] || printf 'field-wallet-v04-disposable\n' > "$marker"
+    if [ ! -f "$marker" ]; then
+      # Noclobber also rejects a marker planted between the check and write.
+      (set -C; printf 'field-wallet-v04-disposable\n' > "$marker")
+    fi
 
     echo "Field Wallet ${version} - EXPERIMENTAL, LEZ testnet v0.4 only. Do not use real funds."
     echo "Data folder: $DATA"
