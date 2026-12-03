@@ -334,8 +334,17 @@ are not present yet), `7ac62d3` 236/236.
 Packaged-app reproduction: against preview-2 the clean-checkout validator
 fails as recorded in R3. The earlier preview-2 validation above passed
 "no hot-reload" only because no QML was present in the data folder, and
-that check did not plant any. Clean-checkout validation of the new commit from
-GitHub is pending and will be recorded here.
+that check did not plant any. Clean-checkout validation from GitHub of branch
+`chore/testnet-v04-migration` at `b7d873e`
+(`scripts/validate-clean-checkout.sh`, `VALIDATE_TESTS=1`,
+2026-12-03T02:51Z) passed. The release was built from scratch at
+`/nix/store/anf0aj453l10car6dv6a085xmff05j75-field-wallet-testnet` and
+core tests passed 236/236, including the four new ones. Every startup check
+passed with decoy views planted: status answered, modules loaded, session
+inside the throwaway folder, no hot-reload or override, decoy never
+loaded, UI plugin from the store, lifecycle `disposable_validation`,
+second instance refused with `another_instance_running` and completed no
+wallet operation, and existing Logos data untouched.
 
 Status: these fixes address only the preliminary findings. Daybreak's
 re-review is not complete. Transaction submission stays disabled
