@@ -3108,7 +3108,7 @@ Repeater {
                             seedPasswordField.text = ""
 
                             root.runOperation(
-                                "Restoring wallet…",
+                                "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.",
                                 function() {
                                     root.backend.restoreNamedWallet(
                                         walletName, phrase, password, sequencer)

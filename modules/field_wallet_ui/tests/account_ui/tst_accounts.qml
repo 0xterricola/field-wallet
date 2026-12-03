@@ -212,14 +212,14 @@ Item {
             compare(name.text, "restoretest")
 
             var label = findChild(view, "operationOverlayLabel")
-            compare(label.text, "Restoring wallet…")
+            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
             tryCompare(fakeBackend, "restores", 1)
             verify(fakeBackend.restoreForwarded)
 
             // The async restore keeps walletBusy set after dispatch; the
             // label must not fall back to "Creating wallet…".
             tryCompare(view, "operationPending", false)
-            compare(label.text, "Restoring wallet…")
+            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
 
             fakeBackend.walletBusy = false
             compare(view.walletBusyLabel, "")

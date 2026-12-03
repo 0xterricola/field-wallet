@@ -13,6 +13,7 @@
 #include "access_request_store.h"
 #include "transaction_state.h"
 #include "account_persistence.h"
+#include "restore_guard.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -197,6 +198,10 @@ private:
 
     bool wallet_open_ = false;
     field::AccountPersistenceState account_persistence_;
+    // Restore from a recovery phrase in progress or unfinished (restore_guard.h).
+    field::RestoreGate restore_gate_;
+    // Set once unfinished-restore folders were removed in this process.
+    bool restore_sweep_done_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
     // Populated only after the runtime proves the connected v0.4 zone.

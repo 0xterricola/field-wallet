@@ -354,9 +354,14 @@ void FieldWalletBackend::refreshWallet()
 
         const QString code = resultCode(
             status, QStringLiteral("unknown error"));
-        setWalletError(code == QStringLiteral("account_persistence_unverified")
-            ? QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds.")
-            : QStringLiteral("wallet status: ") + code);
+        if (code == QStringLiteral("account_persistence_unverified"))
+            setWalletError(QStringLiteral("Account persistence could not be verified. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
+        else if (code == QStringLiteral("wallet_restore_unfinished"))
+            setWalletError(QStringLiteral("A wallet restore did not finish. Restart Field Wallet: the unfinished wallet is removed automatically, then restore it again."));
+        else if (code == QStringLiteral("restore_in_progress"))
+            setWalletError(QStringLiteral("A wallet restore is still running. Keep Field Wallet open until it finishes."));
+        else
+            setWalletError(QStringLiteral("wallet status: ") + code);
 
         clearAccountData();
         return;
@@ -875,10 +880,11 @@ void FieldWalletBackend::restoreNamedWallet(
             sequencerAddr.trimmed(),
             [this](logos::AsyncResult<QString> outcome) {
                 if (!outcome.ok()) {
+                    // The restore may still be running in the module.
                     setWalletError(
-                        QStringLiteral("restore transport: ") +
-                        QString::fromStdString(
-                            outcome.error.message));
+                        QStringLiteral("Restore outcome unknown (") +
+                        QString::fromStdString(outcome.error.message) +
+                        QStringLiteral("). Restart Field Wallet: an unfinished restore is removed automatically, then restore again."));
                     setWalletBusy(false);
                     return;
                 }
@@ -912,7 +918,7 @@ void FieldWalletBackend::restoreNamedWallet(
                             .toBool()) {
                         message +=
                             QStringLiteral(
-                                " — restart Field before retrying");
+                                " — restart Field Wallet: the unfinished restore is removed automatically, then restore again");
                     }
 
                     setWalletError(message);
@@ -943,7 +949,7 @@ void FieldWalletBackend::restoreNamedWallet(
 
                 setWalletBusy(false);
             },
-            Timeout(300000));
+            Timeout(40 * 60 * 1000));
 }
 
 

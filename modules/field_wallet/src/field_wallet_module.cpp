@@ -21,6 +21,7 @@
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
 #include "durable_file.h"
+#include "restore_guard.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -286,6 +287,9 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
         if (!std::filesystem::exists(wallet_paths.config) ||
             !std::filesystem::exists(wallet_paths.storage))
             continue;
+        // An unfinished restore may hold a vault with a random, unseen seed.
+        if (field::restorePendingAt(wallet_paths.storage))
+            continue;
         wallets.push_back({wallet_name, wallet_name, wallet_paths});
     }
     return wallets;
@@ -372,6 +376,19 @@ bool syncSavedWalletStorage(LogosModules& logos_modules,
     const auto anchored = anchoredWalletPath(storage_path, defaults);
     return anchored.has_value() &&
         field::syncFileAndParentUnder(anchored->anchor, anchored->target);
+}
+
+// Removes wallet folders left by restores that did not finish (see
+// restore_guard.h). Only safe once LEZ no longer holds the restore's handle:
+// in a fresh process, before any restore of this process has started.
+bool sweepUnfinishedRestores(const WalletPaths& defaults)
+{
+    const auto probe = anchoredWalletPath(
+        (managedWalletsRoot(defaults) / "probe").string(), defaults);
+    if (!probe.has_value())
+        return false;
+    return field::sweepUnfinishedRestoresUnder(
+        probe->anchor, probe->target.parent_path()).ok;
 }
 
 bool writeWalletConfig(
@@ -533,6 +550,23 @@ std::string accountPersistenceRefusal(
     return diagnosticDump(operation, out);
 }
 
+std::optional<std::string> restoreRefusal(
+    const char* operation,
+    field::RestoreGate::Status status)
+{
+    if (status == field::RestoreGate::Status::Idle)
+        return std::nullopt;
+    nlohmann::json out;
+    out["ok"] = false;
+    if (status == field::RestoreGate::Status::Running) {
+        out["code"] = "restore_in_progress";
+    } else {
+        out["code"] = "wallet_restore_unfinished";
+        out["restartRequired"] = true;
+    }
+    return diagnosticDump(operation, out);
+}
+
 // Re-read on each lifecycle call so the disposable root cannot outlive the
 // operator's environment or marker file.
 // Whether the operator configured a disposable root at all (valid or not).
@@ -669,10 +703,9 @@ std::optional<std::string> FieldWalletModule::refuseIfNotOperational(const char*
         return diagnosticDump(op, out);
     }
     const auto account_status = account_persistence_.status();
-    if (account_status == field::AccountPersistenceState::Status::Verified)
-        return std::nullopt;
-
-    return accountPersistenceRefusal(op, account_status);
+    if (account_status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal(op, account_status);
+    return restoreRefusal(op, restore_gate_.status());
 }
 
 void FieldWalletModule::onContextReady() {
@@ -904,6 +937,9 @@ std::string FieldWalletModule::wallet_list_saved()
         return out.dump();
     }
 
+    if (!restore_sweep_done_)
+        restore_sweep_done_ = sweepUnfinishedRestores(*paths);
+
     const auto managed = listManagedWallets(*paths);
     if (!managed.has_value()) {
         out["ok"] = false;
@@ -1008,6 +1044,9 @@ std::string FieldWalletModule::wallet_create_named(
         out["code"] = "wallet_dir_unavailable";
         return diagnosticDump("create_named", out);
     }
+
+    if (!restore_sweep_done_)
+        restore_sweep_done_ = sweepUnfinishedRestores(*default_paths);
 
     const WalletPaths paths =
         namedWalletPaths(
@@ -1218,6 +1257,11 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
+    // A fresh process: remove what earlier unfinished restores left, so a
+    // retry under the same name is not blocked by it.
+    if (!restore_sweep_done_)
+        restore_sweep_done_ = sweepUnfinishedRestores(*default_paths);
+
     const WalletPaths paths =
         namedWalletPaths(
             *default_paths,
@@ -1245,14 +1289,50 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
+    // From here every other entry point is refused until this restore
+    // proves its outcome or the process restarts.
+    if (!restore_gate_.begin()) {
+        out["ok"] = false;
+        out["code"] = "restore_in_progress";
+        return diagnosticDump("restore_named", out);
+    }
+
     if (!writeWalletConfig(
             paths.config,
             sequencer_addr,
             *default_paths)) {
+        restore_gate_.abandonBeforeLez();
         out["ok"] = false;
         out["code"] = "config_write_failed";
         return diagnosticDump("restore_named", out);
     }
+
+    // Mark the folder before LEZ touches it. The marker is removed only once
+    // the restored wallet is saved and synced; until then the wallet is never
+    // listed or opened, and the next start removes it.
+    const auto marker = anchoredWalletPath(
+        field::restorePendingMarkerPath(paths.storage).string(), *default_paths);
+    if (!marker.has_value() ||
+        !field::writeFileDurablyUnder(marker->anchor, marker->target, "restoring\n")) {
+        removeWalletFileAnchored(paths.config, *default_paths);
+        removeWalletDirectoryAnchored(
+            std::filesystem::path(paths.config).parent_path(), *default_paths);
+        restore_gate_.abandonBeforeLez();
+        out["ok"] = false;
+        out["code"] = "restore_marker_write_failed";
+        return diagnosticDump("restore_named", out);
+    }
+
+    // Any failure from here may leave LEZ still working on the vault (a
+    // timed-out call is not cancelled), so nothing is removed now: the
+    // process latches and the next start removes the marked folder.
+    const auto unfinished = [&](const char* code) {
+        restore_gate_.markUnfinished();
+        out["ok"] = false;
+        out["code"] = code;
+        out["restartRequired"] = true;
+        return diagnosticDump("restore_named", out);
+    };
 
     logos::CallError create_error;
 
@@ -1269,53 +1349,26 @@ std::string FieldWalletModule::wallet_restore_named(
             120000);
 
     if (!create_error.ok() ||
-        generated_mnemonic.empty()) {
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-        removeWalletFileAnchored(
-                paths.storage,
-                *default_paths);
-        removeWalletDirectoryAnchored(
-            std::filesystem::path(paths.config).parent_path(),
-            *default_paths);
-
-        out["ok"] = false;
-        out["code"] = "wallet_create_failed";
-        return diagnosticDump("restore_named", out);
-    }
+        generated_mnemonic.empty())
+        return unfinished("wallet_create_failed");
 
     logos::CallError restore_error;
 
     constexpr uint32_t kRestoreDepth = 5;
 
+    // One blocking upstream call: key trees, a full sync from genesis and
+    // the storage write.
     const int64_t restore_result =
         modules().lez_core.restore_storage(
             mnemonic,
             kRestoreDepth,
             &restore_error,
-            120000);
+            field::kRestoreCallTimeoutMs);
 
     if (!restore_error.ok() ||
         restore_result != kWalletFfiSuccess) {
-        // LEZ currently provides no close operation. Remove the failed
-        // vault from disk and require a process restart before retrying,
-        // because the temporary wallet handle still exists in LEZ.
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-        removeWalletFileAnchored(
-                paths.storage,
-                *default_paths);
-        removeWalletDirectoryAnchored(
-            std::filesystem::path(paths.config).parent_path(),
-            *default_paths);
-
-        out["ok"] = false;
-        out["code"] = "wallet_restore_failed";
         out["ffiCode"] = restore_result;
-        out["restartRequired"] = true;
-        return diagnosticDump("restore_named", out);
+        return unfinished("wallet_restore_failed");
     }
 
     wallet_open_ = true;
@@ -1341,7 +1394,7 @@ std::string FieldWalletModule::wallet_restore_named(
             modules().lez_core.sync_to_block(
                 current_height,
                 &sync_error,
-                120000);
+                field::kPostRestoreSyncTimeoutMs);
 
         sync_complete =
             sync_error.ok() &&
@@ -1356,15 +1409,14 @@ std::string FieldWalletModule::wallet_restore_named(
 
     if (!save_error.ok() ||
         save_result != kWalletFfiSuccess ||
-        !std::filesystem::exists(paths.storage)) {
-        out["ok"] = false;
-        out["code"] = "wallet_save_failed";
-        out["walletOpen"] = true;
-        out["walletId"] = wallet_name;
-        out["configPath"] = paths.config;
-        out["storagePath"] = paths.storage;
-        return diagnosticDump("restore_named", out);
-    }
+        !syncSavedWalletStorage(modules(), paths.storage))
+        return unfinished("wallet_save_failed");
+
+    bool marker_removed = false;
+    if (!field::removeRegularFileUnder(marker->anchor, marker->target, marker_removed))
+        return unfinished("restore_finalize_failed");
+
+    restore_gate_.succeed();
 
     out["ok"] = true;
     out["state"] = "open";
@@ -1752,6 +1804,12 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    if (field::restorePendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_unfinished";
+        return diagnosticDump("open", out);
+    }
+
     logos::CallError ready_error;
 
     if (!lezDependencyReady(
@@ -1873,6 +1931,12 @@ std::string FieldWalletModule::wallet_switch(
     if (field::recoveryBackupPendingAt(storage_path)) {
         out["ok"] = false;
         out["code"] = "recovery_backup_pending";
+        return diagnosticDump("switch", out);
+    }
+
+    if (field::restorePendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_unfinished";
         return diagnosticDump("switch", out);
     }
 
