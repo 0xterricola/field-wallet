@@ -30,6 +30,8 @@ logos_test(
         test_transaction_status_view.cpp
         test_zone_binding.cpp
         test_zone_binding_store.cpp
+        test_recovery_backup.cpp
+        test_durable_file.cpp
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp

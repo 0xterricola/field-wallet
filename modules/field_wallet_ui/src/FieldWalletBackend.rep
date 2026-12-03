@@ -64,6 +64,7 @@ class FieldWalletBackend
     SLOT(void switchWallet(QString configPath, QString storagePath, QString password))
     SLOT(void renameWallet(QString storagePath, QString displayName))
     SLOT(void clearRecoveryPhrase())
+    SLOT(void confirmWalletBackup(QString storagePath))
     SLOT(void selectAccount(QString accountId))
     SLOT(void renameAccount(QString accountId, QString displayName))
     SLOT(void createPublicAccount())

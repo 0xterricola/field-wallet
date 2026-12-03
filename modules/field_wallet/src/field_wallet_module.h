@@ -39,7 +39,7 @@ public:
     std::string wallet_create(const std::string& password, const std::string& sequencer_addr);
 
     /// Confirm that the recovery phrase has been backed up.
-    std::string wallet_confirm_recovery_backup();
+    std::string wallet_confirm_recovery_backup(const std::string& storage_path);
 
     /// List Field-managed wallet vaults available on disk.
     std::string wallet_list_saved();

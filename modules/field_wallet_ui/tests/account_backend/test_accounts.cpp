@@ -458,6 +458,31 @@ private slots:
         QVERIFY(!backend.walletTransactionsError().isEmpty());
     }
 
+    void recoveryBackupConfirmationNamesItsWallet() {
+        FieldWalletBackend backend;
+        // Right after creation: the live wallet (empty path).
+        backend.clearRecoveryPhrase();
+        QCOMPARE(account_test::state.backupConfirms, 1);
+        QVERIFY(account_test::state.lastBackupPath.isEmpty());
+
+        // After a restart: exactly the wallet the user picked.
+        const QString named = QStringLiteral("/test/wallet/wallets/named/storage.json");
+        backend.confirmWalletBackup(named);
+        QCOMPARE(account_test::state.backupConfirms, 2);
+        QCOMPARE(account_test::state.lastBackupPath, named);
+
+        // No wallet named: refused locally, never sent as "the default".
+        backend.confirmWalletBackup(QString());
+        QCOMPARE(account_test::state.backupConfirms, 2);
+        QVERIFY(backend.walletError().contains("wallet_required"));
+
+        // A core refusal is surfaced.
+        account_test::state.backupConfirmReply = account_test::encode(
+            {{"ok", false}, {"code", "wallet_not_managed"}});
+        backend.confirmWalletBackup(named);
+        QVERIFY(backend.walletError().contains("wallet_not_managed"));
+    }
+
     static QJsonObject zonePreview(const QString& code) {
         return QJsonObject{
             {"ok", true}, {"code", code}, {"pendingReopen", false},

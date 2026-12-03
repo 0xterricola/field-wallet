@@ -1125,37 +1125,60 @@ void FieldWalletBackend::switchWallet(
     password.clear();
 }
 
+namespace {
+
+// One confirmation call for one named wallet. An empty path means the live
+// wallet, which is only valid right after creation while it is open.
+bool confirmBackupFor(LogosModules* logos, const QString& storagePath, QString& error)
+{
+    const QString raw =
+        logos->field_wallet.wallet_confirm_recovery_backup(storagePath);
+    QJsonObject result;
+    if (!parseObject(raw, result)) {
+        error = QStringLiteral("recovery backup: invalid response");
+        return false;
+    }
+    if (!result.value(QStringLiteral("ok")).toBool()) {
+        error = QStringLiteral("recovery backup: ") +
+            resultCode(result, QStringLiteral("unknown error"));
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void FieldWalletBackend::clearRecoveryPhrase()
 {
     setWalletError(QString());
 
-    const QString raw =
-        m_logos
-            ->field_wallet
-            .wallet_confirm_recovery_backup();
-
-    QJsonObject result;
-
-    if (!parseLogged("recovery_backup", raw, result)) {
-        setWalletError(
-            QStringLiteral(
-                "recovery backup: invalid response"));
-        return;
-    }
-
-    if (!result
-             .value(QStringLiteral("ok"))
-             .toBool()) {
-        setWalletError(
-            QStringLiteral("recovery backup: ") +
-            resultCode(
-                result,
-                QStringLiteral(
-                    "unknown error")));
+    QString error;
+    if (!confirmBackupFor(m_logos, QString(), error)) {
+        setWalletError(error);
         return;
     }
 
     setRecoveryPhrase(QString());
+    refreshWallet();
+}
+
+void FieldWalletBackend::confirmWalletBackup(QString storagePath)
+{
+    setWalletError(QString());
+
+    // After a restart the phrase cannot be shown again; this records the
+    // user's acknowledgement for exactly the wallet they picked.
+    if (storagePath.isEmpty()) {
+        setWalletError(QStringLiteral("recovery backup: wallet_required"));
+        return;
+    }
+
+    QString error;
+    if (!confirmBackupFor(m_logos, storagePath, error)) {
+        setWalletError(error);
+        return;
+    }
+
     refreshWallet();
 }
 

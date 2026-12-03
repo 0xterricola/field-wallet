@@ -115,11 +115,13 @@ inline nlohmann::json zoneBindingPreviewJson(const ZoneBindingPlan& plan)
     return out;
 }
 
-// Binds `config_path` to its endpoint's reviewed zone. `confirmed_zone_id` is
+// Binds `config_path` (strictly inside the canonical folder `anchor`) to its
+// endpoint's reviewed zone. `confirmed_zone_id` is
 // the zone the user was shown and accepted; it must equal the pin exactly.
 // Returns "zone_bound" on success, otherwise the reason nothing was written
 // (or, for "config_verify_failed", why a written config could not be confirmed).
 inline std::string bindWalletConfigZone(
+    const std::filesystem::path& anchor,
     const std::filesystem::path& config_path,
     const std::string& confirmed_zone_id,
     const ZonePinLookup& pin_for)
@@ -135,7 +137,9 @@ inline std::string bindWalletConfigZone(
     if (!isZoneIdHex(confirmed_zone_id) || confirmed_zone_id != plan.pin->zone_id)
         return "zone_confirmation_mismatch";
 
-    if (!writeFileDurably(config_path, plan.bound_config.dump(2) + "\n"))
+    // Anchored: a symlink anywhere below the verified wallet folder makes the
+    // write fail instead of redirecting it.
+    if (!writeFileDurablyUnder(anchor, config_path, plan.bound_config.dump(2) + "\n", false))
         return "config_write_failed";
 
     const auto reread = readWalletConfig(config_path);

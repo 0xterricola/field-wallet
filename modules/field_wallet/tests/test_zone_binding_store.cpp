@@ -6,6 +6,7 @@
 #include <iterator>
 #include <string>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -38,6 +39,14 @@ field::ZonePinLookup testPins()
     };
 }
 
+// Makes a directory read-only for the scope (a real write failure: no file
+// can be created in it), restoring access afterwards.
+struct ReadOnly {
+    fs::path dir;
+    explicit ReadOnly(fs::path d) : dir(std::move(d)) { ::chmod(dir.c_str(), 0500); }
+    ~ReadOnly() { ::chmod(dir.c_str(), 0700); }
+};
+
 struct TempDir {
     fs::path path;
     TempDir()
@@ -47,6 +56,7 @@ struct TempDir {
                ("field-zone-bind-" + std::to_string(::getpid()) + "-" + std::to_string(counter++));
         fs::remove_all(path);
         fs::create_directories(path);
+        path = fs::canonical(path);
     }
     ~TempDir()
     {
@@ -105,10 +115,19 @@ LOGOS_TEST(durable_write_failure_keeps_previous_contents)
     TempDir dir;
     const fs::path target = dir.path / "file.json";
     writeAll(target, "previous");
-    // The temporary path is occupied by a directory, so it cannot be opened.
-    fs::create_directories(fs::path(target.string() + ".tmp"));
-    LOGOS_ASSERT_FALSE(field::writeFileDurably(target, "next"));
+    {
+        ReadOnly blocked(dir.path);
+        LOGOS_ASSERT_FALSE(field::writeFileDurably(target, "next"));
+    }
     LOGOS_ASSERT_EQ(readAll(target), std::string("previous"));
+    // The old predictable temporary name is irrelevant: a symlink planted
+    // there is never followed.
+    const fs::path sentinel = dir.path / "outside-sentinel";
+    writeAll(sentinel, "keep");
+    fs::create_symlink(sentinel, fs::path(target.string() + ".tmp"));
+    LOGOS_ASSERT_TRUE(field::writeFileDurably(target, "next"));
+    LOGOS_ASSERT_EQ(readAll(target), std::string("next"));
+    LOGOS_ASSERT_EQ(readAll(sentinel), std::string("keep"));
 }
 
 LOGOS_TEST(binding_writes_pinned_zone_and_survives_restart)
@@ -119,7 +138,7 @@ LOGOS_TEST(binding_writes_pinned_zone_and_survives_restart)
     LOGOS_ASSERT_EQ(preview.code, std::string("zone_bindable"));
     LOGOS_ASSERT_EQ(field::zoneBindingPreviewJson(preview)["zoneId"].get<std::string>(), std::string(kZone));
 
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.config, kZone, testPins()), std::string("zone_bound"));
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.dir.path, wallet.config, kZone, testPins()), std::string("zone_bound"));
 
     // A fresh read stands in for a restart: the binding is on disk.
     const auto reloaded = field::readWalletConfig(wallet.config);
@@ -134,7 +153,7 @@ LOGOS_TEST(binding_writes_pinned_zone_and_survives_restart)
 
     // Binding again is idempotent and writes nothing new.
     const std::string bound = readAll(wallet.config);
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.config, kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.dir.path, wallet.config, kZone, testPins()),
                     std::string("zone_already_bound"));
     LOGOS_ASSERT_EQ(readAll(wallet.config), bound);
 }
@@ -144,7 +163,7 @@ LOGOS_TEST(binding_refuses_unknown_endpoints)
     for (const char* endpoint : {"https://other.example", "https://seq.example/", "http://seq.example", ""}) {
         WalletFolder wallet(v04Config(endpoint));
         const std::string before = readAll(wallet.config);
-        const std::string code = field::bindWalletConfigZone(wallet.config, kZone, testPins());
+        const std::string code = field::bindWalletConfigZone(wallet.dir.path, wallet.config, kZone, testPins());
         LOGOS_ASSERT_TRUE(code == "zone_pin_missing" || code == "wallet_config_unreadable");
         LOGOS_ASSERT_EQ(readAll(wallet.config), before);
     }
@@ -157,7 +176,7 @@ LOGOS_TEST(binding_requires_the_exact_confirmed_zone)
     for (const std::string confirmed : {std::string(kOtherZone), std::string(""),
                                         std::string("481FCC9776B4B09B310AAA22911B37D6AEA094C4AA8FFA083EF22AA2C1250ACD"),
                                         std::string(kZone) + " "}) {
-        LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.config, confirmed, testPins()),
+        LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.dir.path, wallet.config, confirmed, testPins()),
                         std::string("zone_confirmation_mismatch"));
         LOGOS_ASSERT_EQ(readAll(wallet.config), before);
     }
@@ -169,7 +188,7 @@ LOGOS_TEST(binding_never_overwrites_an_existing_zone)
     conflicting["zone_id"] = kOtherZone;
     WalletFolder wallet(conflicting);
     const std::string before = readAll(wallet.config);
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.config, kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.dir.path, wallet.config, kZone, testPins()),
                     std::string("wallet_zone_conflict"));
     LOGOS_ASSERT_EQ(readAll(wallet.config), before);
 
@@ -178,7 +197,7 @@ LOGOS_TEST(binding_never_overwrites_an_existing_zone)
         cfg["zone_id"] = odd;
         WalletFolder w(cfg);
         const std::string b = readAll(w.config);
-        LOGOS_ASSERT_EQ(field::bindWalletConfigZone(w.config, kZone, testPins()),
+        LOGOS_ASSERT_EQ(field::bindWalletConfigZone(w.dir.path, w.config, kZone, testPins()),
                         std::string("wallet_zone_conflict"));
         LOGOS_ASSERT_EQ(readAll(w.config), b);
     }
@@ -188,17 +207,17 @@ LOGOS_TEST(binding_refuses_legacy_and_unreadable_configs)
 {
     WalletFolder legacy(json{{"sequencers", json::array({{{"sequencer_addr", kSeq}}})}});
     const std::string legacy_before = readAll(legacy.config);
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(legacy.config, kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(legacy.dir.path, legacy.config, kZone, testPins()),
                     std::string("legacy_wallet_unsupported"));
     LOGOS_ASSERT_EQ(readAll(legacy.config), legacy_before);
 
     TempDir dir;
     const fs::path torn = dir.path / "config.json";
     writeAll(torn, "{\"sequencer\": {\"sequencer_addr\": \"https://seq.exa");  // interrupted write
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(torn, kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(dir.path, torn, kZone, testPins()),
                     std::string("wallet_config_unreadable"));
     LOGOS_ASSERT_EQ(readAll(torn), std::string("{\"sequencer\": {\"sequencer_addr\": \"https://seq.exa"));
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(dir.path / "missing.json", kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(dir.path, dir.path / "missing.json", kZone, testPins()),
                     std::string("wallet_config_unreadable"));
 }
 
@@ -206,9 +225,11 @@ LOGOS_TEST(binding_write_failure_leaves_config_unbound)
 {
     WalletFolder wallet(v04Config(kSeq));
     const std::string before = readAll(wallet.config);
-    fs::create_directories(fs::path(wallet.config.string() + ".tmp"));
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.config, kZone, testPins()),
-                    std::string("config_write_failed"));
+    {
+        ReadOnly blocked(wallet.dir.path);
+        LOGOS_ASSERT_EQ(field::bindWalletConfigZone(wallet.dir.path, wallet.config, kZone, testPins()),
+                        std::string("config_write_failed"));
+    }
     LOGOS_ASSERT_EQ(readAll(wallet.config), before);
     LOGOS_ASSERT_EQ(readAll(wallet.storage), wallet.storage_bytes);
 }
@@ -218,16 +239,19 @@ LOGOS_TEST(interrupted_binding_recovers_on_retry)
     // Crash before the rename: a stale temporary is left beside the intact
     // config. The retry ignores and replaces it.
     WalletFolder before_rename(v04Config(kSeq));
-    writeAll(fs::path(before_rename.config.string() + ".tmp"), "{\"zone_id\": \"garbage");
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(before_rename.config, kZone, testPins()),
+    const fs::path stale = before_rename.dir.path / ".config.json.tmp-0123456789abcdef";
+    writeAll(stale, "{\"zone_id\": \"garbage");
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(before_rename.dir.path, before_rename.config, kZone, testPins()),
                     std::string("zone_bound"));
-    LOGOS_ASSERT_FALSE(fs::exists(fs::path(before_rename.config.string() + ".tmp")));
+    // The stale temporary is never read; the config holds the binding.
+    LOGOS_ASSERT_EQ((*field::readWalletConfig(before_rename.config))["zone_id"].get<std::string>(),
+                    std::string(kZone));
 
     // Crash after the rename but before the caller recorded success: the
     // retry sees the binding and reports it without writing again.
     json bound = v04Config(kSeq);
     bound["zone_id"] = kZone;
     WalletFolder after_rename(bound);
-    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(after_rename.config, kZone, testPins()),
+    LOGOS_ASSERT_EQ(field::bindWalletConfigZone(after_rename.dir.path, after_rename.config, kZone, testPins()),
                     std::string("zone_already_bound"));
 }

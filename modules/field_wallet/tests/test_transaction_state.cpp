@@ -8,9 +8,35 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
+
+// Puts a directory where a journal file lives (or will live), so replacing
+// it fails, and restores the original contents afterwards.
+struct BlockedFile {
+    std::filesystem::path path;
+    std::string saved;
+    bool existed = false;
+    explicit BlockedFile(std::filesystem::path p) : path(std::move(p))
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (in) {
+            existed = true;
+            saved.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        in.close();
+        std::filesystem::remove(path);
+        std::filesystem::create_directories(path);
+    }
+    ~BlockedFile()
+    {
+        std::filesystem::remove_all(path);
+        if (existed)
+            std::ofstream(path, std::ios::binary) << saved;
+    }
+};
 
 std::filesystem::path cleanDir(
     const std::string& name)
@@ -1099,14 +1125,15 @@ LOGOS_TEST(failed_execution_record_never_starts_execution) {
         "e8030000000000000000000000000000", field::SigningSource::Software);
     LOGOS_ASSERT_TRUE(id.has_value());
 
-    // The journal's temporary path is blocked, so no write can complete.
-    std::filesystem::create_directories(dir / "transactions.json.tmp");
-    LOGOS_ASSERT_FALSE(state.beginExecution(*id));
-    // Memory keeps the prior state: nothing was sent, nothing claims to be.
-    LOGOS_ASSERT_TRUE(state.find(*id)->status == field::TransactionRequestStatus::Pending);
+    {
+        // The journal cannot be replaced, so no write can complete.
+        BlockedFile blocked(dir / "transactions.json");
+        LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+        // Memory keeps the prior state: nothing was sent, nothing claims to be.
+        LOGOS_ASSERT_TRUE(state.find(*id)->status == field::TransactionRequestStatus::Pending);
+    }
 
     // Once writes work again, execution can start exactly once.
-    std::filesystem::remove_all(dir / "transactions.json.tmp");
     LOGOS_ASSERT_TRUE(state.beginExecution(*id));
     LOGOS_ASSERT_FALSE(state.beginExecution(*id));
 
@@ -1154,10 +1181,9 @@ LOGOS_TEST(unjournaled_possible_broadcast_stays_blocked_after_restart) {
         LOGOS_ASSERT_TRUE(id.has_value());
 
         // The journal cannot be written; the sidecar can.
-        std::filesystem::create_directories(dir / "transactions.json.tmp");
+        BlockedFile blocked(dir / "transactions.json");
         LOGOS_ASSERT_FALSE(state.beginExecution(*id));
         LOGOS_ASSERT_TRUE(state.quarantine(*id, "{\"tx_hash\":\"ab\"}"));
-        std::filesystem::remove_all(dir / "transactions.json.tmp");
     }
 
     // After a restart the journal still says Pending; the sidecar wins.
@@ -1188,14 +1214,14 @@ LOGOS_TEST(unrecordable_possible_broadcast_halts_all_execution) {
     const auto second = pendingTransfer(state, 'c');
     LOGOS_ASSERT_TRUE(first.has_value() && second.has_value());
 
-    std::filesystem::create_directories(dir / "transactions.json.tmp");
-    std::filesystem::create_directories(dir / "transactions.quarantine.json.tmp");
-    LOGOS_ASSERT_FALSE(state.quarantine(*first, "{}"));
-    LOGOS_ASSERT_TRUE(state.executionUnsafe());
+    {
+        BlockedFile journal(dir / "transactions.json");
+        BlockedFile sidecar(dir / "transactions.quarantine.json");
+        LOGOS_ASSERT_FALSE(state.quarantine(*first, "{}"));
+        LOGOS_ASSERT_TRUE(state.executionUnsafe());
+    }
 
     // Even after storage recovers, nothing executes in this process.
-    std::filesystem::remove_all(dir / "transactions.json.tmp");
-    std::filesystem::remove_all(dir / "transactions.quarantine.json.tmp");
     LOGOS_ASSERT_FALSE(state.beginExecution(*second));
 
     std::error_code ec;

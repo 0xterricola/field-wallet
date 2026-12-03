@@ -17,6 +17,7 @@
 #include "submission_gate.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
+#include "recovery_backup.h"
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
 
@@ -238,9 +239,132 @@ WalletPaths namedWalletPaths(
     );
 }
 
+struct ManagedWallet {
+    std::string id;
+    std::string name;
+    WalletPaths paths;
+};
+
+// The default wallet plus every named wallet directory (no symlinks, safe
+// names only) that holds both config and storage.
+std::optional<std::vector<ManagedWallet>> listManagedWallets(
+    const WalletPaths& default_paths)
+{
+    std::vector<ManagedWallet> wallets;
+
+    if (std::filesystem::exists(default_paths.config) &&
+        std::filesystem::exists(default_paths.storage))
+        wallets.push_back({"default", "LEZ Wallet", default_paths});
+
+    const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
+    std::error_code ec;
+    if (!std::filesystem::exists(wallets_root, ec) || ec)
+        return wallets;
+
+    std::vector<std::filesystem::path> directories;
+    std::filesystem::directory_iterator iterator(wallets_root, ec);
+    const std::filesystem::directory_iterator end;
+    while (!ec && iterator != end) {
+        const std::filesystem::directory_entry entry = *iterator;
+        std::error_code status_error;
+        const std::filesystem::file_status status = entry.symlink_status(status_error);
+        if (!status_error && std::filesystem::is_directory(status) &&
+            !std::filesystem::is_symlink(status))
+            directories.push_back(entry.path());
+        iterator.increment(ec);
+    }
+    if (ec)
+        return std::nullopt;
+
+    std::sort(directories.begin(), directories.end());
+    for (const auto& directory : directories) {
+        const std::string wallet_name = directory.filename().string();
+        if (!isSafeWalletName(wallet_name))
+            continue;
+        const WalletPaths wallet_paths = walletPathsInDirectory(directory);
+        if (!std::filesystem::exists(wallet_paths.config) ||
+            !std::filesystem::exists(wallet_paths.storage))
+            continue;
+        wallets.push_back({wallet_name, wallet_name, wallet_paths});
+    }
+    return wallets;
+}
+
+// Forward declarations (defined below).
+std::optional<std::filesystem::path> configuredDisposableRoot();
+bool disposableRootRequested();
+
+// A wallet file together with the verified folder its writes are anchored
+// to. Nothing below the anchor is followed if it is a symlink.
+struct AnchoredPath {
+    std::filesystem::path anchor;   // canonical directory
+    std::filesystem::path target;   // strictly inside anchor
+};
+
+bool relativeInside(const std::filesystem::path& relative)
+{
+    if (relative.empty() || relative.is_absolute())
+        return false;
+    for (const auto& component : relative)
+        if (component == "..")
+            return false;
+    return true;
+}
+
+// Anchor rules:
+//  - a configured disposable root (the tester data folder) is the anchor;
+//  - a configured but invalid root yields no anchor (fail closed);
+//  - otherwise the default wallet directory, for managed wallets under it;
+//  - otherwise the wallet file's own directory (a folder the user opened).
+std::optional<AnchoredPath> anchoredWalletPath(
+    const std::string& wallet_file,
+    const std::optional<WalletPaths>& defaults)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path file(wallet_file);
+    if (!file.is_absolute())
+        return std::nullopt;
+
+    if (const auto root = configuredDisposableRoot()) {
+        fs::path relative = file.lexically_normal().lexically_relative(*root);
+        if (!relativeInside(relative)) {
+            const fs::path parent = fs::weakly_canonical(file.parent_path(), ec);
+            if (ec)
+                return std::nullopt;
+            relative = (parent / file.filename()).lexically_relative(*root);
+        }
+        if (!relativeInside(relative))
+            return std::nullopt;
+        return AnchoredPath{*root, *root / relative};
+    }
+    if (disposableRootRequested())
+        return std::nullopt;
+
+    if (defaults.has_value()) {
+        const fs::path base = fs::path(defaults->storage).parent_path();
+        const fs::path relative = file.lexically_normal().lexically_relative(base);
+        if (relativeInside(relative)) {
+            fs::create_directories(base, ec);
+            if (ec)
+                return std::nullopt;
+            const fs::path anchor = fs::canonical(base, ec);
+            if (ec)
+                return std::nullopt;
+            return AnchoredPath{anchor, anchor / relative};
+        }
+    }
+
+    const fs::path anchor = fs::canonical(file.parent_path(), ec);
+    if (ec)
+        return std::nullopt;
+    return AnchoredPath{anchor, anchor / file.filename()};
+}
+
 bool writeWalletConfig(
     const std::string& config_path,
-    const std::string& sequencer_addr)
+    const std::string& sequencer_addr,
+    const std::optional<WalletPaths>& defaults)
 {
     nlohmann::json config =
         nlohmann::json::object();
@@ -285,7 +409,20 @@ bool writeWalletConfig(
     if (ec)
         return false;
 
-    return field::writeFileDurably(config_path, config.dump(2) + "\n");
+    const auto anchored = anchoredWalletPath(config_path, defaults);
+    if (!anchored.has_value())
+        return false;
+    return field::writeFileDurablyUnder(
+        anchored->anchor, anchored->target, config.dump(2) + "\n");
+}
+
+bool writeRecoveryMarkerFor(
+    const std::string& storage_path,
+    const std::optional<WalletPaths>& defaults)
+{
+    const auto anchored = anchoredWalletPath(storage_path, defaults);
+    return anchored.has_value() &&
+        field::writeRecoveryMarker(anchored->anchor, anchored->target.string());
 }
 
 // Calls the lez_core transfer for a request's route. `dry_run` simulates;
@@ -366,43 +503,6 @@ std::optional<std::filesystem::path> configuredDisposableRoot()
 {
     return field::resolveDisposableValidationRoot(
         std::getenv(field::kDisposableRootEnv));
-}
-
-constexpr const char* kRecoveryBackupPendingFile =
-    ".field-recovery-backup-pending";
-
-std::filesystem::path recoveryBackupPendingPath(
-    const std::string& storage_path)
-{
-    return std::filesystem::path(storage_path)
-        .parent_path() /
-        kRecoveryBackupPendingFile;
-}
-
-bool writeRecoveryBackupPendingMarker(
-    const std::string& storage_path)
-{
-    const std::filesystem::path marker =
-        recoveryBackupPendingPath(storage_path);
-
-    std::ofstream output(
-        marker,
-        std::ios::trunc);
-
-    if (!output)
-        return false;
-
-    output << "pending\n";
-    output.flush();
-
-    return output.good();
-}
-
-bool recoveryBackupPending(
-    const std::string& storage_path)
-{
-    return std::filesystem::exists(
-        recoveryBackupPendingPath(storage_path));
 }
 
 } // namespace
@@ -658,7 +758,7 @@ std::string FieldWalletModule::wallet_status()
     const bool recovery_pending =
         config_exists &&
         storage_exists &&
-        recoveryBackupPending(
+        field::recoveryBackupPendingAt(
             paths->storage);
 
     if (recovery_pending) {
@@ -721,87 +821,24 @@ std::string FieldWalletModule::wallet_list_saved()
         return out.dump();
     }
 
-    nlohmann::json wallets =
-        nlohmann::json::array();
-
-    if (std::filesystem::exists(paths->config) &&
-        std::filesystem::exists(paths->storage)) {
-        wallets.push_back({
-            {"id", "default"},
-            {"name", "LEZ Wallet"},
-            {"configPath", paths->config},
-            {"storagePath", paths->storage}
-        });
+    const auto managed = listManagedWallets(*paths);
+    if (!managed.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_read_failed";
+        return out.dump();
     }
 
-    const std::filesystem::path wallets_root =
-        managedWalletsRoot(*paths);
-
-    std::error_code ec;
-
-    if (std::filesystem::exists(wallets_root, ec) &&
-        !ec) {
-        std::vector<std::filesystem::path> directories;
-
-        std::filesystem::directory_iterator iterator(
-            wallets_root,
-            ec);
-
-        const std::filesystem::directory_iterator end;
-
-        while (!ec && iterator != end) {
-            const std::filesystem::directory_entry entry =
-                *iterator;
-
-            std::error_code status_error;
-
-            const std::filesystem::file_status status =
-                entry.symlink_status(status_error);
-
-            if (!status_error &&
-                std::filesystem::is_directory(status) &&
-                !std::filesystem::is_symlink(status)) {
-                directories.push_back(entry.path());
-            }
-
-            iterator.increment(ec);
-        }
-
-        if (ec) {
-            out["ok"] = false;
-            out["code"] = "wallet_directory_read_failed";
-            return out.dump();
-        }
-
-        std::sort(
-            directories.begin(),
-            directories.end());
-
-        for (const auto& directory : directories) {
-            const std::string wallet_name =
-                directory.filename().string();
-
-            if (!isSafeWalletName(wallet_name)) {
-                continue;
-            }
-
-            const WalletPaths wallet_paths =
-                walletPathsInDirectory(directory);
-
-            if (!std::filesystem::exists(
-                    wallet_paths.config) ||
-                !std::filesystem::exists(
-                    wallet_paths.storage)) {
-                continue;
-            }
-
-            wallets.push_back({
-                {"id", wallet_name},
-                {"name", wallet_name},
-                {"configPath", wallet_paths.config},
-                {"storagePath", wallet_paths.storage}
-            });
-        }
+    nlohmann::json wallets = nlohmann::json::array();
+    for (const ManagedWallet& wallet : *managed) {
+        wallets.push_back({
+            {"id", wallet.id},
+            {"name", wallet.name},
+            {"configPath", wallet.paths.config},
+            {"storagePath", wallet.paths.storage},
+            // Backup not yet confirmed: the wallet cannot be opened until
+            // the user confirms it for this wallet.
+            {"recoveryPending", field::recoveryBackupPendingAt(wallet.paths.storage)}
+        });
     }
 
     out["ok"] = true;
@@ -915,14 +952,16 @@ std::string FieldWalletModule::wallet_create_named(
 
     if (!writeWalletConfig(
             paths.config,
-            sequencer_addr)) {
+            sequencer_addr,
+            *default_paths)) {
         out["ok"] = false;
         out["code"] = "config_write_failed";
         return diagnosticDump("create_named", out);
     }
 
-    if (!writeRecoveryBackupPendingMarker(
-            paths.storage)) {
+    if (!writeRecoveryMarkerFor(
+            paths.storage,
+            *default_paths)) {
         std::error_code ignored;
 
         std::filesystem::remove(
@@ -952,7 +991,7 @@ std::string FieldWalletModule::wallet_create_named(
             std::error_code ignored;
 
             std::filesystem::remove(
-                recoveryBackupPendingPath(
+                field::recoveryMarkerPath(
                     paths.storage),
                 ignored);
         }
@@ -1125,7 +1164,8 @@ std::string FieldWalletModule::wallet_restore_named(
 
     if (!writeWalletConfig(
             paths.config,
-            sequencer_addr)) {
+            sequencer_addr,
+            *default_paths)) {
         out["ok"] = false;
         out["code"] = "config_write_failed";
         return diagnosticDump("restore_named", out);
@@ -1365,14 +1405,16 @@ std::string FieldWalletModule::wallet_create(
 
     if (!writeWalletConfig(
             paths->config,
-            sequencer_addr)) {
+            sequencer_addr,
+            *paths)) {
         out["ok"] = false;
         out["code"] = "config_write_failed";
         return diagnosticDump("create", out);
     }
 
-    if (!writeRecoveryBackupPendingMarker(
-            paths->storage)) {
+    if (!writeRecoveryMarkerFor(
+            paths->storage,
+            *paths)) {
         if (!config_existed) {
             std::error_code ignored;
             std::filesystem::remove(
@@ -1402,7 +1444,7 @@ std::string FieldWalletModule::wallet_create(
         {
             std::error_code ignored;
             std::filesystem::remove(
-                recoveryBackupPendingPath(
+                field::recoveryMarkerPath(
                     paths->storage),
                 ignored);
         }
@@ -1453,7 +1495,8 @@ std::string FieldWalletModule::wallet_create(
     return diagnosticDump("create", out);
 }
 
-std::string FieldWalletModule::wallet_confirm_recovery_backup()
+std::string FieldWalletModule::wallet_confirm_recovery_backup(
+    const std::string& storage_path)
 {
     nlohmann::json out;
 
@@ -1466,71 +1509,71 @@ std::string FieldWalletModule::wallet_confirm_recovery_backup()
         return diagnosticDump("recovery_backup", out);
     }
 
-    std::string storage_path;
-
-    // After create/create_named the live wallet is authoritative.
-    // This is essential for named wallets under wallets/<name>/.
-    if (wallet_open_ &&
-        !current_storage_path_.empty()) {
-        storage_path =
-            current_storage_path_;
-    } else {
-        // Preserve the cold-start/default-wallet recovery path.
-        logos::CallError path_error;
-
-        const auto paths =
-            defaultWalletPaths(
-                modules(),
-                path_error);
-
-        if (!path_error.ok()) {
-            out["ok"] = false;
-            out["code"] = "lez_error";
-            return diagnosticDump("recovery_backup", out);
-        }
-
-        if (!paths.has_value()) {
-            out["ok"] = false;
-            out["code"] =
-                "wallet_dir_unavailable";
-            return diagnosticDump("recovery_backup", out);
-        }
-
-        storage_path =
-            paths->storage;
-    }
-
-    if (!std::filesystem::exists(
-            storage_path)) {
+    logos::CallError path_error;
+    const auto paths = defaultWalletPaths(modules(), path_error);
+    if (!path_error.ok()) {
         out["ok"] = false;
-        out["code"] = "wallet_not_found";
-        out["storagePath"] =
-            storage_path;
+        out["code"] = "lez_error";
+        return diagnosticDump("recovery_backup", out);
+    }
+    if (!paths.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_dir_unavailable";
         return diagnosticDump("recovery_backup", out);
     }
 
-    std::error_code ec;
-
-    const bool removed =
-        std::filesystem::remove(
-            recoveryBackupPendingPath(
-                storage_path),
-            ec);
-
-    if (ec) {
+    const auto managed = listManagedWallets(*paths);
+    if (!managed.has_value()) {
         out["ok"] = false;
-        out["code"] =
-            "recovery_marker_remove_failed";
-        out["storagePath"] =
-            storage_path;
+        out["code"] = "wallet_directory_read_failed";
+        return diagnosticDump("recovery_backup", out);
+    }
+    std::vector<std::string> managed_storages;
+    for (const ManagedWallet& wallet : *managed)
+        managed_storages.push_back(wallet.paths.storage);
+
+    // Always a named wallet: the live one right after creation, or one the
+    // user picked after a restart. Never redirected to the default wallet.
+    const field::RecoveryConfirmTarget target =
+        field::resolveRecoveryConfirmTarget(
+            storage_path, wallet_open_, current_storage_path_, managed_storages);
+    if (!target.code.empty()) {
+        out["ok"] = false;
+        out["code"] = target.code;
+        return diagnosticDump("recovery_backup", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            configuredDisposableRoot(),
+            {target.storage});
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("recovery_backup", out);
+    }
+
+    if (!std::filesystem::exists(target.storage)) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_found";
+        return diagnosticDump("recovery_backup", out);
+    }
+
+    bool removed = false;
+    const auto anchored = anchoredWalletPath(target.storage, *paths);
+    if (!anchored.has_value() ||
+        !field::clearRecoveryMarker(anchored->anchor, anchored->target.string(), removed)) {
+        out["ok"] = false;
+        out["code"] = "recovery_marker_remove_failed";
+        out["storagePath"] = target.storage;
         return diagnosticDump("recovery_backup", out);
     }
 
     out["ok"] = true;
     out["cleared"] = removed;
-    out["storagePath"] =
-        storage_path;
-
+    out["storagePath"] = target.storage;
     return diagnosticDump("recovery_backup", out);
 }
 
@@ -1618,7 +1661,7 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
-    if (recoveryBackupPending(
+    if (field::recoveryBackupPendingAt(
             storage_path)) {
         out["ok"] = false;
         out["code"] =
@@ -1728,6 +1771,13 @@ std::string FieldWalletModule::wallet_switch(
     if (walletConfigIsLegacyV03(config_path)) {
         out["ok"] = false;
         out["code"] = "legacy_wallet_unsupported";
+        return diagnosticDump("switch", out);
+    }
+
+    // Same rule as open: a wallet whose backup is unconfirmed stays closed.
+    if (field::recoveryBackupPendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "recovery_backup_pending";
         return diagnosticDump("switch", out);
     }
 
@@ -3250,8 +3300,18 @@ std::string FieldWalletModule::wallet_bind_zone(
         return diagnosticDump("bind_zone", out);
     }
 
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(modules(), path_error);
+    const auto anchored = anchoredWalletPath(
+        current_config_path_, path_error.ok() ? defaults : std::nullopt);
+    if (!anchored.has_value()) {
+        out["ok"] = false;
+        out["code"] = "config_write_failed";
+        return diagnosticDump("bind_zone", out);
+    }
+
     const std::string code = field::bindWalletConfigZone(
-        current_config_path_, confirmed_zone_id, field::shippedZonePins());
+        anchored->anchor, anchored->target, confirmed_zone_id, field::shippedZonePins());
 
     if (code != "zone_bound") {
         out["ok"] = false;

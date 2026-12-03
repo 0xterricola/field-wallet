@@ -249,6 +249,14 @@ Rectangle {
             return
         }
 
+        // Backup never confirmed for this wallet (Field closed after
+        // creation): ask about this wallet before it can be unlocked.
+        if (wallet.recoveryPending === true) {
+            pendingBackupDialog.wallet = wallet
+            pendingBackupDialog.open()
+            return
+        }
+
         promptWalletUnlock(wallet.configPath,
                            wallet.storagePath,
                            wallet.name || "wallet")
@@ -1739,9 +1747,11 @@ Repeater {
                                                 parent.verticalCenter
 
                                             text:
-                                                modelData.name === "Default"
+                                                (modelData.name === "Default"
                                                     ? "Default"
-                                                    : modelData.name
+                                                    : modelData.name)
+                                                + (modelData.recoveryPending === true
+                                                    ? "  ·  backup not confirmed" : "")
 
                                             visible: !walletCard.renaming
                                             color: root.primary
@@ -3379,6 +3389,72 @@ Repeater {
     }
 
 
+    Popup {
+        id: pendingBackupDialog
+        objectName: "pendingBackupDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property var wallet: null
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Backup not confirmed for "
+                    + (pendingBackupDialog.wallet ? pendingBackupDialog.wallet.name : "this wallet")
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: root.secondary
+                font.pixelSize: 13
+                text: "Field was closed before you confirmed the recovery phrase for this wallet, "
+                    + "and it cannot show the phrase again. Continue only if you wrote it down. "
+                    + "If you did not, do not keep funds in this wallet: create a new one and back "
+                    + "up its phrase."
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    onClicked: pendingBackupDialog.close()
+                }
+                Button {
+                    objectName: "pendingBackupConfirmButton"
+                    text: "I wrote it down"
+                    enabled: !!root.backend && !!pendingBackupDialog.wallet
+                    onClicked: {
+                        var w = pendingBackupDialog.wallet
+                        pendingBackupDialog.close()
+                        root.backend.confirmWalletBackup(w.storagePath)
+                        if (!root.backend.walletError)
+                            root.promptWalletUnlock(w.configPath, w.storagePath, w.name || "wallet")
+                    }
+                }
+            }
+        }
+    }
+
     Dialog {
         id: unlockWalletDialog
         objectName: "unlockWalletDialog"
@@ -4733,7 +4809,7 @@ Repeater {
 
                     onClicked: {
                         if (root.backend)
-                            root.backend.clearRecoveryPhrase()
+                            root.backend.confirmWalletBackup(root.backend.storagePath)
                     }
                 }
             }

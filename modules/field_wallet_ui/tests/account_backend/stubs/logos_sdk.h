@@ -44,6 +44,9 @@ struct State {
     QString reviewReply;
     QString transactionsReply;
     QString zonePreviewReply;
+    int backupConfirms = 0;
+    QString lastBackupPath;
+    QString backupConfirmReply;
     QString zoneBindReply;
     int zoneBinds = 0;
     QString lastBoundZone;
@@ -373,11 +376,14 @@ struct TestFieldWallet {
         });
     }
 
-    QString wallet_confirm_recovery_backup()
+    QString wallet_confirm_recovery_backup(const QString& storagePath)
     {
-        return account_test::encode({
-            {"ok", true}
-        });
+        auto& st = account_test::state;
+        ++st.backupConfirms;
+        st.lastBackupPath = storagePath;
+        return st.backupConfirmReply.isEmpty()
+            ? account_test::encode({{"ok", true}})
+            : st.backupConfirmReply;
     }
 
     template<class Callback>
