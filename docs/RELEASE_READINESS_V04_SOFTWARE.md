@@ -22,6 +22,16 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
   tester launcher always configures one (its data folder).
 - [x] Recovery-phrase backup: numbered words, not selectable, confirmed by
   three random words before the phrase is cleared.
+- [x] Per-wallet recovery confirmation across restarts and switching
+  validated live on the packaged release (2026-12-03).
+- [x] New accounts saved and synced before their IDs are shown; a failed
+  save hides the inventory until restart (`392ac56`, validated live).
+- [x] Seed restore completes on the current testnet (full-chain scan, 75 s
+  at block 3,737); an unfinished restore is never opened and is removed at
+  the next start (`e11c586`, validated live, including an interrupted
+  restore).
+- [x] Documented: seed restoration recovers discovered, initialized accounts,
+  not necessarily the full encrypted inventory.
 
 ## B. Zone integrity
 
@@ -37,7 +47,9 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 
 - [x] Unfunded dry run: specific failure surfaced
   (`fee_review_insufficient_funds`); nothing broadcast.
-- [ ] **Funded fee review and dry run validated live** (blocked on deposit).
+- [x] **Funded fee review and dry run validated live** (2026-12-03): maximum
+  fee 8,073, fee at current state 4,968, tip 0, paid by the sender; nothing
+  broadcast.
 - [ ] Reviewed max fee, payer, tip and refund semantics confirmed against
   upstream for public sends.
 - [x] Fee review shows grouped exact base units, the maximum fee, amount plus
@@ -86,6 +98,11 @@ multi-zone. `[x]` = done with evidence in `docs/TESTNET_V04_MIGRATION.md`;
 - [x] Clean-checkout build and startup from the pushed branch
   (`scripts/validate-clean-checkout.sh`, `2ae6d43`): local and GitHub clones
   produced the identical release store path.
+- [x] Launcher refuses shared and Logos folders (aliases included) before
+  any change, verified against the real `~/Library/Application Support/Logos`
+  (`c8e5194`).
+- [x] Two packaged instances on one data folder: the second is refused for
+  every call it makes and the first's files stay byte-identical.
 - [ ] Same validation on a second machine (`docs/SECOND_MACHINE_VALIDATION.md`).
 - [ ] PR #2 reviewed; merge only after sections C and D are complete or
   explicitly deferred with submission still disabled.

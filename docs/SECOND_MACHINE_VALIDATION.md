@@ -39,8 +39,10 @@ Build and start it as in `docs/TESTER_GUIDE.md`, then:
    - entering the right words clears the phrase.
 3. Quit and reopen. The wallet opens with the right password and refuses a
    wrong one.
-4. Restore the same phrase into a second named wallet. The same public
-   account appears.
+4. Restore the same phrase into a second named wallet. The restore scans
+   the chain and can take several minutes; keep Field open. The same public
+   account appears. Optionally, quit during a restore, restart, and check the
+   unfinished wallet is not listed (it is removed automatically).
 5. No zone banner appears for these new wallets: they are created bound to
    the verified zone.
 6. Balances and amounts show grouped digits in base units (for example

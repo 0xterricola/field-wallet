@@ -350,3 +350,188 @@ Status: these fixes address only the preliminary findings. Daybreak's
 re-review is not complete. Transaction submission stays disabled
 (`kTransactionSubmissionEnabled = false`), PR #2 stays unmerged, and the
 `field-wallet-testnet-preview-2` tag is unchanged.
+
+## Runtime validation of 8bd360a and fixes (2026-12-03)
+
+Daybreak's re-review was paused by usage limits, so the outstanding runtime
+validation was run against `8bd360a`, the review baseline, using the packaged
+release on macOS arm64 (`/nix/store/anf0aj453l10car6dv6a085xmff05j75-field-wallet-testnet`,
+the same path as the GitHub clean checkout). Each defect was reported before
+anything was changed. The fixes are separate commits on top of `8bd360a`; the
+review is still not complete.
+
+### Passed on 8bd360a without changes
+
+- **Recovery confirmation.** Default wallet plus named wallets `alpha` and
+  `bravo`, each created and then closed before the phrase was confirmed:
+  - each marker sat in its own wallet folder;
+  - confirming one wallet (the startup screen for the default wallet, the
+    named prompt for `alpha`) removed only that wallet's marker;
+  - Cancel made no backup call;
+  - wrong passwords were refused (`wallet_open_failed`), correct ones opened;
+  - with a wallet open, choosing another showed "Restart Field Wallet, then
+    open …" without any module call;
+  - `bravo`'s marker survived every operation on the other wallets.
+- **Cross-process isolation.** With instance 1 holding a wallet open, a second
+  packaged instance on the same data folder made 7 calls
+  (`wallet_list_saved`, `wallet_status`, `approval_list_transaction_requests`,
+  retries). All were refused with `another_instance_running`; it completed no
+  operation. Instance 1's 11 data files were byte-identical (SHA-256) before
+  and after, and instance 1 kept working.
+  Limit: the second instance's UI stops at "Field could not start", so the
+  remaining entry points are covered by the 39-entry-point guard and its
+  source test rather than by UI clicks.
+- **Packaged release overrides.** Every argument tried was rejected with exit
+  64 and no data folder created (`--user-dir`, `--modules-dir`, `--plugin`,
+  `-l`, `-qmljsdebugger`, `--title`), as was a relative folder. A real start
+  with `DEV_QML_PATH` pointing at a decoy, hot reload on, `LOGOS_USER_DIR`,
+  `LEE_WALLET_HOME_DIR`, the disposable root, QML import paths,
+  `QT_PLUGIN_PATH` and `DYLD_*` redirected ignored all of them: no override
+  or hot-reload line, decoy never loaded, plugin from `/nix/store`, session
+  and lifecycle inside the data folder, no redirected folder created.
+- **Unfunded send flow.** Fee review returned `fee_review_insufficient_funds`;
+  "Submission not enabled" stayed disabled; Activity showed "Prepared · not
+  submitted" before and after a restart; no execute call was made.
+
+### F1. Launcher changed a Logos folder before refusing it: fixed in `c8e5194`
+
+Found: with `FIELD_WALLET_TESTNET_HOME` set to a Logos user directory, the
+launcher ran `mkdir -p session home lee-home` and `chmod 700` on it before
+the check refused it (a symlink resolving there behaved the same).
+
+Remediation: the path is resolved first (`realpath -m`), and before any
+`mkdir`, `chmod` or write the launcher refuses: `/`, `$HOME`, Application
+Support, the XDG data folder, the Logos user directories and anything below
+them (aliases included), a symlinked `session`/`home`/`lee-home` or marker,
+a non-directory, an invalid marker, and a populated folder without a marker.
+The marker is written with noclobber.
+
+Tests: `.#release-launcher-test` snapshots contents and permissions and
+requires every rejected launch to leave them unchanged (Logos folder, symlink
+alias, custom XDG folder, symlinked child, symlinked marker, `HOME`,
+Application Support, populated unmarked folder, invalid marker).
+Real paths on macOS: the actual `~/Library/Application Support/Logos`
+(771 entries) was refused in 8 forms, including a symlink alias, an alias
+subpath and `…/nonexistent/../Logos`; names, owners, permissions, mtimes and
+sizes of it and of Application Support were byte-identical afterwards.
+
+Follow-up `87c3158`: the clean-checkout validator planted its decoy QML in a
+fresh folder, which the launcher now correctly refuses; it writes the marker
+first, matching the threat (QML dropped into an existing testnet folder).
+
+### F2. New accounts were lost on restart: fixed in `392ac56`
+
+Found: `create_public_account` returned ok and the inventory showed the new
+account and its receiving address, but after a restart it was gone:
+`wallet_create_public_account` and `wallet_create_private_account` never
+called `lez_core.save()`.
+
+Remediation (implemented in an interrupted session, reviewed and validated
+here): creation runs create, save and an anchored sync of the storage file
+and folder, and returns the ID only after all three succeed. Any failure or
+exception latches the process (`account_persistence_unverified`, restart
+required) so no inventory or address can be read; concurrent calls get
+`account_persistence_busy`. The UI clears its inventory and asks for a
+restart.
+
+Native evidence: one public, one private and one more public account created
+in sequence; `storage.json` was rewritten 16 ms before the third ID was
+returned; after a restart the same 5 IDs, kinds, labels and selection. With
+the wallet folder made read-only, creation returned
+`account_persistence_unverified` with no ID, every later call was refused,
+and after restoring permissions and restarting the inventory was unchanged
+(byte-identical `storage.json`, no temporary file left).
+
+### F3. Seed restore could not finish and left an orphaned wallet: fixed in `e11c586`
+
+Found: restoring from a recovery phrase failed on testnet. Upstream
+`restore_storage` (`wallet_ffi_restore_data` → `restore_keys`) generates the
+key trees, syncs the whole chain from genesis, removes uninitialized
+accounts and writes storage in one blocking call; at block 3,695 that took
+about three minutes, and Field allowed two. Field reported
+`wallet_restore_failed`, but LEZ kept running and wrote `storage.json` after
+Field's cleanup, leaving an untracked encrypted wallet. The vault is first
+created with `create_new`, whose storage holds a random seed nobody has seen,
+so an unfinished restore must never become usable.
+
+Remediation:
+- `restore_storage` gets 20 minutes, the post-restore sync 10, the UI call
+  40; the overlay says the chain is being scanned.
+- While a restore runs, every other entry point returns
+  `restore_in_progress`; an unproven outcome latches the process
+  (`wallet_restore_unfinished`, restart required).
+- A `.field-restore-pending` marker is written before LEZ is called and
+  removed only after restore, save and an anchored storage sync. Marked
+  wallets are never listed, opened or switched to; nothing is removed while
+  LEZ may still write.
+- At the first wallet listing, create or restore after a restart, marked
+  folders are removed (regular files only, no symlinks, only markers Field
+  wrote, the folder once empty).
+
+Tests: 7 new (gate states, marker fail-closed, sweep scope, symlinks and
+foreign markers, odd folders left blocked, source ordering of marker → LEZ →
+save → unmark and no removal after LEZ). Native: a restore interrupted after
+30 s left the marked folder; the next start removed it and left `alpha`,
+`bravo` and `bravo`'s backup marker intact. A full restore completed in 75 s
+(3,737 blocks) and opened the funded account.
+
+Limits:
+- The bounds are Field's; a chain that grows far enough could exceed them
+  again. Upstream has no restore progress, start block or cancel
+  (`docs/UPSTREAM_REQUESTS.md`).
+- A folder left by a pre-`e11c586` failed restore has no marker and is not
+  removed automatically (it blocks reuse of that name).
+
+### Seed restore is not an inventory restore
+
+`restore_keys` discovers keys in a bounded tree (`depth` 5) and removes
+accounts that are uninitialized on chain, except keys named by a pending
+message. A restored wallet therefore holds the discovered, initialized
+accounts, not necessarily every account of the original encrypted wallet.
+Observed: the funded wallet restored with 2 accounts (public `5c79098f…`,
+private `f55e3b7d…`). Accounts created but never used, or beyond the
+discovery depth, are not recovered by the phrase alone. Testers are told to
+keep the data folder, not just the phrase.
+
+### Funded fee review and dry run (no broadcast)
+
+The testnet deposit to `7DyZ9S6f…` arrived (sequencer `getAccountBalance`:
+5,000,000). In the restored wallet, a public transfer of 1,000 from
+`5c79098f…` to an own new account was prepared and reviewed:
+- maximum fee 8,073; amount plus maximum fee 9,073; fee at current state
+  4,968; tip 0;
+- paid by the sending account (`7DyZ9S6f…`); "The fee charged cannot exceed
+  the maximum";
+- `review_transfer ok=true`; "Submission not enabled" disabled; no execute
+  or submit call in the log;
+- Activity "Prepared · not submitted · fee reviewed", unchanged after a
+  restart, with the balance and all 3 accounts.
+
+### Observations (recorded, not changed)
+
+- While the default wallet is backup-pending, its startup screen blocks
+  access to other wallets until it is confirmed.
+- The default wallet gets no name at creation; named wallets ask first.
+  A second public account can receive the same default label.
+- A wrong password shows the raw code `wallet_open_failed`.
+- LEZ writes `storage.nullifiers` with mode 644 in some cases (inside a 700
+  folder).
+
+### Validation at e11c586
+
+- Native regression on macOS arm64 (`rerun21`): core 254/254, UI backend,
+  amount and QML (21/21) suites, `ui-dev`, `.#release` and
+  `.#release-launcher-test`.
+- Each code commit checked: `392ac56` core 247/247 alone; `c8e5194` and
+  `87c3158` clean checkouts from GitHub (release
+  `/nix/store/zddrvr36vqgja31sqfla82v0ksyblacf-field-wallet-testnet`).
+- Clean checkout of `e11c586` from GitHub (`VALIDATE_TESTS=1`,
+  2026-12-03T21:33Z): release built from scratch at
+  `/nix/store/5a615vafr78y4yjkj9lzqzg96z7k6792-field-wallet-testnet`,
+  identical to the local build used for every manual test above; core
+  254/254; every startup check passed with decoy QML planted, including the
+  second instance being refused and completing no wallet operation.
+
+Status: `8bd360a` remains Daybreak's re-review baseline; `e11c586` adds the
+fixes above. Transaction submission stays disabled, PR #2 unmerged, preview
+tags unchanged.

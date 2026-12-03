@@ -52,14 +52,20 @@ The launcher always uses a dedicated data folder:
 - macOS: `~/Library/Application Support/FieldWallet-testnet-v04`
 - Linux: `${XDG_DATA_HOME:-~/.local/share}/field-wallet-testnet-v04`
 
-To use a different folder, set `FIELD_WALLET_TESTNET_HOME`. Wallets live
+To use a different folder, set `FIELD_WALLET_TESTNET_HOME` to an empty or
+new folder (the launcher refuses a folder that already holds other files, your
+home folder, Application Support and the Logos folders). Wallets live
 inside this folder. Deleting the folder deletes them, so write down each
 recovery phrase when it is shown.
 
 ## What to try
 
 1. Create a wallet, write down the recovery phrase, then quit and reopen.
-2. Restore a wallet from that phrase into a second named wallet.
+2. Restore a wallet from that phrase into a second named wallet. The
+   restore scans the whole chain from the start and can take several
+   minutes. Keep Field open until it finishes. If Field is closed or the
+   restore fails, restart Field: the unfinished wallet is removed
+   automatically, then restore again.
 3. Create public and private accounts; copy an address with **Receive**.
 4. If a banner says the wallet is not bound to a verified zone, open
    **Review zone**, check the details, bind it, then reopen the wallet.
@@ -86,6 +92,13 @@ app's per-user settings, which the launcher cannot redirect:
 - each wallet's display name;
 - the last selected account identifier for each wallet;
 - the account type.
+
+A recovery phrase restores the accounts the wallet can discover on chain,
+not necessarily every account you created. An account that was created but
+never used may not come back. Keep the data folder, not just the phrase.
+
+If Field reports that account persistence could not be verified, restart it
+and check which accounts survived before giving out any address.
 
 Account identifiers are public addresses, but they could link your test
 wallets to this computer. No recovery phrases, passwords or keys are stored

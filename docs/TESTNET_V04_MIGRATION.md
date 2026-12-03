@@ -1169,3 +1169,32 @@ Submission remains disabled.
 Release for re-review: tag `field-wallet-testnet-preview-2` at commit `3dc8c8f`.
 A GitHub clean checkout of the tag passed: core 232/232, every startup check,
 release store path `/nix/store/3cz3i07h880vz44j6ihrab4crglslmbz-field-wallet-testnet`.
+
+## 2026-12-03 checkpoint: runtime validation, account persistence, seed restore
+
+Runtime validation of the re-review baseline `8bd360a` on macOS arm64 with the
+packaged release. Recovery confirmation, cross-process isolation, launcher
+overrides and the unfunded send flow passed unchanged. Three defects were
+found, reported before changes, and fixed in separate commits:
+
+- `392ac56`: new accounts are saved and synced before their IDs are returned
+  (they were lost on restart); a failed save latches the process.
+- `c8e5194`: the launcher validates the data folder before any mkdir or
+  chmod (it changed a Logos folder before refusing it); `87c3158` adapts the
+  clean-checkout validator.
+- `e11c586`: seed restores get enough time for the full-chain scan, are
+  guarded while running, and an unfinished restore is marked, never opened
+  and removed at the next start (it previously failed at two minutes and
+  left an orphaned wallet).
+
+The testnet deposit arrived (5,000,000 base units). Funded fee review on the
+restored wallet: maximum fee 8,073, fee at current state 4,968, tip 0, paid
+by the sender; nothing broadcast. Seed restoration recovers discovered,
+initialized accounts, not necessarily the whole encrypted inventory.
+
+Clean checkout of `e11c586` from GitHub passed (core 254/254, every startup
+check). Release store path on Apple Silicon:
+`/nix/store/5a615vafr78y4yjkj9lzqzg96z7k6792-field-wallet-testnet`.
+
+Evidence, limits and observations: `docs/DAYBREAK_REVIEW_REMEDIATION.md`,
+section "Runtime validation of 8bd360a and fixes".

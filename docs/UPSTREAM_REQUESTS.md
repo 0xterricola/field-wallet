@@ -134,6 +134,22 @@ exceeds the review.
   privacy-preserving sends. Rejecting these keys for `transfer_public`,
   instead of ignoring them, would surface caller mistakes.
 
+## 5. Restore: progress, start block and cancellation
+
+`wallet_ffi_restore_data` runs `restore_keys`: key trees, a sync of the whole
+chain from genesis, cleanup and the storage write, in one blocking call with
+no progress, no starting block and no way to cancel. At block 3,737 it took
+75 s to three minutes; it grows with the chain. A caller that times out
+cannot stop it, and it writes storage afterwards. Field now allows 20 minutes
+and marks unfinished restores (`e11c586`). We request:
+
+1. a restore that accepts a starting block (wallet birthday) or checkpoint;
+2. progress reporting (blocks synced of total);
+3. cancellation, or a guarantee that nothing is written after an error is
+   returned;
+4. a close operation for the wallet handle, so a failed restore does not
+   require a process restart.
+
 ## Keycard signing for v0.4 public accounts
 
 LEZ v0.4.1 refuses Keycard signing ("a Keycard key cannot rotate"), and
