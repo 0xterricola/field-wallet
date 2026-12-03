@@ -258,6 +258,34 @@ inline bool removeRegularFileUnder(const std::filesystem::path& anchor,
     return flushFd(dir.get());
 }
 
+// Removes an empty directory strictly inside `anchor` (absent is fine),
+// never through a symlink.
+inline bool removeEmptyDirectoryUnder(const std::filesystem::path& anchor,
+                                      const std::filesystem::path& target,
+                                      bool& removed)
+{
+    using namespace durable_detail;
+    removed = false;
+    std::filesystem::path directory, name;
+    if (!splitUnder(anchor, target, directory, name))
+        return false;
+    const Fd anchor_fd = openAnchor(anchor);
+    if (!anchor_fd.ok())
+        return false;
+    const Fd dir = walkNoFollow(anchor_fd, directory, false);
+    if (!dir.ok())
+        return false;
+    struct stat st {};
+    if (::fstatat(dir.get(), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode))
+        return false;
+    if (::unlinkat(dir.get(), name.c_str(), AT_REMOVEDIR) != 0)
+        return false;
+    removed = true;
+    return flushFd(dir.get());
+}
+
 // Module-private files (journal, quarantine, permissions) whose directory
 // is owned by the module: the canonical parent directory is the anchor.
 inline bool writeFileDurably(const std::filesystem::path& path, const std::string& contents)

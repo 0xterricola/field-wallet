@@ -399,16 +399,8 @@ bool writeWalletConfig(
             config = std::move(*pinned);
     }
 
-    std::error_code ec;
-
-    std::filesystem::create_directories(
-        std::filesystem::path(config_path)
-            .parent_path(),
-        ec);
-
-    if (ec)
-        return false;
-
+    // The anchored write creates any missing folders itself, without
+    // following symlinks; nothing here creates them by path.
     const auto anchored = anchoredWalletPath(config_path, defaults);
     if (!anchored.has_value())
         return false;
@@ -423,6 +415,29 @@ bool writeRecoveryMarkerFor(
     const auto anchored = anchoredWalletPath(storage_path, defaults);
     return anchored.has_value() &&
         field::writeRecoveryMarker(anchored->anchor, anchored->target.string());
+}
+
+// Failure cleanup. Every removal is anchored like the writes: a wallet
+// folder swapped for a symlink makes cleanup do nothing rather than delete
+// files elsewhere.
+void removeWalletFileAnchored(
+    const std::filesystem::path& file,
+    const std::optional<WalletPaths>& defaults)
+{
+    const auto anchored = anchoredWalletPath(file.string(), defaults);
+    bool removed = false;
+    if (anchored.has_value())
+        field::removeRegularFileUnder(anchored->anchor, anchored->target, removed);
+}
+
+void removeWalletDirectoryAnchored(
+    const std::filesystem::path& directory,
+    const std::optional<WalletPaths>& defaults)
+{
+    const auto anchored = anchoredWalletPath(directory.string(), defaults);
+    bool removed = false;
+    if (anchored.has_value())
+        field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
 }
 
 // Calls the lez_core transfer for a request's route. `dry_run` simulates;
@@ -997,11 +1012,9 @@ std::string FieldWalletModule::wallet_create_named(
     if (!writeRecoveryMarkerFor(
             paths.storage,
             *default_paths)) {
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
 
         out["ok"] = false;
         out["code"] =
@@ -1023,24 +1036,20 @@ std::string FieldWalletModule::wallet_create_named(
     if (!create_error.ok() ||
         mnemonic.empty()) {
         {
-            std::error_code ignored;
-
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 field::recoveryMarkerPath(
                     paths.storage),
-                ignored);
+                *default_paths);
         }
 
 
-        std::error_code ignored;
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
 
-        std::filesystem::remove(
-            paths.config,
-            ignored);
-
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
+        removeWalletFileAnchored(
+                paths.storage,
+                *default_paths);
 
 
         out["ok"] = false;
@@ -1225,18 +1234,15 @@ std::string FieldWalletModule::wallet_restore_named(
 
     if (!create_error.ok() ||
         generated_mnemonic.empty()) {
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
-        std::filesystem::remove(
-            std::filesystem::path(paths.config)
-                .parent_path(),
-            ignored);
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
+        removeWalletFileAnchored(
+                paths.storage,
+                *default_paths);
+        removeWalletDirectoryAnchored(
+            std::filesystem::path(paths.config).parent_path(),
+            *default_paths);
 
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
@@ -1259,18 +1265,15 @@ std::string FieldWalletModule::wallet_restore_named(
         // LEZ currently provides no close operation. Remove the failed
         // vault from disk and require a process restart before retrying,
         // because the temporary wallet handle still exists in LEZ.
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
-        std::filesystem::remove(
-            std::filesystem::path(paths.config)
-                .parent_path(),
-            ignored);
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
+        removeWalletFileAnchored(
+                paths.storage,
+                *default_paths);
+        removeWalletDirectoryAnchored(
+            std::filesystem::path(paths.config).parent_path(),
+            *default_paths);
 
         out["ok"] = false;
         out["code"] = "wallet_restore_failed";
@@ -1457,10 +1460,9 @@ std::string FieldWalletModule::wallet_create(
             paths->storage,
             *paths)) {
         if (!config_existed) {
-            std::error_code ignored;
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 paths->config,
-                ignored);
+                *paths);
         }
 
         out["ok"] = false;
@@ -1483,18 +1485,16 @@ std::string FieldWalletModule::wallet_create(
     if (!create_error.ok() ||
         mnemonic.empty()) {
         {
-            std::error_code ignored;
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 field::recoveryMarkerPath(
                     paths->storage),
-                ignored);
+                *paths);
         }
 
         if (!config_existed) {
-            std::error_code ignored;
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 paths->config,
-                ignored);
+                *paths);
         }
 
         out["ok"] = false;

@@ -68,3 +68,31 @@ LOGOS_TEST(operational_guard_requires_the_lock_and_completed_initialization)
     const std::size_t provider = kModuleSource.find("provider_state_.initialize(", ready);
     LOGOS_ASSERT_TRUE(lock != std::string::npos && provider != std::string::npos && lock < provider);
 }
+
+namespace {
+
+std::size_t occurrences(const std::string& haystack, const std::string& needle)
+{
+    std::size_t count = 0;
+    for (std::size_t at = haystack.find(needle); at != std::string::npos;
+         at = haystack.find(needle, at + needle.size()))
+        ++count;
+    return count;
+}
+
+} // namespace
+
+LOGOS_TEST(module_never_removes_or_creates_wallet_paths_by_name)
+{
+    // Every removal goes through the anchored helpers (durable_file.h).
+    LOGOS_ASSERT_EQ(occurrences(kModuleSource, "std::filesystem::remove("), std::size_t(0));
+    LOGOS_ASSERT_EQ(occurrences(kModuleSource, "std::filesystem::remove_all("), std::size_t(0));
+    LOGOS_ASSERT_EQ(occurrences(kModuleSource, "std::filesystem::rename("), std::size_t(0));
+    LOGOS_ASSERT_EQ(occurrences(kModuleSource, "std::ofstream"), std::size_t(0));
+    // Only two path-based directory creations remain, both for anchors:
+    // the default wallet base folder and the module's own persistence folder.
+    LOGOS_ASSERT_EQ(occurrences(kModuleSource, "create_directories("), std::size_t(2));
+    LOGOS_ASSERT_TRUE(kModuleSource.find("fs::create_directories(base, ec);") != std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find(
+        "std::filesystem::create_directories(instancePersistencePath(), lock_dir_error);") != std::string::npos);
+}

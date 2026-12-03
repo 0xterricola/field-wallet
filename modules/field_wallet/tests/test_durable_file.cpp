@@ -130,3 +130,31 @@ LOGOS_TEST(anchored_removal_only_removes_regular_files_inside)
     LOGOS_ASSERT_TRUE(field::removeRegularFileUnder(box.anchor, box.anchor / "absent", removed));
     LOGOS_ASSERT_FALSE(removed);
 }
+
+LOGOS_TEST(anchored_directory_cleanup_never_follows_symlinks)
+{
+    Sandbox box;
+    bool removed = true;
+    // A wallet folder swapped for a symlink to an outside folder: cleanup
+    // must neither remove the link target nor anything inside it.
+    fs::create_directories(box.outside / "victim");
+    fs::create_symlink(box.outside, box.anchor / "wallets");
+    LOGOS_ASSERT_FALSE(field::removeEmptyDirectoryUnder(
+        box.anchor, box.anchor / "wallets" / "victim", removed));
+    LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim"));
+    LOGOS_ASSERT_FALSE(field::removeRegularFileUnder(
+        box.anchor, box.anchor / "wallets" / "sentinel", removed));
+    LOGOS_ASSERT_EQ(box.sentinel(), std::string("untouched"));
+    // The symlink itself is not a directory to remove.
+    LOGOS_ASSERT_FALSE(field::removeEmptyDirectoryUnder(box.anchor, box.anchor / "wallets", removed));
+    LOGOS_ASSERT_TRUE(fs::is_symlink(fs::symlink_status(box.anchor / "wallets")));
+
+    // A real empty folder inside is removed; a non-empty one is not.
+    fs::create_directories(box.anchor / "empty");
+    LOGOS_ASSERT_TRUE(field::removeEmptyDirectoryUnder(box.anchor, box.anchor / "empty", removed));
+    LOGOS_ASSERT_TRUE(removed);
+    fs::create_directories(box.anchor / "full");
+    std::ofstream(box.anchor / "full" / "f") << "x";
+    LOGOS_ASSERT_FALSE(field::removeEmptyDirectoryUnder(box.anchor, box.anchor / "full", removed));
+    LOGOS_ASSERT_TRUE(fs::exists(box.anchor / "full" / "f"));
+}
