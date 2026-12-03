@@ -52,7 +52,17 @@ if [ "${VALIDATE_TESTS:-0}" = 1 ]; then
   fi
 fi
 
-say "--- startup smoke test"
+say "--- startup smoke test (with decoy QML planted in the data folder)"
+# A writable data folder must never supply the UI. Plant decoy views where a
+# working-directory or DEV_QML_PATH lookup would find them; each one would
+# print a marker if it were ever loaded.
+mkdir -p "$DATA/qml" "$DATA/src/qml" "$DATA/session/qml"
+for decoy in "$DATA/qml" "$DATA/src/qml" "$DATA/session/qml"; do
+  cat > "$decoy/FieldWalletView.qml" <<'QML'
+import QtQuick
+Item { Component.onCompleted: console.log("FIELD-WALLET-DECOY-QML-LOADED") }
+QML
+done
 STAMP="$WORK/before.stamp"; touch "$STAMP"; sleep 1
 FIELD_WALLET_TESTNET_HOME="$DATA" FIELD_WALLET_DIAGNOSTICS=basic QT_FORCE_STDERR_LOGGING=1 \
   "$WORK/result/bin/field-wallet-testnet" >"$APPLOG" 2>&1 &
@@ -70,6 +80,24 @@ stop_tree() {
   for c in $(pgrep -P "$p" 2>/dev/null); do stop_tree "$c"; done
   kill "$p" 2>/dev/null
 }
+
+# A second instance on the same data folder must refuse every wallet
+# operation, not just report status.
+APPLOG2="$WORK/app-second.log"
+second_refused=0
+if [ "$loaded" = 1 ]; then
+  FIELD_WALLET_TESTNET_HOME="$DATA" FIELD_WALLET_DIAGNOSTICS=basic QT_FORCE_STDERR_LOGGING=1 \
+    "$WORK/result/bin/field-wallet-testnet" >"$APPLOG2" 2>&1 &
+  APP2=$!
+  for _ in $(seq 1 60); do
+    if grep -q 'code=another_instance_running' "$APPLOG2" 2>/dev/null; then second_refused=1; break; fi
+    kill -0 "$APP2" 2>/dev/null || break
+    sleep 1
+  done
+  sleep 5   # let the second UI try its follow-up calls
+  stop_tree "$APP2"; wait "$APP2" 2>/dev/null
+fi
+
 stop_tree "$APP"; wait "$APP" 2>/dev/null
 
 session="$(sed -n 's/^Session directory: "\(.*\)"$/\1/p' "$APPLOG" | head -1)"
@@ -77,10 +105,14 @@ check "app started and field_wallet answered status" '[ "$loaded" = 1 ]'
 check "field_wallet module loaded" 'grep -q "Module loaded: field_wallet" "$APPLOG"'
 check "UI plugin loaded" 'grep -q "Loaded UI plugin" "$APPLOG"'
 check "session directory inside the throwaway data folder" 'case "$session" in "$DATA"/*) true ;; *) false ;; esac'
-check "no QML hot-reload from a working tree" '! grep -qE "hot-reloading QML|DEV_QML_PATH override" "$APPLOG"'
+check "no QML hot-reload from a working tree" '! grep -qE "hot-reloading QML|DEV_QML_PATH override|QML hot reload active" "$APPLOG"'
+check "decoy QML in the data folder never loaded" '! grep -q "FIELD-WALLET-DECOY-QML-LOADED" "$APPLOG"'
+check "UI plugin loaded from the immutable store" 'grep -qE "Loaded UI plugin: \"?/nix/store/" "$APPLOG"'
 EXPECT_LIFECYCLE="${EXPECT_LIFECYCLE:-disposable_validation}"
 check "lifecycle mode is $EXPECT_LIFECYCLE" 'grep -q "lifecycleMode=$EXPECT_LIFECYCLE" "$APPLOG"'
 check "testnet marker written" '[ -f "$DATA/.field-wallet-v04-disposable" ]'
+check "second instance refused (another_instance_running)" '[ "$second_refused" = 1 ]'
+check "second instance completed no wallet operation" '[ -f "$APPLOG2" ] && ! grep -q "\[field_wallet\] field_wallet diag: op=[a-z_]* ok=true" "$APPLOG2"'
 real="$HOME/Library/Application Support/Logos"
 check "existing Logos user data untouched" '[ ! -d "$real" ] || [ -z "$(find "$real" -newer "$STAMP" -print -quit 2>/dev/null)" ]'
 

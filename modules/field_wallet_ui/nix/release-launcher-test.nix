@@ -7,8 +7,12 @@ let
   stub = pkgs.writeShellScriptBin "run-logos-standalone-ui" ''
     printf '%s\n' "$@" > "$HOME/args"
     ${pkgs.coreutils}/bin/env > "$HOME/env"
+    ${pkgs.coreutils}/bin/pwd > "$HOME/pwd"
   '';
-  launcher = import ./release.nix { inherit pkgs version; uiDev = stub; };
+  launcher = import ./release.nix {
+    inherit pkgs version;
+    uiRun = "${stub}/bin/run-logos-standalone-ui";
+  };
   # On macOS dyld applies DYLD_INSERT_LIBRARIES to the launcher's own shell
   # before any line runs (a caller who sets it already runs code as the user),
   # and a missing library aborts it. The test checks that such variables never
@@ -48,7 +52,9 @@ pkgs.runCommand "field-wallet-release-launcher-test" { } ''
   fi
 
   # Hostile environment overrides are dropped; the isolation values win.
-  mkdir -p "$TMPDIR/data"
+  mkdir -p "$TMPDIR/data/qml" "$TMPDIR/data/src/qml"
+  echo 'decoy' > "$TMPDIR/data/qml/FieldWalletView.qml"
+  echo 'decoy' > "$TMPDIR/data/src/qml/FieldWalletView.qml"
   data="$(cd "$TMPDIR/data" && pwd -P)"
   env FIELD_WALLET_TESTNET_HOME="$TMPDIR/data" \
       ${insert} DYLD_LIBRARY_PATH=/tmp/evil \
@@ -60,6 +66,12 @@ pkgs.runCommand "field-wallet-release-launcher-test" { } ''
       "${launcher}/bin/field-wallet-testnet" >/dev/null || fail "launcher failed"
 
   rec="$data/home"
+  # Never started from the writable data folder, and no QML override set.
+  case "$(cat "$rec/pwd")" in
+    /nix/store/*) ;;
+    *) fail "app started outside the immutable store directory: $(cat "$rec/pwd")" ;;
+  esac
+  if grep -q '^DEV_QML_PATH=' "$rec/env"; then fail "DEV_QML_PATH reached the app"; fi
   [ -f "$rec/env" ] || fail "stub app did not run"
   for leaked in ${insertName} DYLD_LIBRARY_PATH LD_PRELOAD LD_LIBRARY_PATH \
                 QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH DEV_QML_PATH \

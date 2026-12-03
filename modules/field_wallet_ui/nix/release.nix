@@ -9,10 +9,16 @@
 #     LD_*, QT_PLUGIN_PATH, QML import paths, DEV_QML_PATH and any LOGOS_*
 #     override from the caller are dropped;
 #   - data always goes to a dedicated testnet folder, never the standard
-#     Logos user directory, and the developer hot-reload path never engages.
-{ pkgs, uiDev, version }:
+#     Logos user directory;
+#   - the UI always comes from the immutable packaged QML. `uiRun` is the
+#     non-developer app launcher (mkStandaloneApp without asPackage), which
+#     has no DEV_QML_PATH auto-detection, and it runs from an empty,
+#     read-only store directory, so no QML in the writable data folder (or
+#     anywhere else) can be picked up.
+{ pkgs, uiRun, version }:
 
 let
+  immutableCwd = pkgs.runCommand "field-wallet-empty-cwd" { } "mkdir $out";
   dataDefault =
     if pkgs.stdenv.isDarwin
     then "$HOME/Library/Application Support/FieldWallet-testnet-v04"
@@ -49,8 +55,9 @@ pkgs.writeShellApplication {
     echo "Field Wallet ${version} - EXPERIMENTAL, LEZ testnet v0.4 only. Do not use real funds."
     echo "Data folder: $DATA"
 
-    # Run from the data folder so the developer QML hot-reload never engages.
-    cd "$DATA"
+    # Never run from the writable data folder: start in an empty, read-only
+    # store directory so no working-directory lookup can find QML.
+    cd "${immutableCwd}"
 
     # Minimal allowlisted environment; everything else from the caller is dropped.
     keep=()
@@ -68,7 +75,7 @@ pkgs.writeShellApplication {
       LEE_WALLET_HOME_DIR="$DATA/lee-home" \
       LOGOS_QML_HOT_RELOAD=0 \
       "''${keep[@]}" \
-      ${uiDev}/bin/run-logos-standalone-ui \
+      ${uiRun} \
         --title "Field Wallet (testnet, experimental)" \
         --user-dir "$DATA/session"
   '';

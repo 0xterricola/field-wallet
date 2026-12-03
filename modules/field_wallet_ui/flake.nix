@@ -26,11 +26,12 @@
 
       # Tester release: the pinned standalone app plus a launcher that always
       # uses a dedicated testnet data folder (nix build .#release).
-      releaseFor = system: base.packages.${system}.ui-dev or null;
+      releaseFor = system: (base.apps.${system} or { }).default or null;
       release = system:
         import ./nix/release.nix {
           pkgs = nixpkgs.legacyPackages.${system};
-          uiDev = base.packages.${system}.ui-dev;
+          # Non-developer launcher: no DEV_QML_PATH auto-detection.
+          uiRun = base.apps.${system}.default.program;
           inherit version;
         };
       # Isolation test for the packaged launcher (nix build .#release-launcher-test).
