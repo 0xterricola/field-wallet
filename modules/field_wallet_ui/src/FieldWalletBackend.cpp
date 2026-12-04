@@ -710,6 +710,27 @@ void FieldWalletBackend::loadAccountsAndBalance(
     setWalletError(QString());
 }
 
+bool FieldWalletBackend::confirmNoWalletOpen(const QString& operation)
+{
+    QJsonObject status;
+    if (!parseLogged("status",
+            m_logos->field_wallet.wallet_status(),
+            status) ||
+        !status.value(QStringLiteral("ok")).toBool(true) ||
+        !status.contains(QStringLiteral("state"))) {
+        setWalletError(operation +
+            QStringLiteral(": wallet state could not be confirmed; nothing was changed."));
+        return false;
+    }
+    if (status.value(QStringLiteral("state")).toString() == QStringLiteral("open")) {
+        setWalletError(operation +
+            QStringLiteral(": a wallet is already open in this session, and LEZ cannot close it. "
+                           "Restart Field Wallet (in Basecamp, restart Basecamp), then try again."));
+        return false;
+    }
+    return true;
+}
+
 void FieldWalletBackend::createWallet(
     QString password,
     QString sequencerAddr)
@@ -718,6 +739,8 @@ void FieldWalletBackend::createWallet(
         return;
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("create wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos
@@ -802,6 +825,8 @@ void FieldWalletBackend::createNamedWallet(
         return;
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("create wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos
@@ -902,6 +927,8 @@ void FieldWalletBackend::restoreNamedWallet(
     }
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("import wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos

@@ -42,6 +42,8 @@ struct State {
     QString keycardAccountId;
 
     QString createReply;
+    int createCalls = 0;
+    int restoreCalls = 0;
     QString reviewReply;
     QString transactionsReply;
     QString zonePreviewReply;
@@ -324,6 +326,7 @@ struct TestFieldWallet {
         cb(logos::AsyncResult<QString>{wallet_status(), {}});
     }
     template<class Callback> void wallet_createAsyncResult(const QString&, const QString&, Callback cb, Timeout) {
+        ++account_test::state.createCalls;
         const QString& reply = account_test::state.createReply;
         cb(logos::AsyncResult<QString>{reply.isEmpty()
             ? QStringLiteral("{\"ok\":false,\"code\":\"not_used_in_test\"}")
@@ -365,6 +368,7 @@ struct TestFieldWallet {
         Timeout)
     {
         auto& s = account_test::state;
+        ++s.restoreCalls;
         s.storage =
             QStringLiteral("/test/") +
             walletName +

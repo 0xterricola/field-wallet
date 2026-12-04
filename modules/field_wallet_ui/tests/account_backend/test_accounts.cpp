@@ -68,7 +68,10 @@ QString runCreateAndOpen(const QByteArray& setting) {
         {"storagePath", account_test::state.storage}, {"syncComplete", true}});
 
     FieldWalletBackend backend;
+    // Creating requires the core to confirm that no wallet is open.
+    account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "uninitialized"}});
     backend.createWallet("test-unlock-phrase", QString());
+    account_test::state.statusReply.clear();
     backend.openWallet("/test/config.json", account_test::state.storage,
                        "test-unlock-phrase");
 
@@ -867,6 +870,39 @@ private slots:
         }
         QVERIFY(!QSettings().allKeys().filter("walletDisplay/").isEmpty());
         QCOMPARE(QSettings(file, QSettings::IniFormat).allKeys().filter("walletDisplay/"), redirected);
+    }
+    void lifecycleActionsRequireAConfirmedClosedWallet() {
+        // LEZ keeps one wallet open per session and cannot close it: create
+        // and import are refused locally unless the core confirms no wallet
+        // is open, and the core's own wallet_already_open refusal remains.
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("open"));
+        backend.restoreNamedWallet("p1-restore", "test seed words only", "pw", {});
+        QCOMPARE(st.restoreCalls, 0);
+        QVERIFY(backend.walletError().contains("already open"));
+        QVERIFY(!backend.walletBusy());
+        backend.createNamedWallet("p1-b", "pw", {});
+        backend.createWallet("pw", {});
+        QCOMPARE(st.createCalls, 0);
+        QVERIFY(backend.walletError().contains("already open"));
+
+        // An unreadable or failed status fails closed.
+        for (const QString& reply : {QString("not json"),
+                                     QString("{\"ok\":false,\"code\":\"module_not_initialized\"}"),
+                                     QString("{\"ok\":true}")}) {
+            st.statusReply = reply;
+            backend.restoreNamedWallet("p1-restore", "test seed words only", "pw", {});
+            QCOMPARE(st.restoreCalls, 0);
+            QVERIFY(backend.walletError().contains("could not be confirmed"));
+        }
+
+        // Confirmed closed: the request reaches the core.
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"}});
+        backend.restoreNamedWallet("p1-restore", "test seed words only", "pw", {});
+        QCOMPARE(st.restoreCalls, 1);
+        st.statusReply.clear();
     }
     void invalidRenameDoesNotChangeNames() {
         FieldWalletBackend backend;

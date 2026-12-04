@@ -94,6 +94,10 @@ private:
     void createAccount(bool isPrivate);
     void loadSavedWallets();
     void applySyncState(const QJsonObject& result);
+    // LEZ keeps one wallet open per session and cannot close it. Before a
+    // create or import, ask the core for its state: true only when it
+    // confirms that no wallet is open; otherwise sets walletError.
+    bool confirmNoWalletOpen(const QString& operation);
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;

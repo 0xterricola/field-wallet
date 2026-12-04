@@ -15,6 +15,13 @@ Rectangle {
     property bool advancedMode: false
     property bool walletHomeVisible: false
     property string walletHomeNotice: ""
+    // LEZ keeps one wallet open per session and cannot close it, so while the
+    // backend reports an open wallet, creating or importing another needs a
+    // restart. The core refuses these anyway; the UI must not offer them.
+    readonly property bool walletLifecycleLocked: walletState === "open"
+    readonly property string walletRestartNotice:
+        "A wallet is open in this session, and LEZ cannot close it. Restart Field Wallet "
+        + "(in Basecamp, restart Basecamp) to create, import or open another wallet."
 
     readonly property bool walletHomeMode:
         walletState === "configured"
@@ -2300,6 +2307,8 @@ Repeater {
 
             Rectangle {
                 id: namedWalletCreateButton
+                objectName: "homeCreateWalletButton"
+                opacity: root.walletLifecycleLocked ? 0.4 : 1
 
                 visible:
                     root.walletHomeMode
@@ -2330,6 +2339,10 @@ Repeater {
                     cursorShape: Qt.PointingHandCursor
 
                     onClicked: {
+                        if (root.walletLifecycleLocked) {
+                            root.walletHomeNotice = root.walletRestartNotice
+                            return
+                        }
                         newWalletNameField.text = ""
                         newWalletPasswordField.text = ""
                         newWalletSequencerField.text = ""
@@ -2910,6 +2923,8 @@ Repeater {
             // ------------------------------------------------------
 
             Rectangle {
+                objectName: "homeImportWalletButton"
+                opacity: root.walletLifecycleLocked ? 0.4 : 1
                 visible:
                     !root.showKeycardConnect
                     && root.importMode.length === 0
@@ -2934,7 +2949,13 @@ Repeater {
 
                 MouseArea {
                     cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-                    onClicked: root.importMode = "choose"
+                    onClicked: {
+                        if (root.walletLifecycleLocked) {
+                            root.walletHomeNotice = root.walletRestartNotice
+                            return
+                        }
+                        root.importMode = "choose"
+                    }
                 }
             }
 

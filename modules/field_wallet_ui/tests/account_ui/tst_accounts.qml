@@ -515,6 +515,45 @@ Item {
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }
+        function test_homeCreateAndImportAreLockedWhileAWalletIsOpen() {
+            // Returning to the wallet selection screen leaves the backend wallet
+            // open; LEZ cannot close it, so create and import must not start.
+            var createsBefore = fakeBackend.namedCreates
+            var restoresBefore = fakeBackend.restores
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            view.walletHomeVisible = true
+            var create = findChild(view, "homeCreateWalletButton")
+            var importButton = findChild(view, "homeImportWalletButton")
+            tryVerify(function() { return create.visible && importButton.visible })
+            verify(create.opacity < 1)
+            verify(importButton.opacity < 1)
+            mouseClick(create)
+            verify(!view.showCreateAnother)
+            compare(view.walletHomeNotice, view.walletRestartNotice)
+            view.walletHomeNotice = ""
+            mouseClick(importButton)
+            compare(view.importMode, "")
+            compare(view.walletHomeNotice, view.walletRestartNotice)
+            compare(fakeBackend.namedCreates, createsBefore)
+            compare(fakeBackend.restores, restoresBefore)
+
+            // With no wallet open, both actions start as before.
+            view.walletHomeNotice = ""
+            view.walletHomeVisible = false
+            fakeBackend.walletState = "configured"
+            tryVerify(function() { return create.visible })
+            compare(create.opacity, 1)
+            mouseClick(create)
+            verify(view.showCreateAnother)
+            view.showCreateAnother = false
+            tryVerify(function() { return importButton.visible })
+            mouseClick(importButton)
+            compare(view.importMode, "choose")
+            view.importMode = ""
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
         function test_approvalExecuteIsInertWhileSubmissionDisabled() {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "3", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
