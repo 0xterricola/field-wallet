@@ -12,20 +12,27 @@
 #     anything is installed; on a mismatch Basecamp is stopped.
 #   - HOME and LEE_WALLET_HOME_DIR also point into the sandbox, so LEZ wallet
 #     files and anything else resolved from HOME stay out of the real home.
-#   - Qt preferences on macOS are per user, not per data directory, so they
-#     may be shared with the real profile: matching preference files are
-#     backed up before launch and any change is reported as a failure.
+#   - Qt preferences on macOS are per user and keyed by the application
+#     identity, not the data directory, so they are shared with the real
+#     profile. Field's display metadata is redirected into the sandbox with
+#     FIELD_WALLET_SETTINGS_FILE; Logos preference domains are snapshotted and
+#     any change other than the allowlisted AppKit file-dialog key
+#     co.logos.LogosBasecamp:NSOSPLastRootDirectory fails.
 #   - SANDBOX_DIR must not exist, must not be or contain a symlink, and must
 #     not overlap the real Logos data or HOME.
 #   - Only the installed LEZ Core module is copied in (to <profile>/modules);
 #     no module_data, wallets or keys.
 #
-# Inspector check (fails closed): the Basecamp binary must not contain QML
-# inspector markers; while Basecamp runs, its process must be found, lsof
-# must see its open files, it must hold no listener on port 3768, and 3768
-# must be refused on loopback and every active interface address. Other
-# Basecamp listeners are recorded, not failed. Exit status is nonzero if any
-# acceptance check fails.
+# Debugging checks (fail closed):
+#   - static: no logos-qt-mcp inspector markers in the executable or any
+#     bundled or staged module, and no QQmlDebuggingEnabler symbol (Qt's
+#     standard qmltooling plugins are inert without it and only reported);
+#   - runtime, over Basecamp and all child processes: no Qt QML debug plugin
+#     or inspector library loaded, no debugger arguments, no listener on 3768
+#     and 3768 refused on loopback and every active interface.
+# Listeners: every other TCP listener is attributed to its owning process
+# and protocol; the processes hosting field_wallet and field_wallet_ui must
+# hold none. Exit status is nonzero if any acceptance check fails.
 set -uo pipefail
 WT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 APP="${BASECAMP_APP:-/Applications/LogosBasecamp.app}"
@@ -69,13 +76,8 @@ hp=$!; for _ in $(seq 1 20); do kill -0 $hp 2>/dev/null || break; sleep 0.5; don
 grep -q -- '--user-dir' "$SBX/help.txt" && pass "installed Basecamp supports --user-dir" ||
   { fail "installed Basecamp --help does not list --user-dir"; exit 1; }
 
-# Static inspector check on the Basecamp executable and its bundle.
-if grep -a -l -E 'QmlInspector|QML_INSPECTOR_PORT|InspectorServer' "$EXE" >/dev/null 2>&1; then
-  fail "Basecamp executable contains QML inspector markers"
-else
-  hits="$(grep -a -r -l -E 'QmlInspector|QML_INSPECTOR_PORT|InspectorServer' "$APP/Contents" 2>/dev/null | head -3)"
-  [ -z "$hits" ] && pass "no QML inspector markers in the Basecamp bundle" || fail "inspector markers in: $hits"
-fi
+CHECKS="$WT/scripts/basecamp/checks.py"
+[ -f "$CHECKS" ] || die "missing $CHECKS"
 
 # Stage LEZ Core into the selected profile.
 src="$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)"
@@ -86,11 +88,29 @@ else
   fail "no installed lez_core found under $REALDATA/*/modules"
 fi
 
+# Static debugging checks on the executable and every bundled or staged module.
+python3 "$CHECKS" scan-markers "$EXE" "$APP/Contents/modules" "$APP/Contents/plugins" \
+  "$APP/Contents/Resources/qt/plugins" "$PROFILE/modules" > "$SBX/static-scan.txt"
+if [ $? = 0 ]; then
+  pass "no logos-qt-mcp inspector markers in the executable or bundled/staged modules"
+else
+  fail "logos-qt-mcp inspector markers: $(grep '^HIT' "$SBX/static-scan.txt" | tr '\n' ' ')"
+fi
+note "Qt standard QML debug plugins present (inert unless enabled): $(grep -c '^INFO' "$SBX/static-scan.txt")"
+dbgsym=""
+for bin in "$EXE" $(find "$APP/Contents/modules" "$APP/Contents/plugins" "$PROFILE/modules" -name '*.dylib' 2>/dev/null); do
+  nm "$bin" 2>/dev/null | grep -q 'QQmlDebuggingEnabler' && dbgsym="$dbgsym $bin"
+done
+[ -z "$dbgsym" ] && pass "no QQmlDebuggingEnabler in the executable or modules" || fail "QQmlDebuggingEnabler referenced by:$dbgsym"
+
 # Qt preferences: back up per-user Logos preference files.
 PREFS="$HOME/Library/Preferences"
 mkdir -p "$SBX/prefs-before"
 prefsum() { for f in "$PREFS"/*[Ll]ogos*.plist; do [ -f "$f" ] && echo "$(shasum -a 256 "$f" | cut -d' ' -f1) $(basename "$f")"; done | sort; }
-for f in "$PREFS"/*[Ll]ogos*.plist; do [ -f "$f" ] && cp -p "$f" "$SBX/prefs-before/"; done
+for f in "$PREFS"/*[Ll]ogos*.plist; do
+  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+  defaults export "$dom" "$SBX/prefs-before/$dom.plist" 2>/dev/null || cp -p "$f" "$SBX/prefs-before/"
+done
 prefsum > "$SBX/prefs-before.sha256"
 note "Logos preference files before launch: $(cut -d' ' -f2 "$SBX/prefs-before.sha256" | tr '\n' ' ')"
 
@@ -98,7 +118,7 @@ STAMP="$SBX/.stamp"; touch "$STAMP"; sleep 1
 
 # --- launch ---
 env HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
-    FIELD_WALLET_DIAGNOSTICS=basic \
+    FIELD_WALLET_DIAGNOSTICS=basic FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini" \
     "$EXE" --user-dir "$PROFILE" > "$LOG" 2>&1 &
 BC=$!
 
@@ -147,6 +167,9 @@ while kill -0 $BC 2>/dev/null; do
     r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
   done
   lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 >> "$SBX/listeners-seen.txt"
+  ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
+  lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
+    awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
   checks=$((checks + 1)); sleep 5
 done
 wait $BC 2>/dev/null
@@ -159,6 +182,36 @@ else
   fail "inspector check (checks=$checks visible=$visible; see $SBX/inspector.txt)"
 fi
 [ -s "$SBX/listeners-seen.txt" ] && note "other Basecamp TCP listeners (recorded, not failed): $(awk '{print $1, $9}' "$SBX/listeners-seen.txt" | sort -u | tr '\n' ';')"
+# Runtime debugging checks over Basecamp and its child processes.
+cut -d' ' -f2- "$SBX/pid-libs.txt" 2>/dev/null | sort -u > "$SBX/loaded-libs.txt"
+if [ -s "$SBX/loaded-libs.txt" ]; then
+  python3 "$CHECKS" loaded-libs "$SBX/loaded-libs.txt" > "$SBX/loaded-debug.txt" &&
+    pass "no Qt QML debug plugin or inspector library loaded ($(wc -l < "$SBX/loaded-libs.txt" | tr -d ' ') libraries)" ||
+    fail "debug libraries loaded: $(tr '\n' ' ' < "$SBX/loaded-debug.txt")"
+  grep -E '/modules/|/plugins/' "$SBX/loaded-libs.txt" | grep -v '/qt/plugins/' > "$SBX/loaded-modules.txt"
+  python3 "$CHECKS" scan-markers $(cat "$SBX/loaded-modules.txt") > "$SBX/loaded-scan.txt" &&
+    pass "no inspector markers in the $(wc -l < "$SBX/loaded-modules.txt" | tr -d ' ') loaded module libraries" ||
+    fail "inspector markers in loaded modules: $(grep '^HIT' "$SBX/loaded-scan.txt" | tr '\n' ' ')"
+else
+  fail "could not list loaded libraries"
+fi
+sort -u -o "$SBX/processes-seen.txt" "$SBX/processes-seen.txt" 2>/dev/null
+grep -qiE 'qmljsdebugger|QML_DEBUG|--inspect' "$SBX/processes-seen.txt" &&
+  fail "debugger arguments in a Basecamp process" || pass "no debugger arguments in $(wc -l < "$SBX/processes-seen.txt" | tr -d ' ') Basecamp processes"
+grep -E 'QML Debugger: (Waiting|Connected)|QML debugging is enabled' "$LOG" >/dev/null &&
+  fail "Qt QML debugger reported active" || pass "Qt QML debugger not active"
+
+# Listener attribution: the processes hosting Field must hold no listener.
+fwpids="$(grep -E '/field_wallet(_ui)?(_plugin|/)' "$SBX/pid-libs.txt" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')"
+[ -n "$fwpids" ] && pass "processes hosting Field identified: $fwpids" || fail "could not identify the processes hosting Field"
+sort -u "$SBX/listeners-seen.txt" | awk '{print $2, $9}' | sort -u > "$SBX/listener-owners.txt"
+while read -r lpid laddr; do
+  [ -n "$lpid" ] || continue
+  cmd="$(grep -E "^ *$lpid " "$SBX/processes-seen.txt" | head -1 | cut -c1-200)"
+  case " $fwpids " in *" $lpid "*) fail "listener $laddr owned by a process hosting Field ($cmd)" ;; esac
+  note "listener $laddr owned by pid $lpid: ${cmd:-unknown}"
+done < "$SBX/listener-owners.txt"
+
 lc() { grep -qE "$2" "$LOG" && pass "$1" || fail "$1"; }
 lc "lez_core loaded" 'Module loaded: lez_core'
 lc "field_wallet core loaded" 'Module loaded: field_wallet( |$)'
@@ -171,13 +224,17 @@ changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
 [ -z "$changed" ] && pass "real Logos data not modified" || fail "real Logos data modified: $(echo $changed)"
 changedhome="$(find "$HOME/.lee" "$HOME/.logos_storage" -newer "$STAMP" -print 2>/dev/null | head -3)"
 [ -z "$changedhome" ] && pass "real LEZ wallet and storage folders not modified" || fail "real home data modified: $(echo $changedhome)"
-prefsum > "$SBX/prefs-after.sha256"
-if cmp -s "$SBX/prefs-before.sha256" "$SBX/prefs-after.sha256"; then
-  pass "shared Qt preference files unchanged"
-else
-  fail "Qt preferences changed outside the sandbox (shared despite --user-dir); originals in $SBX/prefs-before"
-  diff "$SBX/prefs-before.sha256" "$SBX/prefs-after.sha256" | sed 's/^/  /' | tee -a "$REP"
-fi
+mkdir -p "$SBX/prefs-after"
+for f in "$PREFS"/*[Ll]ogos*.plist; do
+  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+  defaults export "$dom" "$SBX/prefs-after/$dom.plist" 2>/dev/null || cp -p "$f" "$SBX/prefs-after/"
+done
+python3 "$CHECKS" prefs-diff "$SBX/prefs-before" "$SBX/prefs-after" \
+  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory > "$SBX/prefs-diff.txt"
+prc=$?; sed 's/^/  /' "$SBX/prefs-diff.txt" | tee -a "$REP"
+[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog key" ||
+  fail "shared preferences changed outside the allowlist (originals in $SBX/prefs-before)"
+[ -f "$PROFILE/field_wallet_ui-display.ini" ] && note "Field display metadata kept in the sandbox: $PROFILE/field_wallet_ui-display.ini"
 echo "Log: $LOG"; echo "Report: $REP"
 [ $FAILED = 0 ] && echo "SANDBOX CHECKPOINT: PASS" | tee -a "$REP" || echo "SANDBOX CHECKPOINT: FAIL" | tee -a "$REP"
 exit $FAILED
