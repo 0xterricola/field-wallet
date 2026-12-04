@@ -5,7 +5,9 @@ Proposed release tag `field-wallet-testnet-preview-3` on
 its release store path are published with the release and on pull request
 #2. Independent security review: GO at
 `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`; the release head differs from it
-only in documentation. Targets `lez_core` 0.8.0 (`bffb708`) and LEZ v0.4.1
+only in documentation. Release build (macOS Apple Silicon):
+`/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`. The
+testnet zone pin was rechecked against the live network before release. Targets `lez_core` 0.8.0 (`bffb708`) and LEZ v0.4.1
 (`3478211`). Install: `docs/TESTER_GUIDE.md`. Full status of every feature:
 `docs/RELEASE_CAPABILITIES.md`.
 

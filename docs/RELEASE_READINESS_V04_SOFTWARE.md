@@ -58,8 +58,11 @@ not block this preview.
 - [x] New wallets written with the pinned `zone_id`.
 - [x] Existing wallets bound only after user confirmation; never
   overwritten; validated live.
-- [ ] Re-run the zone-pin recheck immediately before tagging and confirm
-  the pin still matches (`docs/RELEASE_CHECKLIST_PREVIEW_3.md`, section 2).
+- [x] Zone-pin recheck before release: the sequencer's channel, genesis
+  (recomputed from block 1's bytes) and zone still equal the pin (2026-12-04,
+  height 4,264; `docs/RELEASE_CHECKLIST_PREVIEW_3.md`, section 2).
+- [ ] *Deferred to the submission milestone:* repeat the independent
+  verification from an operator-run Bedrock node before enabling submission.
 
 ## C. Fee review and dry run
 

@@ -23,10 +23,14 @@ Transaction submission stays disabled (`kTransactionSubmissionEnabled = false`).
 - [x] Clean GitHub checkout of `3b678c3`: release
   `/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`, core
   266/266, every startup check passed.
-- [ ] Code unchanged since the GO revision. On the release head:
-  `git diff --stat ce83c3e HEAD -- . ':!docs'` prints nothing.
-- [ ] Clean GitHub checkout of the release head (`VALIDATE_TESTS=1`); record
-  its release store path in the release notes and on PR #2.
+- [x] Code unchanged since the GO revision: `git diff --stat ce83c3e
+  ac5ed83 -- . ':!docs'` prints nothing (2026-12-04).
+- [x] Clean GitHub checkout of `ac5ed83` (`VALIDATE_TESTS=1`,
+  2026-12-04T06:38Z): release
+  `/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`, the same
+  store path as the GO code `3b678c3`; core 266/266; every startup check
+  passed. Later commits on the release head are documentation only and are
+  expected to produce the same path.
 
 ## 2. Zone pin recheck (immediately before tagging)
 
@@ -39,7 +43,7 @@ The shipped pin (`modules/field_wallet/src/zone_binding.h`, `kZonePins`):
 | Genesis hash | `ecf7242b99f61c56286c0007d13189dca873f142f46487a3c45f7dfeff37096e` |
 | Zone | `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb` |
 
-- [ ] **Quick recheck (sequencer-asserted, detects a re-genesis).** Read-only
+- [x] **Quick recheck (sequencer-asserted, detects a re-genesis).** Read-only
   JSON-RPC: `getChannelId`, `getZoneId`, `getBlock(1)`. Recompute block 1's
   hash from its bytes
   (`SHA-256("/LEE/v0.3/Message/Block/" ‖ 8 zero bytes ‖ block_id ‖ prev_hash ‖
@@ -47,13 +51,18 @@ The shipped pin (`modules/field_wallet/src/zone_binding.h`, `kZonePins`):
   (`SHA-256("/LEZ/v0.4/GenesisZone" ‖ channel ‖ genesis_hash)`) and compare
   all three with the pin. The operator's script
   `.v04-validation/zone-recheck.py` does exactly this and prints
-  `RESULT: PIN MATCHES`.
-- [ ] **Independent recheck.** Re-run `lez_genesis_from_l1.py` against the
-  operator's own Bedrock node, as for the original pin
-  (`docs/TESTNET_V04_MIGRATION.md`, "Gate 2"). Expected `RESULT: MATCH` with
-  the derived zone equal to the pinned zone.
-- If either check disagrees, **stop**: do not tag. A re-genesis means bound
-  wallets fail closed by design; the pin is updated only by a reviewed change.
+  `RESULT: PIN MATCHES`. Passed 2026-12-04 at sequencer height 4,264: channel
+  `0404…04`, genesis `ecf7242b…f37096e` (hash recomputed from block 1's bytes)
+  and zone `52a0e231…6671bcb` all equal the pin.
+- *Not repeated for this preview:* the independent recheck from an
+  operator-run Bedrock node (`lez_genesis_from_l1.py`,
+  `docs/TESTNET_V04_MIGRATION.md`, "Gate 2"). The pin was verified that way on
+  2026-12-02; the quick recheck rules out a re-genesis since; wallets sign only
+  for the pinned zone; and submission is disabled. It is required again before
+  any decision to enable submission (submission milestone).
+- If the quick recheck disagrees, **stop**: do not tag. A re-genesis means
+  bound wallets fail closed by design; the pin is updated only by a reviewed
+  change.
 
 ## 3. Second-machine validation
 
@@ -68,11 +77,11 @@ The shipped pin (`modules/field_wallet/src/zone_binding.h`, `kZonePins`):
 - [x] Release notes for preview 3 (`docs/RELEASE_NOTES_TESTNET_PREVIEW.md`).
 - [x] Tester guide and second-machine procedure describe the current restore
   behaviour (quarantined, never removed).
-- [ ] Release store path of the release head added to the release notes.
+- [x] Release store path of the release head added to the release notes.
 
 ## 5. PR #2 merge (only when authorized)
 
-- [ ] PR description updated (`.v04-validation/pr-body-final.md`).
+- [x] PR description updated (`.v04-validation/pr-body-final.md`).
 - [ ] Merge approval recorded by the maintainer.
 - [ ] Merge without squashing, so the reviewed commits and their hashes stay
   in history.
