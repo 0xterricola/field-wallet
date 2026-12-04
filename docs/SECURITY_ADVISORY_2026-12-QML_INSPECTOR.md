@@ -1,7 +1,9 @@
 # Security advisory: network-reachable QML inspector in Testnet Previews 2 and 3
 
-Status: **remediation prepared, pending independent review.** No fixed
-release has been published yet.
+Status: **affected releases withdrawn; remediation prepared, pending
+independent review.** The GitHub releases and tags for Previews 2 and 3 were
+deleted on 2026-12-04 and will not be recreated. No fixed release has been
+published; Preview 4 awaits independent security clearance.
 Severity: **High.** Discovered and confirmed 2026-12-03.
 
 ## Summary
@@ -20,17 +22,22 @@ exposure.
 
 ## Affected releases
 
-| Release | Commit | Affected |
-|---|---|---|
-| `field-wallet-testnet-preview-3` | `cb88803` | Yes (confirmed natively) |
-| `field-wallet-testnet-preview-2` | `3dc8c8f` | Yes (same pinned host and inspector) |
-| Development builds (`.#ui-dev`, `nix run`) | all | Yes, by design for debugging; see below |
+| Release | Commit | Affected | Status |
+|---|---|---|---|
+| Testnet Preview 3 | `cb88803a0e25ff1e126afaef9aaece21d6bc01d3` | Yes (confirmed natively) | Withdrawn: release and tag deleted |
+| Testnet Preview 2 | `3dc8c8fcbc36c347d8e431fa7a6424b135165d20` | Yes (same pinned host and inspector) | Withdrawn: release and tag deleted |
+| Release build of any commit before the fix | e.g. `main` until the fix is merged | Yes | Do not distribute |
+| Development builds (`.#ui-dev`, `nix run`) | all | Yes, by design for debugging; see below | Developer use only |
+
+The commits remain in the repository history, so a release built from them
+would still contain the inspector. Do not build or distribute release
+packages from them.
 
 Earlier previews have not been checked.
 
 ## Confirmed behaviour (macOS, Apple Silicon, 2026-12-03)
 
-Native diagnostic run of the published Preview 3 release
+Native diagnostic run of the Preview 3 release as published at the time
 (`/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`) with an
 empty, disposable data folder:
 
@@ -80,10 +87,12 @@ empty, disposable data folder:
 
 ## Immediate mitigation for testers
 
-1. **Stop using Preview 2 and Preview 3**, or quit Field Wallet whenever you
-   are on a network you do not fully trust.
-2. If you must run it, turn on the macOS firewall (System Settings →
-   Network → Firewall) and deny incoming connections for
+1. **Stop running Preview 2 and Preview 3.** Both have been withdrawn. Quit
+   Field Wallet and remove the build (for example the `~/field-wallet-testnet`
+   link created by the install instructions).
+2. Wait for Preview 4. If you must run an affected build in the meantime,
+   use it only on a network you fully trust, with the macOS firewall on
+   (System Settings → Network → Firewall) and incoming connections denied for
    `logos-standalone-app`.
 3. Treat any recovery phrase displayed, and any password typed, in an
    affected release while on a shared network as exposed. These are testnet
@@ -194,5 +203,6 @@ For the reviewer, on `security/disable-qml-inspector`:
    release closure (Qt remote objects use local sockets; verify).
 5. Review this advisory for accuracy and for safe disclosure wording.
 
-Out of scope: transaction submission, Keycard, and changes to existing tags
-or the published Preview 3 release.
+Out of scope: transaction submission, Keycard, and Preview 4 publication
+(which follows the review, with explicit authorization). The withdrawn
+releases and tags are not recreated.
