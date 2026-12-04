@@ -2,7 +2,8 @@
 
 Target: LEZ testnet v0.4 (`lez_core` 0.8.0 at `bffb708`, LEZ v0.4.1 at
 `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
-Branch `chore/testnet-v04-migration`; PR #2 unmerged. Testnet only.
+Released as Testnet Preview 3 (`field-wallet-testnet-preview-3`, commit
+`cb88803`), merged to `main` through PR #2. Testnet only.
 
 Status key:
 - **Validated**: exercised live against testnet in the native app.
@@ -47,7 +48,7 @@ Status key:
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Prepare public transfer | Validated | Persisted as a pending request. |
-| Fee review (dry run, nothing broadcast) | Validated: failure path | Unfunded: `fee_review_insufficient_funds`. Funded review pending. |
+| Fee review (dry run, nothing broadcast) | Validated | Unfunded: `fee_review_insufficient_funds`. Funded (2026-12-03): maximum fee, fee at current state, tip 0, paid by the sender; nothing broadcast. |
 | Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
 | Transaction submission (any route) | Disabled | `kTransactionSubmissionEnabled = false`. |
 | Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
