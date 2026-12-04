@@ -12,6 +12,7 @@
 # lifecycle review branch) is the lifecycle mode the app must report.
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 URL="${1:-https://github.com/0xterricola/field-wallet.git}"
 REF="${2:-chore/testnet-v04-migration}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/field-wallet-clean.XXXXXX")"
@@ -69,7 +70,10 @@ Item { Component.onCompleted: console.log("FIELD-WALLET-DECOY-QML-LOADED") }
 QML
 done
 STAMP="$WORK/before.stamp"; touch "$STAMP"; sleep 1
+# Hostile debugging variables: the launcher must drop them, and the release
+# host has no QML inspector or debugger to honour them.
 FIELD_WALLET_TESTNET_HOME="$DATA" FIELD_WALLET_DIAGNOSTICS=basic QT_FORCE_STDERR_LOGGING=1 \
+  QML_INSPECTOR_PORT=3768 QT_QML_DEBUG=1 QML_DEBUG_ARGS=port:3768,block \
   "$WORK/result/bin/field-wallet-testnet" >"$APPLOG" 2>&1 &
 APP=$!
 
@@ -85,6 +89,20 @@ stop_tree() {
   for c in $(pgrep -P "$p" 2>/dev/null); do stop_tree "$c"; done
   kill "$p" 2>/dev/null
 }
+
+# The running release must expose no network listener (no QML inspector or
+# debugger; see docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md). The check
+# fails closed: it needs the app process, working lsof with visibility of
+# every process in the tree, and definite refusals on loopback and on every
+# active interface address.
+NOLISTEN="$WORK/no-listeners.txt"
+nolisten_rc="not run"
+if [ "$loaded" = 1 ]; then
+  sleep 3
+  bash "$SCRIPT_DIR/check-no-listeners.sh" "$APP" 'logos-standalone-app' 3768 > "$NOLISTEN" 2>&1
+  nolisten_rc=$?
+  sed 's/^/  /' "$NOLISTEN" | tee -a "$LOG"
+fi
 
 # A second instance on the same data folder must refuse every wallet
 # operation, not just report status.
@@ -115,6 +133,8 @@ check "decoy QML in the data folder never loaded" '! grep -q "FIELD-WALLET-DECOY
 check "UI plugin loaded from the immutable store" 'grep -qE "Loaded UI plugin: \"?/nix/store/" "$APPLOG"'
 EXPECT_LIFECYCLE="${EXPECT_LIFECYCLE:-disposable_validation}"
 check "lifecycle mode is $EXPECT_LIFECYCLE" 'grep -q "lifecycleMode=$EXPECT_LIFECYCLE" "$APPLOG"'
+check "no network listeners (fail-closed inspection of the app process tree)" '[ "$nolisten_rc" = 0 ]'
+check "port 3768 refused on loopback and active interfaces" '[ "$nolisten_rc" = 0 ] && grep -q "PASS  127.0.0.1 port 3768 refused" "$NOLISTEN" && ! grep -q "^FAIL" "$NOLISTEN"'
 check "testnet marker written" '[ -f "$DATA/.field-wallet-v04-disposable" ]'
 check "second instance refused (another_instance_running)" '[ "$second_refused" = 1 ]'
 check "second instance completed no wallet operation" '[ -f "$APPLOG2" ] && ! grep -q "\[field_wallet\] field_wallet diag: op=[a-z_]* ok=true" "$APPLOG2"'

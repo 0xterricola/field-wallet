@@ -37,7 +37,9 @@ pkgs.runCommand "field-wallet-release-launcher-test" { } ''
   # Arguments that could redirect data or load code are refused outright.
   for args in "--user-dir /tmp/x" "--modules-dir /tmp/m" "-u /tmp/x" "-m /tmp/m" \
               "--plugin /tmp/p" "--load other" "-plugin evil" \
-              "-qmljsdebugger=port:1234" "--width 10" "positional"; do
+              "-qmljsdebugger=port:1234" "-qmljsdebugger=port:3768,block" \
+              "--qmljsdebugger=port:3768" "-qmljsdebugger port:3768" \
+              "--width 10" "positional"; do
     # shellcheck disable=SC2086
     if FIELD_WALLET_TESTNET_HOME="$TMPDIR/data" run $args >/dev/null 2>&1; then
       fail "accepted arguments: $args"
@@ -213,6 +215,8 @@ pkgs.runCommand "field-wallet-release-launcher-test" { } ''
       QT_PLUGIN_PATH=/tmp/evil QML2_IMPORT_PATH=/tmp/evil QML_IMPORT_PATH=/tmp/evil \
       DEV_QML_PATH=/tmp/evil LOGOS_USER_DIR=/tmp/evil LOGOS_QML_HOT_RELOAD=1 \
       FIELD_WALLET_V04_DISPOSABLE_ROOT=/tmp/evil LEE_WALLET_HOME_DIR=/tmp/evil \
+      QML_INSPECTOR_PORT=3768 QT_QML_DEBUG=1 QML_DEBUG_ARGS=port:3768,block \
+      QT_QML_DEBUG_NO_WARNING=1 \
       FIELD_WALLET_DIAGNOSTICS=basic \
       "${launcher}/bin/field-wallet-testnet" >/dev/null || fail "launcher failed"
 
@@ -226,6 +230,7 @@ pkgs.runCommand "field-wallet-release-launcher-test" { } ''
   [ -f "$rec/env" ] || fail "stub app did not run"
   for leaked in ${insertName} DYLD_LIBRARY_PATH LD_PRELOAD LD_LIBRARY_PATH \
                 QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH DEV_QML_PATH \
+                QML_INSPECTOR_PORT QT_QML_DEBUG QML_DEBUG_ARGS QT_QML_DEBUG_NO_WARNING \
                 FIELD_WALLET_TESTNET_HOME; do
     if grep -q "^$leaked=" "$rec/env"; then fail "$leaked leaked into the app environment"; fi
   done
