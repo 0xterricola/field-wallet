@@ -1,7 +1,10 @@
 # Daybreak security review: remediation record
 
-Reviewed revision: `922e1e8` (NO-GO for the preview).
-Remediation branch: `chore/testnet-v04-migration`. PR #2 stays unmerged.
+Reviewed revision: `922e1e8` (NO-GO for the preview). Final verdict: **GO**
+at `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d` (see "Final verdict: GO" at the
+end).
+Remediation branch: `chore/testnet-v04-migration`. PR #2 stays unmerged
+until explicitly authorized.
 Transaction submission stays disabled (`kTransactionSubmissionEnabled = false`).
 No transaction was broadcast and no real wallet secret was accessed.
 
@@ -887,3 +890,40 @@ is exercised through the stand-in rather than the module object.
   266/266, every startup check passed.
 
 Transaction submission stays disabled, PR #2 unmerged, preview tags unchanged.
+
+## Final verdict: GO (2026-12-03)
+
+Daybreak issued an independent **GO** for the experimental LEZ testnet v0.4
+software-wallet preview at revision
+`ce83c3e7caf66b39a285eab5fc794e2afbd3f73d` (code
+`3b678c38f08eeeaa31833287354c2154e21ce7b3`).
+
+Review history, all on `chore/testnet-v04-migration`:
+
+| Round | Revision reviewed | Verdict | Remediation |
+|---|---|---|---|
+| Initial review | `922e1e8` | NO-GO (Phase A/B findings) | `field-wallet-testnet-preview-2` (`3dc8c8f`) |
+| Re-review of preview 2 (interrupted) | `3dc8c8f` | R1 to R3 | `198062b`, `7ac62d3`, `5ef8dbc` |
+| Runtime validation (paused review) | `8bd360a` | F1 to F3 | `c8e5194`, `392ac56`, `e11c586` |
+| Review of `e11c586` | `a594b92` | NO-GO (D1, D2) | `93a1e48`, `eea9b89` |
+| Limited re-review | `12795af` | D3, D4 | `3aa5e32`, `288076d` |
+| Re-review | `f1d1aaf` | CONDITIONAL GO | `80e4c40`, `04b64b2` |
+| Final verification | `108bb7a` | One low finding | `3b678c3` |
+| Final verdict | `ce83c3e` | **GO** | none |
+
+Development is frozen for this preview: no functional changes after
+`ce83c3e`. Release steps (zone-pin recheck, second-machine validation, PR #2
+merge and the proposed tag `field-wallet-testnet-preview-3`, each only when
+explicitly authorized) are in `docs/RELEASE_CHECKLIST_PREVIEW_3.md`.
+
+The GO covers the software-wallet preview with transaction submission
+disabled. It does not cover enabling submission: the Phase C blockers
+(`docs/RELEASE_READINESS_V04_SOFTWARE.md`, section H) and Keycard
+integration remain separate development milestones, each requiring its own
+review.
+
+Limitations carried into the release: the module's nested-call and restore
+sequencing is verified by source-order checks and a stand-in rather than in
+the Logos runtime; a restore interrupted after it completed, or before LEZ
+was called, must be repeated under a new name, and its folder is removed only
+by hand; validation so far is on macOS Apple Silicon only.

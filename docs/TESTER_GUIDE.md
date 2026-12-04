@@ -64,8 +64,10 @@ recovery phrase when it is shown.
 2. Restore a wallet from that phrase into a second named wallet. The
    restore scans the whole chain from the start and can take several
    minutes. Keep Field open until it finishes. If Field is closed or the
-   restore fails, restart Field: the unfinished wallet is removed
-   automatically, then restore again.
+   restore fails, restart Field: the unfinished wallet stays listed with its
+   restore state and cannot be opened. Field never deletes it. Restore again
+   under a new name, and remove the old folder yourself only if you are sure
+   you no longer need it.
 3. Create public and private accounts; copy an address with **Receive**.
 4. If a banner says the wallet is not bound to a verified zone, open
    **Review zone**, check the details, bind it, then reopen the wallet.

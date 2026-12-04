@@ -16,7 +16,7 @@ Status key:
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Create v0.4 software wallet (encrypted) | Validated | Gate 3 approved. Recovery phrase shown once and confirmed by three random words. |
-| Restore from recovery phrase | Validated | Full sync from genesis. The phrase field is cleared on submit. |
+| Restore from recovery phrase | Validated | Full sync from genesis. The phrase field is cleared on submit. An interrupted or failed restore is quarantined and preserved, never opened or deleted. Sending stays blocked until the restored wallet's chain sync is proven. |
 | Open, reopen, wrong-password rejection | Validated | FFI error 25 surfaced. |
 | Switch between named wallets | Validated | Survives restart. |
 | Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |

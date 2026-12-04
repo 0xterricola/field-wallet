@@ -1,10 +1,13 @@
 # Field Wallet: LEZ testnet v0.4 preview (experimental)
 
-Release tag `field-wallet-testnet-preview-2` on `chore/testnet-v04-migration`.
-The tagged commit hash is published with the release announcement and on
-pull request #2. Targets `lez_core` 0.8.0
-(`bffb708`) and LEZ v0.4.1 (`3478211`). Install: `docs/TESTER_GUIDE.md`.
-Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
+Proposed release tag `field-wallet-testnet-preview-3` on
+`chore/testnet-v04-migration` (not yet created). The tagged commit hash and
+its release store path are published with the release and on pull request
+#2. Independent security review: GO at
+`ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`; the release head differs from it
+only in documentation. Targets `lez_core` 0.8.0 (`bffb708`) and LEZ v0.4.1
+(`3478211`). Install: `docs/TESTER_GUIDE.md`. Full status of every feature:
+`docs/RELEASE_CAPABILITIES.md`.
 
 **Testnet only and experimental. Sending is disabled.**
 
@@ -31,8 +34,32 @@ Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
   sending halts and a red banner explains what to do.
 - Diagnostics are off by default and never log recovery phrases, passwords
   or keys.
+- Field never deletes wallet data to recover from a failed or interrupted
+  restore. Such a wallet is kept unchanged, listed with its state and never
+  opened; restore again under a new name.
+- After a restore, sending stays blocked and a banner is shown until the
+  wallet has provably synced to the chain tip.
 
-## Changes since the first preview (Daybreak review)
+## Changes since preview 2
+
+- New accounts are saved and synced to disk before their IDs are shown; if a
+  save cannot be confirmed, accounts are hidden until restart.
+- Seed restores finish on the current testnet (a full chain scan, about
+  75 seconds to a few minutes) instead of timing out.
+- A restore that is interrupted or fails is quarantined and preserved. Field
+  never promotes it to a usable wallet and offers no action that deletes it;
+  the dialog names its folder for manual handling.
+- A restored wallet whose chain sync is not proven (for example offline, or
+  the sequencer reports height 0) shows a warning, and fee review and every
+  send path are refused until a sync to a positive chain tip succeeds. The
+  state is reported on every wallet response, and the app treats a missing
+  value as unverified.
+- Every wallet entry point refuses to run unless this process holds the data
+  folder; failure cleanup never follows symlinks; the release launcher loads
+  only its packaged interface and checks the data folder before changing
+  anything.
+
+## Changes in preview 2 (first Daybreak review)
 
 - Recovery-phrase confirmation is scoped to each wallet, including after a
   restart. Opening and switching both refuse an unconfirmed wallet.
@@ -62,6 +89,9 @@ Full status of every feature: `docs/RELEASE_CAPABILITIES.md`.
   no decimal scale for the native token yet.
 - The LEZ wallet's nullifier cache is stored unencrypted and
   unauthenticated (upstream, reported).
+- A restore that completed but was interrupted before Field confirmed it
+  must be repeated under a new name; the earlier folder is kept for you to
+  remove by hand.
 - Validated on macOS Apple Silicon only.
 - Deposits from L1 are credited by the sequencer: quickly when it pins them,
   otherwise after L1 finality, which can take hours.

@@ -12,11 +12,16 @@ sw_vers; uname -m; nix --version
 
 ## 2. Automated checks from a clean clone
 
+Use the release tag once it exists (`field-wallet-testnet-preview-3`);
+before that, use the branch and record the commit it resolves to.
+
 ```sh
-git clone --branch chore/testnet-v04-migration https://github.com/0xterricola/field-wallet.git fw-validate
+REF=field-wallet-testnet-preview-3   # or chore/testnet-v04-migration
+git clone --branch "$REF" https://github.com/0xterricola/field-wallet.git fw-validate
 cd fw-validate
+git rev-parse HEAD
 VALIDATE_TESTS=1 bash scripts/validate-clean-checkout.sh \
-  https://github.com/0xterricola/field-wallet.git chore/testnet-v04-migration
+  https://github.com/0xterricola/field-wallet.git "$REF"
 ```
 
 Expected: `RESULT: PASS`. The summary is copied to the clipboard. Keep it.
@@ -24,7 +29,7 @@ Expected: `RESULT: PASS`. The summary is copied to the clipboard. Keep it.
 The summary prints the release store path
 (`PASS  nix build .#release -> /nix/store/...-field-wallet-testnet`). On the
 same commit and the same platform (Apple Silicon macOS), it should match the
-path recorded in `docs/TESTNET_V04_MIGRATION.md` for that commit. A
+path published with the release for that commit. A
 different path means the inputs differ: report it, but it is not by itself a
 failure.
 
@@ -41,8 +46,10 @@ Build and start it as in `docs/TESTER_GUIDE.md`, then:
    wrong one.
 4. Restore the same phrase into a second named wallet. The restore scans
    the chain and can take several minutes; keep Field open. The same public
-   account appears. Optionally, quit during a restore, restart, and check the
-   unfinished wallet is not listed (it is removed automatically).
+   account appears. Optionally, quit during a restore and restart: the
+   unfinished wallet stays listed with its restore state, opening it shows an
+   explanation and its folder instead of unlocking, there is no button that
+   deletes it, and its files are unchanged.
 5. No zone banner appears for these new wallets: they are created bound to
    the verified zone.
 6. Balances and amounts show grouped digits in base units (for example
