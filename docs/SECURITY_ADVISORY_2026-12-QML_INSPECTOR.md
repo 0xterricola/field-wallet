@@ -16,9 +16,11 @@ wallet backend the interface uses: the recovery phrase while it is on screen,
 passwords while they are typed, account and balance data, and the wallet
 actions the interface can trigger.
 
-Transaction submission is disabled in Field's core module, which the
-inspector cannot reach, so no transaction could be sent through this
-exposure.
+The inspector can invoke the UI backend's methods, and those calls reach
+Field's core wallet module exactly as the interface's own calls do. No
+transaction could be sent this way, because the core module refuses every
+submission at its disabled submission gate
+(`kTransactionSubmissionEnabled = false`), whoever calls it.
 
 ## Affected releases
 
@@ -77,10 +79,12 @@ empty, disposable data folder:
 - **Confidentiality:** recovery phrases while displayed, passwords as they
   are typed (a risk beyond testnet if a password is reused), screenshots,
   account identifiers, balances and activity.
-- **Integrity:** a remote party can drive the interface as the user, for
+- **Integrity:** a remote party can drive the interface as the user and
+  invoke UI backend methods, which call into the core wallet module, for
   example creating wallets or accounts, confirming a recovery-phrase backup
-  without the check, preparing transfers or binding the pinned zone.
-  Submission stays disabled in the core module.
+  without the check, preparing transfers or binding the pinned zone. The
+  core's disabled submission gate still refuses any transaction submission,
+  including one requested this way.
 - **Reach:** any device that can route to the Mac on TCP 3768, including
   other devices on the same Wi-Fi network, unless a firewall blocks it. The
   macOS application firewall is off by default.
@@ -112,8 +116,15 @@ empty, disposable data folder:
     refused; `QML_INSPECTOR_PORT`, `QT_QML_DEBUG`, `QML_DEBUG_ARGS` and
     `QT_QML_DEBUG_NO_WARNING` never reach the app.
   - `scripts/validate-clean-checkout.sh`: the release starts with those
-    variables set and must hold no TCP listening socket, with port 3768
-    closed.
+    variables set; after its backend answers, `scripts/check-no-listeners.sh`
+    must find the application process, see open files of every process in
+    its tree, report no TCP listener and no bound UDP socket, and get a
+    definite refusal on port 3768 at loopback and every active interface
+    address. The check fails closed on missing tools, missing processes,
+    inspection errors or incomplete visibility, and has its own positive and
+    negative tests (`scripts/tests/test-check-no-listeners.sh`). (Added after
+    Daybreak's review: the first version discarded lsof errors and treated
+    an empty result as proof.)
 - Loopback-only binding was rejected as the fix: the release has no need for
   an inspector at all.
 
@@ -163,13 +174,16 @@ a firewall, and never with wallets that matter.
 
 ## Basecamp
 
-Basecamp's shipping builds (`appDistributed` and the mock variants in
-`logos-co/logos-basecamp` `flake.nix` at `7c10276`) set
-`enableInspector = false`, so Field running inside a shipped Basecamp is not
-exposed by this inspector. Basecamp's development and test variants
-(`appDistributedWithInspector`, `appStandalonePortable`, the macOS test app)
-enable it and have the same network exposure. The Field module itself
-contains no inspector.
+According to the inspected source (`logos-co/logos-basecamp` `flake.nix` at
+`7c10276`), Basecamp's distributed build configuration (`appDistributed` and
+the mock variants) sets `enableInspector = false`. That indicates Field
+running inside a distributed Basecamp build would not expose this
+inspector, but the runtime behaviour of the Basecamp packages actually
+shipped to users has **not** been verified (for example, by checking a
+released Basecamp app for a listener on port 3768). Basecamp's development
+and test variants (`appDistributedWithInspector`, `appStandalonePortable`,
+the macOS test app) enable the inspector and, by the same source, have the
+same network exposure. The Field module itself contains no inspector.
 
 ## Upstream
 
