@@ -69,7 +69,10 @@ Item { Component.onCompleted: console.log("FIELD-WALLET-DECOY-QML-LOADED") }
 QML
 done
 STAMP="$WORK/before.stamp"; touch "$STAMP"; sleep 1
+# Hostile debugging variables: the launcher must drop them, and the release
+# host has no QML inspector or debugger to honour them.
 FIELD_WALLET_TESTNET_HOME="$DATA" FIELD_WALLET_DIAGNOSTICS=basic QT_FORCE_STDERR_LOGGING=1 \
+  QML_INSPECTOR_PORT=3768 QT_QML_DEBUG=1 QML_DEBUG_ARGS=port:3768,block \
   "$WORK/result/bin/field-wallet-testnet" >"$APPLOG" 2>&1 &
 APP=$!
 
@@ -85,6 +88,23 @@ stop_tree() {
   for c in $(pgrep -P "$p" 2>/dev/null); do stop_tree "$c"; done
   kill "$p" 2>/dev/null
 }
+
+# The running release must not listen on any TCP port (no QML inspector or
+# debugger; see docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md).
+tree_pids() {
+  local p="$1"; echo "$p"
+  for c in $(pgrep -P "$p" 2>/dev/null); do tree_pids "$c"; done
+}
+listeners="not checked"; inspector_port="not checked"
+if [ "$loaded" = 1 ]; then
+  sleep 3
+  listeners=""
+  for p in $(tree_pids "$APP"); do
+    listeners="$listeners$(lsof -nP -a -p "$p" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2)"
+  done
+  if (exec 3<>/dev/tcp/127.0.0.1/3768) 2>/dev/null; then inspector_port=open; else inspector_port=closed; fi
+  [ -n "$listeners" ] && say "listening sockets: $listeners"
+fi
 
 # A second instance on the same data folder must refuse every wallet
 # operation, not just report status.
@@ -115,6 +135,8 @@ check "decoy QML in the data folder never loaded" '! grep -q "FIELD-WALLET-DECOY
 check "UI plugin loaded from the immutable store" 'grep -qE "Loaded UI plugin: \"?/nix/store/" "$APPLOG"'
 EXPECT_LIFECYCLE="${EXPECT_LIFECYCLE:-disposable_validation}"
 check "lifecycle mode is $EXPECT_LIFECYCLE" 'grep -q "lifecycleMode=$EXPECT_LIFECYCLE" "$APPLOG"'
+check "no TCP listening sockets in the app process tree" '[ "$loaded" = 1 ] && [ -z "$listeners" ]'
+check "QML inspector port 3768 closed" '[ "$inspector_port" = closed ]'
 check "testnet marker written" '[ -f "$DATA/.field-wallet-v04-disposable" ]'
 check "second instance refused (another_instance_running)" '[ "$second_refused" = 1 ]'
 check "second instance completed no wallet operation" '[ -f "$APPLOG2" ] && ! grep -q "\[field_wallet\] field_wallet diag: op=[a-z_]* ok=true" "$APPLOG2"'
