@@ -138,6 +138,14 @@ symlink and does not overlap `HOME` or the real Logos data. It:
   that the real Logos data, LEZ wallet folder and preferences are unchanged,
   and exits nonzero if any check failed.
 
+Each session can declare what it is for: `SANDBOX_STEPS` is printed once the
+profile is confirmed, `EXPECT_OPS` lists wallet operations that must appear
+in Field's diagnostic outcomes (for example
+`create_named=ok open=fail:wallet_open_failed open=ok`), and `FORBID_OPS`
+lists operations that must never reach the core. A session without
+`EXPECT_OPS` is reported as runtime-only. `--resume <sandbox>` reopens a
+sandbox the script created, for restart and restore tests.
+
 ## Local installation (sandbox)
 
 1. Quit Basecamp.
@@ -191,6 +199,23 @@ Native run at `cad21bc`, sandbox `~/.field-wallet-basecamp-p1-20261204-103845`:
   2026-11-30T20:16Z), whose `logos-execution-zone-module` submodule is
   `bffb708`, Field's pin; the repin landed at 14:32Z the same day. The P1.1
   runner confirms this from the immutable release tag and workflow run.
+
+## P1.1 results (2026-12-04)
+
+Native sessions at `f7916dd`, sandbox `~/.field-wallet-basecamp-p1-20261204-111959`:
+wallet creation with recovery-phrase confirmation; public and private
+accounts; wallet and account renaming; names and selected account persisting
+across a Basecamp restart; a wrong password refused and the right one
+accepted; restore into `p1-restore` with the original public account ID; the
+original wallet preserved; wallet storage and display metadata inside the
+sandbox; all runtime inspector checks passing; real Logos and LEZ data
+unchanged.
+
+Defect found: returning to the wallet selection screen leaves the backend
+wallet open (LEZ has no close), yet Import stayed available and then failed
+with `wallet_already_open`. Fixed in `30ae461`: create and import are refused
+unless the core confirms no wallet is open, and the selection screen dims both
+actions and shows the restart notice while a wallet is open.
 
 ## P1 roadmap and acceptance criteria
 

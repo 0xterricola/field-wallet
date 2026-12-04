@@ -7,6 +7,17 @@
 # --resume reopens a sandbox this script created (for restart and restore
 # tests); all checks run again for the new session.
 #
+# Session definition (environment):
+#   SANDBOX_STEPS  instructions printed once the sandbox profile is confirmed
+#                  (default: install the packages, or open Field on --resume)
+#   EXPECT_OPS     space-separated wallet operations this session must
+#                  perform, as op=ok or op=fail[:code] (for example
+#                  "create_named=ok open=fail:wallet_open_failed open=ok");
+#                  checked against Field's diagnostic outcomes
+#   FORBID_OPS     operations that must not reach the core at all
+# Without EXPECT_OPS the session is reported as runtime-only: it proves that
+# Field loads and answers, not that any wallet operation ran.
+#
 # Isolation:
 #   - Basecamp's profile is selected explicitly with --user-dir and
 #     LOGOS_USER_DIR (Basecamp 0.4.0, app/main.cpp: the path is used as-is
@@ -155,10 +166,17 @@ done
 if [ -n "$base" ] && [ "$(canon "$base")" = "$(canon "$PROFILE")" ]; then
   pass "effective Basecamp data directory is the sandbox profile ($base)"
   echo
-  echo ">>> Basecamp is running on the sandbox profile. Install, core first:"
-  echo "      $WT/.basecamp-out/field_wallet.lgx"
-  echo "      $WT/.basecamp-out/field_wallet_ui.lgx"
-  echo "    then open Field Wallet (no wallet creation), and quit Basecamp."
+  echo ">>> Basecamp is running on the sandbox profile."
+  if [ -n "${SANDBOX_STEPS:-}" ]; then
+    printf '%s\n' "$SANDBOX_STEPS" | sed 's/^/    /'
+  elif [ $RESUME = 1 ]; then
+    echo "    Open Field Wallet, then quit Basecamp."
+  else
+    echo "    Install from local files, core first:"
+    echo "      $WT/.basecamp-out/field_wallet.lgx"
+    echo "      $WT/.basecamp-out/field_wallet_ui.lgx"
+    echo "    Open Field Wallet, then quit Basecamp."
+  fi
 else
   fail "effective data directory '${base:-unknown}' is not $PROFILE; stopping Basecamp"
   kill $BC 2>/dev/null; sleep 2; kill -9 $BC 2>/dev/null
@@ -248,6 +266,23 @@ lc "Field installed in the sandbox profile" "install=\"?$PROFILE/plugins/field_w
 grep -oE 'field_wallet diag: op=[a-z_]+ ok=(true|false)( code=[a-z_]+)?' "$LOG" | sed 's/field_wallet diag: //' |
   sort | uniq -c | sed 's/^ */  /' > "$SBX/wallet-ops.txt"
 [ -s "$SBX/wallet-ops.txt" ] && { note "Field operations this session:"; tee -a "$REP" < "$SBX/wallet-ops.txt"; }
+if [ -n "${EXPECT_OPS:-}" ]; then
+  for want in $EXPECT_OPS; do
+    op="${want%%=*}"; res="${want#*=}"
+    case "$res" in
+      ok) pat="op=$op ok=true" ;;
+      fail) pat="op=$op ok=false" ;;
+      fail:*) pat="op=$op ok=false code=${res#fail:}" ;;
+      *) fail "bad EXPECT_OPS entry: $want"; continue ;;
+    esac
+    grep -qE "field_wallet diag: $pat( |$)" "$LOG" && pass "lifecycle: $want observed" || fail "lifecycle: $want not observed"
+  done
+else
+  note "runtime-only session: no wallet operation was required (EXPECT_OPS unset)"
+fi
+for op in ${FORBID_OPS:-}; do
+  grep -qE "field_wallet diag: op=$op " "$LOG" && fail "lifecycle: $op reached the core" || pass "lifecycle: $op never reached the core"
+done
 wallets="$(find "$SBX" -name storage.json -not -path '*/sessions/*' 2>/dev/null | sed "s#^$SBX/##")"
 [ -n "$wallets" ] && note "wallet storage files (all inside the sandbox): $(echo $wallets)"
 changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
