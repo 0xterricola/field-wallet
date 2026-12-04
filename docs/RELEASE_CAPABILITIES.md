@@ -1,0 +1,89 @@
+# Field Wallet experimental release: capability matrix
+
+Target: LEZ testnet v0.4 (`lez_core` 0.8.0 at `bffb708`, LEZ v0.4.1 at
+`3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
+Branch `chore/testnet-v04-migration`; PR #2 unmerged. Testnet only.
+
+Status key:
+- **Validated**: exercised live against testnet in the native app.
+- **Tested**: covered by native unit, backend or QML tests, not exercised live.
+- **Present**: implemented but not validated on the v0.4 runtime.
+- **Disabled**: deliberately closed.
+- **Unsupported**: not available.
+
+## Wallet lifecycle
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Create v0.4 software wallet (encrypted) | Validated | Gate 3 approved. Recovery phrase shown once and confirmed by three random words. |
+| Restore from recovery phrase | Validated | Full sync from genesis. The phrase field is cleared on submit. An interrupted or failed restore is quarantined and preserved, never opened or deleted. Sending stays blocked until the restored wallet's chain sync is proven. |
+| Open, reopen, wrong-password rejection | Validated | FFI error 25 surfaced. |
+| Switch between named wallets | Validated | Survives restart. |
+| Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |
+| Lifecycle outside a disposable root | Tested | Verified mode (reviewed). A configured root still confines it, including the tester launcher. |
+| Durable config and journal writes | Tested | Anchored to a verified folder, no symlinks followed, unpredictable exclusive temporary files, flush, rename, directory flush. Fails closed. |
+| Single process per data folder and wallet | Tested | Exclusive locks; a second instance reports `another_instance_running` or `wallet_in_use`. |
+
+## Accounts and balances
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Public accounts: create, list, rename, select | Validated | |
+| Private (shielded) accounts: create, list | Validated | Created in a live wallet; private balances not yet exercised. |
+| Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
+| Receive (show and copy identifier) | Validated | |
+
+## Zone integrity (Gate 2)
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Reviewed testnet zone pin | Validated | Independently verified from an operator-run Bedrock node's L1 genesis inscription. |
+| Bind new wallets to the pinned zone | Tested | `zone_id` written at create and restore. |
+| User-confirmed binding of existing wallets | Validated | Never overwrites an existing `zone_id`. Takes effect on reopen. |
+| User-supplied or multiple zones | Unsupported | Future milestone. |
+
+## Sending
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Prepare public transfer | Validated | Persisted as a pending request. |
+| Fee review (dry run, nothing broadcast) | Validated: failure path | Unfunded: `fee_review_insufficient_funds`. Funded review pending. |
+| Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
+| Transaction submission (any route) | Disabled | `kTransactionSubmissionEnabled = false`. |
+| Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
+| Cancel pending request | Tested | |
+
+## Activity and status
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is labelled as the sequencer's report and is never shown as success. |
+| Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
+| Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
+| Execution receipts (success or revert) | Unsupported | Not exposed by the wallet FFI. Requested upstream. |
+
+## Hardware and integrations
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Keycard account read and signing | Unsupported | Disabled upstream in v0.4.1; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
+| Provider (dApp) permissions and proposals | Present | Wallet-scoped grants and proposals ported. Durable revocation, fail-closed on save failure. Not validated live. Approval controls are inert while submission is disabled. |
+| Provider and approval execution | Disabled | Same master switch. |
+
+## Privacy and diagnostics
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Opt-in diagnostics with allowlisted keys | Tested | Off by default. Never logs mnemonics, passwords or keys. |
+| Nullifier cache | Known limitation | Plaintext and unauthenticated upstream. Accepted for testnet; reported upstream. |
+| Deposits from L1 | External | Credited by the sequencer: fast path when pinned, otherwise after L1 finality. |
+
+## Must be true before submission is enabled
+
+1. Funded fee review and dry run validated live; max fee, payer, tip and
+   refund semantics confirmed against upstream.
+2. A reviewed change flips the master switch, and its test is updated in the
+   same commit.
+3. Zone pin re-verified against the live chain.
+4. End-to-end execution validated on a disposable wallet, including
+   indeterminate handling.

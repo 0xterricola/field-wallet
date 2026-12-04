@@ -1,6 +1,7 @@
 #ifndef FIELD_PERMISSION_REPOSITORY_H
 #define FIELD_PERMISSION_REPOSITORY_H
 
+#include "durable_file.h"
 #include "provider_persistence.h"
 
 #include <filesystem>
@@ -69,47 +70,12 @@ public:
         return {PermissionLoadStatus::Loaded, *store};
     }
 
+    // Durable and atomic: unpredictable no-follow temporary file, flush,
+    // rename, directory flush (durable_file.h). A save that returns true has
+    // reached stable storage, so a revocation cannot reappear after a crash.
     bool save(const PermissionStore& store) const
     {
-        std::error_code ec;
-
-        const auto parent = path_.parent_path();
-
-        if (!parent.empty()) {
-            std::filesystem::create_directories(parent, ec);
-
-            if (ec)
-                return false;
-        }
-
-        std::filesystem::path temporary = path_;
-        temporary += ".tmp";
-
-        {
-            std::ofstream output(
-                temporary,
-                std::ios::binary | std::ios::trunc);
-
-            if (!output)
-                return false;
-
-            output << permissionStoreToJsonString(store);
-            output.flush();
-
-            if (!output) {
-                std::filesystem::remove(temporary, ec);
-                return false;
-            }
-        }
-
-        std::filesystem::rename(temporary, path_, ec);
-
-        if (ec) {
-            std::filesystem::remove(temporary, ec);
-            return false;
-        }
-
-        return true;
+        return writeFileDurably(path_, permissionStoreToJsonString(store));
     }
 
 private:

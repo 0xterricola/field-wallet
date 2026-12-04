@@ -12,6 +12,8 @@ Item {
     }
     QtObject {
         id: fakeBackend
+        property bool ready: true
+        property string buildLabel: "test"
         property string walletState: "open"
         property string configPath: "/test/config.json"
         property string storagePath: "/test/storage.json"
@@ -22,6 +24,23 @@ Item {
         property bool accountBusy: false
         property bool walletBusy: false
         property bool walletSwitchBusy: false
+        property bool keycardAvailable: false
+        property bool keycardBusy: false
+        property string keycardAccountId: ""
+        property string keycardError: ""
+        property bool sendBusy: false
+        property string sendError: ""
+        property string sendPreparedJson: ""
+        property bool sendCancelBusy: false
+        property string sendCancelError: ""
+        property string sendCancelResult: ""
+        property bool sendRecoveryBusy: false
+        property string sendRecoveryError: ""
+        property string sendPendingTransactionsJson: "[]"
+        property string approvalTransactionsJson: "[]"
+        property bool approvalBusy: false
+        property string approvalError: ""
+        property string approvalResult: ""
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
         property string balanceRaw: "0"
@@ -29,14 +48,68 @@ Item {
         property string walletFolderSelection: ""
         property bool walletFolderHasConfig: false
         property bool walletFolderHasStorage: false
+        property string confirmedBackupPath: ""
+        function confirmWalletBackup(path) { confirmedBackupPath = path }
+        property int namedCreates: 0
+        property bool namedCreatePasswordForwarded: false
+        property int executes: 0
+        function createNamedWallet(name, password, sequencer) {
+            namedCreates++
+            namedCreatePasswordForwarded = password === "test-create-pass"
+        }
+        function executeTransaction(id) { executes++ }
+        function rejectTransaction(id) {}
+        property int recoveryClears: 0
+        function clearRecoveryPhrase() { recoveryClears++; recoveryPhrase = "" }
+        property bool walletExecutionUnsafe: false
+        property int walletUnmatchedQuarantine: 0
+        property string zoneBindingJson: ""
+        property string zoneBindingResult: ""
+        property string zoneBindingError: ""
+        property bool zoneBindingBusy: false
+        property string boundZone: ""
+        property int zoneRefreshes: 0
+        function refreshZoneBinding() { zoneRefreshes++ }
+        function bindWalletZone(z) { boundZone = z; zoneBindingResult = "zone_bound" }
+        property string walletTransactionsJson: "[]"
+        property string walletTransactionsError: ""
+        property bool walletPollBusy: false
+        property int historyRefreshes: 0
+        property string polledRequest: ""
+        function refreshWalletTransactions() { historyRefreshes++ }
+        function pollWalletTransaction(id) { polledRequest = String(id); walletPollBusy = true }
         property int privateCreates: 0
         property int publicCreates: 0
         property string selected: ""
+        property int opens: 0
+        property bool unlockPasswordForwarded: false
+        property int restores: 0
+        property bool restoreForwarded: false
+        property bool syncIncomplete: false
+        function restoreNamedWallet(name, phrase, password, sequencer) {
+            restores++
+            restoreForwarded = name === "restoretest"
+                && phrase === "test seed words only"
+                && password === "test-restore-pass"
+                && sequencer === ""
+            walletBusy = true
+        }
         function refreshWallet() {}
+        function refreshKeycard() {}
+        function refreshApprovals() {}
+        function refreshPendingWalletTransactions() {}
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
         function selectAccount(id) { selected = id; accountId = id }
+        function openWallet(config, storage, password) {
+            opens++
+            unlockPasswordForwarded =
+                password === "test-unlock-phrase"
+            walletState = "open"
+            configPath = config
+            storagePath = storage
+        }
     }
     Wallet.FieldWalletView { id: view; anchors.fill: parent }
     TestCase {
@@ -50,12 +123,30 @@ Item {
             fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
             fakeBackend.privateCreates = 0
             fakeBackend.publicCreates = 0
+            fakeBackend.opens = 0
+            fakeBackend.unlockPasswordForwarded = false
             view.operationPending = false
+            fakeBackend.walletExecutionUnsafe = false
+            fakeBackend.walletUnmatchedQuarantine = 0
+            fakeBackend.recoveryPhrase = ""
+            fakeBackend.confirmedBackupPath = ""
+            fakeBackend.zoneBindingJson = ""
+            fakeBackend.zoneBindingResult = ""
+            fakeBackend.boundZone = ""
+            fakeBackend.walletTransactionsJson = "[]"
+            fakeBackend.walletTransactionsError = ""
+            fakeBackend.walletPollBusy = false
+            fakeBackend.polledRequest = ""
+            fakeBackend.syncIncomplete = false
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
             findChild(view, "addAccountMenu").close()
             findChild(view, "accountManager").close()
+            findChild(view, "zoneBindDialog").close()
+            findChild(view, "pendingBackupDialog").close()
+            findChild(view, "restoreRecoveryDialog").close()
+            findChild(view, "unlockWalletDialog").close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
@@ -103,6 +194,356 @@ Item {
             fakeBackend.accountBusy = true
             verify(!findChild(view, "addAccountButton").enabled)
             verify(!findChild(view, "accountSelector").enabled)
+        }
+        function test_seedImportClearsSecretsAndShowsRestoreLabel() {
+            fakeBackend.walletState = "configured"
+            view.importMode = "seed"
+            var name = findChild(view, "seedWalletName")
+            var phrase = findChild(view, "seedPhrase")
+            var password = findChild(view, "seedPassword")
+            var button = findChild(view, "seedImportButton")
+            tryVerify(function() { return button.visible })
+            name.text = "restoretest"
+            phrase.text = "test seed words only"
+            password.text = "test-restore-pass"
+
+            mouseClick(button)
+
+            // Cleared synchronously, before the translucent overlay draws.
+            compare(phrase.text, "")
+            compare(password.text, "")
+            compare(name.text, "restoretest")
+
+            var label = findChild(view, "operationOverlayLabel")
+            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
+            tryCompare(fakeBackend, "restores", 1)
+            verify(fakeBackend.restoreForwarded)
+
+            // The async restore keeps walletBusy set after dispatch; the
+            // label must not fall back to "Creating wallet…".
+            tryCompare(view, "operationPending", false)
+            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
+
+            fakeBackend.walletBusy = false
+            compare(view.walletBusyLabel, "")
+
+            view.importMode = ""
+            name.text = ""
+            fakeBackend.walletState = "open"
+        }
+
+        function activityEntry(id, outcome, hash, pollable) {
+            return {requestId: String(id), outcome: outcome,
+                    accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                    amountLe16Hex: "e8030000000000000000000000000000",
+                    txHash: hash, pollable: pollable, feeReviewed: false}
+        }
+        function activityStatusTexts() {
+            var list = findChild(view, "activityList")
+            var texts = []
+            for (var i = 0; i < list.count; ++i) {
+                list.positionViewAtIndex(i, ListView.Contain)
+                tryVerify(function() { return list.itemAtIndex(i) !== null })
+                texts.push(findChild(list.itemAtIndex(i), "activityStatus").text)
+            }
+            return texts
+        }
+        // The Activity panel can sit below the fold of the test window.
+        function revealInWallet(item) {
+            var scroll = findChild(view, "walletScroll")
+            var flick = scroll.contentItem
+            var p = item.mapToItem(scroll, 0, 0)
+            console.log("activity item at", p.y, "of", scroll.height)
+            if (p.y < 0 || p.y + item.height > scroll.height) {
+                flick.contentY = Math.max(0, flick.contentY + p.y - 20)
+                wait(50)
+            }
+        }
+        function test_activityNeverPresentsInclusionAsSuccess() {
+            var h = "ab".repeat(32)
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                activityEntry(1, "pending", "", false),
+                activityEntry(2, "submitted", h, true),
+                activityEntry(3, "included", h, true),
+                activityEntry(4, "rejected", "", false),
+                activityEntry(5, "indeterminate", h, true),
+                activityEntry(6, "failed", "", false)])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 6)
+            var texts = activityStatusTexts()
+            // Newest first.
+            compare(texts[0], "Not sent")
+            compare(texts[1], "Unknown outcome · do not resend")
+            compare(texts[2], "Rejected")
+            compare(texts[3], "Reported included by sequencer · outcome not verified")
+            compare(texts[4], "Submitted · waiting to appear on chain")
+            compare(texts[5], "Prepared · not submitted")
+            for (var i = 0; i < texts.length; ++i)
+                verify(!/succe|confirm|complete/i.test(texts[i]), texts[i])
+            compare(view.le16ToDecimal("e8030000000000000000000000000000"), "1000")
+            compare(view.le16ToDecimal("ffffffffffffffffffffffffffffffff"),
+                    "340282366920938463463374607431768211455")
+            compare(view.le16ToDecimal("zz"), "?")
+        }
+        function test_activityCheckStatusIsManualAndSingle() {
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                activityEntry(7, "submitted", "cd".repeat(32), true)])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 1)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            compare(fakeBackend.polledRequest, "")
+            var check = findChild(list.itemAtIndex(0), "activityCheckStatus")
+            verify(check.visible)
+            revealInWallet(check)
+            var area = findChild(check, "activityCheckStatusMouse")
+            var inList = check.mapToItem(list, 0, 0)
+            console.log("check x", inList.x, "w", check.width, "list w", list.width, "list h", list.height, "list y", list.mapToItem(view, 0, 0).y,
+                        "area enabled", area.enabled, "area w", area.width)
+            verify(area.enabled)
+            verify(inList.x >= 0 && inList.x + check.width <= list.width)
+            mouseClick(check)
+            tryCompare(fakeBackend, "polledRequest", "7")
+            compare(check.text, "Checking…")
+            fakeBackend.polledRequest = ""
+            mouseClick(check)
+            wait(50)
+            compare(fakeBackend.polledRequest, "")
+        }
+        function test_activityShowsErrorAndRefreshes() {
+            fakeBackend.walletTransactionsError = "Transaction history failed verification."
+            verify(findChild(view, "activityError").visible)
+            verify(!findChild(view, "activityEmpty").visible)
+            var before = fakeBackend.historyRefreshes
+            revealInWallet(findChild(view, "activityRefreshButton"))
+            mouseClick(findChild(view, "activityRefreshButton"))
+            tryVerify(function() { return fakeBackend.historyRefreshes > before })
+        }
+        function zonePreview(code, pendingReopen) {
+            return JSON.stringify({code: code, pendingReopen: !!pendingReopen,
+                network: "lez-testnet", sequencer: "https://testnet.lez.logos.co",
+                channelId: "04".repeat(32), genesisHash: "ec".repeat(32),
+                zoneId: "52".repeat(32), source: "verified from own node"})
+        }
+        function test_zoneBindingIsReviewedThenConfirmed() {
+            fakeBackend.zoneBindingJson = zonePreview("zone_bindable")
+            var banner = findChild(view, "zoneBanner")
+            tryVerify(function() { return banner.visible })
+            var review = findChild(view, "zoneReviewButton")
+            verify(review.visible)
+            revealInWallet(review)
+            mouseClick(review)
+            var dialog = findChild(view, "zoneBindDialog")
+            tryCompare(dialog, "opened", true)
+            compare(fakeBackend.boundZone, "")
+            var confirm = findChild(view, "zoneBindConfirmButton")
+            verify(confirm.enabled)
+            mouseClick(confirm)
+            tryCompare(fakeBackend, "boundZone", "52".repeat(32))
+            tryVerify(function() {
+                return findChild(view, "zoneBindResult").text.indexOf("reopen") >= 0 })
+        }
+        function test_zoneBannerStates() {
+            fakeBackend.zoneBindingJson = zonePreview("zone_already_bound")
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+            fakeBackend.zoneBindingJson = zonePreview("zone_pin_missing")
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+            fakeBackend.zoneBindingJson = zonePreview("wallet_zone_conflict")
+            tryVerify(function() { return findChild(view, "zoneBanner").visible })
+            verify(findChild(view, "zoneBannerText").text.indexOf("different zone") >= 0)
+            verify(!findChild(view, "zoneReviewButton").visible)
+            fakeBackend.zoneBindingJson = zonePreview("zone_bindable", true)
+            tryVerify(function() {
+                return findChild(view, "zoneBannerText").text.indexOf("reopen") >= 0 })
+            verify(!findChild(view, "zoneReviewButton").visible)
+            fakeBackend.zoneBindingJson = "not json"
+            tryVerify(function() { return !findChild(view, "zoneBanner").visible })
+        }
+        function test_experimentalBadgeAlwaysVisible() {
+            var badge = findChild(view, "experimentalBadge")
+            verify(badge.visible)
+            verify(badge.children[0].text.indexOf("TESTNET") >= 0)
+            fakeBackend.walletState = "configured"
+            verify(badge.visible)
+            view.privacyMode = true
+            verify(badge.visible)
+            view.privacyMode = false
+            fakeBackend.walletState = "open"
+        }
+        function test_safetyBannerGivesRecoveryGuidance() {
+            var banner = findChild(view, "safetyBanner")
+            verify(!banner.visible)
+            fakeBackend.walletExecutionUnsafe = true
+            tryVerify(function() { return banner.visible })
+            var text = findChild(view, "safetyBannerText").text
+            verify(text.indexOf("halted") >= 0)
+            verify(text.indexOf("Do not send it again") >= 0)
+            fakeBackend.walletExecutionUnsafe = false
+            fakeBackend.walletUnmatchedQuarantine = 2
+            tryVerify(function() {
+                return findChild(view, "safetyBannerText").text.indexOf("2 transactions") >= 0 })
+            verify(findChild(view, "safetyBannerText").text.indexOf("transactions.quarantine.json") >= 0)
+            fakeBackend.walletUnmatchedQuarantine = 0
+            tryVerify(function() { return !banner.visible })
+        }
+        function test_recoveryBackupRequiresWordsFromTheWrittenCopy() {
+            var words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+                         "golf", "hotel", "india", "juliet", "kilo", "lima"]
+            fakeBackend.recoveryClears = 0
+            fakeBackend.recoveryPhrase = words.join(" ")
+            var overlay = findChild(view, "recoveryBackupOverlay")
+            tryVerify(function() { return overlay.visible })
+            verify(findChild(view, "recoveryWordGrid").visible)
+
+            mouseClick(findChild(view, "recoveryWrittenButton"))
+            tryVerify(function() { return overlay.verifying })
+            compare(overlay.checkIndices.length, 3)
+
+            var f0 = findChild(view, "recoveryCheck0")
+            var f1 = findChild(view, "recoveryCheck1")
+            var f2 = findChild(view, "recoveryCheck2")
+            f0.text = words[overlay.checkIndices[0]]
+            f1.text = words[overlay.checkIndices[1]]
+            f2.text = "wrong"
+            mouseClick(findChild(view, "recoveryConfirmButton"))
+            verify(findChild(view, "recoveryMismatch").visible)
+            compare(fakeBackend.recoveryClears, 0)
+
+            // Case and surrounding spaces are forgiven; anything else is not.
+            f2.text = "  " + words[overlay.checkIndices[2]].toUpperCase() + " "
+            mouseClick(findChild(view, "recoveryConfirmButton"))
+            tryCompare(fakeBackend, "recoveryClears", 1)
+            compare(f0.text, "")
+            compare(f2.text, "")
+            tryVerify(function() { return !overlay.visible })
+        }
+        function test_amountsAreExactAndGrouped() {
+            compare(view.groupDigits("0"), "0")
+            compare(view.groupDigits("1234567"), "1,234,567")
+            compare(view.groupDigits("000999"), "999")
+            compare(view.groupDigits("340282366920938463463374607431768211455"),
+                    "340,282,366,920,938,463,463,374,607,431,768,211,455")
+            compare(view.groupDigits("12a"), "—")
+            compare(view.addDecimal("340282366920938463463374607431768211455", "1"),
+                    "340282366920938463463374607431768211456")
+            compare(view.addDecimal("999", "1"), "1000")
+            compare(view.compareDecimal("9007199254740993", "9007199254740992"), 1)
+            compare(view.compareDecimal("0005", "5"), 0)
+            compare(view.compareDecimal("x", "5"), null)
+            fakeBackend.balanceRaw = "5000000"
+            tryCompare(findChild(view, "balanceText"), "text", "5,000,000")
+            fakeBackend.balanceRaw = "0"
+        }
+        function test_pendingBackupIsConfirmedForThatWalletBeforeUnlock() {
+            fakeBackend.walletState = "configured"
+            var wallet = {name: "named", configPath: "/w/wallets/named/config.json",
+                          storagePath: "/w/wallets/named/storage.json", recoveryPending: true}
+            view.requestWalletOpen(wallet)
+            var pending = findChild(view, "pendingBackupDialog")
+            tryCompare(pending, "opened", true)
+            verify(!findChild(view, "unlockWalletDialog").opened)
+
+            mouseClick(findChild(view, "pendingBackupConfirmButton"))
+            tryCompare(fakeBackend, "confirmedBackupPath", "/w/wallets/named/storage.json")
+            tryCompare(findChild(view, "unlockWalletDialog"), "opened", true)
+            compare(findChild(view, "unlockWalletDialog").storagePath, "/w/wallets/named/storage.json")
+            findChild(view, "unlockWalletDialog").close()
+
+            // A confirmed wallet goes straight to unlock.
+            wallet.recoveryPending = false
+            fakeBackend.confirmedBackupPath = ""
+            view.requestWalletOpen(wallet)
+            tryCompare(findChild(view, "unlockWalletDialog"), "opened", true)
+            compare(fakeBackend.confirmedBackupPath, "")
+            fakeBackend.walletState = "open"
+        }
+        function test_quarantinedRestoreIsNeverOpenedAndOffersNoRecoveryAction() {
+            fakeBackend.walletState = "configured"
+            var dialog = findChild(view, "restoreRecoveryDialog")
+            verify(!findChild(view, "restoreFinishButton"))
+            verify(!findChild(view, "restoreDiscardButton"))
+            var states = ["interrupted", "incomplete", "completed_unconfirmed", "unreadable"]
+            // Repeated attempts: every state only explains and hands the folder over.
+            for (var attempt = 0; attempt < 2; ++attempt) {
+                for (var i = 0; i < states.length; ++i) {
+                    var wallet = {id: "kept", name: "kept", restoreState: states[i],
+                                  folder: "/w/wallets/kept",
+                                  configPath: "/w/wallets/kept/config.json",
+                                  storagePath: "/w/wallets/kept/storage.json"}
+                    view.requestWalletOpen(wallet)
+                    tryCompare(dialog, "opened", true)
+                    verify(!findChild(view, "unlockWalletDialog").opened)
+                    var text = findChild(view, "restoreRecoveryText").text
+                    verify(text.indexOf("/w/wallets/kept") >= 0)
+                    verify(text.indexOf("new name") >= 0)
+                    verify(text.toLowerCase().indexOf("discard") < 0)
+                    dialog.close()
+                    tryCompare(dialog, "opened", false)
+                }
+            }
+            compare(fakeBackend.opens, 0)
+            fakeBackend.walletState = "open"
+        }
+        function test_incompleteChainSyncShowsBannerAndDisablesSend() {
+            var banner = findChild(view, "syncIncompleteBanner")
+            verify(!banner.visible)
+            verify(!view.syncIncomplete)
+            compare(findChild(view, "sendButton").opacity, 1)
+            fakeBackend.syncIncomplete = true
+            tryCompare(banner, "visible", true)
+            verify(view.syncIncomplete)
+            verify(findChild(view, "sendButton").opacity < 1)
+            fakeBackend.syncIncomplete = false
+            tryCompare(banner, "visible", false)
+        }
+        function test_createPasswordIsClearedAtDispatch() {
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            view.showCreateAnother = true
+            var name = findChild(view, "newWalletName")
+            var password = findChild(view, "newWalletPassword")
+            var button = findChild(view, "createNamedWalletButton")
+            tryVerify(function() { return button.visible })
+            name.text = "fresh"
+            password.text = "test-create-pass"
+            mouseClick(button)
+            // Cleared synchronously at the click, before creation runs.
+            compare(password.text, "")
+            tryCompare(fakeBackend, "namedCreates", 1)
+            verify(fakeBackend.namedCreatePasswordForwarded)
+            view.showCreateAnother = false
+            name.text = ""
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_approvalExecuteIsInertWhileSubmissionDisabled() {
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: "3", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
+                moduleName: "app_a", origin: "provider"}])
+            tryVerify(function() { return view.approvalVisible })
+            var mouse = findChild(view, "approvalExecuteMouse")
+            verify(!mouse.enabled)
+            verify(findChild(view, "approvalExecuteButton").children[0].text.indexOf("disabled") >= 0)
+            mouseClick(findChild(view, "approvalExecuteButton"))
+            wait(50)
+            compare(fakeBackend.executes, 0)
+            fakeBackend.approvalTransactionsJson = "[]"
+            tryVerify(function() { return !view.approvalVisible })
+        }
+        function test_unlockDialogPassesPasswordAndClearsField() {
+            fakeBackend.walletState = "configured"
+            view.promptWalletUnlock("/test/config.json",
+                                    "/test/storage.json", "Test")
+            var dialog = findChild(view, "unlockWalletDialog")
+            tryCompare(dialog, "opened", true)
+            var field = findChild(view, "unlockPassword")
+            field.text = "test-unlock-phrase"
+            mouseClick(findChild(view, "unlockWalletButton"))
+            tryCompare(fakeBackend, "opens", 1)
+            verify(fakeBackend.unlockPasswordForwarded)
+            compare(field.text, "")
+            tryCompare(dialog, "opened", false)
+            fakeBackend.walletState = "open"
         }
     }
 }

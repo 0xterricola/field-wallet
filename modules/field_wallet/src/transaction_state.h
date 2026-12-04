@@ -3,8 +3,12 @@
 
 #include "transaction_request_repository.h"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,11 +33,17 @@ public:
 
         store_ = TransactionRequestStore{};
         repository_.reset();
+        quarantined_.clear();
+        quarantine_records_ = nlohmann::json::array();
+        unmatched_quarantine_ = 0;
+        unsafe_ = false;
         status_ =
             TransactionStateStatus::Uninitialized;
 
         if (persistence_dir.empty())
             return;
+
+        quarantine_path_ = persistence_dir / "transactions.quarantine.json";
 
         repository_.emplace(
             persistence_dir /
@@ -42,11 +52,11 @@ public:
         const TransactionLoadResult result =
             repository_->load();
 
+        TransactionRequestStore candidate;
+
         switch (result.status) {
         case TransactionLoadStatus::NotFound:
-            status_ =
-                TransactionStateStatus::Ready;
-            return;
+            break;
 
         case TransactionLoadStatus::Invalid:
             status_ =
@@ -59,11 +69,9 @@ public:
             return;
 
         case TransactionLoadStatus::Loaded:
+            candidate = result.store;
             break;
         }
-
-        TransactionRequestStore candidate =
-            result.store;
 
         bool recovered_execution = false;
 
@@ -87,7 +95,15 @@ public:
             recovered_execution = true;
         }
 
-        if (recovered_execution &&
+        // Possible broadcasts that could not be journaled last time.
+        bool recovered_quarantine = false;
+        if (!applyQuarantineRecords(candidate, recovered_quarantine)) {
+            status_ =
+                TransactionStateStatus::InvalidStore;
+            return;
+        }
+
+        if ((recovered_execution || recovered_quarantine) &&
             !repository_->save(candidate)) {
             status_ =
                 TransactionStateStatus::IoError;
@@ -143,13 +159,60 @@ public:
     }
 
     std::optional<std::uint64_t>
+    createWalletPublicTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (!writable())
+            return std::nullopt;
+
+        // Reuse an identical pending wallet-owned request atomically.
+        // Provider requests and nonpending requests are never reused.
+        for (const auto& request : store_.all()) {
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.account_id == account_id &&
+                request.destination_account_id == destination_account_id &&
+                request.amount_le16_hex == amount_le16_hex &&
+                request.signing_source == signing_source &&
+                request.wallet_storage_path == wallet_storage_path) {
+                return request.id;
+            }
+        }
+
+        TransactionRequestStore candidate = store_;
+
+        const auto id = candidate.createWalletPublicTransfer(
+            account_id,
+            destination_account_id,
+            amount_le16_hex,
+            signing_source,
+            wallet_storage_path);
+
+        if (!id.has_value() ||
+            !repository_->save(candidate)) {
+            return std::nullopt;
+        }
+
+        store_ = std::move(candidate);
+        return id;
+    }
+
+    std::optional<std::uint64_t>
     createPublicTransfer(
         const std::string& caller_key,
         const std::string& module_name,
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -167,7 +230,9 @@ public:
                 module_instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                signing_source,
+                wallet_storage_path);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -185,7 +250,9 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -203,7 +270,9 @@ public:
                 module_instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                signing_source,
+                wallet_storage_path);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -221,7 +290,9 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -240,7 +311,9 @@ public:
                     module_instance,
                     account_id,
                     destination_account_id,
-                    amount_le16_hex);
+                    amount_le16_hex,
+                    signing_source,
+                    wallet_storage_path);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -258,7 +331,9 @@ public:
         const std::string& module_instance,
         const std::string& account_id,
         const std::string& destination_account_id,
-        const std::string& amount_le16_hex)
+        const std::string& amount_le16_hex,
+        SigningSource signing_source,
+        const std::string& wallet_storage_path = {})
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -277,7 +352,9 @@ public:
                     module_instance,
                     account_id,
                     destination_account_id,
-                    amount_le16_hex);
+                    amount_le16_hex,
+                    signing_source,
+                    wallet_storage_path);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -290,10 +367,67 @@ public:
 
     bool beginExecution(std::uint64_t id)
     {
+        if (isQuarantined(id) || executionUnsafe())
+            return false;
         return persistMutation(
             [id](TransactionRequestStore& store) {
                 return store.beginExecution(id);
             });
+    }
+
+    // A request that may have been broadcast (a dry run returned a hash)
+    // but whose indeterminate record could not be journaled. It is blocked
+    // in memory at once and recorded in a separate durable sidecar file,
+    // which the next initialize() applies to the journal, so the block
+    // survives a restart. If the sidecar cannot be written either, every
+    // execution is refused for the rest of the process. Returns whether the
+    // quarantine was made durable.
+    bool quarantine(std::uint64_t id, const std::string& evidence)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quarantined_.insert(id);
+
+        nlohmann::json record;
+        record["id"] = id;
+        if (const auto request = store_.find(id)) {
+            record["walletStoragePath"] = request->wallet_storage_path;
+            record["accountId"] = request->account_id;
+            record["destinationAccountId"] = request->destination_account_id;
+            record["amountLe16Hex"] = request->amount_le16_hex;
+        }
+        record["evidence"] = evidence;
+
+        nlohmann::json records = quarantine_records_;
+        records.push_back(std::move(record));
+        if (quarantine_path_.empty() ||
+            !writeFileDurably(quarantine_path_, records.dump(2) + "\n")) {
+            unsafe_ = true;
+            return false;
+        }
+        quarantine_records_ = std::move(records);
+        return true;
+    }
+
+    // Set when a possible broadcast could be recorded nowhere: no execution
+    // may start in this process.
+    bool executionUnsafe() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return unsafe_;
+    }
+
+    // Sidecar records whose request is no longer in the journal (for example
+    // a journal older than the request). Kept on disk; surfaced for review.
+    std::size_t unmatchedQuarantineCount() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return unmatched_quarantine_;
+    }
+
+    bool isQuarantined(std::uint64_t id) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return quarantined_.count(id) != 0;
     }
 
     bool markSucceeded(
@@ -335,8 +469,44 @@ public:
             });
     }
 
+    bool attachFeeReview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const FeeReview& review)
+    {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
+        return persistMutation(
+            [&](TransactionRequestStore& store) {
+                return store.attachFeeReview(id, wallet_storage_path, review);
+            });
+    }
+
+    bool markIncluded(std::uint64_t id)
+    {
+        return persistMutation(
+            [id](TransactionRequestStore& store) {
+                return store.markIncluded(id);
+            });
+    }
+
+    bool cancelWalletPending(std::uint64_t id)
+    {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
+        return persistMutation(
+            [id](TransactionRequestStore& store) {
+                return store.cancelWalletPending(id);
+            });
+    }
+
     bool reject(std::uint64_t id)
     {
+        // A quarantined request must stay visible as possibly sent.
+        if (isQuarantined(id))
+            return false;
         return persistMutation(
             [id](TransactionRequestStore& store) {
                 return store.reject(id);
@@ -344,6 +514,62 @@ public:
     }
 
 private:
+    // Applies sidecar quarantine records to a freshly loaded journal. A
+    // record whose request is still Pending (or Executing) with matching
+    // details is recovered as indeterminate. Returns false if the sidecar
+    // exists but cannot be trusted, which fails initialization closed.
+    bool applyQuarantineRecords(TransactionRequestStore& candidate, bool& changed)
+    {
+        changed = false;
+        std::error_code ec;
+        if (!std::filesystem::exists(quarantine_path_, ec))
+            return !ec;
+
+        std::ifstream input(quarantine_path_);
+        const nlohmann::json records = nlohmann::json::parse(input, nullptr, false);
+        if (!input.good() && !input.eof())
+            return false;
+        if (records.is_discarded() || !records.is_array())
+            return false;
+
+        for (const auto& record : records) {
+            if (!record.is_object() || !record.contains("id") ||
+                !record["id"].is_number_unsigned() ||
+                !record.contains("evidence") || !record["evidence"].is_string())
+                return false;
+
+            const std::uint64_t id = record["id"].get<std::uint64_t>();
+            const auto request = candidate.find(id);
+            const auto field = [&record](const char* key) {
+                return record.contains(key) && record[key].is_string()
+                    ? record[key].get<std::string>() : std::string();
+            };
+            const bool matches = request.has_value() &&
+                field("walletStoragePath") == request->wallet_storage_path &&
+                field("accountId") == request->account_id &&
+                field("destinationAccountId") == request->destination_account_id &&
+                field("amountLe16Hex") == request->amount_le16_hex;
+
+            if (!matches) {
+                ++unmatched_quarantine_;
+                continue;
+            }
+
+            quarantined_.insert(id);
+            if (request->status == TransactionRequestStatus::Pending) {
+                if (!candidate.beginExecution(id))
+                    return false;
+            }
+            if (candidate.find(id)->status == TransactionRequestStatus::Executing) {
+                if (!candidate.markIndeterminate(id, record["evidence"].get<std::string>()))
+                    return false;
+                changed = true;
+            }
+        }
+        quarantine_records_ = records;
+        return true;
+    }
+
     bool writable() const
     {
         return status_ ==
@@ -379,6 +605,12 @@ private:
         TransactionStateStatus::Uninitialized;
 
     TransactionRequestStore store_;
+
+    std::set<std::uint64_t> quarantined_;
+    std::filesystem::path quarantine_path_;
+    nlohmann::json quarantine_records_ = nlohmann::json::array();
+    std::size_t unmatched_quarantine_ = 0;
+    bool unsafe_ = false;
 
     std::optional<
         TransactionRequestRepository>

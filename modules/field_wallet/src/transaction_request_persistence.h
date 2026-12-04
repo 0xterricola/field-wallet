@@ -65,6 +65,8 @@ inline const char* transactionStatusName(
         return "execution_failed";
     case TransactionRequestStatus::Indeterminate:
         return "indeterminate";
+    case TransactionRequestStatus::Included:
+        return "included";
     }
 
     return "";
@@ -91,6 +93,9 @@ parseTransactionStatus(const std::string& value)
     if (value == "indeterminate")
         return TransactionRequestStatus::Indeterminate;
 
+    if (value == "included")
+        return TransactionRequestStatus::Included;
+
     return std::nullopt;
 }
 
@@ -114,17 +119,49 @@ parsePersistedAccountKind(const std::string& value)
     return std::nullopt;
 }
 
+inline const char* signingSourceName(SigningSource source)
+{
+    switch (source) {
+    case SigningSource::Unknown:
+        return "unknown";
+    case SigningSource::Software:
+        return "software";
+    case SigningSource::Keycard:
+        return "keycard";
+    }
+
+    return "unknown";
+}
+
+inline std::optional<SigningSource>
+parseSigningSource(const std::string& value)
+{
+    if (value == "unknown")
+        return SigningSource::Unknown;
+
+    if (value == "software")
+        return SigningSource::Software;
+
+    if (value == "keycard")
+        return SigningSource::Keycard;
+
+    return std::nullopt;
+}
+
 inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 1;
+    root["version"] = 5;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
         root["requests"].push_back({
             {"id", request.id},
             {"kind", transactionKindName(request.kind)},
+            {"origin", request.origin == TransactionOrigin::Wallet
+                ? "wallet" : "provider"},
+            {"walletStoragePath", request.wallet_storage_path},
             {"callerKey", request.caller_key},
             {"moduleName", request.module_name},
             {"moduleInstance", request.module_instance},
@@ -132,6 +169,9 @@ inline std::string transactionStoreToJsonString(
             {"accountKind",
              persistedAccountKindName(
                  request.account_kind)},
+            {"signingSource",
+             signingSourceName(
+                 request.signing_source)},
             {"destinationAccountId",
              request.destination_account_id},
             {"amountLe16Hex",
@@ -140,6 +180,9 @@ inline std::string transactionStoreToJsonString(
              transactionStatusName(
                  request.status)},
             {"result", request.result},
+            {"feeReview", request.fee_review.has_value()
+                ? feeReviewToJson(*request.fee_review)
+                : nlohmann::json(nullptr)},
         });
     }
 
@@ -160,11 +203,17 @@ transactionStoreFromJsonString(
         !root.is_object() ||
         !root.contains("version") ||
         !root["version"].is_number_integer() ||
-        root["version"].get<int>() != 1 ||
+        (root["version"].get<int>() != 1 &&
+         root["version"].get<int>() != 2 &&
+         root["version"].get<int>() != 3 &&
+         root["version"].get<int>() != 4 &&
+         root["version"].get<int>() != 5) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
     }
+
+    const int version = root["version"].get<int>();
 
     TransactionRequestStore store;
 
@@ -229,11 +278,70 @@ transactionStoreFromJsonString(
 
         if (!kind.has_value() ||
             !status.has_value() ||
-            !account_kind.has_value()) {
+            !account_kind.has_value() ||
+            (version < 5 &&
+             *status == TransactionRequestStatus::Included)) {
             return std::nullopt;
         }
 
+        SigningSource signing_source = SigningSource::Unknown;
+
+        if (version >= 2) {
+            if (!value.contains("signingSource") ||
+                !value["signingSource"].is_string()) {
+                return std::nullopt;
+            }
+
+            const auto parsed_source =
+                parseSigningSource(
+                    value["signingSource"].
+                        get<std::string>());
+
+            if (!parsed_source.has_value())
+                return std::nullopt;
+
+            signing_source = *parsed_source;
+        }
+
+        TransactionOrigin origin = TransactionOrigin::Provider;
+
+        if (version >= 3) {
+            if (!value.contains("origin") ||
+                !value["origin"].is_string()) {
+                return std::nullopt;
+            }
+
+            const std::string origin_name =
+                value["origin"].get<std::string>();
+
+            if (origin_name == "wallet") {
+                origin = TransactionOrigin::Wallet;
+            } else if (origin_name != "provider") {
+                return std::nullopt;
+            }
+        }
+
         TransactionRequest request;
+        request.origin = origin;
+        if (version >= 4) {
+            if (!value.contains("walletStoragePath") ||
+                !value["walletStoragePath"].is_string()) {
+                return std::nullopt;
+            }
+            request.wallet_storage_path =
+                value["walletStoragePath"].get<std::string>();
+        }
+        if (version >= 5) {
+            if (!value.contains("feeReview"))
+                return std::nullopt;
+            if (!value["feeReview"].is_null()) {
+                auto review = feeReviewFromJson(value["feeReview"]);
+                if (!review.has_value())
+                    return std::nullopt;
+                request.fee_review = std::move(*review);
+            }
+        }
+        request.signing_source = signing_source;
         request.id = id;
         request.kind = *kind;
         request.caller_key =

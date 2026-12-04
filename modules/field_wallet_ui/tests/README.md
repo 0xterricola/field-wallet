@@ -19,6 +19,12 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basi
 For a split Qt installation, set `CMAKE_PREFIX_PATH`/component package directories
 for CMake and pass `-import <Qt QML import directory>` to `qmltestrunner`.
 
+On the Nix host, `tests/run-native-tests.sh [backend] [amount] [qml]` runs the
+suites inside the UI flake's dev shell (all three by default). The dev shell's
+`qmltestrunner` is not Qt-wrapped and only searches `<qtdeclarative>/bin/qml`,
+so `QtQuick.Controls` and `QtQuick.Layouts` fail to load and `FieldWalletView`
+is reported unavailable. The script passes the real QML import directories.
+
 Coverage includes creating a private account alongside a public account,
 selecting the returned account, changing selection and balance, remembered
 selection and names per wallet, invalid renames, unknown accounts, malformed

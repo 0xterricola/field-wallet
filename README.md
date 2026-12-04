@@ -1,8 +1,17 @@
 # Field Wallet
 
+> **Testnet v0.4 preview (experimental):** this branch targets upstream
+> `lez_core` 0.8.0 / LEZ v0.4.1. Fresh v0.4 software wallets can be created,
+> restored, opened and bound to the verified testnet zone; fee review runs as
+> a dry run. Transaction submission is disabled in code, Keycard is
+> unavailable (disabled upstream in v0.4.1), and legacy v0.3 wallets are
+> refused. Testers: see [the tester guide](docs/TESTER_GUIDE.md) and
+> [release notes](docs/RELEASE_NOTES_TESTNET_PREVIEW.md); progress is recorded
+> in [the migration checkpoints](docs/TESTNET_V04_MIGRATION.md).
+
 Field is a desktop wallet and permissioned wallet-provider module for Logos Execution Zones (LEZ), with a Wallet Provider SDK planned for third-party Logos applications. It builds on the official `lez_core` module: LEZ handles wallet primitives and transaction execution; Field provides wallet presentation, application permissions, and the approval boundary.
 
-**Current stage: working wallet UI and provider backend, with the SDK and complete transaction experience still in development.** Field is being built toward [Logos λPrize LP-0021: LEZ Wallet and Provider SDK ($20,000)](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md).
+**Current stage: an isolated migration branch with the wallet UI and provider backend under review.** The SDK and complete transaction experience remain in development. Field is being built toward [Logos λPrize LP-0021: LEZ Wallet and Provider SDK ($20,000)](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md).
 
 The initial repository review used commit `42d0f17` on 2026-09-29; account management has since been extended as described below. This inventory distinguishes implemented code and automated checks from live-network verification. It does not claim a completed prize submission or newly verified end-to-end testnet operation.
 
@@ -11,7 +20,7 @@ The initial repository review used commit `42d0f17` on 2026-09-29; account manag
 ### Wallet interface
 
 - **Create local wallets:** create the default wallet or additional named wallets, using a password passed to LEZ and an optional sequencer URL. Creation displays the returned recovery phrase; continuing clears it from the UI.
-- **Manage multiple saved wallets:** choose, open, and switch between wallet vaults; edit their local display names and copy displayed account IDs. Switching saves and closes the previous wallet, opens the selected wallet, and attempts recovery of the previous wallet if opening fails.
+- **Manage multiple saved wallets:** choose named vaults, edit their local display names, and copy displayed account IDs. The runtime permits one live wallet per process; switching to another requires a restart. Wallet lifecycle actions are gated during migration.
 - **Open existing wallet files:** the macOS folder picker checks for `config.json` and `storage.json` in the selected directory. This opens existing storage; it is not seed-phrase restoration.
 - **Create public or private accounts:** use **+ Add account** on the dashboard, including when the wallet already has an account. Successful creation selects the returned account. Empty wallets also offer both types during onboarding. The UI flow is covered by simulated tests; live LEZ creation and restart persistence still need verification.
 - **Track and select accounts:** the **Accounts** menu lists the current wallet’s accounts; **Manage accounts…** shows their saved names, public/private types, addresses, and selected marker. Names and the last selection are stored separately for each wallet.
@@ -33,7 +42,7 @@ The [core API](modules/field_wallet/src/field_wallet_module.h) implements the fo
 | Balance access | Requires a separate balance-read grant for the account, including private accounts. |
 | Grant management | The trusted wallet UI module can grant requested capabilities against owned accounts and revoke a caller/account binding. |
 | Native transfers | Supports proposals for public → public, private → public, public → owned private, and private → owned private transfers. Private destinations must belong to the active wallet when proposed. |
-| Approval execution | Proposals do not submit transactions. A separate trusted approval call rechecks permission and account kind, records execution, then calls LEZ. |
+| Approval execution | The trusted approval path is gated pending verified zone identity, fee review, and v0.4 runtime validation; it does not submit in this migration branch. |
 | Request status | The originating dApp can query `pending`, `executing`, `succeeded`, `rejected`, `execution_failed`, or `indeterminate` requests. |
 | Persistence | Approved permissions and transaction requests are saved locally. Interrupted executions become indeterminate after restart instead of automatically being submitted again. |
 
@@ -43,10 +52,10 @@ There are also unit-tested helpers for decoding token transfer instructions and 
 
 The interface includes design work ahead of its functionality:
 
-- **Send and Receive** have no action handlers yet; **Activity** has no transaction history data.
+- **Send** can prepare, recover, and cancel a pending wallet request; submission is disabled. **Receive** and **Activity** have no connected transaction history flow.
 - Home, Assets, Activity, Connections, and Settings labels do not yet form complete navigation.
 - The approval dialog contains a hardcoded example. Its buttons dismiss the preview; its “source verified” text is not a registry result.
-- Seed-phrase import and Keycard connection screens are unwired.
+- Keycard connection and signing are unavailable in the software-only v0.4 target pending a separate `core_ffi` port.
 - There is no published Provider SDK package, Field wallet CLI, faucet mini-app, or testimonial mini-app in this repository.
 - Generic contract calls, token approval summaries, program-registry verification, gas reporting, and a complete dApp connection/approval experience remain to be implemented.
 
@@ -122,9 +131,12 @@ The UI flake includes Field core through `path:../field_wallet`; each module has
 
 The development wrapper supports local QML reloads, `DEV_QML_PATH` for an explicit QML directory, and `LOGOS_QML_HOT_RELOAD=0` to disable reloads. C++ changes require a rebuild and relaunch.
 
-These commands follow the upstream builder documentation and existing launcher layout. The account-management UI plugin builds, but a fresh full development bundle currently fails because the pinned LEZ interface lacks `close`, which the existing Field core uses for wallet switching. The working local core/runtime was preserved for this UI update. Clean-checkout and both-platform verification remain outstanding.
+These commands follow the upstream builder documentation and existing launcher layout. The core and UI modules build against LEZ v0.4.1 on macOS. The full `ui-dev` bundle and app launch have not been rechecked on this branch. Wallet create, restore, open, and switch remain gated until a disposable wallet lifecycle is verified. Clean-checkout and both-platform verification remain outstanding.
 
-### Current GUI walkthrough
+### Prior GUI walkthrough (0.3 baseline)
+
+The following describes the old UI flow. Wallet lifecycle actions currently return
+`wallet_migration_review_required` on the v0.4.1 migration branch.
 
 1. Launch Field. Choose an existing saved wallet or create a wallet with a password. Leaving the sequencer URL blank selects `https://testnet.lez.logos.co`.
 2. For a new wallet, record the recovery phrase, then select **I've backed it up** to continue. Seed restoration inside Field is not implemented yet.

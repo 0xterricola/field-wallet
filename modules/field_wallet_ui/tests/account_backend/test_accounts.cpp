@@ -1,10 +1,103 @@
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest/QTest>
+
+
+static QString mockPendingRecovery(
+    const QString& sender,
+    const QString& recipient,
+    const QString& amount)
+{
+    return account_test::encode({
+        {"ok", true},
+        {"requests", QJsonArray{
+            QJsonObject{
+                {"requestId", 42},
+                {"accountId", sender},
+                {"destinationAccountId", recipient},
+                {"amountLe16Hex", amount},
+                {"signingSource", "software"},
+                {"status", "pending"}
+            }
+        }}
+    });
+}
+
+static QString mockPendingStatus(
+    const QString& sender,
+    const QString& recipient,
+    const QString& amount,
+    const QString& signer = QStringLiteral("software"))
+{
+    return account_test::encode({
+        {"ok", true},
+        {"requestId", 42},
+        {"accountId", sender},
+        {"destinationAccountId", recipient},
+        {"amountLe16Hex", amount},
+        {"signingSource", signer},
+        {"status", "pending"}
+    });
+}
+
+namespace diag_test {
+QStringList& capturedLog() { static QStringList lines; return lines; }
+
+QString runCreateAndOpen(const QByteArray& setting) {
+    capturedLog().clear();
+    if (setting.isNull())
+        qunsetenv("FIELD_WALLET_DIAGNOSTICS");
+    else
+        qputenv("FIELD_WALLET_DIAGNOSTICS", setting);
+
+    const QtMessageHandler previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext&, const QString& message) {
+            capturedLog() << message;
+        });
+
+    account_test::state.createReply = account_test::encode({
+        {"ok", true}, {"state", "open"}, {"walletId", "vault-name"},
+        {"mnemonic", "zebra quartz lantern orbit maple violet ember canyon "
+                     "harbor pilot meadow anchor"},
+        {"configPath", "/test/config.json"},
+        {"storagePath", account_test::state.storage}, {"syncComplete", true}});
+
+    FieldWalletBackend backend;
+    backend.createWallet("test-unlock-phrase", QString());
+    backend.openWallet("/test/config.json", account_test::state.storage,
+                       "test-unlock-phrase");
+
+    qInstallMessageHandler(previous);
+    qunsetenv("FIELD_WALLET_DIAGNOSTICS");
+    return capturedLog().join('\n');
+}
+
+void verifyNoSecrets(const QString& all) {
+    QVERIFY(!all.contains("zebra"));
+    QVERIFY(!all.contains("anchor"));
+    QVERIFY(!all.contains("mnemonic"));
+    QVERIFY(!all.contains("test-unlock-phrase"));
+    QVERIFY(!all.contains("/test/"));
+    QVERIFY(!all.contains("aaaaaaaa"));
+}
+
+} // namespace diag_test
+
+namespace history_test {
+QJsonObject historyEntry(const char* outcome, const QString& hash, bool pollable) {
+    return QJsonObject{
+        {"requestId", 7}, {"outcome", outcome},
+        {"accountId", QString(64, 'a')}, {"destinationAccountId", QString(64, 'b')},
+        {"amountLe16Hex", "01000000000000000000000000000000"},
+        {"txHash", hash}, {"pollable", pollable}, {"feeReviewed", true}};
+}
+
+} // namespace history_test
 
 class AccountTests : public QObject {
     Q_OBJECT
@@ -27,6 +120,656 @@ private slots:
         s.inventories[s.storage] = {account_test::account(publicId, "public")};
         s.inventories["/test/vault-b/storage.json"] = {account_test::account(otherId, "public")};
     }
+
+
+
+    void walletResultLogIsOffByDefault() {
+        const QString all = diag_test::runCreateAndOpen(QByteArray());
+        QVERIFY(!all.contains("field_wallet_ui result:"));
+        QVERIFY(!diag_test::runCreateAndOpen("yes").contains("field_wallet_ui result:"));
+    }
+
+    void walletResultLogBasicHasCodesOnly() {
+        const QString all = diag_test::runCreateAndOpen("basic");
+        QVERIFY(all.contains("field_wallet_ui result: create ok=true state=open"));
+        QVERIFY(all.contains("field_wallet_ui result: open ok=true state=open"));
+        QVERIFY(all.contains("field_wallet_ui result: accounts ok=true"));
+        QVERIFY(!all.contains("vault-name"));
+        QVERIFY(!all.contains("balance="));
+        QVERIFY(!all.contains("accounts=1"));
+        diag_test::verifyNoSecrets(all);
+    }
+
+    void walletResultLogMetadataAddsCountsWithoutSecrets() {
+        const QString all = diag_test::runCreateAndOpen("metadata");
+        QVERIFY(all.contains("walletId=vault-name"));
+        QVERIFY(all.contains("accounts=1"));
+        QVERIFY(all.contains("balance="));
+        diag_test::verifyNoSecrets(all);
+    }
+
+    void nativeSendCancellationRequiresRecoveredRequest() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        backend.cancelPendingWalletTransaction(42);
+
+        QCOMPARE(account_test::state.sendStatusQueries, 0);
+        QCOMPARE(account_test::state.sendCancellations, 0);
+        QVERIFY(!backend.sendCancelError().isEmpty());
+    }
+
+    void nativeSendCancellationVerifiesExactRequest() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        const QString recipient(64, 'd');
+        const QString amount =
+            "e8030000000000000000000000000000";
+
+        account_test::state.sendRecoveryReply =
+            mockPendingRecovery(publicId, recipient, amount);
+
+        backend.refreshPendingWalletTransactions();
+
+        QVERIFY(backend.sendRecoveryError().isEmpty());
+
+        account_test::state.sendStatusReply =
+            mockPendingStatus(publicId, recipient, amount);
+
+        backend.cancelPendingWalletTransaction(42);
+
+        QCOMPARE(account_test::state.sendStatusQueries, 1);
+        QCOMPARE(account_test::state.sendCancellations, 0);
+
+        account_test::finishSendStatus();
+
+        QCOMPARE(account_test::state.sendCancellations, 1);
+        QCOMPARE(account_test::state.lastSendCancellationId, 42ULL);
+        QVERIFY(backend.sendCancelError().isEmpty());
+        QVERIFY(backend.sendCancelResult().contains("42"));
+    }
+
+    void nativeSendCancellationRejectsMismatchedDetails() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        const QString recipient(64, 'd');
+        const QString amount =
+            "e8030000000000000000000000000000";
+
+        account_test::state.sendRecoveryReply =
+            mockPendingRecovery(publicId, recipient, amount);
+
+        backend.refreshPendingWalletTransactions();
+
+        account_test::state.sendStatusReply =
+            mockPendingStatus(
+                publicId, recipient, amount, "keycard");
+
+        backend.cancelPendingWalletTransaction(42);
+        account_test::finishSendStatus();
+
+        QCOMPARE(account_test::state.sendCancellations, 0);
+        QVERIFY(!backend.sendCancelError().isEmpty());
+        QVERIFY(backend.sendCancelResult().isEmpty());
+    }
+
+    void nativeSendCancellationIgnoresStaleAccountCallback() {
+        account_test::state.inventories[
+            account_test::state.storage
+        ].append(account_test::account(otherId, "public"));
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        const QString recipient(64, 'd');
+        const QString amount =
+            "e8030000000000000000000000000000";
+
+        account_test::state.sendRecoveryReply =
+            mockPendingRecovery(publicId, recipient, amount);
+
+        backend.refreshPendingWalletTransactions();
+
+        account_test::state.sendStatusReply =
+            mockPendingStatus(publicId, recipient, amount);
+
+        backend.cancelPendingWalletTransaction(42);
+
+        QCOMPARE(account_test::state.sendStatusQueries, 1);
+        QCOMPARE(account_test::state.sendCancellations, 0);
+
+        backend.selectAccount(otherId);
+
+        account_test::finishSendStatus();
+
+        QCOMPARE(account_test::state.sendCancellations, 0);
+        QVERIFY(backend.sendCancelResult().isEmpty());
+    }
+
+    void nativeSendOldCallbackCannotOverwriteNewPreparation() {
+        FieldWalletBackend backend;
+
+        // Two software-backed public accounts.
+        account_test::state.inventories[
+            account_test::state.storage
+        ].append(account_test::account(otherId, "public"));
+
+        backend.refreshWallet();
+
+        QCOMPARE(backend.accountId(), publicId);
+
+        const QString recipientA(64, 'e');
+        const QString recipientB(64, 'f');
+
+        // Begin preparation A.
+        backend.prepareWalletSend(
+            publicId, recipientA, "100");
+
+        QVERIFY(backend.sendBusy());
+        QCOMPARE(account_test::state.sendPrepares, 1);
+        QCOMPARE(
+            account_test::state.pendingSendPrepares.size(),
+            std::size_t(1));
+
+        // Switching accounts invalidates preparation A.
+        backend.selectAccount(otherId);
+
+        QCOMPARE(backend.accountId(), otherId);
+        QVERIFY(!backend.sendBusy());
+
+        // Begin preparation B.
+        backend.prepareWalletSend(
+            otherId, recipientB, "256");
+
+        QVERIFY(backend.sendBusy());
+        QCOMPARE(account_test::state.sendPrepares, 2);
+        QCOMPARE(
+            account_test::state.pendingSendPrepares.size(),
+            std::size_t(2));
+
+        // Deliver stale preparation A first.
+        account_test::finishSendPrepareAt(0);
+
+        // A must not trigger status verification or
+        // disturb the newer preparation.
+        QCOMPARE(account_test::state.sendStatusQueries, 0);
+        QVERIFY(backend.sendBusy());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(backend.sendError().isEmpty());
+
+        // Now deliver preparation B.
+        account_test::finishSendPrepareAt(0);
+
+        QCOMPARE(account_test::state.sendStatusQueries, 1);
+        QVERIFY(backend.sendBusy());
+
+        // Complete B's status verification.
+        account_test::finishSendStatus();
+
+        QVERIFY(!backend.sendBusy());
+        QVERIFY(backend.sendError().isEmpty());
+
+        const QJsonObject verified =
+            QJsonDocument::fromJson(
+                backend.sendPreparedJson().toUtf8()
+            ).object();
+
+        QCOMPARE(
+            verified.value("accountId").toString(),
+            otherId.toLower());
+
+        QCOMPARE(
+            verified.value("destinationAccountId").toString(),
+            recipientB.toLower());
+
+        QCOMPARE(
+            verified.value("amountLe16Hex").toString(),
+            QString("00010000000000000000000000000000"));
+
+        QCOMPARE(
+            verified.value("status").toString(),
+            QString("pending"));
+
+        QCOMPARE(
+            verified.value("signingSource").toString(),
+            QString("software"));
+    }
+
+    void prepareVerifiedSend(FieldWalletBackend& backend) {
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+    }
+
+    void sendFeeReviewShowsVerifiedFee() {
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+
+        backend.reviewWalletSend(42);
+        QVERIFY(backend.sendReviewBusy());
+        QCOMPARE(account_test::state.lastReviewId, 42ULL);
+        account_test::state.pendingReview();
+
+        QVERIFY(!backend.sendReviewBusy());
+        QVERIFY(backend.sendReviewError().isEmpty());
+        const auto review = QJsonDocument::fromJson(
+            backend.sendFeeReviewJson().toUtf8()).object();
+        QCOMPARE(review.value("requestId").toString(), QString("42"));
+        QCOMPARE(review.value("maxCharge").toString(), QString("1200"));
+        QCOMPARE(review.value("feeAtHead").toString(), QString("900"));
+        QCOMPARE(review.value("tip").toString(), QString("5"));
+        QCOMPARE(review.value("payer").toString(), QString("Payer1111"));
+    }
+
+    void sendFeeReviewRefusesUnpreparedOrMismatchedRequests() {
+        FieldWalletBackend backend;
+        backend.reviewWalletSend(42);  // nothing prepared
+        QCOMPARE(account_test::state.reviews, 0);
+
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(7);  // not the prepared request
+        QCOMPARE(account_test::state.reviews, 0);
+        QVERIFY(!backend.sendReviewError().isEmpty());
+    }
+
+    void sendFeeReviewRejectsMalformedOrForeignResponses() {
+        const QList<QJsonObject> bad = {
+            {{"ok", true}, {"requestId", 43}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "900"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "-1"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "900"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "sponsored"}, {"maxCharge", "1"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "1"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "0100"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "1"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1"}, {"tip", "5"},
+                {"payer", ""}, {"feeAtHead", "1"}}}},
+        };
+        for (const QJsonObject& reply : bad) {
+            init();
+            FieldWalletBackend backend;
+            prepareVerifiedSend(backend);
+            account_test::state.reviewReply = account_test::encode(reply);
+            backend.reviewWalletSend(42);
+            account_test::state.pendingReview();
+            QVERIFY(backend.sendFeeReviewJson().isEmpty());
+            QCOMPARE(backend.sendReviewError(),
+                     QString("review: fee review verification failed"));
+        }
+
+        init();
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        account_test::state.reviewReply = account_test::encode(
+            {{"ok", false}, {"code", "fee_review_would_revert"}});
+        backend.reviewWalletSend(42);
+        account_test::state.pendingReview();
+        QCOMPARE(backend.sendReviewError(), QString("review: fee_review_would_revert"));
+    }
+
+    void sendFeeReviewIgnoresStaleCallbacks() {
+        account_test::state.inventories[account_test::state.storage]
+            .append(account_test::account(otherId, "public"));
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(42);
+
+        // Switching accounts invalidates the preparation and its review.
+        backend.selectAccount(otherId);
+        account_test::state.pendingReview();
+
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(backend.sendReviewError().isEmpty());
+        QVERIFY(!backend.sendReviewBusy());
+    }
+
+    void walletHistorySurfacesSafetySignals() {
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()},
+             {"executionUnsafe", true}, {"unmatchedQuarantine", 2}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        QVERIFY(backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 2);
+
+        // Older cores omit the fields: clear.
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()}});
+        backend.refreshWalletTransactions();
+        QVERIFY(!backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 0);
+
+        // Malformed values fail toward the warning.
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray()},
+             {"executionUnsafe", "no"}, {"unmatchedQuarantine", -1}});
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(), 1);
+        QVERIFY(!backend.walletTransactionsError().isEmpty());
+    }
+
+    void recoveryBackupConfirmationNamesItsWallet() {
+        FieldWalletBackend backend;
+        // Right after creation: the live wallet (empty path).
+        backend.clearRecoveryPhrase();
+        QCOMPARE(account_test::state.backupConfirms, 1);
+        QVERIFY(account_test::state.lastBackupPath.isEmpty());
+
+        // After a restart: exactly the wallet the user picked.
+        const QString named = QStringLiteral("/test/wallet/wallets/named/storage.json");
+        backend.confirmWalletBackup(named);
+        QCOMPARE(account_test::state.backupConfirms, 2);
+        QCOMPARE(account_test::state.lastBackupPath, named);
+
+        // No wallet named: refused locally, never sent as "the default".
+        backend.confirmWalletBackup(QString());
+        QCOMPARE(account_test::state.backupConfirms, 2);
+        QVERIFY(backend.walletError().contains("wallet_required"));
+
+        // A core refusal is surfaced.
+        account_test::state.backupConfirmReply = account_test::encode(
+            {{"ok", false}, {"code", "wallet_not_managed"}});
+        backend.confirmWalletBackup(named);
+        QVERIFY(backend.walletError().contains("wallet_not_managed"));
+    }
+
+    static QJsonObject zonePreview(const QString& code) {
+        return QJsonObject{
+            {"ok", true}, {"code", code}, {"pendingReopen", false},
+            {"network", "lez-testnet"}, {"sequencer", "https://testnet.lez.logos.co"},
+            {"channelId", QString(64, '4')}, {"genesisHash", QString(64, 'e')},
+            {"zoneId", QString(64, 'a')}, {"source", "verified from own node"}};
+    }
+
+    void zoneBindingPreviewIsVerifiedBeforeShowing() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+        QVERIFY(backend.zoneBindingError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(backend.zoneBindingJson().toUtf8()).object();
+        QCOMPARE(shown.value("code").toString(), QString("zone_bindable"));
+        QCOMPARE(shown.value("zoneId").toString(), QString(64, 'a'));
+
+        // Any malformed pin field rejects the whole preview.
+        const QList<QPair<QString, QJsonValue>> bad = {
+            {"zoneId", QString(63, 'a')}, {"zoneId", QString(64, 'A')},
+            {"genesisHash", "xyz"}, {"source", ""}, {"code", "zone_verified"},
+            {"pendingReopen", "no"}};
+        for (const auto& [key, value] : bad) {
+            QJsonObject preview = zonePreview("zone_bindable");
+            preview[key] = value;
+            account_test::state.zonePreviewReply = QString::fromUtf8(
+                QJsonDocument(preview).toJson(QJsonDocument::Compact));
+            backend.refreshZoneBinding();
+            QVERIFY(backend.zoneBindingJson().isEmpty());
+            QVERIFY(!backend.zoneBindingError().isEmpty());
+        }
+    }
+
+    void zoneBindingOnlyBindsTheZoneShown() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        account_test::state.zoneBindReply = account_test::encode(
+            {{"ok", true}, {"code", "zone_bound"}, {"reopenRequired", true}});
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+
+        backend.bindWalletZone(QString(64, 'b'));   // not the zone shown
+        QCOMPARE(account_test::state.zoneBinds, 0);
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_confirmation_stale"));
+
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(account_test::state.zoneBinds, 1);
+        QCOMPARE(account_test::state.lastBoundZone, QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_bound"));
+
+        // Already bound: nothing further can be sent.
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_already_bound")).toJson(QJsonDocument::Compact));
+        backend.refreshZoneBinding();
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(account_test::state.zoneBinds, 1);
+    }
+
+    void zoneBindingReportsCoreRefusal() {
+        account_test::state.zonePreviewReply = QString::fromUtf8(
+            QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+        account_test::state.zoneBindReply = account_test::encode(
+            {{"ok", false}, {"code", "wallet_zone_conflict"}});
+        FieldWalletBackend backend;
+        backend.refreshZoneBinding();
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("wallet_zone_conflict"));
+        QVERIFY(backend.zoneBindingError().isEmpty());
+        QVERIFY(!backend.zoneBindingBusy());
+
+        // A lost or unparseable reply is never taken as success.
+        account_test::state.zoneBindReply = QStringLiteral("{oops");
+        backend.bindWalletZone(QString(64, 'a'));
+        QCOMPARE(backend.zoneBindingResult(), QString("zone_binding_unconfirmed"));
+    }
+
+    void walletHistoryShowsVerifiedOutcomes() {
+        const QString hash(64, 'c');
+        QJsonArray requests;
+        requests.append(history_test::historyEntry("submitted", hash, true));
+        requests.append(history_test::historyEntry("included", hash, false));
+        requests.append(history_test::historyEntry("indeterminate", "", false));
+        requests.append(history_test::historyEntry("failed", "", false));
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", requests}});
+
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(
+            backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(), 4);
+        QCOMPARE(shown[0].toObject().value("outcome").toString(), QString("submitted"));
+        QCOMPARE(shown[0].toObject().value("txHash").toString(), hash);
+        QCOMPARE(shown[1].toObject().value("outcome").toString(), QString("included"));
+        QCOMPARE(shown[2].toObject().value("outcome").toString(), QString("indeterminate"));
+        QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
+    }
+
+    void walletHistoryRejectsMalformedEntriesEntirely() {
+        const QString hash(64, 'c');
+        const QList<QJsonObject> bad = {
+            history_test::historyEntry("succeeded", hash, true),      // unknown label
+            history_test::historyEntry("submitted", "xyz", true),      // bad hash
+            history_test::historyEntry("submitted", "", true),         // pollable without hash
+            [] { auto e = history_test::historyEntry("pending", "", false); e["requestId"] = "7"; return e; }(),
+            [] { auto e = history_test::historyEntry("pending", "", false); e["accountId"] = "short"; return e; }(),
+            [] { auto e = history_test::historyEntry("pending", "", false); e["amountLe16Hex"] = "01"; return e; }(),
+        };
+        for (const QJsonObject& entry : bad) {
+            init();
+            QJsonArray requests;
+            requests.append(history_test::historyEntry("pending", "", false));
+            requests.append(entry);
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", requests}});
+            FieldWalletBackend backend;
+            backend.refreshWalletTransactions();
+            QCOMPARE(backend.walletTransactionsJson(), QString("[]"));
+            QVERIFY(!backend.walletTransactionsError().isEmpty());
+        }
+    }
+
+    void walletPollRefreshesHistoryAndNeverRunsTwice() {
+        FieldWalletBackend backend;
+        backend.pollWalletTransaction(7);
+        backend.pollWalletTransaction(7);
+        QCOMPARE(account_test::state.polls, 1);
+        QVERIFY(backend.walletPollBusy());
+        QCOMPARE(account_test::state.transactionLists, 0);
+
+        account_test::state.pendingPoll();
+        QVERIFY(!backend.walletPollBusy());
+        QCOMPARE(account_test::state.transactionLists, 1);
+    }
+
+    void nativeSendPreparationSucceeds() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        const QString recipient(64, 'd');
+
+        backend.prepareWalletSend(publicId, recipient, "256");
+
+        QVERIFY(backend.sendBusy());
+        QCOMPARE(account_test::state.sendPrepares, 1);
+        QCOMPARE(account_test::state.sendAmount,
+                 QString("00010000000000000000000000000000"));
+
+        account_test::finishSendPrepare();
+
+        QCOMPARE(account_test::state.sendStatusQueries, 1);
+        QVERIFY(backend.sendBusy());
+
+        account_test::finishSendStatus();
+
+        QVERIFY(!backend.sendBusy());
+        QVERIFY(backend.sendError().isEmpty());
+
+        const auto verified = QJsonDocument::fromJson(
+            backend.sendPreparedJson().toUtf8()).object();
+
+        QCOMPARE(verified.value("requestId").toString(), QString("42"));
+        QCOMPARE(verified.value("accountId").toString(), publicId);
+        QCOMPARE(verified.value("destinationAccountId").toString(), recipient);
+        QCOMPARE(verified.value("status").toString(), QString("pending"));
+        QCOMPARE(verified.value("signingSource").toString(), QString("software"));
+    }
+
+    void nativeSendRejectsDuplicatePreparation() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        const QString recipient(64, 'd');
+
+        backend.prepareWalletSend(publicId, recipient, "1");
+        backend.prepareWalletSend(publicId, recipient, "1");
+
+        QCOMPARE(account_test::state.sendPrepares, 1);
+
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+
+        backend.prepareWalletSend(publicId, recipient, "1");
+
+        QCOMPARE(account_test::state.sendPrepares, 1);
+        QVERIFY(!backend.sendError().isEmpty());
+    }
+
+    void nativeSendRejectsMismatchedRequestId() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        account_test::state.sendStatusReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 999},
+            {"accountId", publicId},
+            {"destinationAccountId", QString(64, 'd')},
+            {"amountLe16Hex", "01000000000000000000000000000000"},
+            {"signingSource", "software"},
+            {"status", "pending"}
+        });
+
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "1");
+
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+
+        QVERIFY(!backend.sendError().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+    }
+
+    void nativeSendIgnoresStaleAccountCallback() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "1");
+
+        QVERIFY(backend.sendBusy());
+
+        // Switching accounts invalidates the pending generation.
+        account_test::state.inventories[account_test::state.storage]
+            .append(account_test::account(privateId, "private"));
+
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+
+        QVERIFY(!backend.sendBusy());
+
+        account_test::finishSendPrepare();
+
+        QCOMPARE(account_test::state.sendStatusQueries, 0);
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QCOMPARE(backend.accountId(), privateId);
+    }
+
+    void nativeSendAllowsRetryAfterFailure() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        account_test::state.sendPrepareTransportFailure = true;
+
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "1");
+        account_test::finishSendPrepare();
+
+        QVERIFY(!backend.sendBusy());
+        QVERIFY(!backend.sendError().isEmpty());
+
+        account_test::state.sendPrepareTransportFailure = false;
+
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "1");
+
+        QCOMPARE(account_test::state.sendPrepares, 2);
+
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+
+        QVERIFY(backend.sendError().isEmpty());
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+    }
+
+    void nativeSendRejectsKeycardSigningSource() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        account_test::state.sendStatusReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 42},
+            {"accountId", publicId},
+            {"destinationAccountId", QString(64, 'd')},
+            {"amountLe16Hex", "01000000000000000000000000000000"},
+            {"signingSource", "keycard"},
+            {"status", "pending"}
+        });
+
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "1");
+
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+
+        QVERIFY(!backend.sendError().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+    }
+
     void createsPrivateAlongsideExistingPublicAndSelectsIt() {
         FieldWalletBackend backend;
         backend.refreshWallet();
@@ -36,7 +779,7 @@ private slots:
         QVERIFY(backend.accountBusy());
         backend.createPrivateAccount();
         QCOMPARE(account_test::state.creates, 1);
-        backend.switchWallet("ignored", "/test/vault-b/storage.json");
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
         QCOMPARE(account_test::state.switches, 0);
         account_test::finish();
         QVERIFY(!backend.accountBusy());
@@ -58,15 +801,24 @@ private slots:
             FieldWalletBackend backend;
             backend.refreshWallet();
             backend.selectAccount(privateId);
-            backend.switchWallet("ignored", "/test/vault-b/storage.json");
+            backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
             QCOMPARE(backend.accountId(), otherId);
-            backend.switchWallet("ignored", "/test/vault-a/storage.json");
+            backend.switchWallet("ignored", "/test/vault-a/storage.json", {});
             QCOMPARE(backend.accountId(), privateId);
         }
         FieldWalletBackend reopened;
         reopened.refreshWallet();
         QCOMPARE(reopened.accountId(), privateId);
         QCOMPARE(reopened.accountKind(), QString("private"));
+    }
+    void unlockPasswordReachesOpenAndSwitchCalls() {
+        FieldWalletBackend backend;
+        backend.openWallet("ignored", "/test/vault-a/storage.json",
+                           "test-unlock-phrase");
+        QVERIFY(account_test::state.openPasswordForwarded);
+        backend.switchWallet("ignored", "/test/vault-b/storage.json",
+                             "test-unlock-phrase");
+        QVERIFY(account_test::state.switchPasswordForwarded);
     }
     void accountNamesPersistAndStayScopedToTheirWallet() {
         account_test::state.inventories[account_test::state.storage].append(account_test::account(privateId, "private"));
@@ -78,11 +830,11 @@ private slots:
             backend.renameAccount(privateId, "Private savings");
             auto accounts = QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array();
             QCOMPARE(accounts.at(1).toObject().value("name").toString(), QString("Private savings"));
-            backend.switchWallet("ignored", "/test/vault-b/storage.json");
+            backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
             accounts = QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array();
             QCOMPARE(accounts.first().toObject().value("name").toString(), QString("Private account 1"));
             backend.renameAccount(privateId, "Separate wallet");
-            backend.switchWallet("ignored", "/test/vault-a/storage.json");
+            backend.switchWallet("ignored", "/test/vault-a/storage.json", {});
         }
         FieldWalletBackend reopened;
         reopened.refreshWallet();
@@ -154,6 +906,136 @@ private slots:
         QVERIFY(backend.walletError().contains("lez_error"));
         QCOMPARE(QJsonDocument::fromJson(backend.accountsJson().toUtf8()).array().size(), 1);
     }
+    void uncertainPersistenceHidesAccountsUntilRestart() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::state.creationReply =
+            "{\"ok\":false,\"code\":\"account_persistence_unverified\",\"restartRequired\":true}";
+        backend.createPrivateAccount();
+        account_test::finish();
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
+        QVERIFY(backend.accountsJson() == QStringLiteral("[]"));
+        QVERIFY(backend.walletError().contains("Restart"));
+        const int creates = account_test::state.creates;
+        backend.createPublicAccount();
+        QCOMPARE(account_test::state.creates, creates);
+
+        // Model an unsaved account that remains in LEZ's live inventory.
+        account_test::state.inventories[account_test::state.storage].append(
+            account_test::account(privateId, "private"));
+        account_test::state.statusReply =
+            "{\"ok\":false,\"code\":\"account_persistence_unverified\",\"restartRequired\":true}";
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
+        QVERIFY(backend.walletError().contains("Restart"));
+    }
+    void incompleteChainSyncIsShownAndBlocksPreparation() {
+        FieldWalletBackend backend;
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", account_test::state.storage + ".config"},
+            {"storagePath", account_test::state.storage}, {"syncComplete", false}});
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("open"));
+        QVERIFY(backend.syncIncomplete());
+        backend.prepareWalletSend(publicId, QString(64, 'e'), "100");
+        QCOMPARE(account_test::state.sendPrepares, 0);
+        QVERIFY(backend.sendError().contains("sync"));
+        QVERIFY(!backend.sendBusy());
+
+        // Only a proven sync clears the state.
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", account_test::state.storage + ".config"},
+            {"storagePath", account_test::state.storage}, {"syncComplete", true}});
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        account_test::state.statusReply.clear();
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+    }
+    void syncStateFailsTowardUnverified() {
+        auto& st = account_test::state;
+        const QString storage = st.storage;
+        auto reply = [&](const QJsonValue& sync, bool present) {
+            QJsonObject o{{"ok", true}, {"state", "open"},
+                {"configPath", storage + ".config"}, {"storagePath", storage}};
+            if (present)
+                o.insert("syncComplete", sync);
+            return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        };
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+
+        // Repeated open of an incomplete-sync wallet: the module's early
+        // same-wallet answer carries the state, and it stays incomplete.
+        st.statusReply = reply(false, true);
+        for (int i = 0; i < 3; ++i) {
+            backend.openWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+        }
+        // Same-wallet switch while sync is incomplete.
+        const int switches = st.switches;
+        backend.switchWallet("ignored", storage, "test-unlock-phrase");
+        QCOMPARE(st.switches, switches + 1);
+        QVERIFY(backend.syncIncomplete());
+
+        // Missing or malformed fields never count as complete, including a
+        // "complete" answer arriving while a sync retry is still running.
+        st.statusReply = reply(true, true);
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        const QList<QPair<QJsonValue, bool>> unverified = {
+            {QJsonValue(), false}, {QJsonValue(QJsonValue::Null), true},
+            {QJsonValue("true"), true}, {QJsonValue(1), true}, {QJsonValue("yes"), true},
+            {QJsonValue(QJsonArray{true}), true}, {QJsonValue(QJsonObject{{"ok", true}}), true}};
+        for (const auto& [value, present] : unverified) {
+            st.statusReply = reply(true, true);
+            backend.refreshWallet();
+            QVERIFY(!backend.syncIncomplete());
+            st.statusReply = reply(value, present);
+            backend.openWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+            st.statusReply = reply(true, true);
+            backend.refreshWallet();
+            st.statusReply = reply(value, present);
+            backend.switchWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+            st.statusReply = reply(value, present);
+            backend.refreshWallet();
+            QVERIFY(backend.syncIncomplete());
+        }
+
+        // A failed sync retry keeps the warning and the preparation refusal.
+        st.statusReply = reply(false, true);
+        backend.refreshWallet();
+        QVERIFY(backend.syncIncomplete());
+        const int prepares = st.sendPrepares;
+        backend.prepareWalletSend(publicId, QString(64, 'e'), "100");
+        QCOMPARE(st.sendPrepares, prepares);
+        QVERIFY(backend.sendError().contains("sync"));
+
+        // A successful sync clears it.
+        st.statusReply = reply(true, true);
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        st.statusReply.clear();
+    }
+    void busyAccountPersistenceIsRetryableWithoutClearingAccounts() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::state.creationReply =
+            "{\"ok\":false,\"code\":\"account_persistence_busy\"}";
+        backend.createPublicAccount();
+        account_test::finish();
+        QCOMPARE(backend.walletState(), QString("open"));
+        QCOMPARE(backend.accountId(), publicId);
+        QVERIFY(backend.accountsLoaded());
+        QVERIFY(backend.walletError().contains("Wait and retry"));
+    }
     void transportFailureReportsUnknownOutcome() {
         FieldWalletBackend backend;
         backend.refreshWallet();
@@ -161,7 +1043,9 @@ private slots:
         backend.createPrivateAccount();
         account_test::finish();
         QVERIFY(!backend.accountBusy());
-        QCOMPARE(backend.accountId(), publicId);
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.accountId().isEmpty());
         QVERIFY(backend.walletError().contains("unknown"));
     }
     void balanceFailureKeepsPrivateAccountAndClearsPreviousBalance() {

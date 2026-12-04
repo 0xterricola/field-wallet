@@ -146,9 +146,9 @@ LOGOS_TEST(permission_repository_leaves_no_temp_file_after_save) {
 
     LOGOS_ASSERT_TRUE(repository.save(store));
 
-    const std::filesystem::path temporary =
-        path.string() + ".tmp";
-
-    LOGOS_ASSERT_FALSE(
-        std::filesystem::exists(temporary));
+    // Only the store itself remains: no temporary file of any name.
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        const std::string name = entry.path().filename().string();
+        LOGOS_ASSERT_TRUE(name.find("atomic.json.tmp") == std::string::npos);
+    }
 }

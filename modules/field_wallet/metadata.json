@@ -20,11 +20,7 @@
       "build": [],
       "runtime": ["nlohmann_json"]
     },
-    "external_libraries": [
-      {
-        "name": "wallet_ffi"
-      }
-    ],
+    "external_libraries": [],
     "cmake": {
       "find_packages": [],
       "extra_sources": [],

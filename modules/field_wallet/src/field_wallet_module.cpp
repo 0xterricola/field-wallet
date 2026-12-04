@@ -1,3 +1,4 @@
+#include "transaction_signing_policy.h"
 #include "field_wallet_module.h"
 #include "provider_identity.h"
 #include "provider_access.h"
@@ -7,22 +8,45 @@
 #include "provider_authorization.h"
 #include "provider_persistence.h"
 #include "approval_authorization.h"
+#include "approval_request_policy.h"
+#include "wallet_recovery_policy.h"
+#include "wallet_preparation_policy.h"
+#include "wallet_lifecycle_gate.h"
+#include "wallet_config_schema.h"
+#include "diagnostic_log.h"
+#include "submission_gate.h"
+#include "zone_binding.h"
+#include "zone_binding_store.h"
+#include "recovery_backup.h"
+#include "transaction_status_view.h"
+#include "transaction_request_persistence.h"
+#include "durable_file.h"
+#include "restore_guard.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <vector>
-
-extern "C" {
-#include <wallet_ffi.h>
-}
 
 
 FieldWalletModule::FieldWalletModule() = default;
 
 FieldWalletModule::~FieldWalletModule() = default;
+
+std::string FieldWalletModule::activeWalletScope() const
+{
+    if (!wallet_open_ || current_storage_path_.empty())
+        return {};
+
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(
+        current_storage_path_, error);
+    return error ? std::string{} : canonical.string();
+}
 
 
 namespace {
@@ -71,21 +95,47 @@ loadOwnedAccounts(
 }
 
 
-constexpr int64_t kWalletFfiSuccess = 0;
 
-std::string ffiBytes32ToHex(const FfiBytes32& bytes)
+// Determine transaction signing authority within Field Wallet.
+// The active Keycard account is hardware-backed; otherwise
+// require the account in LEZ Core's native inventory.
+std::optional<field::SigningSource> resolveSigningSource(
+    LogosModules& logos_modules,
+    const std::string& account_id,
+    field::AccountKind account_kind,
+    const std::string& keycard_account_id)
 {
-    static constexpr char kHex[] = "0123456789abcdef";
+    if (!keycard_account_id.empty() &&
+        account_id == keycard_account_id) {
+        if (account_kind != field::AccountKind::Public)
+            return std::nullopt;
 
-    std::string result(64, '0');
-
-    for (size_t i = 0; i < 32; ++i) {
-        result[i * 2] = kHex[(bytes.data[i] >> 4) & 0x0f];
-        result[i * 2 + 1] = kHex[bytes.data[i] & 0x0f];
+        return field::SigningSource::Keycard;
     }
 
-    return result;
+    logos::CallError error;
+    const auto raw = logos_modules.lez_core.list_accounts(&error);
+
+    if (!error.ok())
+        return std::nullopt;
+
+    const auto accounts = field::parseOwnedAccounts(raw);
+
+    if (!accounts.has_value())
+        return std::nullopt;
+
+    const auto account =
+        field::findOwnedAccount(*accounts, account_id);
+
+    if (!account.has_value() ||
+        account->account_kind != account_kind) {
+        return std::nullopt;
+    }
+
+    return field::SigningSource::Software;
 }
+
+constexpr int64_t kWalletFfiSuccess = 0;
 
 constexpr const char* kDefaultSequencer =
     "https://testnet.lez.logos.co";
@@ -93,7 +143,6 @@ constexpr const char* kDefaultSequencer =
 struct WalletPaths {
     std::string config;
     std::string storage;
-    std::string statistics;
 };
 
 bool lezDependencyReady(
@@ -126,8 +175,6 @@ std::optional<WalletPaths> defaultWalletPaths(
         (root / "config.json").string();
     paths.storage =
         (root / "storage.json").string();
-    paths.statistics =
-        (root / "statistics.json").string();
 
     return paths;
 }
@@ -143,8 +190,6 @@ WalletPaths walletPathsInDirectory(
     paths.storage =
         (root / "storage.json").string();
 
-    paths.statistics =
-        (root / "statistics.json").string();
 
     return paths;
 }
@@ -196,19 +241,220 @@ WalletPaths namedWalletPaths(
     );
 }
 
-std::string statisticsPathFor(
-    const std::string& storage_path)
+struct ManagedWallet {
+    std::string id;
+    std::string name;
+    WalletPaths paths;
+};
+
+// The default wallet plus every named wallet directory (no symlinks, safe
+// names only) that holds both config and storage.
+std::optional<std::vector<ManagedWallet>> listManagedWallets(
+    const WalletPaths& default_paths)
 {
-    return (
-        std::filesystem::path(storage_path)
-            .parent_path() /
-        "statistics.json"
-    ).string();
+    std::vector<ManagedWallet> wallets;
+
+    if (std::filesystem::exists(default_paths.config) &&
+        std::filesystem::exists(default_paths.storage))
+        wallets.push_back({"default", "LEZ Wallet", default_paths});
+
+    const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
+    std::error_code ec;
+    if (!std::filesystem::exists(wallets_root, ec) || ec)
+        return wallets;
+
+    std::vector<std::filesystem::path> directories;
+    std::filesystem::directory_iterator iterator(wallets_root, ec);
+    const std::filesystem::directory_iterator end;
+    while (!ec && iterator != end) {
+        const std::filesystem::directory_entry entry = *iterator;
+        std::error_code status_error;
+        const std::filesystem::file_status status = entry.symlink_status(status_error);
+        if (!status_error && std::filesystem::is_directory(status) &&
+            !std::filesystem::is_symlink(status))
+            directories.push_back(entry.path());
+        iterator.increment(ec);
+    }
+    if (ec)
+        return std::nullopt;
+
+    std::sort(directories.begin(), directories.end());
+    for (const auto& directory : directories) {
+        const std::string wallet_name = directory.filename().string();
+        if (!isSafeWalletName(wallet_name))
+            continue;
+        const WalletPaths wallet_paths = walletPathsInDirectory(directory);
+        if (!std::filesystem::exists(wallet_paths.config) ||
+            !std::filesystem::exists(wallet_paths.storage))
+            continue;
+        // A restore that did not prove its outcome may hold a vault with a
+        // random, unseen seed: listed separately, never as openable.
+        if (field::restorePendingAt(wallet_paths.storage))
+            continue;
+        wallets.push_back({wallet_name, wallet_name, wallet_paths});
+    }
+    return wallets;
+}
+
+// Forward declarations (defined below).
+std::optional<std::filesystem::path> configuredDisposableRoot();
+bool disposableRootRequested();
+
+// A wallet file together with the verified folder its writes are anchored
+// to. Nothing below the anchor is followed if it is a symlink.
+struct AnchoredPath {
+    std::filesystem::path anchor;   // canonical directory
+    std::filesystem::path target;   // strictly inside anchor
+};
+
+bool relativeInside(const std::filesystem::path& relative)
+{
+    if (relative.empty() || relative.is_absolute())
+        return false;
+    for (const auto& component : relative)
+        if (component == "..")
+            return false;
+    return true;
+}
+
+// Anchor rules:
+//  - a configured disposable root (the tester data folder) is the anchor;
+//  - a configured but invalid root yields no anchor (fail closed);
+//  - otherwise the default wallet directory, for managed wallets under it;
+//  - otherwise the wallet file's own directory (a folder the user opened).
+std::optional<AnchoredPath> anchoredWalletPath(
+    const std::string& wallet_file,
+    const std::optional<WalletPaths>& defaults)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path file(wallet_file);
+    if (!file.is_absolute())
+        return std::nullopt;
+
+    if (const auto root = configuredDisposableRoot()) {
+        fs::path relative = file.lexically_normal().lexically_relative(*root);
+        if (!relativeInside(relative)) {
+            const fs::path parent = fs::weakly_canonical(file.parent_path(), ec);
+            if (ec)
+                return std::nullopt;
+            relative = (parent / file.filename()).lexically_relative(*root);
+        }
+        if (!relativeInside(relative))
+            return std::nullopt;
+        return AnchoredPath{*root, *root / relative};
+    }
+    if (disposableRootRequested())
+        return std::nullopt;
+
+    if (defaults.has_value()) {
+        const fs::path base = fs::path(defaults->storage).parent_path();
+        const fs::path relative = file.lexically_normal().lexically_relative(base);
+        if (relativeInside(relative)) {
+            fs::create_directories(base, ec);
+            if (ec)
+                return std::nullopt;
+            const fs::path anchor = fs::canonical(base, ec);
+            if (ec)
+                return std::nullopt;
+            return AnchoredPath{anchor, anchor / relative};
+        }
+    }
+
+    const fs::path anchor = fs::canonical(file.parent_path(), ec);
+    if (ec)
+        return std::nullopt;
+    return AnchoredPath{anchor, anchor / file.filename()};
+}
+
+bool syncSavedWalletStorage(LogosModules& logos_modules,
+                            const std::string& storage_path)
+{
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(logos_modules, path_error);
+    if (!path_error.ok())
+        return false;
+    const auto anchored = anchoredWalletPath(storage_path, defaults);
+    return anchored.has_value() &&
+        field::syncFileAndParentUnder(anchored->anchor, anchored->target);
+}
+
+// Syncs the open wallet to the chain tip and proves it (restore_guard.h,
+// chainSyncProven): a zero height from an unreachable chain never counts.
+bool syncWalletToChainTip(LogosModules& logos_modules, int sync_timeout_ms)
+{
+    logos::CallError height_error;
+    const int64_t tip = logos_modules.lez_core.get_current_block_height(&height_error, 120000);
+    if (!height_error.ok() || tip <= 0)
+        return false;
+    logos::CallError sync_error;
+    const int64_t synced = logos_modules.lez_core.sync_to_block(tip, &sync_error, sync_timeout_ms);
+    logos::CallError last_error;
+    const int64_t last = logos_modules.lez_core.get_last_synced_block(&last_error, 120000);
+    return field::chainSyncProven(height_error.ok(), tip, sync_error.ok(), synced,
+                                  kWalletFfiSuccess, last_error.ok(), last);
+}
+
+// Wallet folders carrying a restore marker (see restore_guard.h). They are
+// preserved in place and reported with their state; nothing here changes them.
+struct QuarantinedRestore {
+    std::string name;
+    WalletPaths paths;
+    field::RestoreInspection inspection;
+};
+
+std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
+    const WalletPaths& defaults)
+{
+    std::vector<QuarantinedRestore> found;
+    const std::filesystem::path root = managedWalletsRoot(defaults);
+    std::error_code ec;
+    const std::filesystem::file_status root_status = std::filesystem::symlink_status(root, ec);
+    if (ec)
+        return found;  // no named wallets yet
+    if (!std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status))
+        return std::nullopt;
+    std::vector<std::filesystem::path> directories;
+    std::filesystem::directory_iterator iterator(root, ec);
+    const std::filesystem::directory_iterator end;
+    while (!ec && iterator != end) {
+        std::error_code status_error;
+        const std::filesystem::file_status status = iterator->symlink_status(status_error);
+        if (!status_error && std::filesystem::is_directory(status) &&
+            !std::filesystem::is_symlink(status))
+            directories.push_back(iterator->path());
+        iterator.increment(ec);
+    }
+    if (ec)
+        return std::nullopt;
+    std::sort(directories.begin(), directories.end());
+    for (const auto& directory : directories) {
+        const std::string name = directory.filename().string();
+        if (!isSafeWalletName(name))
+            continue;
+        const WalletPaths paths = walletPathsInDirectory(directory);
+        if (!field::restorePendingAt(paths.storage))
+            continue;
+        found.push_back({name, paths, field::inspectRestore(directory)});
+    }
+    return found;
+}
+
+// A named wallet's folder, expressed under its verified anchor.
+std::optional<AnchoredPath> anchoredWalletFolder(
+    const WalletPaths& wallet_paths,
+    const WalletPaths& defaults)
+{
+    const auto storage = anchoredWalletPath(wallet_paths.storage, defaults);
+    if (!storage.has_value())
+        return std::nullopt;
+    return AnchoredPath{storage->anchor, storage->target.parent_path()};
 }
 
 bool writeWalletConfig(
     const std::string& config_path,
-    const std::string& sequencer_addr)
+    const std::string& sequencer_addr,
+    const std::optional<WalletPaths>& defaults)
 {
     nlohmann::json config =
         nlohmann::json::object();
@@ -228,87 +474,221 @@ bool writeWalletConfig(
         }
     }
 
-    if (config.empty()) {
-        config["seq_poll_timeout"] = "30s";
-        config["seq_tx_poll_max_blocks"] = 15;
-        config["seq_poll_max_retries"] = 10;
-        config["seq_block_poll_max_amount"] = 100;
+    const std::string effective_sequencer =
+        sequencer_addr.empty()
+            ? std::string(kDefaultSequencer)
+            : sequencer_addr;
+
+    config = field::walletConfigForV04(config, effective_sequencer);
+
+    // Bind new configs to a reviewed zone when one exists (gate 2). A
+    // config already bound to a different zone is left as is; the binding
+    // check then reports wallet_zone_mismatch and execution stays closed.
+    if (const auto pin = field::zonePinForSequencer(effective_sequencer)) {
+        if (auto pinned = field::walletConfigWithZonePin(config, *pin))
+            config = std::move(*pinned);
     }
 
-    config["sequencers"] =
-        nlohmann::json::array({
-            {
-                {
-                    "sequencer_addr",
-                    sequencer_addr.empty()
-                        ? kDefaultSequencer
-                        : sequencer_addr
-                },
-                {"basic_auth", nullptr}
-            }
-        });
-
-    std::error_code ec;
-
-    std::filesystem::create_directories(
-        std::filesystem::path(config_path)
-            .parent_path(),
-        ec);
-
-    if (ec)
+    // The anchored write creates any missing folders itself, without
+    // following symlinks; nothing here creates them by path.
+    const auto anchored = anchoredWalletPath(config_path, defaults);
+    if (!anchored.has_value())
         return false;
-
-    std::ofstream output(
-        config_path,
-        std::ios::trunc);
-
-    if (!output)
-        return false;
-
-    output << config.dump(2) << '\n';
-    output.flush();
-
-    return output.good();
+    return field::writeFileDurablyUnder(
+        anchored->anchor, anchored->target, config.dump(2) + "\n");
 }
 
-constexpr const char* kRecoveryBackupPendingFile =
-    ".field-recovery-backup-pending";
-
-std::filesystem::path recoveryBackupPendingPath(
-    const std::string& storage_path)
+bool writeRecoveryMarkerFor(
+    const std::string& storage_path,
+    const std::optional<WalletPaths>& defaults)
 {
-    return std::filesystem::path(storage_path)
-        .parent_path() /
-        kRecoveryBackupPendingFile;
+    const auto anchored = anchoredWalletPath(storage_path, defaults);
+    return anchored.has_value() &&
+        field::writeRecoveryMarker(anchored->anchor, anchored->target.string());
 }
 
-bool writeRecoveryBackupPendingMarker(
-    const std::string& storage_path)
+// Failure cleanup. Every removal is anchored like the writes: a wallet
+// folder swapped for a symlink makes cleanup do nothing rather than delete
+// files elsewhere.
+void removeWalletFileAnchored(
+    const std::filesystem::path& file,
+    const std::optional<WalletPaths>& defaults)
 {
-    const std::filesystem::path marker =
-        recoveryBackupPendingPath(storage_path);
+    const auto anchored = anchoredWalletPath(file.string(), defaults);
+    bool removed = false;
+    if (anchored.has_value())
+        field::removeRegularFileUnder(anchored->anchor, anchored->target, removed);
+}
 
-    std::ofstream output(
-        marker,
-        std::ios::trunc);
+void removeWalletDirectoryAnchored(
+    const std::filesystem::path& directory,
+    const std::optional<WalletPaths>& defaults)
+{
+    const auto anchored = anchoredWalletPath(directory.string(), defaults);
+    bool removed = false;
+    if (anchored.has_value())
+        field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
+}
 
-    if (!output)
+// Calls the lez_core transfer for a request's route. `dry_run` simulates;
+// `fee_params_json` is "" for wallet defaults or pinned review parameters.
+std::string runLezTransfer(
+    LogosModules& logos_modules,
+    const field::TransactionRequest& request,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    switch (request.kind) {
+    case field::TransactionRequestKind::PublicNativeTransfer:
+        return logos_modules.lez_core.transfer_public(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
+        return logos_modules.lez_core.transfer_deshielded(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+        return logos_modules.lez_core.transfer_shielded_owned(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+        return logos_modules.lez_core.transfer_private_owned(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    }
+    return {};
+}
+
+// True only when the config parses and has the LEZ 0.3 shape. An unreadable
+// config is left to LEZ, which reports its own open failure.
+bool walletConfigIsLegacyV03(const std::string& config_path)
+{
+    std::ifstream input(config_path);
+
+    if (!input)
         return false;
 
-    output << "pending\n";
-    output.flush();
+    const nlohmann::json parsed =
+        nlohmann::json::parse(input, nullptr, false);
 
-    return output.good();
+    return field::isLegacyV03WalletConfig(parsed);
 }
 
-bool recoveryBackupPending(
-    const std::string& storage_path)
+// Opt-in outcome diagnostics (FIELD_WALLET_DIAGNOSTICS). Allowlisted keys
+// only; see diagnostic_log.h. Written to stdout, which the Logos host
+// forwards to its log.
+std::string diagnosticDump(
+    const char* operation,
+    const nlohmann::json& out)
 {
-    return std::filesystem::exists(
-        recoveryBackupPendingPath(storage_path));
+    static const field::DiagnosticLevel level =
+        field::diagnosticLevelFrom(std::getenv(field::kDiagnosticsEnv));
+
+    const std::string line =
+        field::formatDiagnostic(operation, out, level);
+
+    if (!line.empty()) {
+        std::cout << line << std::endl;
+    }
+
+    return out.dump();
+}
+
+std::string accountPersistenceRefusal(
+    const char* operation,
+    field::AccountPersistenceState::Status status)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    const bool restart_required =
+        status == field::AccountPersistenceState::Status::Unverified;
+    out["code"] = restart_required
+        ? "account_persistence_unverified" : "account_persistence_busy";
+    if (restart_required)
+        out["restartRequired"] = true;
+    return diagnosticDump(operation, out);
+}
+
+std::optional<std::string> restoreRefusal(
+    const char* operation,
+    field::RestoreGate::Status status)
+{
+    if (status == field::RestoreGate::Status::Idle)
+        return std::nullopt;
+    nlohmann::json out;
+    out["ok"] = false;
+    if (status == field::RestoreGate::Status::Running) {
+        out["code"] = "restore_in_progress";
+    } else {
+        out["code"] = "wallet_restore_unfinished";
+        out["restartRequired"] = true;
+    }
+    return diagnosticDump(operation, out);
+}
+
+std::string syncIncompleteRefusal(const char* operation)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = "wallet_sync_incomplete";
+    out["syncComplete"] = false;
+    return diagnosticDump(operation, out);
+}
+
+// Re-read on each lifecycle call so the disposable root cannot outlive the
+// operator's environment or marker file.
+// Whether the operator configured a disposable root at all (valid or not).
+bool disposableRootRequested()
+{
+    const char* value = std::getenv(field::kDisposableRootEnv);
+    return value != nullptr && *value != '\0';
+}
+
+std::optional<std::filesystem::path> configuredDisposableRoot()
+{
+    return field::resolveDisposableValidationRoot(
+        std::getenv(field::kDisposableRootEnv));
 }
 
 } // namespace
+
+void FieldWalletModule::refreshZoneBinding()
+{
+    verified_zone_id_.clear();
+    zone_binding_code_ = "zone_pin_missing";
+    zone_bound_pending_reopen_ = false;
+
+    if (!wallet_open_ || current_config_path_.empty())
+        return;
+
+    nlohmann::json config;
+    {
+        std::ifstream input(current_config_path_);
+        if (input)
+            config = nlohmann::json::parse(input, nullptr, false);
+    }
+
+    std::string sequencer;
+    if (config.is_object() && config.contains("sequencer") &&
+        config["sequencer"].is_object() &&
+        config["sequencer"].contains("sequencer_addr") &&
+        config["sequencer"]["sequencer_addr"].is_string()) {
+        sequencer = config["sequencer"]["sequencer_addr"].get<std::string>();
+    }
+
+    // lez_core 0.8.0 exposes no zone getter, so there is no observation to
+    // cross-check; the reviewed pin and the wallet's pinned zone decide.
+    const field::ZoneBindingResult result = field::evaluateZoneBinding(
+        field::zonePinForSequencer(sequencer), config, std::nullopt);
+
+    if (result.binding == field::ZoneBinding::Verified) {
+        verified_zone_id_ = result.verified_zone_id;
+        zone_binding_code_.clear();
+    } else {
+        zone_binding_code_ = field::zoneBindingCode(result.binding);
+    }
+}
 
 std::string FieldWalletModule::name() const {
     return "field_wallet";
@@ -323,47 +703,20 @@ std::string FieldWalletModule::lez_core_version() {
 }
 
 bool FieldWalletModule::keycard_available() {
-    const bool available = wallet_ffi_keycard_available();
-
-    if (!available) {
-        keycard_account_id_.clear();
-        keycard_key_path_.clear();
-    }
-
-    return available;
+    keycard_account_id_.clear();
+    keycard_key_path_.clear();
+    return false;
 }
 
 std::string FieldWalletModule::keycard_get_public_account(
     const std::string& pin,
     const std::string& key_path)
 {
+    (void)pin;
+    (void)key_path;
     keycard_account_id_.clear();
     keycard_key_path_.clear();
-
-    if (pin.empty() || key_path.empty())
-        return {};
-
-    FfiBytes32 account_id{};
-
-    const WalletFfiError error =
-        wallet_ffi_keycard_get_public_account(
-            pin.c_str(),
-            key_path.c_str(),
-            &account_id);
-
-    if (static_cast<int64_t>(error) != kWalletFfiSuccess) {
-        fprintf(
-            stderr,
-            "keycard_get_public_account: wallet FFI error %d\n",
-            static_cast<int>(error));
-        return {};
-    }
-
-    keycard_account_id_ =
-        ffiBytes32ToHex(account_id);
-    keycard_key_path_ = key_path;
-
-    return keycard_account_id_;
+    return {};
 }
 
 
@@ -406,9 +759,38 @@ std::string FieldWalletModule::caller_identity() {
     return out.dump();
 }
 
+// Every wallet, provider and approval entry point starts here. A process
+// that did not acquire the persistence lock (another instance owns the data
+// folder) or never completed initialization must not touch wallets at all:
+// lifecycle calls would otherwise reach lez_core directly.
+std::optional<std::string> FieldWalletModule::refuseIfNotOperational(const char* op)
+{
+    nlohmann::json out;
+    if (!instance_lock_.held() || instance_locked_out_) {
+        out["ok"] = false;
+        out["code"] = instance_locked_out_ ? "another_instance_running" : "module_not_initialized";
+        return diagnosticDump(op, out);
+    }
+    const auto account_status = account_persistence_.status();
+    if (account_status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal(op, account_status);
+    return restoreRefusal(op, restore_gate_.status());
+}
+
 void FieldWalletModule::onContextReady() {
     if (!isContextReady() ||
         instancePersistencePath().empty()) {
+        return;
+    }
+
+    // One Field Wallet process per data folder: the journal, quarantine and
+    // permissions are saved whole and would overwrite each other otherwise.
+    std::error_code lock_dir_error;
+    std::filesystem::create_directories(instancePersistencePath(), lock_dir_error);
+    if (lock_dir_error ||
+        !instance_lock_.acquire(
+            std::filesystem::path(instancePersistencePath()) / field::kInstanceLockFile)) {
+        instance_locked_out_ = true;
         return;
     }
 
@@ -421,6 +803,13 @@ void FieldWalletModule::onContextReady() {
 
 std::string FieldWalletModule::wallet_status()
 {
+    if (auto refused = refuseIfNotOperational("wallet_status"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("status", account_read.status);
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -429,8 +818,18 @@ std::string FieldWalletModule::wallet_status()
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("status", out);
     }
+
+    out["zoneBinding"] =
+        verified_zone_id_.empty() ? zone_binding_code_ : std::string("verified");
+
+    out["lifecycleMode"] =
+        field::walletLifecycleModeName(
+            field::walletLifecycleMode(
+                wallet_lifecycle_verified_,
+                disposableRootRequested(),
+                configuredDisposableRoot()));
 
     logos::CallError ready_error;
 
@@ -439,7 +838,7 @@ std::string FieldWalletModule::wallet_status()
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("status", out);
     }
 
     logos::CallError path_error;
@@ -452,13 +851,13 @@ std::string FieldWalletModule::wallet_status()
     if (!path_error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("status", out);
     }
 
     if (!paths.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_dir_unavailable";
-        return out.dump();
+        return diagnosticDump("status", out);
     }
 
     const bool config_exists =
@@ -522,7 +921,7 @@ std::string FieldWalletModule::wallet_status()
         if (wallets_ec) {
             out["ok"] = false;
             out["code"] = "wallet_directory_read_failed";
-            return out.dump();
+            return diagnosticDump("status", out);
         }
     }
 
@@ -541,7 +940,7 @@ std::string FieldWalletModule::wallet_status()
     const bool recovery_pending =
         config_exists &&
         storage_exists &&
-        recoveryBackupPending(
+        field::recoveryBackupPendingAt(
             paths->storage);
 
     if (recovery_pending) {
@@ -559,11 +958,15 @@ std::string FieldWalletModule::wallet_status()
         out["state"] = "incomplete";
     }
 
-    return out.dump();
+    out["syncComplete"] = !sync_incomplete_;
+    return diagnosticDump("status", out);
 }
 
 std::string FieldWalletModule::wallet_list_saved()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_saved"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -604,87 +1007,44 @@ std::string FieldWalletModule::wallet_list_saved()
         return out.dump();
     }
 
-    nlohmann::json wallets =
-        nlohmann::json::array();
+    const auto managed = listManagedWallets(*paths);
+    if (!managed.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_read_failed";
+        return out.dump();
+    }
 
-    if (std::filesystem::exists(paths->config) &&
-        std::filesystem::exists(paths->storage)) {
+    nlohmann::json wallets = nlohmann::json::array();
+    for (const ManagedWallet& wallet : *managed) {
         wallets.push_back({
-            {"id", "default"},
-            {"name", "LEZ Wallet"},
-            {"configPath", paths->config},
-            {"storagePath", paths->storage}
+            {"id", wallet.id},
+            {"name", wallet.name},
+            {"configPath", wallet.paths.config},
+            {"storagePath", wallet.paths.storage},
+            // Backup not yet confirmed: the wallet cannot be opened until
+            // the user confirms it for this wallet.
+            {"recoveryPending", field::recoveryBackupPendingAt(wallet.paths.storage)}
         });
     }
 
-    const std::filesystem::path wallets_root =
-        managedWalletsRoot(*paths);
-
-    std::error_code ec;
-
-    if (std::filesystem::exists(wallets_root, ec) &&
-        !ec) {
-        std::vector<std::filesystem::path> directories;
-
-        std::filesystem::directory_iterator iterator(
-            wallets_root,
-            ec);
-
-        const std::filesystem::directory_iterator end;
-
-        while (!ec && iterator != end) {
-            const std::filesystem::directory_entry entry =
-                *iterator;
-
-            std::error_code status_error;
-
-            const std::filesystem::file_status status =
-                entry.symlink_status(status_error);
-
-            if (!status_error &&
-                std::filesystem::is_directory(status) &&
-                !std::filesystem::is_symlink(status)) {
-                directories.push_back(entry.path());
-            }
-
-            iterator.increment(ec);
-        }
-
-        if (ec) {
-            out["ok"] = false;
-            out["code"] = "wallet_directory_read_failed";
-            return out.dump();
-        }
-
-        std::sort(
-            directories.begin(),
-            directories.end());
-
-        for (const auto& directory : directories) {
-            const std::string wallet_name =
-                directory.filename().string();
-
-            if (!isSafeWalletName(wallet_name)) {
-                continue;
-            }
-
-            const WalletPaths wallet_paths =
-                walletPathsInDirectory(directory);
-
-            if (!std::filesystem::exists(
-                    wallet_paths.config) ||
-                !std::filesystem::exists(
-                    wallet_paths.storage)) {
-                continue;
-            }
-
-            wallets.push_back({
-                {"id", wallet_name},
-                {"name", wallet_name},
-                {"configPath", wallet_paths.config},
-                {"storagePath", wallet_paths.storage}
-            });
-        }
+    // Restores that did not prove their outcome: preserved, never openable.
+    const auto quarantined = listQuarantinedRestores(*paths);
+    if (!quarantined.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_read_failed";
+        return out.dump();
+    }
+    for (const QuarantinedRestore& restore : *quarantined) {
+        wallets.push_back({
+            {"id", restore.name},
+            {"name", restore.name},
+            {"configPath", restore.paths.config},
+            {"storagePath", restore.paths.storage},
+            {"recoveryPending", false},
+            {"restoreState", field::restoreStateName(restore.inspection.state)},
+            {"storagePresent", restore.inspection.storage_present},
+            {"folder", std::filesystem::path(restore.paths.storage).parent_path().string()}
+        });
     }
 
     out["ok"] = true;
@@ -698,6 +1058,9 @@ std::string FieldWalletModule::wallet_create_named(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_named"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -706,28 +1069,38 @@ std::string FieldWalletModule::wallet_create_named(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("create_named", out);
+    }
+
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return diagnosticDump("create_named", out);
     }
 
     if (!isSafeWalletName(wallet_name)) {
         out["ok"] = false;
         out["code"] = "invalid_wallet_name";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     if (password.empty()) {
         out["ok"] = false;
         out["code"] = "password_required";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
-    // LEZ 0.3 exposes one live wallet handle and no close/reset operation.
+    // LEZ exposes one live wallet handle and no close/reset operation.
     // Do not let Field clear its own state while LEZ still owns that handle.
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_create_requires_restart";
         out["restartRequired"] = true;
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     logos::CallError ready_error;
@@ -737,7 +1110,7 @@ std::string FieldWalletModule::wallet_create_named(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     logos::CallError path_error;
@@ -750,13 +1123,13 @@ std::string FieldWalletModule::wallet_create_named(
     if (!path_error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     if (!default_paths.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_dir_unavailable";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     const WalletPaths paths =
@@ -764,69 +1137,56 @@ std::string FieldWalletModule::wallet_create_named(
             *default_paths,
             wallet_name);
 
+    // A folder kept from an unfinished restore is never reused.
+    if (field::restorePendingAt(paths.storage)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        out["walletId"] = wallet_name;
+        return diagnosticDump("create_named", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            disposable_root,
+            {paths.config, paths.storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("create_named", out);
+    }
+
     if (std::filesystem::exists(paths.config) ||
         std::filesystem::exists(paths.storage)) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     if (!writeWalletConfig(
             paths.config,
-            sequencer_addr)) {
+            sequencer_addr,
+            *default_paths)) {
         out["ok"] = false;
         out["code"] = "config_write_failed";
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
-    if (!writeRecoveryBackupPendingMarker(
-            paths.storage)) {
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
+    if (!writeRecoveryMarkerFor(
+            paths.storage,
+            *default_paths)) {
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
 
         out["ok"] = false;
         out["code"] =
             "recovery_marker_write_failed";
-        return out.dump();
-    }
-
-    const bool had_previous_wallet =
-        wallet_open_;
-
-    const std::string previous_config =
-        current_config_path_;
-
-    const std::string previous_storage =
-        current_storage_path_;
-
-    if (wallet_open_) {
-        logos::CallError save_error;
-
-        const int64_t save_result =
-            modules().lez_core.save(
-                &save_error);
-
-        if (!save_error.ok() ||
-            save_result != kWalletFfiSuccess) {
-            std::error_code ignored;
-            std::filesystem::remove(
-                paths.config,
-                ignored);
-
-            out["ok"] = false;
-            out["code"] =
-                "current_wallet_save_failed";
-            return out.dump();
-        }
-
-        wallet_open_ = false;
-        current_config_path_.clear();
-        current_storage_path_.clear();
+        return diagnosticDump("create_named", out);
     }
 
     logos::CallError create_error;
@@ -835,73 +1195,38 @@ std::string FieldWalletModule::wallet_create_named(
         modules().lez_core.create_new(
             paths.config,
             paths.storage,
-            paths.statistics,
             password,
+            true,
             &create_error,
             120000);
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
         {
-            std::error_code ignored;
-
-            std::filesystem::remove(
-                recoveryBackupPendingPath(
+            removeWalletFileAnchored(
+                field::recoveryMarkerPath(
                     paths.storage),
-                ignored);
+                *default_paths);
         }
 
 
-        std::error_code ignored;
+        removeWalletFileAnchored(
+                paths.config,
+                *default_paths);
 
-        std::filesystem::remove(
-            paths.config,
-            ignored);
+        removeWalletFileAnchored(
+                paths.storage,
+                *default_paths);
 
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
-
-        std::filesystem::remove(
-            paths.statistics,
-            ignored);
-
-        bool recovered = false;
-
-        if (had_previous_wallet &&
-            !previous_config.empty() &&
-            !previous_storage.empty()) {
-            logos::CallError recovery_error;
-
-            const int64_t recovery_result =
-                modules().lez_core.open(
-                    previous_config,
-                    previous_storage,
-                    statisticsPathFor(
-                        previous_storage),
-                    &recovery_error);
-
-            if (recovery_error.ok() &&
-                recovery_result ==
-                    kWalletFfiSuccess) {
-                wallet_open_ = true;
-                current_config_path_ =
-                    previous_config;
-                current_storage_path_ =
-                    previous_storage;
-                recovered = true;
-            }
-        }
 
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
-        out["recoveredPreviousWallet"] =
-            recovered;
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     wallet_open_ = true;
     current_config_path_ = paths.config;
+    refreshZoneBinding();
     current_storage_path_ = paths.storage;
 
     logos::CallError save_error;
@@ -926,7 +1251,7 @@ std::string FieldWalletModule::wallet_create_named(
         // verification failed afterward.
         out["mnemonic"] = mnemonic;
 
-        return out.dump();
+        return diagnosticDump("create_named", out);
     }
 
     out["ok"] = true;
@@ -935,8 +1260,9 @@ std::string FieldWalletModule::wallet_create_named(
     out["mnemonic"] = mnemonic;
     out["configPath"] = paths.config;
     out["storagePath"] = paths.storage;
+    out["syncComplete"] = !sync_incomplete_;
 
-    return out.dump();
+    return diagnosticDump("create_named", out);
 }
 
 std::string FieldWalletModule::wallet_restore_named(
@@ -945,6 +1271,9 @@ std::string FieldWalletModule::wallet_restore_named(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_restore_named"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -953,25 +1282,35 @@ std::string FieldWalletModule::wallet_restore_named(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
+    }
+
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return diagnosticDump("restore_named", out);
     }
 
     if (!isSafeWalletName(wallet_name)) {
         out["ok"] = false;
         out["code"] = "invalid_wallet_name";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     if (mnemonic.empty()) {
         out["ok"] = false;
         out["code"] = "mnemonic_required";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     if (password.empty()) {
         out["ok"] = false;
         out["code"] = "password_required";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     // The current LEZ lifecycle API has one live wallet handle and does
@@ -979,7 +1318,7 @@ std::string FieldWalletModule::wallet_restore_named(
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_already_open";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     logos::CallError ready_error;
@@ -989,7 +1328,7 @@ std::string FieldWalletModule::wallet_restore_named(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     logos::CallError path_error;
@@ -1002,13 +1341,13 @@ std::string FieldWalletModule::wallet_restore_named(
     if (!path_error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     if (!default_paths.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_dir_unavailable";
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
     const WalletPaths paths =
@@ -1016,146 +1355,130 @@ std::string FieldWalletModule::wallet_restore_named(
             *default_paths,
             wallet_name);
 
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            disposable_root,
+            {paths.config, paths.storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("restore_named", out);
+    }
+
+    // A folder kept from an unfinished restore is never reused or overwritten.
+    if (field::restorePendingAt(paths.storage)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        out["walletId"] = wallet_name;
+        return diagnosticDump("restore_named", out);
+    }
+
     if (std::filesystem::exists(paths.config) ||
-        std::filesystem::exists(paths.storage)) {
+        std::filesystem::exists(paths.storage) ||
+        std::filesystem::exists(std::filesystem::path(paths.storage).parent_path())) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
-        return out.dump();
+        return diagnosticDump("restore_named", out);
     }
 
-    if (!writeWalletConfig(
-            paths.config,
-            sequencer_addr)) {
+    const auto folder = anchoredWalletFolder(paths, *default_paths);
+    if (!folder.has_value()) {
         out["ok"] = false;
-        out["code"] = "config_write_failed";
-        return out.dump();
+        out["code"] = "wallet_dir_unavailable";
+        return diagnosticDump("restore_named", out);
     }
 
-    logos::CallError create_error;
-
-    // restore_storage() operates on an existing wallet handle, so create
-    // the destination vault first. Its generated mnemonic is intentionally
-    // discarded after the supplied recovery phrase replaces the keychain.
-    const std::string generated_mnemonic =
-        modules().lez_core.create_new(
-            paths.config,
-            paths.storage,
-            paths.statistics,
-            password,
-            &create_error,
-            120000);
-
-    if (!create_error.ok() ||
-        generated_mnemonic.empty()) {
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
-        std::filesystem::remove(
-            paths.statistics,
-            ignored);
-        std::filesystem::remove(
-            std::filesystem::path(paths.config)
-                .parent_path(),
-            ignored);
-
+    // From here every other entry point is refused until this restore
+    // proves its outcome or the process restarts.
+    if (!restore_gate_.begin()) {
         out["ok"] = false;
-        out["code"] = "wallet_create_failed";
-        return out.dump();
+        out["code"] = "restore_in_progress";
+        return diagnosticDump("restore_named", out);
+    }
+    const bool sync_before_restore = sync_incomplete_;
+    sync_incomplete_ = true;  // until the restore proves its chain sync
+
+    // The procedure (restore_guard.h) marks the folder before every
+    // boundary and never removes anything but its own marker once the save
+    // is proven. A failure leaves the folder preserved and marked.
+    field::RestoreSteps steps;
+    steps.writeConfig = [&]() {
+        return writeWalletConfig(paths.config, sequencer_addr, *default_paths);
+    };
+    steps.createVault = [&]() {
+        // restore_storage() operates on an existing wallet handle, so create
+        // the destination vault first. Its generated mnemonic is discarded
+        // after the supplied recovery phrase replaces the keychain.
+        logos::CallError error;
+        const std::string generated = modules().lez_core.create_new(
+            paths.config, paths.storage, password, true, &error, 120000);
+        return error.ok() && !generated.empty();
+    };
+    steps.restoreKeys = [&]() {
+        // One blocking upstream call: key trees, a full sync from genesis
+        // and the storage write.
+        constexpr uint32_t kRestoreDepth = 5;
+        logos::CallError error;
+        const int64_t result = modules().lez_core.restore_storage(
+            mnemonic, kRestoreDepth, &error, field::kRestoreCallTimeoutMs);
+        out["ffiCode"] = result;
+        if (!error.ok() || result != kWalletFfiSuccess)
+            return false;
+        out.erase("ffiCode");
+        wallet_open_ = true;
+        current_config_path_ = paths.config;
+        refreshZoneBinding();
+        current_storage_path_ = paths.storage;
+        return true;
+    };
+    steps.saveStorage = [&]() {
+        logos::CallError error;
+        const int64_t result = modules().lez_core.save(&error);
+        return error.ok() && result == kWalletFfiSuccess &&
+            syncSavedWalletStorage(modules(), paths.storage);
+    };
+    steps.syncChain = [&]() {
+        // Match the upstream recovery test: sync the restored wallet against
+        // current chain state so balances can recover, and prove it.
+        return syncWalletToChainTip(modules(), field::kPostRestoreSyncTimeoutMs);
+    };
+
+    field::RestoreRun run;
+    try {
+        run = field::runRestoreProcedure(folder->anchor, folder->target, steps);
+    } catch (...) {
+        run = {field::RestoreOutcome::Unfinished, "wallet_restore_failed"};
     }
 
-    logos::CallError restore_error;
+    // Publish the final sync state before the gate stops refusing other
+    // calls; restore the previous state only where LEZ never ran.
+    field::settleRestore(restore_gate_, sync_incomplete_, sync_before_restore, run.outcome);
 
-    constexpr uint32_t kRestoreDepth = 5;
-
-    const int64_t restore_result =
-        modules().lez_core.restore_storage(
-            mnemonic,
-            password,
-            kRestoreDepth,
-            &restore_error,
-            120000);
-
-    if (!restore_error.ok() ||
-        restore_result != kWalletFfiSuccess) {
-        // LEZ currently provides no close operation. Remove the failed
-        // vault from disk and require a process restart before retrying,
-        // because the temporary wallet handle still exists in LEZ.
-        std::error_code ignored;
-
-        std::filesystem::remove(
-            paths.config,
-            ignored);
-        std::filesystem::remove(
-            paths.storage,
-            ignored);
-        std::filesystem::remove(
-            paths.statistics,
-            ignored);
-        std::filesystem::remove(
-            std::filesystem::path(paths.config)
-                .parent_path(),
-            ignored);
-
+    switch (run.outcome) {
+    case field::RestoreOutcome::NotStarted:
+    case field::RestoreOutcome::Interrupted:
+        // LEZ was never called: nothing to latch. The folder (if any) is kept
+        // unchanged and listed as an interrupted restore for manual handling.
         out["ok"] = false;
-        out["code"] = "wallet_restore_failed";
-        out["ffiCode"] = restore_result;
+        out["code"] = run.code;
+        return diagnosticDump("restore_named", out);
+    case field::RestoreOutcome::Unfinished:
+        out["ok"] = false;
+        out["code"] = run.code;
         out["restartRequired"] = true;
-        return out.dump();
-    }
-
-    wallet_open_ = true;
-    current_config_path_ = paths.config;
-    current_storage_path_ = paths.storage;
-
-    // Match the upstream recovery test: after rebuilding keys, sync the
-    // restored wallet against current chain state so balances can recover.
-    bool sync_complete = false;
-
-    logos::CallError height_error;
-
-    const int64_t current_height =
-        modules().lez_core.get_current_block_height(
-            &height_error,
-            120000);
-
-    if (height_error.ok()) {
-        logos::CallError sync_error;
-
-        const int64_t sync_result =
-            modules().lez_core.sync_to_block(
-                current_height,
-                &sync_error,
-                120000);
-
-        sync_complete =
-            sync_error.ok() &&
-            sync_result == kWalletFfiSuccess;
-    }
-
-    logos::CallError save_error;
-
-    const int64_t save_result =
-        modules().lez_core.save(
-            &save_error);
-
-    if (!save_error.ok() ||
-        save_result != kWalletFfiSuccess ||
-        !std::filesystem::exists(paths.storage)) {
-        out["ok"] = false;
-        out["code"] = "wallet_save_failed";
-        out["walletOpen"] = true;
         out["walletId"] = wallet_name;
-        out["configPath"] = paths.config;
-        out["storagePath"] = paths.storage;
-        return out.dump();
+        return diagnosticDump("restore_named", out);
+    case field::RestoreOutcome::Completed:
+    case field::RestoreOutcome::CompletedSyncIncomplete:
+        break;
     }
+
+    const bool sync_complete = run.outcome == field::RestoreOutcome::Completed;
 
     out["ok"] = true;
     out["state"] = "open";
@@ -1164,7 +1487,7 @@ std::string FieldWalletModule::wallet_restore_named(
     out["storagePath"] = paths.storage;
     out["syncComplete"] = sync_complete;
 
-    return out.dump();
+    return diagnosticDump("restore_named", out);
 }
 
 
@@ -1172,6 +1495,9 @@ std::string FieldWalletModule::wallet_create(
     const std::string& password,
     const std::string& sequencer_addr)
 {
+    if (auto refused = refuseIfNotOperational("wallet_create"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1180,19 +1506,29 @@ std::string FieldWalletModule::wallet_create(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("create", out);
+    }
+
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return diagnosticDump("create", out);
     }
 
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_already_open";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     if (password.empty()) {
         out["ok"] = false;
         out["code"] = "password_required";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     logos::CallError ready_error;
@@ -1202,7 +1538,7 @@ std::string FieldWalletModule::wallet_create(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     logos::CallError path_error;
@@ -1215,13 +1551,26 @@ std::string FieldWalletModule::wallet_create(
     if (!path_error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     if (!paths.has_value()) {
         out["ok"] = false;
         out["code"] = "wallet_dir_unavailable";
-        return out.dump();
+        return diagnosticDump("create", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            disposable_root,
+            {paths->config, paths->storage});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("create", out);
     }
 
     if (std::filesystem::exists(
@@ -1230,34 +1579,46 @@ std::string FieldWalletModule::wallet_create(
         out["code"] = "wallet_already_exists";
         out["storagePath"] =
             paths->storage;
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     const bool config_existed =
         std::filesystem::exists(
             paths->config);
 
-    if (!writeWalletConfig(
-            paths->config,
-            sequencer_addr)) {
+    // Never write over an existing config: a leftover legacy v0.3 config is
+    // refused as such, any other existing config as an existing wallet.
+    if (config_existed) {
         out["ok"] = false;
-        out["code"] = "config_write_failed";
-        return out.dump();
+        out["code"] = walletConfigIsLegacyV03(paths->config)
+            ? "legacy_wallet_unsupported"
+            : "wallet_already_exists";
+        out["configPath"] = paths->config;
+        return diagnosticDump("create", out);
     }
 
-    if (!writeRecoveryBackupPendingMarker(
-            paths->storage)) {
+    if (!writeWalletConfig(
+            paths->config,
+            sequencer_addr,
+            *paths)) {
+        out["ok"] = false;
+        out["code"] = "config_write_failed";
+        return diagnosticDump("create", out);
+    }
+
+    if (!writeRecoveryMarkerFor(
+            paths->storage,
+            *paths)) {
         if (!config_existed) {
-            std::error_code ignored;
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 paths->config,
-                ignored);
+                *paths);
         }
 
         out["ok"] = false;
         out["code"] =
             "recovery_marker_write_failed";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     logos::CallError create_error;
@@ -1266,35 +1627,34 @@ std::string FieldWalletModule::wallet_create(
         modules().lez_core.create_new(
             paths->config,
             paths->storage,
-            paths->statistics,
             password,
+            true,
             &create_error,
             120000);
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
         {
-            std::error_code ignored;
-            std::filesystem::remove(
-                recoveryBackupPendingPath(
+            removeWalletFileAnchored(
+                field::recoveryMarkerPath(
                     paths->storage),
-                ignored);
+                *paths);
         }
 
         if (!config_existed) {
-            std::error_code ignored;
-            std::filesystem::remove(
+            removeWalletFileAnchored(
                 paths->config,
-                ignored);
+                *paths);
         }
 
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     wallet_open_ = true;
     current_config_path_ = paths->config;
+    refreshZoneBinding();
     current_storage_path_ = paths->storage;
 
     logos::CallError save_error;
@@ -1314,7 +1674,7 @@ std::string FieldWalletModule::wallet_create(
         // Creation already happened. Never discard the recovery material.
         out["mnemonic"] = mnemonic;
 
-        return out.dump();
+        return diagnosticDump("create", out);
     }
 
     out["ok"] = true;
@@ -1322,12 +1682,17 @@ std::string FieldWalletModule::wallet_create(
     out["mnemonic"] = mnemonic;
     out["configPath"] = paths->config;
     out["storagePath"] = paths->storage;
+    out["syncComplete"] = !sync_incomplete_;
 
-    return out.dump();
+    return diagnosticDump("create", out);
 }
 
-std::string FieldWalletModule::wallet_confirm_recovery_backup()
+std::string FieldWalletModule::wallet_confirm_recovery_backup(
+    const std::string& storage_path)
 {
+    if (auto refused = refuseIfNotOperational("wallet_confirm_recovery_backup"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1336,81 +1701,85 @@ std::string FieldWalletModule::wallet_confirm_recovery_backup()
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("recovery_backup", out);
     }
 
-    std::string storage_path;
-
-    // After create/create_named the live wallet is authoritative.
-    // This is essential for named wallets under wallets/<name>/.
-    if (wallet_open_ &&
-        !current_storage_path_.empty()) {
-        storage_path =
-            current_storage_path_;
-    } else {
-        // Preserve the cold-start/default-wallet recovery path.
-        logos::CallError path_error;
-
-        const auto paths =
-            defaultWalletPaths(
-                modules(),
-                path_error);
-
-        if (!path_error.ok()) {
-            out["ok"] = false;
-            out["code"] = "lez_error";
-            return out.dump();
-        }
-
-        if (!paths.has_value()) {
-            out["ok"] = false;
-            out["code"] =
-                "wallet_dir_unavailable";
-            return out.dump();
-        }
-
-        storage_path =
-            paths->storage;
+    logos::CallError path_error;
+    const auto paths = defaultWalletPaths(modules(), path_error);
+    if (!path_error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("recovery_backup", out);
+    }
+    if (!paths.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_dir_unavailable";
+        return diagnosticDump("recovery_backup", out);
     }
 
-    if (!std::filesystem::exists(
-            storage_path)) {
+    const auto managed = listManagedWallets(*paths);
+    if (!managed.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_read_failed";
+        return diagnosticDump("recovery_backup", out);
+    }
+    std::vector<std::string> managed_storages;
+    for (const ManagedWallet& wallet : *managed)
+        managed_storages.push_back(wallet.paths.storage);
+
+    // Always a named wallet: the live one right after creation, or one the
+    // user picked after a restart. Never redirected to the default wallet.
+    const field::RecoveryConfirmTarget target =
+        field::resolveRecoveryConfirmTarget(
+            storage_path, wallet_open_, current_storage_path_, managed_storages);
+    if (!target.code.empty()) {
+        out["ok"] = false;
+        out["code"] = target.code;
+        return diagnosticDump("recovery_backup", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            configuredDisposableRoot(),
+            {target.storage});
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("recovery_backup", out);
+    }
+
+    if (!std::filesystem::exists(target.storage)) {
         out["ok"] = false;
         out["code"] = "wallet_not_found";
-        out["storagePath"] =
-            storage_path;
-        return out.dump();
+        return diagnosticDump("recovery_backup", out);
     }
 
-    std::error_code ec;
-
-    const bool removed =
-        std::filesystem::remove(
-            recoveryBackupPendingPath(
-                storage_path),
-            ec);
-
-    if (ec) {
+    bool removed = false;
+    const auto anchored = anchoredWalletPath(target.storage, *paths);
+    if (!anchored.has_value() ||
+        !field::clearRecoveryMarker(anchored->anchor, anchored->target.string(), removed)) {
         out["ok"] = false;
-        out["code"] =
-            "recovery_marker_remove_failed";
-        out["storagePath"] =
-            storage_path;
-        return out.dump();
+        out["code"] = "recovery_marker_remove_failed";
+        out["storagePath"] = target.storage;
+        return diagnosticDump("recovery_backup", out);
     }
 
     out["ok"] = true;
     out["cleared"] = removed;
-    out["storagePath"] =
-        storage_path;
-
-    return out.dump();
+    out["storagePath"] = target.storage;
+    return diagnosticDump("recovery_backup", out);
 }
 
 std::string FieldWalletModule::wallet_open(
     const std::string& config_path,
-    const std::string& storage_path)
+    const std::string& storage_path,
+    const std::string& password)
 {
+    if (auto refused = refuseIfNotOperational("wallet_open"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1419,7 +1788,17 @@ std::string FieldWalletModule::wallet_open(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("open", out);
+    }
+
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return diagnosticDump("open", out);
     }
 
     if (wallet_open_) {
@@ -1429,7 +1808,10 @@ std::string FieldWalletModule::wallet_open(
             out["state"] = "open";
             out["configPath"] = current_config_path_;
             out["storagePath"] = current_storage_path_;
-            return out.dump();
+            // Authoritative, also while a nested call arrives during the
+            // sync retry of the first open.
+            out["syncComplete"] = !sync_incomplete_;
+            return diagnosticDump("open", out);
         }
 
         out["ok"] = false;
@@ -1437,36 +1819,61 @@ std::string FieldWalletModule::wallet_open(
         out["restartRequired"] = true;
         out["configPath"] = current_config_path_;
         out["storagePath"] = current_storage_path_;
-        return out.dump();
+        return diagnosticDump("open", out);
     }
 
     if (config_path.empty() ||
         storage_path.empty()) {
         out["ok"] = false;
         out["code"] = "wallet_paths_required";
-        return out.dump();
+        return diagnosticDump("open", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            disposable_root,
+            {config_path, storage_path});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("open", out);
     }
 
     if (!std::filesystem::exists(
             config_path)) {
         out["ok"] = false;
         out["code"] = "config_not_found";
-        return out.dump();
+        return diagnosticDump("open", out);
     }
 
     if (!std::filesystem::exists(
             storage_path)) {
         out["ok"] = false;
         out["code"] = "storage_not_found";
-        return out.dump();
+        return diagnosticDump("open", out);
     }
 
-    if (recoveryBackupPending(
+    if (walletConfigIsLegacyV03(config_path)) {
+        out["ok"] = false;
+        out["code"] = "legacy_wallet_unsupported";
+        return diagnosticDump("open", out);
+    }
+
+    if (field::recoveryBackupPendingAt(
             storage_path)) {
         out["ok"] = false;
         out["code"] =
             "recovery_backup_pending";
-        return out.dump();
+        return diagnosticDump("open", out);
+    }
+
+    if (field::restorePendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        return diagnosticDump("open", out);
     }
 
     logos::CallError ready_error;
@@ -1476,7 +1883,15 @@ std::string FieldWalletModule::wallet_open(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("open", out);
+    }
+
+    // Another Field Wallet process may not use the same wallet folder.
+    if (!wallet_lock_.acquire(
+            std::filesystem::path(storage_path).parent_path() / field::kWalletLockFile)) {
+        out["ok"] = false;
+        out["code"] = "wallet_in_use";
+        return diagnosticDump("open", out);
     }
 
     logos::CallError open_error;
@@ -1485,34 +1900,69 @@ std::string FieldWalletModule::wallet_open(
         modules().lez_core.open(
             config_path,
             storage_path,
-            statisticsPathFor(
-                storage_path),
+            password,
+            true,
             &open_error);
 
     if (!open_error.ok() ||
         result != kWalletFfiSuccess) {
         out["ok"] = false;
+        wallet_lock_.release();
         out["code"] = "wallet_open_failed";
         out["ffiCode"] = result;
-        return out.dump();
+        return diagnosticDump("open", out);
     }
 
+    // Publish the conservative sync state before the wallet is visible as
+    // open: Logos can dispatch nested inbound calls while the outbound retry
+    // below waits on LEZ, and none may prepare a transaction meanwhile.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path);
     wallet_open_ = true;
     current_config_path_ = config_path;
+    refreshZoneBinding();
     current_storage_path_ = storage_path;
+
+    // A restored wallet whose chain sync was not proven retries it here, and
+    // stays unable to prepare transactions until a sync succeeds and is saved.
+    if (sync_incomplete_)
+        sync_incomplete_ = !retryIncompleteSync(storage_path);
+    out["syncComplete"] = !sync_incomplete_;
 
     out["ok"] = true;
     out["state"] = "open";
     out["configPath"] = config_path;
     out["storagePath"] = storage_path;
 
-    return out.dump();
+    return diagnosticDump("open", out);
+}
+
+bool FieldWalletModule::retryIncompleteSync(const std::string& storage_path)
+{
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(modules(), path_error);
+    const auto marker = anchoredWalletPath(
+        field::syncIncompleteMarkerPath(storage_path).string(), defaults);
+    if (!path_error.ok() || !marker.has_value())
+        return false;
+    if (!syncWalletToChainTip(modules(), field::kPostRestoreSyncTimeoutMs))
+        return false;
+    logos::CallError save_error;
+    const int64_t saved = modules().lez_core.save(&save_error);
+    if (!save_error.ok() || saved != kWalletFfiSuccess ||
+        !syncSavedWalletStorage(modules(), storage_path))
+        return false;
+    bool removed = false;
+    return field::removeRegularFileUnder(marker->anchor, marker->target, removed);
 }
 
 std::string FieldWalletModule::wallet_switch(
     const std::string& config_path,
-    const std::string& storage_path)
+    const std::string& storage_path,
+    const std::string& password)
 {
+    if (auto refused = refuseIfNotOperational("wallet_switch"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1521,26 +1971,68 @@ std::string FieldWalletModule::wallet_switch(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("switch", out);
+    }
+
+    const auto disposable_root =
+        configuredDisposableRoot();
+
+    if (!wallet_lifecycle_verified_ &&
+        !disposable_root.has_value()) {
+        out["ok"] = false;
+        out["code"] = "wallet_migration_review_required";
+        return diagnosticDump("switch", out);
     }
 
     if (config_path.empty() ||
         storage_path.empty()) {
         out["ok"] = false;
         out["code"] = "wallet_paths_required";
-        return out.dump();
+        return diagnosticDump("switch", out);
+    }
+
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            disposable_root,
+            {config_path, storage_path});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("switch", out);
     }
 
     if (!std::filesystem::exists(config_path)) {
         out["ok"] = false;
         out["code"] = "config_not_found";
-        return out.dump();
+        return diagnosticDump("switch", out);
     }
 
     if (!std::filesystem::exists(storage_path)) {
         out["ok"] = false;
         out["code"] = "storage_not_found";
-        return out.dump();
+        return diagnosticDump("switch", out);
+    }
+
+    if (walletConfigIsLegacyV03(config_path)) {
+        out["ok"] = false;
+        out["code"] = "legacy_wallet_unsupported";
+        return diagnosticDump("switch", out);
+    }
+
+    // Same rule as open: a wallet whose backup is unconfirmed stays closed.
+    if (field::recoveryBackupPendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "recovery_backup_pending";
+        return diagnosticDump("switch", out);
+    }
+
+    if (field::restorePendingAt(storage_path)) {
+        out["ok"] = false;
+        out["code"] = "wallet_restore_quarantined";
+        return diagnosticDump("switch", out);
     }
 
     logos::CallError ready_error;
@@ -1550,7 +2042,7 @@ std::string FieldWalletModule::wallet_switch(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
-        return out.dump();
+        return diagnosticDump("switch", out);
     }
 
     if (wallet_open_ &&
@@ -1560,43 +2052,27 @@ std::string FieldWalletModule::wallet_switch(
         out["state"] = "open";
         out["configPath"] = current_config_path_;
         out["storagePath"] = current_storage_path_;
-        return out.dump();
+        out["syncComplete"] = !sync_incomplete_;
+        return diagnosticDump("switch", out);
     }
 
-    // LEZ 0.3 does not currently expose a close/reset operation for its
-    // single live wallet handle. Never pretend the handle was closed by
-    // clearing only Field's bookkeeping.
+    // LEZ exposes one live wallet handle per module instance. Never
+    // pretend it was closed by clearing only Field's bookkeeping.
     if (wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_switch_requires_restart";
         out["restartRequired"] = true;
         out["configPath"] = current_config_path_;
         out["storagePath"] = current_storage_path_;
-        return out.dump();
+        return diagnosticDump("switch", out);
     }
 
-    const std::string previous_config =
-        current_config_path_;
-    const std::string previous_storage =
-        current_storage_path_;
-
-    if (wallet_open_) {
-        logos::CallError save_error;
-
-        const int64_t save_result =
-            modules().lez_core.save(
-                &save_error);
-
-        if (!save_error.ok() ||
-            save_result != kWalletFfiSuccess) {
-            out["ok"] = false;
-            out["code"] = "wallet_save_failed";
-            return out.dump();
-        }
-
-        wallet_open_ = false;
-        current_config_path_.clear();
-        current_storage_path_.clear();
+    // Another Field Wallet process may not use the same wallet folder.
+    if (!wallet_lock_.acquire(
+            std::filesystem::path(storage_path).parent_path() / field::kWalletLockFile)) {
+        out["ok"] = false;
+        out["code"] = "wallet_in_use";
+        return diagnosticDump("switch", out);
     }
 
     logos::CallError open_error;
@@ -1605,53 +2081,50 @@ std::string FieldWalletModule::wallet_switch(
         modules().lez_core.open(
             config_path,
             storage_path,
-            statisticsPathFor(storage_path),
+            password,
+            true,
             &open_error);
 
     if (!open_error.ok() ||
         open_result != kWalletFfiSuccess) {
-        bool recovered = false;
-
-        if (!previous_config.empty() &&
-            !previous_storage.empty()) {
-            logos::CallError recovery_error;
-
-            const int64_t recovery_result =
-                modules().lez_core.open(
-                    previous_config,
-                    previous_storage,
-                    statisticsPathFor(previous_storage),
-                    &recovery_error);
-
-            if (recovery_error.ok() &&
-                recovery_result == kWalletFfiSuccess) {
-                wallet_open_ = true;
-                current_config_path_ = previous_config;
-                current_storage_path_ = previous_storage;
-                recovered = true;
-            }
-        }
-
         out["ok"] = false;
+        wallet_lock_.release();
         out["code"] = "wallet_switch_open_failed";
-        out["recoveredPreviousWallet"] = recovered;
-        return out.dump();
+        return diagnosticDump("switch", out);
     }
 
+    // Publish the conservative sync state before the wallet is visible as
+    // open: Logos can dispatch nested inbound calls while the outbound retry
+    // below waits on LEZ, and none may prepare a transaction meanwhile.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path);
     wallet_open_ = true;
     current_config_path_ = config_path;
+    refreshZoneBinding();
     current_storage_path_ = storage_path;
+
+    // Same rule as open: an unproven chain sync is retried, and blocks
+    // transaction preparation until it succeeds.
+    if (sync_incomplete_)
+        sync_incomplete_ = !retryIncompleteSync(storage_path);
+    out["syncComplete"] = !sync_incomplete_;
 
     out["ok"] = true;
     out["state"] = "open";
     out["configPath"] = config_path;
     out["storagePath"] = storage_path;
 
-    return out.dump();
+    return diagnosticDump("switch", out);
 }
 
 std::string FieldWalletModule::wallet_list_accounts()
 {
+    if (auto refused = refuseIfNotOperational("wallet_list_accounts"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("list_accounts", account_read.status);
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1660,13 +2133,13 @@ std::string FieldWalletModule::wallet_list_accounts()
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("list_accounts", out);
     }
 
     if (!wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_not_open";
-        return out.dump();
+        return diagnosticDump("list_accounts", out);
     }
 
     logos::CallError error;
@@ -1680,13 +2153,13 @@ std::string FieldWalletModule::wallet_list_accounts()
     if (!error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("list_accounts", out);
     }
 
     if (!owned_accounts.has_value()) {
         out["ok"] = false;
         out["code"] = "lez_result_invalid";
-        return out.dump();
+        return diagnosticDump("list_accounts", out);
     }
 
     nlohmann::json accounts =
@@ -1707,12 +2180,20 @@ std::string FieldWalletModule::wallet_list_accounts()
     out["accounts"] =
         std::move(accounts);
 
-    return out.dump();
+    out["syncComplete"] = !sync_incomplete_;
+    return diagnosticDump("list_accounts", out);
 }
 
 std::string FieldWalletModule::wallet_get_balance(
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("wallet_get_balance"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_balance", account_read.status);
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1721,19 +2202,19 @@ std::string FieldWalletModule::wallet_get_balance(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     if (!wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_not_open";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     if (!field::isAccountIdHex(account_id)) {
         out["ok"] = false;
         out["code"] = "invalid_account_id";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     logos::CallError error;
@@ -1747,13 +2228,13 @@ std::string FieldWalletModule::wallet_get_balance(
     if (!error.ok()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     if (!owned_accounts.has_value()) {
         out["ok"] = false;
         out["code"] = "lez_result_invalid";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     const auto account =
@@ -1764,7 +2245,7 @@ std::string FieldWalletModule::wallet_get_balance(
     if (!account.has_value()) {
         out["ok"] = false;
         out["code"] = "account_not_owned";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     const bool is_public =
@@ -1780,7 +2261,7 @@ std::string FieldWalletModule::wallet_get_balance(
     if (!error.ok() || balance.empty()) {
         out["ok"] = false;
         out["code"] = "lez_error";
-        return out.dump();
+        return diagnosticDump("get_balance", out);
     }
 
     out["ok"] = true;
@@ -1790,11 +2271,15 @@ std::string FieldWalletModule::wallet_get_balance(
             account->account_kind);
     out["balance"] = balance;
 
-    return out.dump();
+    out["syncComplete"] = !sync_incomplete_;
+    return diagnosticDump("get_balance", out);
 }
 
 std::string FieldWalletModule::wallet_create_public_account()
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_public_account"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1803,44 +2288,45 @@ std::string FieldWalletModule::wallet_create_public_account()
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("create_public_account", out);
     }
 
     if (!wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_not_open";
-        return out.dump();
+        return diagnosticDump("create_public_account", out);
     }
 
-    logos::CallError error;
-
-    const std::string account_id =
-        modules().lez_core.create_account_public(
-            &error);
-
-    if (!error.ok() ||
-        account_id.empty()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
-        return out.dump();
-    }
-
-    if (!field::isAccountIdHex(
-            account_id)) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
-        return out.dump();
-    }
+    const auto account_id = account_persistence_.createAndPersist(
+        [this]() -> std::optional<std::string> {
+            logos::CallError error;
+            const std::string id = modules().lez_core.create_account_public(&error);
+            return error.ok() && field::isAccountIdHex(id)
+                ? std::optional<std::string>(id) : std::nullopt;
+        },
+        [this]() {
+            logos::CallError error;
+            const int64_t result = modules().lez_core.save(&error);
+            return error.ok() && result == kWalletFfiSuccess;
+        },
+        [this]() {
+            return syncSavedWalletStorage(modules(), current_storage_path_);
+        });
+    if (account_id.status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal("create_public_account", account_id.status);
 
     out["ok"] = true;
-    out["accountId"] = account_id;
+    out["accountId"] = account_id.account_id;
     out["accountKind"] = "public";
 
-    return out.dump();
+    return diagnosticDump("create_public_account", out);
 }
 
 std::string FieldWalletModule::wallet_create_private_account()
 {
+    if (auto refused = refuseIfNotOperational("wallet_create_private_account"))
+        return *refused;
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1849,50 +2335,57 @@ std::string FieldWalletModule::wallet_create_private_account()
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("create_private_account", out);
     }
 
     if (!wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_not_open";
-        return out.dump();
+        return diagnosticDump("create_private_account", out);
     }
 
-    logos::CallError error;
-
-    const std::string account_id =
-        modules().lez_core.create_account_private(
-            &error);
-
-    if (!error.ok() ||
-        account_id.empty()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
-        return out.dump();
-    }
-
-    if (!field::isAccountIdHex(
-            account_id)) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
-        return out.dump();
-    }
+    const auto account_id = account_persistence_.createAndPersist(
+        [this]() -> std::optional<std::string> {
+            logos::CallError error;
+            const std::string id = modules().lez_core.create_account_private(&error);
+            return error.ok() && field::isAccountIdHex(id)
+                ? std::optional<std::string>(id) : std::nullopt;
+        },
+        [this]() {
+            logos::CallError error;
+            const int64_t result = modules().lez_core.save(&error);
+            return error.ok() && result == kWalletFfiSuccess;
+        },
+        [this]() {
+            return syncSavedWalletStorage(modules(), current_storage_path_);
+        });
+    if (account_id.status != field::AccountPersistenceState::Status::Verified)
+        return accountPersistenceRefusal("create_private_account", account_id.status);
 
     out["ok"] = true;
-    out["accountId"] = account_id;
+    out["accountId"] = account_id.account_id;
     out["accountKind"] = "private";
 
-    return out.dump();
+    return diagnosticDump("create_private_account", out);
 }
 
 std::string FieldWalletModule::provider_request_capability(
     const std::string& capability)
 {
+    if (auto refused = refuseIfNotOperational("provider_request_capability"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
         out["ok"] = false;
         out["code"] = "provider_not_ready";
+        return out.dump();
+    }
+
+    if (activeWalletScope().empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
         return out.dump();
     }
 
@@ -1942,6 +2435,13 @@ std::string FieldWalletModule::provider_request_capability(
 
 std::string FieldWalletModule::provider_get_accounts()
 {
+    if (auto refused = refuseIfNotOperational("provider_get_accounts"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("provider_get_accounts", account_read.status);
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -1963,7 +2463,8 @@ std::string FieldWalletModule::provider_get_accounts()
         field::authorizedGrants(
             caller,
             provider_state_.permissions(),
-            field::Capability::AccountIdentityRead);
+            field::Capability::AccountIdentityRead,
+            activeWalletScope());
 
     nlohmann::json accounts =
         nlohmann::json::array();
@@ -1985,6 +2486,13 @@ std::string FieldWalletModule::provider_get_accounts()
 std::string FieldWalletModule::provider_get_balance(
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("provider_get_balance"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("provider_get_balance", account_read.status);
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2000,7 +2508,8 @@ std::string FieldWalletModule::provider_get_balance(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::AccountBalanceRead);
+        field::Capability::AccountBalanceRead,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2032,11 +2541,86 @@ std::string FieldWalletModule::provider_get_balance(
     return out.dump();
 }
 
+std::string FieldWalletModule::wallet_prepare_public_transfer(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_public_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_public_transfer");
+
+    nlohmann::json out;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+
+    if (!provider_state_.ready() || !transaction_state_.ready() ||
+        wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+
+    if (!field::mayPrepareWalletPublicTransfer(
+            caller,
+            account_id,
+            destination_account_id,
+            amount_le16_hex)) {
+        out["ok"] = false;
+        out["code"] = "invalid_request";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+
+    const auto signing_source = resolveSigningSource(
+        modules(),
+        account_id,
+        field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+
+    const auto request_id =
+        transaction_state_.createWalletPublicTransfer(
+            account_id,
+            destination_account_id,
+            amount_le16_hex,
+            *signing_source,
+            wallet_scope);
+
+    if (!request_id.has_value()) {
+        out["ok"] = false;
+        out["code"] = "request_failed";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+
+    out["ok"] = true;
+    out["requestId"] = *request_id;
+    return diagnosticDump("prepare_public_transfer", out);
+}
+
 std::string FieldWalletModule::provider_propose_public_transfer(
     const std::string& account_id,
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_public_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_public_transfer");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2052,7 +2636,8 @@ std::string FieldWalletModule::provider_propose_public_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2074,6 +2659,19 @@ std::string FieldWalletModule::provider_propose_public_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Public,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPublicTransfer(
             grant->caller_key,
@@ -2081,7 +2679,9 @@ std::string FieldWalletModule::provider_propose_public_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2100,6 +2700,11 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_private_to_public_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_private_to_public_transfer");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2115,7 +2720,8 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2137,6 +2743,26 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Private,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPrivateToPublicTransfer(
             grant->caller_key,
@@ -2144,7 +2770,9 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2163,6 +2791,11 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_public_to_private_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_public_to_private_transfer");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2178,7 +2811,8 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
         caller,
         provider_state_.permissions(),
         account_id,
-        field::Capability::TransactionPropose);
+        field::Capability::TransactionPropose,
+        activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2235,6 +2869,26 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Public,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.createPublicToOwnedPrivateTransfer(
             grant->caller_key,
@@ -2242,7 +2896,9 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
             caller.instance,
             account_id,
             destination_account_id,
-            amount_le16_hex);
+            amount_le16_hex,
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2261,6 +2917,11 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
     const std::string& destination_account_id,
     const std::string& amount_le16_hex)
 {
+    if (auto refused = refuseIfNotOperational("provider_propose_private_to_private_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_private_to_private_transfer");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2277,7 +2938,8 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
             caller,
             provider_state_.permissions(),
             account_id,
-            field::Capability::TransactionPropose);
+            field::Capability::TransactionPropose,
+            activeWalletScope());
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -2335,6 +2997,26 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
         return out.dump();
     }
 
+    const auto signing_source =
+        resolveSigningSource(
+            modules(),
+            account_id,
+            field::AccountKind::Private,
+            keycard_account_id_);
+
+    if (!signing_source.has_value()) {
+        out["ok"] = false;
+        out["code"] = "signing_source_unavailable";
+        return out.dump();
+    }
+
+    // Only public native transfers support Keycard signing.
+    if (*signing_source == field::SigningSource::Keycard) {
+        out["ok"] = false;
+        out["code"] = "keycard_transaction_not_supported";
+        return out.dump();
+    }
+
     const auto request_id =
         transaction_state_.
             createPrivateToOwnedPrivateTransfer(
@@ -2343,7 +3025,9 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
                 caller.instance,
                 account_id,
                 destination_account_id,
-                amount_le16_hex);
+                amount_le16_hex,
+                *signing_source,
+                grant->wallet_storage_path);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -2360,6 +3044,9 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
 std::string FieldWalletModule::provider_get_transaction_status(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("provider_get_transaction_status"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2391,6 +3078,8 @@ std::string FieldWalletModule::provider_get_transaction_status(
 
     // Do not reveal whether another dApp's request ID exists.
     if (!request.has_value() ||
+        !field::isProviderRequestForStorage(
+            *request, activeWalletScope()) ||
         request->caller_key != *caller_key) {
         out["ok"] = false;
         out["code"] = "request_not_found";
@@ -2427,6 +3116,11 @@ std::string FieldWalletModule::provider_get_transaction_status(
         out["status"] = "indeterminate";
         out["lezResult"] = request->result;
         break;
+
+    case field::TransactionRequestStatus::Included:
+        out["status"] = "included";
+        out["lezResult"] = request->result;
+        break;
     }
 
     return out.dump();
@@ -2434,6 +3128,9 @@ std::string FieldWalletModule::provider_get_transaction_status(
 
 std::string FieldWalletModule::approval_list_requests()
 {
+    if (auto refused = refuseIfNotOperational("approval_list_requests"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2478,6 +3175,9 @@ std::string FieldWalletModule::approval_list_requests()
 
 std::string FieldWalletModule::approval_list_transaction_requests()
 {
+    if (auto refused = refuseIfNotOperational("approval_list_transaction_requests"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2499,8 +3199,12 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         nlohmann::json::array();
 
     for (const auto& request : transaction_state_.all()) {
-        if (request.status !=
-            field::TransactionRequestStatus::Pending) {
+        if (!field::isPendingProviderApproval(request)) {
+            continue;
+        }
+
+        if (!field::isProviderRequestForStorage(
+                request, activeWalletScope())) {
             continue;
         }
 
@@ -2549,6 +3253,9 @@ std::string FieldWalletModule::approval_list_transaction_requests()
 std::string FieldWalletModule::approval_reject_transaction(
     uint64_t request_id)
 {
+    if (auto refused = refuseIfNotOperational("approval_reject_transaction"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -2570,6 +3277,19 @@ std::string FieldWalletModule::approval_reject_transaction(
         transaction_state_.find(request_id);
 
     if (!request.has_value()) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return out.dump();
+    }
+
+    if (!field::isProviderApprovalOrigin(*request)) {
+        out["ok"] = false;
+        out["code"] = "transaction_origin_mismatch";
+        return out.dump();
+    }
+
+    if (!field::isProviderRequestForStorage(
+            *request, activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "request_not_found";
         return out.dump();
@@ -2595,27 +3315,570 @@ std::string FieldWalletModule::approval_reject_transaction(
     return out.dump();
 }
 
+
+std::string FieldWalletModule::wallet_list_pending_transactions()
+{
+    if (auto refused = refuseIfNotOperational("wallet_list_pending_transactions"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("list_pending_transactions", out);
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("list_pending_transactions", out);
+    }
+
+    nlohmann::json requests = nlohmann::json::array();
+
+    for (const auto& request : transaction_state_.all()) {
+        if (!field::isPendingWalletRequest(request)) {
+            continue;
+        }
+
+        if (!field::isWalletRequestForStorage(
+                request,
+                activeWalletScope())) {
+            continue;
+        }
+
+        requests.push_back({
+            {"requestId", request.id},
+            {"accountId", request.account_id},
+            {"destinationAccountId", request.destination_account_id},
+            {"amountLe16Hex", request.amount_le16_hex},
+            {"signingSource",
+                request.signing_source == field::SigningSource::Keycard
+                    ? "keycard"
+                    : request.signing_source ==
+                              field::SigningSource::Software
+                          ? "software"
+                          : "unknown"},
+            {"status", "pending"},
+        });
+    }
+
+    out["ok"] = true;
+    out["requests"] = std::move(requests);
+    return diagnosticDump("list_pending_transactions", out);
+}
+
+std::string FieldWalletModule::wallet_get_transaction_status(
+    uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_transaction_status"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("get_transaction_status", out);
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("get_transaction_status", out);
+    }
+
+    const auto request = transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(
+            *request,
+            activeWalletScope())) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("get_transaction_status", out);
+    }
+
+    out["ok"] = true;
+    out["requestId"] = request->id;
+    out["accountId"] = request->account_id;
+    out["destinationAccountId"] =
+        request->destination_account_id;
+    out["amountLe16Hex"] = request->amount_le16_hex;
+    out["signingSource"] =
+        request->signing_source == field::SigningSource::Keycard
+            ? "keycard"
+            : request->signing_source == field::SigningSource::Software
+                ? "software"
+                : "unknown";
+
+    switch (request->status) {
+    case field::TransactionRequestStatus::Pending:
+        out["status"] = "pending";
+        break;
+    case field::TransactionRequestStatus::Executing:
+        out["status"] = "executing";
+        break;
+    case field::TransactionRequestStatus::Succeeded:
+        out["status"] = "succeeded";
+        out["lezResult"] = request->result;
+        break;
+    case field::TransactionRequestStatus::Rejected:
+        out["status"] = "rejected";
+        break;
+    case field::TransactionRequestStatus::ExecutionFailed:
+        out["status"] = "execution_failed";
+        out["lezResult"] = request->result;
+        break;
+    case field::TransactionRequestStatus::Indeterminate:
+        out["status"] = "indeterminate";
+        out["lezResult"] = request->result;
+        break;
+
+    case field::TransactionRequestStatus::Included:
+        out["status"] = "included";
+        out["lezResult"] = request->result;
+        break;
+    }
+
+    return diagnosticDump("get_transaction_status", out);
+}
+
+
+std::string FieldWalletModule::wallet_cancel_pending_transaction(
+    uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_cancel_pending_transaction"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("cancel_pending_transaction", out);
+    }
+
+    if (!transaction_state_.ready()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("cancel_pending_transaction", out);
+    }
+
+    const auto request = transaction_state_.find(request_id);
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(
+            *request,
+            activeWalletScope())) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("cancel_pending_transaction", out);
+    }
+
+    // The origin and pending-status checks happen inside the
+    // locked, persisted state transition.
+    if (!transaction_state_.cancelWalletPending(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_not_cancellable";
+        return diagnosticDump("cancel_pending_transaction", out);
+    }
+
+    out["ok"] = true;
+    out["requestId"] = request_id;
+    out["status"] = "rejected";
+    return diagnosticDump("cancel_pending_transaction", out);
+}
+
+std::string FieldWalletModule::wallet_review_transfer(
+    uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_review_transfer");
+
+    nlohmann::json out;
+    out["requestId"] = request_id;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+
+    if (!transaction_state_.ready() || wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const auto request = transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (request->status != field::TransactionRequestStatus::Pending) {
+        out["ok"] = false;
+        out["code"] = "request_not_pending";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (transaction_state_.isQuarantined(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_quarantined";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    logos::CallError ready_error;
+
+    if (!lezDependencyReady(modules(), ready_error)) {
+        out["ok"] = false;
+        out["code"] = "dependency_not_ready";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    // Wallet defaults for the fee; dry_run = true. The pinned parameters
+    // come from this review at execution time.
+    logos::CallError error;
+    const std::string lez_result =
+        runLezTransfer(modules(), *request, "", true, error);
+
+    if (!error.ok() || lez_result.empty()) {
+        out["ok"] = false;
+        out["code"] = "fee_review_unavailable";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const field::FeeReviewResult parsed = field::parseFeeReview(lez_result);
+
+    if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
+        // A dry run must never yield a hash. Treat it as a possible
+        // broadcast: record the request as indeterminate, never retry.
+        if ((!transaction_state_.beginExecution(request_id) ||
+             !transaction_state_.markIndeterminate(request_id, lez_result)) &&
+            !transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
+        out["ok"] = false;
+        out["code"] = "dry_run_returned_tx_hash";
+        out["status"] = "indeterminate";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (!parsed.review.has_value()) {
+        out["ok"] = false;
+        out["code"] = parsed.detail_code.empty()
+            ? std::string(field::feeReviewErrorCode(parsed.error))
+            : parsed.detail_code;
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if (!transaction_state_.attachFeeReview(request_id, wallet_scope, *parsed.review)) {
+        out["ok"] = false;
+        out["code"] = "fee_review_not_saved";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const field::FeeReview& review = *parsed.review;
+    nlohmann::json shown = {
+        {"kind", review.fee.kind == field::FeeKind::Public ? "public" : "private"},
+        {"maxCharge", field::maxCharge(review)},
+        {"tip", review.fee.tip},
+        {"payer", review.fee.payer},
+        {"feeAtHead", review.report.fee_at_head},
+        {"height", review.report.fee_state_height},
+    };
+
+    out["ok"] = true;
+    out["feeReview"] = shown;
+    return diagnosticDump("review_transfer", out);
+}
+
+std::string FieldWalletModule::wallet_zone_binding_preview()
+{
+    if (auto refused = refuseIfNotOperational("wallet_zone_binding_preview"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("zone_binding_preview", out);
+    }
+
+    if (!wallet_open_ || current_config_path_.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("zone_binding_preview", out);
+    }
+
+    const auto config = field::readWalletConfig(current_config_path_);
+    const field::ZoneBindingPlan plan = config.has_value()
+        ? field::planZoneBinding(*config, field::shippedZonePins())
+        : field::ZoneBindingPlan{"wallet_config_unreadable", std::nullopt, {}};
+
+    out = field::zoneBindingPreviewJson(plan);
+    out["ok"] = true;
+    out["pendingReopen"] = zone_bound_pending_reopen_;
+    return diagnosticDump("zone_binding_preview", out);
+}
+
+std::string FieldWalletModule::wallet_bind_zone(
+    const std::string& confirmed_zone_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_bind_zone"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("bind_zone", out);
+    }
+
+    if (!wallet_open_ || current_config_path_.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("bind_zone", out);
+    }
+
+    // Same path rules as every other lifecycle write.
+    const field::WalletLifecycleDecision lifecycle =
+        field::evaluateWalletLifecyclePaths(
+            wallet_lifecycle_verified_,
+            disposableRootRequested(),
+            configuredDisposableRoot(),
+            {current_config_path_});
+
+    if (!lifecycle.allowed) {
+        out["ok"] = false;
+        out["code"] = lifecycle.code;
+        return diagnosticDump("bind_zone", out);
+    }
+
+    logos::CallError path_error;
+    const auto defaults = defaultWalletPaths(modules(), path_error);
+    const auto anchored = anchoredWalletPath(
+        current_config_path_, path_error.ok() ? defaults : std::nullopt);
+    if (!anchored.has_value()) {
+        out["ok"] = false;
+        out["code"] = "config_write_failed";
+        return diagnosticDump("bind_zone", out);
+    }
+
+    const std::string code = field::bindWalletConfigZone(
+        anchored->anchor, anchored->target, confirmed_zone_id, field::shippedZonePins());
+
+    if (code != "zone_bound") {
+        out["ok"] = false;
+        out["code"] = code;
+        return diagnosticDump("bind_zone", out);
+    }
+
+    // lez_core loaded its zone at open; report nothing as verified until the
+    // wallet is reopened and refreshZoneBinding() re-evaluates the config.
+    verified_zone_id_.clear();
+    zone_binding_code_ = "zone_bound_reopen_required";
+    zone_bound_pending_reopen_ = true;
+
+    out["ok"] = true;
+    out["code"] = code;
+    out["reopenRequired"] = true;
+    return diagnosticDump("bind_zone", out);
+}
+
+std::string FieldWalletModule::wallet_list_transactions()
+{
+    if (auto refused = refuseIfNotOperational("wallet_list_transactions"))
+        return *refused;
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("list_transactions", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+
+    if (!transaction_state_.ready() || wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("list_transactions", out);
+    }
+
+    nlohmann::json requests = nlohmann::json::array();
+
+    for (const auto& request : transaction_state_.all()) {
+        if (!field::isWalletRequestForStorage(request, wallet_scope))
+            continue;
+        nlohmann::json summary = field::walletRequestSummary(request);
+        // A possibly broadcast request whose record could not be saved.
+        if (transaction_state_.isQuarantined(request.id)) {
+            summary["outcome"] = "indeterminate";
+            summary["pollable"] = false;
+        }
+        requests.push_back(std::move(summary));
+    }
+
+    out["ok"] = true;
+    out["requests"] = std::move(requests);
+    // Possible broadcasts recorded in the quarantine sidecar whose request
+    // is missing from the journal; shown so they are never silently lost.
+    out["unmatchedQuarantine"] = transaction_state_.unmatchedQuarantineCount();
+    out["executionUnsafe"] = transaction_state_.executionUnsafe();
+    return diagnosticDump("list_transactions", out);
+}
+
+std::string FieldWalletModule::wallet_poll_transaction(
+    uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_poll_transaction"))
+        return *refused;
+
+    nlohmann::json out;
+    out["requestId"] = request_id;
+
+    const logos::LogosCaller caller = logos::currentCaller();
+
+    if (!field::isTrustedApprovalCaller(caller)) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    const std::string wallet_scope = activeWalletScope();
+    const auto request = wallet_scope.empty()
+        ? std::nullopt : transaction_state_.find(request_id);
+
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    if (request->status == field::TransactionRequestStatus::Included) {
+        out["ok"] = true;
+        out["status"] = "included";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    const auto hash = field::pollableTxHash(*request);
+
+    if (!hash.has_value()) {
+        out["ok"] = true;
+        out["pollable"] = false;
+        out["status"] = field::transactionStatusName(request->status);
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    logos::CallError ready_error;
+
+    if (!lezDependencyReady(modules(), ready_error)) {
+        out["ok"] = false;
+        out["code"] = "dependency_not_ready";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    // lez_core returns false both for "not found yet" and for a failed
+    // query, so false never changes the request.
+    logos::CallError poll_error;
+    const bool found =
+        modules().lez_core.poll_transaction_status(*hash, &poll_error);
+
+    out["ok"] = true;
+    out["pollable"] = true;
+
+    if (poll_error.ok() && found && transaction_state_.markIncluded(request_id)) {
+        out["status"] = "included";
+        return diagnosticDump("poll_transaction", out);
+    }
+
+    out["status"] = field::transactionStatusName(request->status);
+    out["found"] = false;
+    return diagnosticDump("poll_transaction", out);
+}
+
+std::string FieldWalletModule::wallet_execute_transaction(
+    uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_execute_transaction"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_execute_transaction");
+
+    return approval_execute_transaction_impl(
+        request_id,
+        nullptr,
+        field::TransactionOrigin::Wallet);
+}
+
+std::string FieldWalletModule::wallet_execute_transaction_keycard(
+    uint64_t request_id,
+    const std::string& pin)
+{
+    if (auto refused = refuseIfNotOperational("wallet_execute_transaction_keycard"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_execute_transaction_keycard");
+
+    std::string pin_copy = pin;
+
+    const std::string result =
+        approval_execute_transaction_impl(
+            request_id,
+            &pin_copy,
+            field::TransactionOrigin::Wallet);
+
+    std::fill(
+        pin_copy.begin(),
+        pin_copy.end(),
+        '\0');
+
+    pin_copy.clear();
+
+    return result;
+}
+
 std::string FieldWalletModule::approval_execute_transaction(
     uint64_t request_id)
 {
-    return approval_execute_transaction_impl(
-        request_id,
-        nullptr);
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("approval_execute_transaction");
+
+    return approval_execute_transaction_impl(request_id, nullptr, field::TransactionOrigin::Provider);
 }
 
 std::string FieldWalletModule::approval_execute_transaction_keycard(
     uint64_t request_id,
     const std::string& pin)
 {
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction_keycard"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("approval_execute_transaction_keycard");
+
     // The generated RPC/QML layers may make additional string copies, so this
     // is best-effort lifetime reduction rather than an absolute zeroization
     // guarantee. The Rust FFI wraps its own PIN copy in Zeroizing<String>.
     std::string pin_copy = pin;
 
     const std::string result =
-        approval_execute_transaction_impl(
-            request_id,
-            &pin_copy);
+        approval_execute_transaction_impl(request_id, &pin_copy, field::TransactionOrigin::Provider);
 
     std::fill(
         pin_copy.begin(),
@@ -2628,14 +3891,18 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
 
 std::string FieldWalletModule::approval_execute_transaction_impl(
     uint64_t request_id,
-    const std::string* keycard_pin)
+    const std::string* keycard_pin,
+    field::TransactionOrigin required_origin)
 {
+    if (auto refused = refuseIfNotOperational("approval_execute_transaction_impl"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
         out["ok"] = false;
         out["code"] = "provider_not_ready";
-        return out.dump();
+        return diagnosticDump("execute_transaction", out);
     }
 
     const logos::LogosCaller caller =
@@ -2644,7 +3911,22 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
-        return out.dump();
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Master switch: closed regardless of zone binding or fee review.
+    if (!field::kTransactionSubmissionEnabled) {
+        out["ok"] = false;
+        out["code"] = "submission_disabled";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // No submission without a reviewed zone pin that the wallet is bound to.
+    if (verified_zone_id_.empty()) {
+        out["ok"] = false;
+        out["code"] = "zone_identity_unavailable";
+        out["reason"] = zone_binding_code_;
+        return diagnosticDump("execute_transaction", out);
     }
 
     const auto request =
@@ -2653,48 +3935,101 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (!request.has_value()) {
         out["ok"] = false;
         out["code"] = "request_not_found";
-        return out.dump();
+        return diagnosticDump("execute_transaction", out);
     }
 
     if (request->status !=
         field::TransactionRequestStatus::Pending) {
         out["ok"] = false;
         out["code"] = "request_not_pending";
-        return out.dump();
+        return diagnosticDump("execute_transaction", out);
     }
 
-    logos::LogosCaller target;
-    target.kind = logos::CallerKind::Module;
-    target.name = request->module_name;
-    target.instance = request->module_instance;
-
-    const auto target_key =
-        field::callerKey(target);
-
-    if (!target_key.has_value() ||
-        *target_key != request->caller_key) {
+    if (transaction_state_.isQuarantined(request_id)) {
         out["ok"] = false;
-        out["code"] = "request_identity_mismatch";
-        return out.dump();
+        out["code"] = "request_quarantined";
+        return diagnosticDump("execute_transaction", out);
     }
 
-    const auto grant =
-        field::authorizedGrant(
-            target,
-            provider_state_.permissions(),
-            request->account_id,
-            field::Capability::TransactionPropose);
-
-    if (!grant.has_value()) {
+    if (request->origin != required_origin) {
         out["ok"] = false;
-        out["code"] = "permission_denied";
-        return out.dump();
+        out["code"] = "transaction_origin_mismatch";
+        return diagnosticDump("execute_transaction", out);
     }
 
-    if (grant->account_kind != request->account_kind) {
+    if ((required_origin == field::TransactionOrigin::Wallet &&
+         !field::isWalletRequestForStorage(
+             *request, activeWalletScope())) ||
+        (required_origin == field::TransactionOrigin::Provider &&
+         !field::isProviderRequestForStorage(
+             *request, activeWalletScope()))) {
         out["ok"] = false;
-        out["code"] = "account_kind_mismatch";
-        return out.dump();
+        out["code"] = "wallet_context_mismatch";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    if (required_origin == field::TransactionOrigin::Provider) {
+        logos::LogosCaller target;
+        target.kind = logos::CallerKind::Module;
+        target.name = request->module_name;
+        target.instance = request->module_instance;
+
+        const auto target_key =
+            field::callerKey(target);
+
+        if (!target_key.has_value() ||
+            *target_key != request->caller_key) {
+            out["ok"] = false;
+            out["code"] = "request_identity_mismatch";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        const auto grant =
+            field::authorizedGrant(
+                target,
+                provider_state_.permissions(),
+                request->account_id,
+                field::Capability::TransactionPropose,
+                activeWalletScope());
+
+        if (!grant.has_value()) {
+            out["ok"] = false;
+            out["code"] = "permission_denied";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        if (grant->account_kind != request->account_kind) {
+            out["ok"] = false;
+            out["code"] = "account_kind_mismatch";
+            return diagnosticDump("execute_transaction", out);
+        }
+    } else if (required_origin ==
+               field::TransactionOrigin::Wallet) {
+        if (!field::isValidWalletExecutionRequest(*request)) {
+            out["ok"] = false;
+            out["code"] = "wallet_request_invalid";
+            return diagnosticDump("execute_transaction", out);
+        }
+    } else {
+        out["ok"] = false;
+        out["code"] = "transaction_origin_mismatch";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Signing authority is persisted with the request.
+    // Connection state must never determine a fallback signer.
+    if (const char* signing_error = field::signingRouteError(
+            request->signing_source,
+            keycard_pin != nullptr)) {
+        out["ok"] = false;
+        out["code"] = signing_error;
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    if (keycard_pin != nullptr) {
+        out["ok"] = false;
+        out["code"] = "keycard_runtime_migration_required";
+        return diagnosticDump("execute_transaction", out);
     }
 
     const bool connected_keycard_request =
@@ -2715,7 +4050,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         if (!software_inventory_error.ok()) {
             out["ok"] = false;
             out["code"] = "software_account_check_failed";
-            return out.dump();
+            return diagnosticDump("execute_transaction", out);
         }
 
         const auto software_accounts =
@@ -2728,188 +4063,152 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 request->account_id).has_value()) {
             out["ok"] = false;
             out["code"] = "software_account_not_owned";
-            return out.dump();
+            return diagnosticDump("execute_transaction", out);
         }
 
         if (connected_keycard_request) {
             out["ok"] = false;
             out["code"] = "keycard_pin_required";
-            return out.dump();
-        }
-    } else {
-        if (keycard_pin->empty()) {
-            out["ok"] = false;
-            out["code"] = "keycard_pin_required";
-            return out.dump();
-        }
-
-        if (keycard_account_id_.empty() ||
-            keycard_key_path_.empty()) {
-            out["ok"] = false;
-            out["code"] = "keycard_not_connected";
-            return out.dump();
-        }
-
-        if (request->kind !=
-                field::TransactionRequestKind::
-                    PublicNativeTransfer ||
-            request->account_kind !=
-                field::AccountKind::Public) {
-            out["ok"] = false;
-            out["code"] =
-                "keycard_transaction_not_supported";
-            return out.dump();
-        }
-
-        if (request->account_id !=
-            keycard_account_id_) {
-            out["ok"] = false;
-            out["code"] = "keycard_account_mismatch";
-            return out.dump();
-        }
-
-        FfiBytes32 derived_account{};
-
-        const WalletFfiError verify_error =
-            wallet_ffi_keycard_get_public_account(
-                keycard_pin->c_str(),
-                keycard_key_path_.c_str(),
-                &derived_account);
-
-        if (static_cast<int64_t>(verify_error) !=
-            kWalletFfiSuccess) {
-            out["ok"] = false;
-            out["code"] =
-                "keycard_verification_failed";
-            return out.dump();
-        }
-
-        if (ffiBytes32ToHex(derived_account) !=
-            request->account_id) {
-            out["ok"] = false;
-            out["code"] = "keycard_account_mismatch";
-            return out.dump();
+            return diagnosticDump("execute_transaction", out);
         }
     }
 
-    if (!transaction_state_.beginExecution(
-            request_id)) {
+    // Gate 4: execute only what was reviewed, at no more than the reviewed
+    // fee. Unreachable while submission_disabled is enforced above.
+    if (!request->fee_review.has_value()) {
         out["ok"] = false;
-        out["code"] = "request_not_pending";
-        return out.dump();
+        out["code"] = "fee_review_required";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    const field::FeeReview& reviewed = *request->fee_review;
+    const field::TransferRoute route = field::transferRouteFor(request->kind);
+
+    {
+        logos::CallError refresh_error;
+        const std::string refreshed =
+            runLezTransfer(modules(), *request, "", true, refresh_error);
+
+        if (!refresh_error.ok() || refreshed.empty()) {
+            out["ok"] = false;
+            out["code"] = "fee_review_refresh_failed";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
+
+        if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
+            if ((!transaction_state_.beginExecution(request_id) ||
+                 !transaction_state_.markIndeterminate(request_id, refreshed)) &&
+                !transaction_state_.quarantine(request_id, refreshed))
+                out["quarantine"] = "not_durable";
+            out["ok"] = false;
+            out["code"] = "dry_run_returned_tx_hash";
+            out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        if (!fresh.review.has_value()) {
+            out["ok"] = false;
+            out["code"] = fresh.detail_code.empty()
+                ? std::string(field::feeReviewErrorCode(fresh.error))
+                : fresh.detail_code;
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        const field::FeeCheck changed =
+            field::checkFreshReview(reviewed, *fresh.review);
+
+        if (changed != field::FeeCheck::Match) {
+            out["ok"] = false;
+            out["code"] = "fee_review_changed";
+            out["reason"] = field::feeCheckCode(changed);
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
+    if (!transaction_state_.beginExecution(request_id)) {
+        // Either the request changed state concurrently, it is quarantined,
+        // or the Executing record could not be made durable. Nothing was
+        // sent in any case.
+        const auto now = transaction_state_.find(request_id);
+        out["ok"] = false;
+        out["code"] = transaction_state_.isQuarantined(request_id) ||
+                transaction_state_.executionUnsafe()
+            ? "request_quarantined"
+            : now.has_value() && now->status == field::TransactionRequestStatus::Pending
+                ? "persistence_failed"
+                : "request_not_pending";
+        return diagnosticDump("execute_transaction", out);
     }
 
     logos::CallError error;
-    std::string lez_result;
+    const std::string lez_result = runLezTransfer(
+        modules(), *request,
+        field::pinnedFeeParamsJson(reviewed, route),
+        false, error);
 
-    switch (request->kind) {
-    case field::TransactionRequestKind::PublicNativeTransfer:
-        if (keycard_pin != nullptr) {
-            lez_result =
-                modules().lez_core.transfer_public_keycard(
-                    request->account_id,
-                    request->destination_account_id,
-                    request->amount_le16_hex,
-                    *keycard_pin,
-                    keycard_key_path_,
-                    &error);
-        } else {
-            lez_result =
-                modules().lez_core.transfer_public(
-                    request->account_id,
-                    request->destination_account_id,
-                    request->amount_le16_hex,
-                    &error);
-        }
-        break;
+    const field::ExecutionClassification outcome =
+        field::classifyExecutionOutcome(error.ok(), lez_result);
 
-    case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_deshielded(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                &error);
-        break;
+    out["requestId"] = request_id;
 
-    case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_shielded_owned(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                &error);
-        break;
-
-    case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
-        lez_result =
-            modules().lez_core.transfer_private_owned(
-                request->account_id,
-                request->destination_account_id,
-                request->amount_le16_hex,
-                &error);
-        break;
+    // If a result cannot be journaled, the request stays Executing on disk
+    // and is recovered as indeterminate after a restart; never report it as
+    // a clean failure the user might "fix" by sending again.
+    if (outcome.outcome == field::ExecutionOutcome::Rejected) {
+        const bool recorded =
+            transaction_state_.markExecutionFailed(request_id, lez_result);
+        out["ok"] = false;
+        out["code"] = recorded ? "execution_failed" : "persistence_failed";
+        out["status"] = recorded ? "failed" : "indeterminate";
+        out["reason"] = outcome.reason;
+        return diagnosticDump("execute_transaction", out);
     }
 
-    if (!error.ok() || lez_result.empty()) {
-        transaction_state_.markIndeterminate(
-            request_id,
-            lez_result);
-
+    if (outcome.outcome == field::ExecutionOutcome::Indeterminate) {
+        const bool recorded =
+            transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "execution_indeterminate";
-        out["requestId"] = request_id;
+        out["code"] = recorded ? "execution_indeterminate" : "persistence_failed";
         out["status"] = "indeterminate";
-        return out.dump();
+        out["reason"] = outcome.reason;
+        if (!outcome.tx_hash.empty())
+            out["txHash"] = outcome.tx_hash;
+        return diagnosticDump("execute_transaction", out);
     }
 
-    const auto parsed =
-        field::parseLezTransferResult(
-            lez_result);
+    // Accepted. A declared fee above the review cannot be undone; record it
+    // as indeterminate so it needs explicit attention rather than "done".
+    const auto submitted = nlohmann::json::parse(lez_result, nullptr, false);
+    const field::FeeCheck fee_check = field::checkSubmittedFee(
+        reviewed,
+        submitted.is_object() && submitted.contains("fee")
+            ? submitted["fee"] : nlohmann::json());
 
-    if (!parsed.has_value()) {
-        transaction_state_.markIndeterminate(
-            request_id,
-            lez_result);
-
+    if (fee_check != field::FeeCheck::Match) {
+        const bool recorded =
+            transaction_state_.markIndeterminate(request_id, lez_result);
         out["ok"] = false;
-        out["code"] = "execution_indeterminate";
-        out["requestId"] = request_id;
+        out["code"] = recorded ? "submitted_fee_mismatch" : "persistence_failed";
+        out["reason"] = field::feeCheckCode(fee_check);
         out["status"] = "indeterminate";
-        out["lezResult"] = lez_result;
-        return out.dump();
+        out["txHash"] = outcome.tx_hash;
+        return diagnosticDump("execute_transaction", out);
     }
 
-    if (!field::isSuccessfulLezTransferResult(
-            *parsed)) {
-        transaction_state_.markExecutionFailed(
-            request_id,
-            lez_result);
-
+    if (!transaction_state_.markSucceeded(request_id, lez_result)) {
         out["ok"] = false;
-        out["code"] = "lez_transaction_failed";
-        out["requestId"] = request_id;
-        out["status"] = "execution_failed";
-        out["lezResult"] = lez_result;
-        return out.dump();
-    }
-
-    if (!transaction_state_.markSucceeded(
-            request_id,
-            lez_result)) {
-        out["ok"] = false;
-        out["code"] = "request_state_failed";
-        out["requestId"] = request_id;
-        return out.dump();
+        out["code"] = "persistence_failed";
+        out["status"] = "submitted";
+        out["txHash"] = outcome.tx_hash;
+        return diagnosticDump("execute_transaction", out);
     }
 
     out["ok"] = true;
-    out["requestId"] = request_id;
-    out["status"] = "succeeded";
-    out["txHash"] = parsed->tx_hash;
-    out["lezResult"] = lez_result;
-
-    return out.dump();
+    out["status"] = "submitted";
+    out["txHash"] = outcome.tx_hash;
+    return diagnosticDump("execute_transaction", out);
 }
 
 std::string FieldWalletModule::approval_grant_request(
@@ -2918,11 +4217,20 @@ std::string FieldWalletModule::approval_grant_request(
     const std::string& account_kind,
     const std::string& capability)
 {
+    if (auto refused = refuseIfNotOperational("approval_grant_request"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
         out["ok"] = false;
         out["code"] = "provider_not_ready";
+        return out.dump();
+    }
+
+    if (activeWalletScope().empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
         return out.dump();
     }
 
@@ -3033,7 +4341,8 @@ std::string FieldWalletModule::approval_grant_request(
             caller_key,
             account_id,
             *kind,
-            *parsed_capability)) {
+            *parsed_capability,
+            activeWalletScope())) {
         out["ok"] = false;
         out["code"] = "permission_update_failed";
         return out.dump();
@@ -3059,6 +4368,9 @@ std::string FieldWalletModule::approval_revoke(
     const std::string& module_instance,
     const std::string& account_id)
 {
+    if (auto refused = refuseIfNotOperational("approval_revoke"))
+        return *refused;
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -3104,9 +4416,14 @@ std::string FieldWalletModule::approval_revoke(
 
     if (!provider_state_.revokePermission(
             *target_key,
-            account_id)) {
+            account_id,
+            activeWalletScope())) {
         out["ok"] = false;
-        out["code"] = "permission_update_failed";
+        // Not saved: provider access is now blocked for this session, and
+        // the revocation must be repeated after a restart.
+        out["code"] = provider_state_.ready()
+            ? "permission_update_failed"
+            : "permission_revocation_not_saved";
         return out.dump();
     }
 

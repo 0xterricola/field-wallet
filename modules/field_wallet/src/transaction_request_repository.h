@@ -3,6 +3,8 @@
 
 #include "transaction_request_persistence.h"
 
+#include "durable_file.h"
+
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -84,60 +86,9 @@ public:
     bool save(
         const TransactionRequestStore& store) const
     {
-        std::error_code ec;
-
-        const auto parent =
-            path_.parent_path();
-
-        if (!parent.empty()) {
-            std::filesystem::create_directories(
-                parent,
-                ec);
-
-            if (ec)
-                return false;
-        }
-
-        std::filesystem::path temporary =
-            path_;
-        temporary += ".tmp";
-
-        {
-            std::ofstream output(
-                temporary,
-                std::ios::binary |
-                    std::ios::trunc);
-
-            if (!output)
-                return false;
-
-            output <<
-                transactionStoreToJsonString(
-                    store);
-
-            output.flush();
-
-            if (!output) {
-                std::filesystem::remove(
-                    temporary,
-                    ec);
-                return false;
-            }
-        }
-
-        std::filesystem::rename(
-            temporary,
+        return writeFileDurably(
             path_,
-            ec);
-
-        if (ec) {
-            std::filesystem::remove(
-                temporary,
-                ec);
-            return false;
-        }
-
-        return true;
+            transactionStoreToJsonString(store));
     }
 
 private:

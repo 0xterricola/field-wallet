@@ -1,6 +1,7 @@
 #include <logos_test.h>
 
 #include "transaction_request_store.h"
+#include "approval_request_policy.h"
 
 LOGOS_TEST(transaction_request_store_creates_public_transfer) {
     field::TransactionRequestStore store;
@@ -12,7 +13,7 @@ LOGOS_TEST(transaction_request_store_creates_public_transfer) {
             "",
             "account-a",
             "account-b",
-            "01000000000000000000000000000000");
+            "01000000000000000000000000000000", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -44,7 +45,7 @@ LOGOS_TEST(transaction_request_store_assigns_unique_ids) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     const auto second =
         store.createPublicTransfer(
@@ -53,7 +54,7 @@ LOGOS_TEST(transaction_request_store_assigns_unique_ids) {
             "",
             "account-a",
             "account-c",
-            "02");
+            "02", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(first.has_value());
     LOGOS_ASSERT_TRUE(second.has_value());
@@ -71,7 +72,7 @@ LOGOS_TEST(transaction_request_store_rejects_missing_fields) {
             "",
             "account-a",
             "account-b",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 
     LOGOS_ASSERT_FALSE(
         store.createPublicTransfer(
@@ -80,7 +81,7 @@ LOGOS_TEST(transaction_request_store_rejects_missing_fields) {
             "",
             "",
             "account-b",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 
     LOGOS_ASSERT_FALSE(
         store.createPublicTransfer(
@@ -89,7 +90,7 @@ LOGOS_TEST(transaction_request_store_rejects_missing_fields) {
             "",
             "account-a",
             "",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 }
 
 LOGOS_TEST(transaction_request_store_removes_request) {
@@ -102,7 +103,7 @@ LOGOS_TEST(transaction_request_store_removes_request) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
     LOGOS_ASSERT_TRUE(store.remove(*id));
@@ -119,7 +120,7 @@ LOGOS_TEST(transaction_request_store_marks_request_succeeded) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -155,7 +156,7 @@ LOGOS_TEST(transaction_request_store_rejects_pending_request) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
     LOGOS_ASSERT_TRUE(store.reject(*id));
@@ -180,7 +181,7 @@ LOGOS_TEST(transaction_request_store_terminal_request_cannot_change_again) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -206,7 +207,7 @@ LOGOS_TEST(transaction_request_store_creates_private_to_public_transfer) {
             "",
             "private-account",
             "public-account",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -243,7 +244,7 @@ LOGOS_TEST(transaction_request_store_rejects_invalid_private_to_public_request) 
             "",
             "",
             "public-account",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 
     LOGOS_ASSERT_FALSE(
         store.createPrivateToPublicTransfer(
@@ -252,7 +253,7 @@ LOGOS_TEST(transaction_request_store_rejects_invalid_private_to_public_request) 
             "",
             "private-account",
             "",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 }
 
 LOGOS_TEST(transaction_request_store_creates_public_to_owned_private_transfer) {
@@ -265,7 +266,7 @@ LOGOS_TEST(transaction_request_store_creates_public_to_owned_private_transfer) {
             "",
             "public-account",
             "private-account",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -298,7 +299,7 @@ LOGOS_TEST(transaction_request_store_rejects_invalid_public_to_owned_private_req
             "",
             "",
             "private-account",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 
     LOGOS_ASSERT_FALSE(
         store.createPublicToOwnedPrivateTransfer(
@@ -307,7 +308,7 @@ LOGOS_TEST(transaction_request_store_rejects_invalid_public_to_owned_private_req
             "",
             "public-account",
             "",
-            "01").has_value());
+            "01", field::SigningSource::Software).has_value());
 }
 
 LOGOS_TEST(transaction_request_store_execution_can_begin_only_once) {
@@ -320,7 +321,7 @@ LOGOS_TEST(transaction_request_store_execution_can_begin_only_once) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -350,7 +351,7 @@ LOGOS_TEST(transaction_request_store_success_requires_execution) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -370,7 +371,7 @@ LOGOS_TEST(transaction_request_store_execution_failure_is_terminal) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -411,7 +412,7 @@ LOGOS_TEST(transaction_request_store_indeterminate_is_terminal) {
             "",
             "account-a",
             "account-b",
-            "01");
+            "01", field::SigningSource::Software);
 
     LOGOS_ASSERT_TRUE(id.has_value());
     LOGOS_ASSERT_TRUE(
@@ -443,4 +444,221 @@ LOGOS_TEST(transaction_request_store_indeterminate_is_terminal) {
         request->status ==
         field::TransactionRequestStatus::
             Indeterminate);
+}
+
+
+LOGOS_TEST(transaction_wallet_rejects_invalid_inputs) {
+    field::TransactionRequestStore store;
+
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount =
+        "01000000000000000000000000000000";
+
+    const auto signer = field::SigningSource::Software;
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            "not-an-account",
+            recipient,
+            amount,
+            signer).has_value());
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            sender,
+            "invalid-recipient",
+            amount,
+            signer).has_value());
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            sender,
+            recipient,
+            "01",
+            signer).has_value());
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            sender,
+            recipient,
+            std::string(32, '0'),
+            signer).has_value());
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            sender,
+            recipient,
+            std::string(31, '0') + "g",
+            signer).has_value());
+
+    LOGOS_ASSERT_FALSE(
+        store.createWalletPublicTransfer(
+            sender,
+            recipient,
+            amount,
+            field::SigningSource::Unknown).has_value());
+
+    LOGOS_ASSERT_TRUE(store.all().empty());
+}
+
+LOGOS_TEST(transaction_wallet_accepts_valid_public_transfer) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Keycard);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto request = store.find(*id);
+
+    LOGOS_ASSERT_TRUE(request.has_value());
+
+    LOGOS_ASSERT_TRUE(
+        request->origin ==
+        field::TransactionOrigin::Wallet);
+
+    LOGOS_ASSERT_TRUE(
+        request->signing_source ==
+        field::SigningSource::Keycard);
+
+    LOGOS_ASSERT_TRUE(
+        request->status ==
+        field::TransactionRequestStatus::Pending);
+}
+
+
+LOGOS_TEST(wallet_execution_policy_accepts_valid_request) {
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'),
+        std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto request = store.find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+
+    LOGOS_ASSERT_TRUE(
+        field::isValidWalletExecutionRequest(*request));
+}
+
+LOGOS_TEST(wallet_execution_policy_rejects_provider_origin) {
+    field::TransactionRequest request;
+    request.origin = field::TransactionOrigin::Provider;
+    request.kind =
+        field::TransactionRequestKind::PublicNativeTransfer;
+    request.account_kind = field::AccountKind::Public;
+    request.signing_source = field::SigningSource::Software;
+    request.account_id = std::string(64, 'a');
+    request.destination_account_id = std::string(64, 'b');
+    request.amount_le16_hex =
+        "01000000000000000000000000000000";
+
+    LOGOS_ASSERT_FALSE(
+        field::isValidWalletExecutionRequest(request));
+}
+
+LOGOS_TEST(wallet_execution_policy_rejects_invalid_identity) {
+    field::TransactionRequest request;
+    request.origin = field::TransactionOrigin::Wallet;
+    request.kind =
+        field::TransactionRequestKind::PublicNativeTransfer;
+    request.account_kind = field::AccountKind::Public;
+    request.signing_source = field::SigningSource::Software;
+    request.account_id = std::string(64, 'a');
+    request.destination_account_id = std::string(64, 'b');
+    request.amount_le16_hex =
+        "01000000000000000000000000000000";
+
+    request.module_name = "some_dapp";
+
+    LOGOS_ASSERT_FALSE(
+        field::isValidWalletExecutionRequest(request));
+
+    request.module_name.clear();
+    request.caller_key = "module|8:some_dapp|0:";
+
+    LOGOS_ASSERT_FALSE(
+        field::isValidWalletExecutionRequest(request));
+}
+
+LOGOS_TEST(wallet_execution_policy_rejects_invalid_transfer) {
+    field::TransactionRequest request;
+    request.origin = field::TransactionOrigin::Wallet;
+    request.kind =
+        field::TransactionRequestKind::PublicNativeTransfer;
+    request.account_kind = field::AccountKind::Public;
+    request.signing_source = field::SigningSource::Keycard;
+    request.account_id = std::string(64, 'a');
+    request.destination_account_id = std::string(64, 'b');
+    request.amount_le16_hex =
+        "01000000000000000000000000000000";
+
+    LOGOS_ASSERT_TRUE(
+        field::isValidWalletExecutionRequest(request));
+
+    request.amount_le16_hex = std::string(32, '0');
+
+    LOGOS_ASSERT_FALSE(
+        field::isValidWalletExecutionRequest(request));
+
+    request.amount_le16_hex =
+        "01000000000000000000000000000000";
+    request.signing_source = field::SigningSource::Unknown;
+
+    LOGOS_ASSERT_FALSE(
+        field::isValidWalletExecutionRequest(request));
+}
+
+
+LOGOS_TEST(approval_policy_provider_and_wallet_origins) {
+    field::TransactionRequestStore store;
+
+    auto provider = store.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "",
+        std::string(64, 'a'), std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    auto wallet = store.createWalletPublicTransfer(
+        std::string(64, 'a'), std::string(64, 'b'),
+        "01000000000000000000000000000000",
+        field::SigningSource::Software);
+
+    LOGOS_ASSERT_TRUE(provider.has_value());
+    LOGOS_ASSERT_TRUE(wallet.has_value());
+
+    auto p = store.find(*provider);
+    auto w = store.find(*wallet);
+
+    LOGOS_ASSERT_TRUE(p.has_value());
+    LOGOS_ASSERT_TRUE(w.has_value());
+
+    LOGOS_ASSERT_TRUE(field::isPendingProviderApproval(*p));
+    LOGOS_ASSERT_FALSE(field::isPendingProviderApproval(*w));
+    LOGOS_ASSERT_FALSE(field::isProviderApprovalOrigin(*w));
+}
+
+LOGOS_TEST(approval_policy_excludes_completed_requests) {
+    field::TransactionRequest request;
+    request.origin = field::TransactionOrigin::Provider;
+    request.status = field::TransactionRequestStatus::Pending;
+
+    LOGOS_ASSERT_TRUE(field::isPendingProviderApproval(request));
+
+    request.status = field::TransactionRequestStatus::Rejected;
+    LOGOS_ASSERT_FALSE(field::isPendingProviderApproval(request));
+
+    request.status = field::TransactionRequestStatus::Succeeded;
+    LOGOS_ASSERT_FALSE(field::isPendingProviderApproval(request));
+
+    request.status = field::TransactionRequestStatus::ExecutionFailed;
+    LOGOS_ASSERT_FALSE(field::isPendingProviderApproval(request));
 }

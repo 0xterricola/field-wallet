@@ -2,13 +2,18 @@
 #define FIELD_WALLET_MODULE_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <logos_module_context.h>
+#include "wallet_lifecycle_gate.h"
+#include "process_lock.h"
 #include "logos_sdk.h"
 #include "provider_state.h"
 #include "access_request_store.h"
 #include "transaction_state.h"
+#include "account_persistence.h"
+#include "restore_guard.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -38,7 +43,7 @@ public:
     std::string wallet_create(const std::string& password, const std::string& sequencer_addr);
 
     /// Confirm that the recovery phrase has been backed up.
-    std::string wallet_confirm_recovery_backup();
+    std::string wallet_confirm_recovery_backup(const std::string& storage_path);
 
     /// List Field-managed wallet vaults available on disk.
     std::string wallet_list_saved();
@@ -50,8 +55,8 @@ public:
     std::string wallet_restore_named(const std::string& wallet_name, const std::string& mnemonic, const std::string& password, const std::string& sequencer_addr);
 
     /// Open an existing LEZ wallet for Field.
-    std::string wallet_open(const std::string& config_path, const std::string& storage_path);
-    std::string wallet_switch(const std::string& config_path, const std::string& storage_path);
+    std::string wallet_open(const std::string& config_path, const std::string& storage_path, const std::string& password);
+    std::string wallet_switch(const std::string& config_path, const std::string& storage_path, const std::string& password);
 
     /// List accounts owned by the underlying LEZ wallet for Field Wallet UI.
     std::string wallet_list_accounts();
@@ -74,6 +79,12 @@ public:
 
     /// Read an approved account balance for the authenticated dApp caller.
     std::string provider_get_balance(const std::string& account_id);
+
+    /// Prepare a wallet-owned public native transfer without executing it.
+    std::string wallet_prepare_public_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
 
     /// Propose a public native transfer for later wallet approval.
     std::string provider_propose_public_transfer(
@@ -113,6 +124,46 @@ public:
     std::string approval_reject_transaction(
         uint64_t request_id);
 
+    /// Return status and exact details of a wallet-owned transaction.
+    std::string wallet_list_pending_transactions();
+    std::string wallet_get_transaction_status(uint64_t request_id);
+
+    /// Cancel a pending wallet-owned request without execution.
+    std::string wallet_cancel_pending_transaction(
+        uint64_t request_id);
+
+    /// Dry run a pending wallet-owned request exactly as prepared and store
+    /// the resulting fee review with it. Never signs for submission or
+    /// broadcasts. Requests must be reviewed before they can execute.
+    std::string wallet_review_transfer(uint64_t request_id);
+
+    /// Every wallet-owned request of the open wallet with its outcome label
+    /// (pending, executing, submitted, included, failed, rejected,
+    /// indeterminate). Survives restarts via the journal.
+    std::string wallet_list_transactions();
+
+    // Gate 2: what binding the open wallet to its endpoint's reviewed zone
+    // would do, with the pin details to show the user before confirming.
+    std::string wallet_zone_binding_preview();
+
+    // Gate 2: writes the reviewed zone into the open wallet's config, only
+    // when `confirmed_zone_id` is exactly the pinned zone the user accepted
+    // and the config has no zone_id. Takes effect when the wallet reopens.
+    std::string wallet_bind_zone(const std::string& confirmed_zone_id);
+
+    /// Poll a submitted or indeterminate wallet request by its stored hash.
+    /// A positive poll records it as included; anything else leaves it
+    /// unchanged (never failed, never retried).
+    std::string wallet_poll_transaction(uint64_t request_id);
+
+    /// Execute a wallet-owned transaction with its persisted software signer.
+    std::string wallet_execute_transaction(uint64_t request_id);
+
+    /// Execute a wallet-owned transaction using its persisted Keycard signer.
+    std::string wallet_execute_transaction_keycard(
+        uint64_t request_id,
+        const std::string& pin);
+
     /// Execute one approved pending transaction proposal.
     std::string approval_execute_transaction(
         uint64_t request_id);
@@ -138,11 +189,34 @@ protected:
     void onContextReady() override;
 
 private:
-    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin);
+    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
+    std::string activeWalletScope() const;
+    // Gate 2: re-evaluate zone binding for the open wallet's config.
+    void refreshZoneBinding();
+    // Refusal for any entry point when this process may not operate.
+    std::optional<std::string> refuseIfNotOperational(const char* op);
+    // Retries the chain sync of a wallet marked sync-incomplete; clears the
+    // marker only after sync, save and storage sync all succeed.
+    bool retryIncompleteSync(const std::string& storage_path);
 
     bool wallet_open_ = false;
+    field::AccountPersistenceState account_persistence_;
+    // Restore from a recovery phrase in progress or unfinished (restore_guard.h).
+    field::RestoreGate restore_gate_;
+    // The open wallet's chain sync after a restore is not proven: balances
+    // may be stale and no transaction can be prepared (restore_guard.h).
+    bool sync_incomplete_ = false;
     std::string current_config_path_;
     std::string current_storage_path_;
+    // Populated only after the runtime proves the connected v0.4 zone.
+    std::string verified_zone_id_;
+    // Why verified_zone_id_ is empty (zone_binding.h codes).
+    std::string zone_binding_code_ = "zone_pin_missing";
+    // Set after a binding this session: lez_core still holds the zone it
+    // loaded at open, so nothing counts as verified until a reopen.
+    bool zone_bound_pending_reopen_ = false;
+    // Enabled only after disposable v0.4 lifecycle and migration tests.
+    bool wallet_lifecycle_verified_ = field::kWalletLifecycleVerified;
 
     // Session-only Keycard metadata. No PIN or secret material is retained.
     std::string keycard_account_id_;
@@ -151,6 +225,11 @@ private:
     field::ProviderState provider_state_;
     field::AccessRequestStore access_requests_;
     field::TransactionState transaction_state_;
+    // Exclusive locks: the persistence folder for the life of the process,
+    // and the open wallet's folder while it is open.
+    field::ExclusiveLock instance_lock_;
+    field::ExclusiveLock wallet_lock_;
+    bool instance_locked_out_ = false;
 };
 
 #endif // FIELD_WALLET_MODULE_H

@@ -273,3 +273,44 @@ LOGOS_TEST(provider_state_grant_capability_rejects_kind_change) {
             "account-a",
             field::Capability::AccountBalanceRead));
 }
+
+LOGOS_TEST(provider_revocation_is_durable_across_restart) {
+    const auto dir = stateTestDir("revocation-durable");
+    {
+        field::ProviderState state;
+        state.initialize(dir);
+        LOGOS_ASSERT_TRUE(state.putPermission(stateTestGrant()));
+        const auto grant = stateTestGrant();
+        LOGOS_ASSERT_TRUE(state.revokePermission(grant.caller_key, grant.account_id,
+                                                 grant.wallet_storage_path));
+    }
+    // A crash leftover beside the store is never read.
+    std::ofstream(dir / ".permissions.json.tmp-0123456789abcdef") << "{\"garbage\":";
+    field::ProviderState restarted;
+    restarted.initialize(dir);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto grant = stateTestGrant();
+    const auto found = restarted.permissions().find(
+        grant.caller_key, grant.account_id, grant.wallet_storage_path);
+    LOGOS_ASSERT_TRUE(found.has_value());
+    LOGOS_ASSERT_TRUE(found->revoked);
+    LOGOS_ASSERT_FALSE(found->allows(field::Capability::AccountBalanceRead));
+}
+
+LOGOS_TEST(provider_revocation_that_cannot_be_saved_fails_closed) {
+    const auto dir = stateTestDir("revocation-unsaved");
+    field::ProviderState state;
+    state.initialize(dir);
+    LOGOS_ASSERT_TRUE(state.putPermission(stateTestGrant()));
+
+    // Make the store impossible to replace: a directory at its path.
+    std::filesystem::remove(dir / "permissions.json");
+    std::filesystem::create_directories(dir / "permissions.json");
+
+    const auto grant = stateTestGrant();
+    LOGOS_ASSERT_FALSE(state.revokePermission(grant.caller_key, grant.account_id,
+                                              grant.wallet_storage_path));
+    // The grant is not left usable: the whole provider state is closed.
+    LOGOS_ASSERT_FALSE(state.ready());
+    LOGOS_ASSERT_FALSE(state.putPermission(stateTestGrant()));
+}

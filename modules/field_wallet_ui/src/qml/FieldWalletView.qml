@@ -167,6 +167,8 @@ Rectangle {
     }
 
     property bool operationPending: false
+    // Survives the 60 ms dispatch so long async wallet operations keep their label.
+    property string walletBusyLabel: ""
     property string operationLabel: ""
 
     readonly property string walletState:
@@ -203,6 +205,11 @@ Rectangle {
         walletState === "open" && backend && !operationPending
         && !backend.walletBusy && !backend.accountBusy
 
+    // A restored wallet whose chain sync is not proven: balances may be stale
+    // and the module refuses transaction preparation.
+    readonly property bool syncIncomplete:
+        walletState === "open" && !!backend && backend.syncIncomplete === true
+
     readonly property string liveAccountId:
         (backend && backend.accountId) ? backend.accountId : ""
 
@@ -223,6 +230,41 @@ Rectangle {
             && wallet.storagePath === backend.storagePath
     }
 
+    function restoreStateLabel(state) {
+        if (state === "interrupted") return "  ·  restore interrupted"
+        if (state === "incomplete") return "  ·  restore not finished"
+        if (state === "completed_unconfirmed") return "  ·  restore not confirmed"
+        if (state === "unreadable") return "  ·  restore state unreadable"
+        return ""
+    }
+
+    function restoreStateExplanation(wallet) {
+        if (!wallet)
+            return ""
+        var name = wallet.name || "this wallet"
+        var folder = wallet.folder || ""
+        if (wallet.restoreState === "interrupted")
+            return "The restore of " + name + " appears to have stopped before any wallet was "
+                + "created, but its marker alone cannot prove where the files in its folder came "
+                + "from. Field keeps them unchanged and will not open or remove them. Restore "
+                + "again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
+        if (wallet.restoreState === "completed_unconfirmed")
+            return "The restore of " + name + " appears to have saved, but Field closed before "
+                + "confirming it, and its marker alone cannot prove the wallet in its folder holds "
+                + "the keys of your recovery phrase. Field keeps it unchanged and will not open it. "
+                + "Restore again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
+        if (wallet.restoreState === "incomplete")
+            return "The restore of " + name + " did not finish, so the wallet in its folder may "
+                + "not hold the keys of your recovery phrase. Field keeps it unchanged and will "
+                + "not open it. Restore again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
+        return "The restore marker of " + name + " is not one Field wrote or understands. "
+            + "Field keeps the wallet unchanged and will not open it. Restore again under a new "
+            + "name, or inspect the folder yourself: " + folder + "."
+    }
+
     function requestWalletOpen(wallet) {
         if (!backend || !wallet)
             return
@@ -236,7 +278,7 @@ Rectangle {
             return
         }
 
-        // LEZ 0.3 owns one live wallet handle per session.
+        // The runtime owns one live wallet handle per session.
         // Do not attempt a fake hot switch.
         if (walletState === "open") {
             walletHomeVisible = true
@@ -247,19 +289,35 @@ Rectangle {
             return
         }
 
-        // No live wallet handle yet: cold-open normally.
-        runOperation(
-            "Opening wallet…",
-            function() {
-                backend.openWallet(
-                    wallet.configPath,
-                    wallet.storagePath)
+        // A restore that did not prove its outcome is kept as it is and never
+        // opened; explain its state and offer only the safe action, if any.
+        if (wallet.restoreState) {
+            restoreRecoveryDialog.wallet = wallet
+            restoreRecoveryDialog.open()
+            return
+        }
 
-                if (!backend.walletError
-                        || backend.walletError.length === 0) {
-                    walletHomeVisible = false
-                }
-            })
+        // Backup never confirmed for this wallet (Field closed after
+        // creation): ask about this wallet before it can be unlocked.
+        if (wallet.recoveryPending === true) {
+            pendingBackupDialog.wallet = wallet
+            pendingBackupDialog.open()
+            return
+        }
+
+        promptWalletUnlock(wallet.configPath,
+                           wallet.storagePath,
+                           wallet.name || "wallet")
+    }
+
+    function promptWalletUnlock(config, storage, name) {
+        if (!backend || !config || !storage)
+            return
+
+        unlockWalletDialog.configPath = config
+        unlockWalletDialog.storagePath = storage
+        unlockWalletDialog.walletName = name || "wallet"
+        unlockWalletDialog.open()
     }
 
     function activeWalletName() {
@@ -369,6 +427,7 @@ Rectangle {
         root.forceActiveFocus()
 
         operationLabel = label
+        walletBusyLabel = label
         operationPending = true
         operationTimer.action = action
         operationTimer.restart()
@@ -393,10 +452,211 @@ Rectangle {
         }
     }
 
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onWalletBusyChanged() {
+            if (root.backend && !root.backend.walletBusy && !root.operationPending)
+                root.walletBusyLabel = ""
+        }
+    }
+
+    // Activity is read from the local request journal, so it survives
+    // restarts. Status checks against the chain only run when the user asks.
+    readonly property var activityEntries:
+        parseActivity(backend && backend.walletTransactionsJson
+            ? backend.walletTransactionsJson : "[]")
+
+    function parseActivity(raw) {
+        try {
+            var list = JSON.parse(raw)
+            return Array.isArray(list) ? list.slice().reverse() : []
+        } catch (e) {
+            return []
+        }
+    }
+
+    // Inclusion only means the transaction is in a block; lez_core cannot
+    // yet tell us whether it executed, so it is never shown as success.
+    function activityLabel(outcome) {
+        switch (outcome) {
+        case "pending": return "Prepared · not submitted"
+        case "executing": return "Sending…"
+        case "submitted": return "Submitted · waiting to appear on chain"
+        // Inclusion comes from the sequencer's report, not from the wallet's
+        // own verification of the chain, and says nothing about success.
+        case "included": return "Reported included by sequencer · outcome not verified"
+        case "failed": return "Not sent"
+        case "rejected": return "Rejected"
+        case "indeterminate": return "Unknown outcome · do not resend"
+        }
+        return "Unknown state"
+    }
+
+    function activityColor(outcome) {
+        if (outcome === "indeterminate")
+            return "#e0a458"
+        if (outcome === "rejected" || outcome === "failed")
+            return "#e07a7a"
+        if (outcome === "included")
+            return root.cyan
+        return root.primary
+    }
+
+    // Little-endian u128 hex to a decimal string without floating point.
+    function le16ToDecimal(hex) {
+        if (!/^[0-9a-fA-F]{32}$/.test(hex))
+            return "?"
+        var bytes = []
+        for (var i = 15; i >= 0; --i)
+            bytes.push(parseInt(hex.substr(i * 2, 2), 16))
+        var digits = ""
+        for (;;) {
+            var rem = 0
+            var nonzero = false
+            for (var j = 0; j < bytes.length; ++j) {
+                var cur = rem * 256 + bytes[j]
+                bytes[j] = Math.floor(cur / 10)
+                rem = cur % 10
+                if (bytes[j])
+                    nonzero = true
+            }
+            digits = rem + digits
+            if (!nonzero)
+                break
+        }
+        return digits
+    }
+
+    // Exact display helpers for base-unit integers held as decimal strings.
+    // No floating point: LEZ amounts are u128 and exceed 2^53. Upstream
+    // defines no decimal scale for the native token, so amounts are shown as
+    // grouped integers in base units rather than converted to a guessed unit.
+    function isDecimalString(value) {
+        return typeof value === "string" && /^[0-9]+$/.test(value)
+    }
+
+    function stripLeadingZeros(value) {
+        var trimmed = value.replace(/^0+/, "")
+        return trimmed.length ? trimmed : "0"
+    }
+
+    function groupDigits(value) {
+        if (!isDecimalString(value))
+            return "—"
+        var digits = stripLeadingZeros(value)
+        var out = ""
+        for (var i = 0; i < digits.length; ++i) {
+            if (i > 0 && (digits.length - i) % 3 === 0)
+                out += ","
+            out += digits[i]
+        }
+        return out
+    }
+
+    function addDecimal(a, b) {
+        if (!isDecimalString(a) || !isDecimalString(b))
+            return ""
+        var result = ""
+        var carry = 0
+        for (var i = a.length - 1, j = b.length - 1; i >= 0 || j >= 0 || carry; --i, --j) {
+            var sum = carry + (i >= 0 ? a.charCodeAt(i) - 48 : 0)
+                + (j >= 0 ? b.charCodeAt(j) - 48 : 0)
+            result = String(sum % 10) + result
+            carry = sum >= 10 ? 1 : 0
+        }
+        return stripLeadingZeros(result)
+    }
+
+    // -1, 0 or 1; null when either side is not a decimal string.
+    function compareDecimal(a, b) {
+        if (!isDecimalString(a) || !isDecimalString(b))
+            return null
+        var x = stripLeadingZeros(a)
+        var y = stripLeadingZeros(b)
+        if (x.length !== y.length)
+            return x.length < y.length ? -1 : 1
+        return x === y ? 0 : (x < y ? -1 : 1)
+    }
+
+    function formatBaseUnits(value) {
+        return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
+    }
+
+    function refreshActivity() {
+        if (root.backend && root.walletState === "open"
+                && root.backend.refreshWalletTransactions)
+            root.backend.refreshWalletTransactions()
+        if (root.backend && root.walletState === "open"
+                && root.backend.refreshZoneBinding)
+            root.backend.refreshZoneBinding()
+    }
+
+    readonly property var zoneBinding: {
+        try {
+            var raw = backend && backend.zoneBindingJson ? backend.zoneBindingJson : ""
+            var parsed = raw.length ? JSON.parse(raw) : {}
+            return parsed && typeof parsed === "object" ? parsed : {}
+        } catch (e) {
+            return {}
+        }
+    }
+
+    // Mirrors the core's submission master switch (submission_gate.h): the
+    // preview never offers a control that would try to send.
+    readonly property bool submissionEnabled: false
+
+    readonly property bool executionUnsafe:
+        !!(backend && backend.walletExecutionUnsafe)
+    readonly property int unmatchedQuarantine:
+        backend && backend.walletUnmatchedQuarantine ? backend.walletUnmatchedQuarantine : 0
+
+    readonly property string safetyBannerText: {
+        if (walletState !== "open")
+            return ""
+        var parts = []
+        if (executionUnsafe)
+            parts.push("Field Wallet could not save the record of a transaction that may have "
+                + "been sent, so all sending is halted until you restart. Do not send it again. "
+                + "Quit Field Wallet, check free disk space and folder permissions, then reopen it.")
+        if (unmatchedQuarantine > 0)
+            parts.push(unmatchedQuarantine + (unmatchedQuarantine === 1
+                    ? " transaction that may have been sent is" : " transactions that may have been sent are")
+                + " missing from your history. Do not repeat similar transfers until you have "
+                + "checked the recipient's balance. Keep transactions.quarantine.json in the "
+                + "Field Wallet data folder for support.")
+        return parts.join("\n\n")
+    }
+
+    readonly property string zoneBannerText: {
+        if (walletState !== "open")
+            return ""
+        if (zoneBinding.pendingReopen)
+            return "Zone bound. Close and reopen this wallet to apply it."
+        if (zoneBinding.code === "zone_bindable")
+            return "This wallet is not bound to a verified zone yet."
+        if (zoneBinding.code === "wallet_zone_conflict")
+            return "This wallet is bound to a different zone than the verified one. Sending stays blocked."
+        return ""
+    }
+
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
+        function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
+    }
+
+    Connections {
+        target: sendDialog
+        function onClosed() { root.refreshActivity() }
+    }
+
     Component.onCompleted: {
         Qt.callLater(function() {
             root.refreshWallet()
             root.refreshApprovals()
+            root.refreshActivity()
         })
     }
 
@@ -477,6 +737,7 @@ Rectangle {
 
     ScrollView {
         id: walletScroll
+        objectName: "walletScroll"
 
         visible:
             root.recoveryPhrase.length === 0
@@ -831,17 +1092,16 @@ Rectangle {
 
                 ColumnLayout {
                     Text {
+                        objectName: "balanceText"
                         Layout.alignment: Qt.AlignRight
-                        text: root.displayedBalanceRaw.length
-                            ? root.displayedBalanceRaw
-                            : "—"
+                        text: root.groupDigits(root.displayedBalanceRaw)
                         color: root.primary
                         font.pixelSize: 36
                         font.weight: Font.DemiBold
                     }
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: "LEZ balance"
+                        text: "LEZ balance · base units"
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -860,11 +1120,30 @@ Rectangle {
                 Layout.preferredWidth: 150
                 Layout.fillHeight: true
                 radius: 15
+                objectName: "sendButton"
                 color: "#164039"
                 border.width: 1
                 border.color: "#329A88"
+                // Visibly disabled while the chain sync is not proven.
+                opacity: root.syncIncomplete ? 0.4 : 1
                 Text { anchors.centerIn: parent; text: "↗  Send"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-                opacity: 0.55
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: root.accountControlsEnabled && !root.syncIncomplete
+
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.open()
+                        if (root.backend)
+                            root.backend.refreshPendingWalletTransactions()
+                    }
+                }
             }
 
             Rectangle {
@@ -875,6 +1154,19 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
                 Text { anchors.centerIn: parent; text: "↓  Receive"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+
+                        receiveDialog.accountId = root.liveAccountId
+                        receiveDialog.accountKind = root.accountKindLabel()
+                        receiveDialog.open()
+                    }
+                }
             }
 
             Item { Layout.fillWidth: true }
@@ -888,6 +1180,108 @@ Rectangle {
                     : root.cyan
                 opacity: 0.8
                 font.pixelSize: 11
+            }
+        }
+
+        // A possibly sent transaction that could not be recorded. Shown above
+        // everything else, with what to do, and never dismissible.
+        Rectangle {
+            id: safetyBanner
+            objectName: "safetyBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: safetyText.implicitHeight + 24
+            visible: root.safetyBannerText.length > 0
+            radius: 12
+            color: "#2A1416"
+            border.width: 1
+            border.color: "#e07a7a"
+
+            Text {
+                id: safetyText
+                objectName: "safetyBannerText"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                wrapMode: Text.WordWrap
+                text: root.safetyBannerText
+                color: root.primary
+                font.pixelSize: 12
+            }
+        }
+
+        Rectangle {
+            id: syncBanner
+            objectName: "syncIncompleteBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: root.syncIncomplete
+            radius: 12
+            color: "#1F1A17"
+            border.width: 1
+            border.color: "#8a6a3a"
+
+            Text {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                text: "Chain sync incomplete: balances may be out of date and sending is disabled. "
+                    + "Restart Field Wallet and reopen this wallet to retry."
+                color: root.primary
+                font.pixelSize: 12
+            }
+        }
+
+        // Gate 2: an existing wallet without a zone_id trusts whatever zone
+        // its sequencer reports until the user binds it to the reviewed pin.
+        Rectangle {
+            id: zoneBanner
+            objectName: "zoneBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: root.zoneBannerText.length > 0
+            radius: 12
+            color: "#1A1F17"
+            border.width: 1
+            border.color: root.zoneBinding.code === "wallet_zone_conflict" ? "#e07a7a" : "#5a5230"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 12
+
+                Text {
+                    objectName: "zoneBannerText"
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: root.zoneBannerText
+                    color: root.primary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    objectName: "zoneReviewButton"
+                    visible: root.zoneBinding.code === "zone_bindable"
+                        && !root.zoneBinding.pendingReopen
+                    text: "Review zone"
+                    color: zoneReviewMouse.enabled ? root.cyan : root.secondary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+
+                    MouseArea {
+                        id: zoneReviewMouse
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        enabled: root.walletState === "open" && !!root.backend
+                            && !root.backend.zoneBindingBusy
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: zoneBindDialog.open()
+                    }
+                }
             }
         }
 
@@ -924,9 +1318,7 @@ Rectangle {
                             {
                                 symbol: "LGO",
                                 name: "Logos",
-                                amount: root.displayedBalanceRaw.length
-                                    ? root.displayedBalanceRaw
-                                    : "—"
+                                amount: root.groupDigits(root.displayedBalanceRaw)
                             }
                         ]
 
@@ -977,29 +1369,128 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
 
-                Column {
+                ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 16
                     spacing: 12
 
-                    Text {
-                        text: "Activity"
-                        color: root.primary
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        Text {
+                            text: "Activity"
+                            color: root.primary
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            id: activityRefreshButton
+                            objectName: "activityRefreshButton"
+                            text: "Refresh"
+                            color: activityRefreshMouse.enabled ? root.cyan : root.secondary
+                            font.pixelSize: 11
+
+                            MouseArea {
+                                id: activityRefreshMouse
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                enabled: root.walletState === "open" && !!root.backend
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.refreshActivity()
+                            }
+                        }
                     }
-                    Rectangle { width: parent.width; height: 1; color: root.line }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
 
                     Text {
-                        text: "No activity data yet."
-                        color: root.secondary
+                        objectName: "activityError"
+                        visible: text.length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: root.backend && root.backend.walletTransactionsError
+                            ? root.backend.walletTransactionsError : ""
+                        color: "#e0a458"
                         font.pixelSize: 11
                     }
 
                     Text {
-                        text: "Field will populate this from real wallet transactions."
-                        color: "#66717e"
-                        font.pixelSize: 9
+                        objectName: "activityEmpty"
+                        visible: root.activityEntries.length === 0
+                            && !(root.backend && root.backend.walletTransactionsError)
+                        text: "No wallet transactions yet."
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+
+                    ListView {
+                        id: activityList
+                        objectName: "activityList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 8
+                        Layout.minimumHeight: 48
+                        model: root.activityEntries
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        delegate: RowLayout {
+                            required property var modelData
+                            width: activityList.width
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
+                                spacing: 2
+
+                                Text {
+                                    objectName: "activityStatus"
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: root.activityLabel(modelData.outcome)
+                                        + (modelData.outcome === "pending" && modelData.feeReviewed
+                                            ? " · fee reviewed" : "")
+                                    color: root.activityColor(modelData.outcome)
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: "#" + modelData.requestId + " · "
+                                        + root.groupDigits(root.le16ToDecimal(modelData.amountLe16Hex))
+                                        + " → " + root.shortAccount(modelData.destinationAccountId)
+                                        + (modelData.txHash.length
+                                            ? " · tx " + modelData.txHash.substring(0, 10) + "…"
+                                            : "")
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                }
+                            }
+
+                            Text {
+                                objectName: "activityCheckStatus"
+                                visible: modelData.pollable
+                                text: root.backend && root.backend.walletPollBusy
+                                    ? "Checking…" : "Check status"
+                                color: checkStatusMouse.enabled ? root.cyan : root.secondary
+                                font.pixelSize: 11
+
+                                MouseArea {
+                                    id: checkStatusMouse
+                                    objectName: "activityCheckStatusMouse"
+                                    anchors.fill: parent
+                                    anchors.margins: -6
+                                    enabled: !!root.backend && !root.backend.walletPollBusy
+                                        && root.walletState === "open"
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.backend.pollWalletTransaction(
+                                        Number(modelData.requestId))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1337,9 +1828,12 @@ Repeater {
                                                 parent.verticalCenter
 
                                             text:
-                                                modelData.name === "Default"
+                                                (modelData.name === "Default"
                                                     ? "Default"
-                                                    : modelData.name
+                                                    : modelData.name)
+                                                + (modelData.recoveryPending === true
+                                                    ? "  ·  backup not confirmed" : "")
+                                                + root.restoreStateLabel(modelData.restoreState)
 
                                             visible: !walletCard.renaming
                                             color: root.primary
@@ -1764,12 +2258,18 @@ Repeater {
                             if (!root.backend)
                                 return
 
+                            // Copy, then clear the password before the
+                            // translucent overlay draws and while creation runs.
+                            const password = passwordField.text
+                            const sequencer = sequencerField.text
+                            passwordField.text = ""
+
                             root.runOperation(
                                 "Creating wallet…",
                                 function() {
                                     root.backend.createWallet(
-                                        passwordField.text,
-                                        sequencerField.text)
+                                        password,
+                                        sequencer)
                                 })
                         }
                     }
@@ -1858,6 +2358,7 @@ Repeater {
 
                 TextField {
                     id: newWalletNameField
+                    objectName: "newWalletName"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet name, e.g. switchtest"
@@ -1880,6 +2381,7 @@ Repeater {
 
                 TextField {
                     id: newWalletPasswordField
+                    objectName: "newWalletPassword"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet password"
@@ -1914,6 +2416,7 @@ Repeater {
 
                 Rectangle {
                     id: createNamedWalletButton
+                    objectName: "createNamedWalletButton"
 
                     property bool canCreate:
                         root.backend
@@ -1965,13 +2468,20 @@ Repeater {
                                 : Qt.ArrowCursor
 
                         onClicked: {
+                            // Copy, then clear the password before the
+                            // translucent overlay draws and while creation runs.
+                            const walletName = newWalletNameField.text.trim()
+                            const password = newWalletPasswordField.text
+                            const sequencer = newWalletSequencerField.text.trim()
+                            newWalletPasswordField.text = ""
+
                             root.runOperation(
                                 "Creating wallet…",
                                 function() {
                                     root.backend.createNamedWallet(
-                                        newWalletNameField.text.trim(),
-                                        newWalletPasswordField.text,
-                                        newWalletSequencerField.text.trim())
+                                        walletName,
+                                        password,
+                                        sequencer)
                                 })
                         }
                     }
@@ -2200,19 +2710,20 @@ Repeater {
                             font.weight: Font.DemiBold
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled:
-                                root.backend
-                                && !root.backend.keycardBusy
-                            cursorShape:
-                                enabled
-                                    ? Qt.PointingHandCursor
-                                    : Qt.ArrowCursor
+                    }
 
-                            onClicked:
-                                root.backend.refreshKeycard()
-                        }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled:
+                            root.backend
+                            && !root.backend.keycardBusy
+                        cursorShape:
+                            enabled
+                                ? Qt.PointingHandCursor
+                                : Qt.ArrowCursor
+
+                        onClicked:
+                            root.backend.refreshKeycard()
                     }
                 }
 
@@ -2320,10 +2831,12 @@ Repeater {
                         backend
                         && backend.keycardAccountId.length > 0
 
+                    // backend is null while the replica attaches or detaches.
                     text:
-                        "Connected hardware account · "
-                        + root.shortAccount(
-                            backend.keycardAccountId)
+                        backend
+                            ? "Connected hardware account · "
+                              + root.shortAccount(backend.keycardAccountId)
+                            : ""
 
                     color: root.cyan
                     font.pixelSize: 12
@@ -2539,6 +3052,7 @@ Repeater {
 
                 TextField {
                     id: seedWalletNameField
+                    objectName: "seedWalletName"
                     Layout.fillWidth: true
                     placeholderText: "Wallet name"
                     color: root.primary
@@ -2554,6 +3068,7 @@ Repeater {
 
                 TextArea {
                     id: seedPhraseField
+                    objectName: "seedPhrase"
 
                     Layout.fillWidth: true
                     Layout.preferredHeight: 90
@@ -2573,6 +3088,7 @@ Repeater {
 
                 TextField {
                     id: seedPasswordField
+                    objectName: "seedPassword"
 
                     Layout.fillWidth: true
                     placeholderText: "Wallet password"
@@ -2590,6 +3106,7 @@ Repeater {
 
                 TextField {
                     id: seedSequencerField
+                    objectName: "seedSequencer"
 
                     Layout.fillWidth: true
                     placeholderText: "Sequencer URL (blank = Logos testnet)"
@@ -2606,6 +3123,7 @@ Repeater {
 
                 Rectangle {
                     id: seedImportButton
+                    objectName: "seedImportButton"
 
                     property bool canImport:
                         seedWalletNameField.text.trim().length > 0
@@ -2655,14 +3173,21 @@ Repeater {
                         enabled: seedImportButton.canImport
 
                         onClicked: {
+                            // Copy, then clear the secret fields before the
+                            // overlay draws: the overlay is translucent and a
+                            // restore can run for a long time.
+                            const walletName = seedWalletNameField.text
+                            const phrase = seedPhraseField.text
+                            const password = seedPasswordField.text
+                            const sequencer = seedSequencerField.text
+                            seedPhraseField.text = ""
+                            seedPasswordField.text = ""
+
                             root.runOperation(
-                                "Restoring wallet…",
+                                "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.",
                                 function() {
                                     root.backend.restoreNamedWallet(
-                                        seedWalletNameField.text,
-                                        seedPhraseField.text,
-                                        seedPasswordField.text,
-                                        seedSequencerField.text)
+                                        walletName, phrase, password, sequencer)
                                 })
                         }
                     }
@@ -2885,15 +3410,10 @@ Repeater {
                             if (!root.backend)
                                 return
 
-                            root.runOperation(
-                                "Opening wallet…",
-                                function() {
-                                    root.backend.openWallet(
-                                        root.walletFileUrl(
-                                            "config.json"),
-                                        root.walletFileUrl(
-                                            "storage.json"))
-                                })
+                            root.promptWalletUnlock(
+                                root.walletFileUrl("config.json"),
+                                root.walletFileUrl("storage.json"),
+                                "selected wallet")
                         }
                     }
                 }
@@ -2961,6 +3481,1261 @@ Repeater {
                 MouseArea {
                     cursorShape: Qt.PointingHandCursor; anchors.fill: parent
                     onClicked: root.refreshWallet()
+                }
+            }
+        }
+    }
+
+
+    Popup {
+        id: restoreRecoveryDialog
+        objectName: "restoreRecoveryDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(560, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property var wallet: null
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Restore of "
+                    + (restoreRecoveryDialog.wallet ? restoreRecoveryDialog.wallet.name : "this wallet")
+                    + root.restoreStateLabel(restoreRecoveryDialog.wallet
+                        ? restoreRecoveryDialog.wallet.restoreState : "")
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                objectName: "restoreRecoveryText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: root.secondary
+                font.pixelSize: 13
+                text: root.restoreStateExplanation(restoreRecoveryDialog.wallet)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Close"
+                    onClicked: restoreRecoveryDialog.close()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: pendingBackupDialog
+        objectName: "pendingBackupDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property var wallet: null
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Backup not confirmed for "
+                    + (pendingBackupDialog.wallet ? pendingBackupDialog.wallet.name : "this wallet")
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: root.secondary
+                font.pixelSize: 13
+                text: "Field was closed before you confirmed the recovery phrase for this wallet, "
+                    + "and it cannot show the phrase again. Continue only if you wrote it down. "
+                    + "If you did not, do not keep funds in this wallet: create a new one and back "
+                    + "up its phrase."
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    onClicked: pendingBackupDialog.close()
+                }
+                Button {
+                    objectName: "pendingBackupConfirmButton"
+                    text: "I wrote it down"
+                    enabled: !!root.backend && !!pendingBackupDialog.wallet
+                    onClicked: {
+                        var w = pendingBackupDialog.wallet
+                        pendingBackupDialog.close()
+                        root.backend.confirmWalletBackup(w.storagePath)
+                        if (!root.backend.walletError)
+                            root.promptWalletUnlock(w.configPath, w.storagePath, w.name || "wallet")
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: unlockWalletDialog
+        objectName: "unlockWalletDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 40)
+        padding: 24
+        title: ""
+        closePolicy: Popup.CloseOnEscape
+
+        property string configPath: ""
+        property string storagePath: ""
+        property string walletName: ""
+
+        onOpened: unlockPassword.forceActiveFocus()
+        onClosed: {
+            unlockPassword.text = ""
+            configPath = ""
+            storagePath = ""
+            walletName = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            Text {
+                Layout.fillWidth: true
+                text: "Unlock " + unlockWalletDialog.walletName
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Enter the wallet storage password. Leave it empty only for an older unencrypted wallet."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                id: unlockPassword
+                objectName: "unlockPassword"
+                Layout.fillWidth: true
+                placeholderText: "Wallet password"
+                echoMode: TextInput.Password
+                selectByMouse: false
+                onAccepted: unlockWalletButton.clicked()
+            }
+
+            Button {
+                id: unlockWalletButton
+                objectName: "unlockWalletButton"
+                Layout.fillWidth: true
+                text: "Open wallet"
+                enabled: !root.operationPending
+                onClicked: {
+                    var password = unlockPassword.text
+                    unlockPassword.text = ""
+                    var config = unlockWalletDialog.configPath
+                    var storage = unlockWalletDialog.storagePath
+                    unlockWalletDialog.close()
+                    root.runOperation("Opening wallet…", function() {
+                        root.backend.openWallet(config, storage, password)
+                        password = ""
+                        if (!root.backend.walletError
+                                || root.backend.walletError.length === 0)
+                            root.walletHomeVisible = false
+                    })
+                }
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Cancel"
+                onClicked: unlockWalletDialog.close()
+            }
+        }
+    }
+
+    Dialog {
+        id: cancelPendingDialog
+
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(480, root.width - 40)
+        padding: 24
+
+        title: ""
+
+        property var request: null
+        property string accountId: ""
+
+        closePolicy: Popup.CloseOnEscape
+
+        onClosed: {
+            request = null
+            accountId = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Cancel pending transaction?"
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: cancelPendingDialog.request
+                    ? "Request " + cancelPendingDialog.request.requestId
+                    : ""
+                color: root.primary
+                font.pixelSize: 15
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: cancelPendingDialog.request
+                    ? "Recipient:\n"
+                        + cancelPendingDialog.request.destinationAccountId
+                        + "\n\nAmount (raw LE16):\n"
+                        + cancelPendingDialog.request.amountLe16Hex
+                    : ""
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WrapAnywhere
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "This permanently rejects the pending request. "
+                    + "It does not sign, submit, or broadcast a transaction."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Keep pending request"
+                palette.buttonText: "#e5f7f1"
+
+                background: Rectangle {
+                    color: "#252b32"
+                    radius: 8
+                    border.color: root.line
+                }
+
+
+                onClicked: cancelPendingDialog.close()
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Confirm cancellation"
+                palette.buttonText: "#e5f7f1"
+
+                background: Rectangle {
+                    color: "#633638"
+                    radius: 8
+                    border.color: root.line
+                }
+
+                enabled: !!root.backend
+                    && !!cancelPendingDialog.request
+                    && !root.backend.sendCancelBusy
+                    && !root.backend.sendRecoveryBusy
+                    && !root.backend.sendBusy
+                    && root.walletState === "open"
+                    && cancelPendingDialog.accountId.toLowerCase()
+                        === root.liveAccountId.toLowerCase()
+
+                onClicked: {
+                    if (!root.backend || !cancelPendingDialog.request)
+                        return
+
+                    var id = Number(
+                        cancelPendingDialog.request.requestId)
+
+                    if (!Number.isSafeInteger(id) || id <= 0)
+                        return
+
+                    root.backend.cancelPendingWalletTransaction(id)
+                    cancelPendingDialog.close()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: sendDialog
+
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property string accountId: ""
+        property string accountKind: ""
+        property bool reviewing: false
+
+        property bool preparationRequested: false
+
+        readonly property bool preparing:
+            !!(root.backend && root.backend.sendBusy)
+
+        readonly property string preparationError:
+            preparationRequested && root.backend
+                ? root.backend.sendError || ""
+                : ""
+
+        readonly property var preparedTransaction: {
+            if (!preparationRequested || !root.backend
+                    || !root.backend.sendPreparedJson
+                    || preparing || preparationError.length)
+                return null
+
+            try {
+                var result = JSON.parse(root.backend.sendPreparedJson)
+                return result.status === "pending"
+                    && result.signingSource === "software"
+                    && result.accountId === accountId.toLowerCase()
+                    && result.destinationAccountId === sendRecipient.text.trim().toLowerCase()
+                    ? result : null
+            } catch (error) {
+                return null
+            }
+        }
+
+
+        // Dry-run fee review for the prepared request (gate 4). Nothing is
+        // signed for submission or broadcast while reviewing.
+        readonly property var feeReview: {
+            if (!preparedTransaction || !root.backend
+                    || !root.backend.sendFeeReviewJson)
+                return null
+            try {
+                var review = JSON.parse(root.backend.sendFeeReviewJson)
+                return review.requestId === preparedTransaction.requestId
+                    ? review : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool feeReviewBusy:
+            !!(root.backend && root.backend.sendReviewBusy)
+
+        // Exact: amount from the prepared request plus the reviewed maximum fee.
+        readonly property string maximumDebit:
+            feeReview && preparedTransaction && preparedTransaction.amountLe16Hex
+                ? root.addDecimal(root.le16ToDecimal(preparedTransaction.amountLe16Hex),
+                                  feeReview.maxCharge)
+                : ""
+
+        readonly property var recoveredPending: {
+            if (!root.backend ||
+                !root.backend.sendPendingTransactionsJson)
+                return []
+
+            try {
+                var all = JSON.parse(
+                    root.backend.sendPendingTransactionsJson)
+                if (!Array.isArray(all))
+                    return []
+                return all.filter(function(request) {
+                    return request.accountId === accountId.toLowerCase()
+                        && request.status === "pending"
+                })
+            } catch (error) {
+                return []
+            }
+        }
+
+        readonly property bool recipientValid:
+            /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())
+
+        readonly property bool amountValid: {
+            var value = sendAmount.text.trim()
+
+            if (!/^[0-9]+$/.test(value))
+                return false
+
+            value = value.replace(/^0+/, "")
+
+            if (value.length === 0)
+                return false
+
+            var maximum = "340282366920938463463374607431768211455"
+
+            if (value.length > maximum.length)
+                return false
+
+            if (value.length === maximum.length && value > maximum)
+                return false
+
+            return true
+        }
+
+        onClosed: {
+            reviewing = false
+            preparationRequested = false
+            accountId = ""
+            accountKind = ""
+            sendRecipient.text = ""
+            sendAmount.text = ""
+        }
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 16
+
+            Text {
+                text: sendDialog.reviewing ? "Review transaction" : "Send"
+                color: root.primary
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Transaction preview only — submission is not enabled."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                text: "From · " + sendDialog.accountKind
+                color: root.secondary
+                font.pixelSize: 12
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: sendDialog.accountId
+                color: root.primary
+                font.pixelSize: 11
+                wrapMode: Text.WrapAnywhere
+            }
+
+            ColumnLayout {
+                visible: !sendDialog.reviewing
+                Layout.fillWidth: true
+                spacing: 12
+
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Existing pending wallet transactions"
+                    color: root.primary
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend && root.backend.sendRecoveryBusy
+                    text: "Checking saved pending requests…"
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendRecoveryError
+                    text: root.backend
+                        ? root.backend.sendRecoveryError : ""
+                    color: "#ff8b8b"
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendCancelResult
+                    text: root.backend
+                        ? root.backend.sendCancelResult : ""
+                    color: root.primary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && !!root.backend.sendCancelError
+                    text: root.backend
+                        ? root.backend.sendCancelError : ""
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Repeater {
+                    model: sendDialog.recoveredPending
+
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.WrapAnywhere
+                            text: "Request " + modelData.requestId
+                                + " · Pending · " + modelData.signingSource
+                                + "\nTo: " + modelData.destinationAccountId
+                                + "\nAmount (raw LE16): "
+                                + modelData.amountLe16Hex
+                        }
+
+                        Button {
+                            text: "Cancel pending request"
+                            enabled: !!root.backend
+                                && !root.backend.sendCancelBusy
+                                && !root.backend.sendRecoveryBusy
+                                && !root.backend.sendBusy
+                                && root.walletState === "open"
+                                && sendDialog.accountId.toLowerCase()
+                                    === root.liveAccountId.toLowerCase()
+
+                            onClicked: {
+                                cancelPendingDialog.request = modelData
+                                cancelPendingDialog.accountId =
+                                    sendDialog.accountId
+                                cancelPendingDialog.open()
+                            }
+                        }
+                    }
+                }
+
+                TextField {
+                    id: sendRecipient
+                    Layout.fillWidth: true
+                    placeholderText: "Recipient account identifier (64 hex)"
+                    selectByMouse: true
+                    maximumLength: 64
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendRecipient.activeFocus
+                            ? "#329A88" : root.line
+                    }
+                }
+
+                TextField {
+                    id: sendAmount
+                    Layout.fillWidth: true
+                    placeholderText: "Native amount (integer base units)"
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendAmount.activeFocus
+                            ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "sendAmountPreview"
+                    Layout.fillWidth: true
+                    visible: root.isDecimalString(sendAmount.text.trim())
+                    text: "= " + root.formatBaseUnits(sendAmount.text.trim())
+                    color: root.secondary
+                    font.pixelSize: 11
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendRecipient.text.length > 0
+                        && !sendDialog.recipientValid
+                    text: "Enter a valid 64-character hexadecimal account identifier."
+                    color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendAmount.text.length > 0
+                        && !sendDialog.amountValid
+                    text: "Enter a positive integer within the 128-bit amount range."
+                    color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Review transaction"
+                    enabled: sendDialog.recipientValid
+                        && sendDialog.amountValid
+                        && sendDialog.accountId.length > 0
+
+                    onClicked: sendDialog.reviewing = true
+                }
+            }
+
+            ColumnLayout {
+                visible: sendDialog.reviewing
+                Layout.fillWidth: true
+                spacing: 12
+
+                Text {
+                    text: "Recipient"
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: sendRecipient.text.trim()
+                    color: root.primary
+                    font.pixelSize: 11
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    text: "Amount · native base units"
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: sendAmount.text.trim()
+                    color: root.primary
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Back to editing"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: !sendDialog.preparing
+                    onClicked: {
+                        sendDialog.preparationRequested = false
+                        sendDialog.reviewing = false
+                    }
+                }
+
+                Button {
+                    id: sendPrepareButton
+                    Layout.fillWidth: true
+
+                    text: sendDialog.preparing
+                        ? "Preparing transaction…"
+                        : "Prepare transaction"
+
+                    enabled: !!root.backend
+                        && !sendDialog.preparing
+                        && !sendDialog.preparationRequested
+                        && !root.backend.walletBusy
+                        && !root.backend.walletSwitchBusy
+                        && !root.backend.accountBusy
+                        && root.walletState === "open"
+                        && sendDialog.accountKind === "public"
+                        && sendDialog.accountId.toLowerCase()
+                            === root.liveAccountId.toLowerCase()
+                        && sendDialog.recipientValid
+                        && sendDialog.amountValid
+
+                    onClicked: {
+                        sendDialog.preparationRequested = true
+
+                        root.backend.prepareWalletSend(
+                            sendDialog.accountId,
+                            sendRecipient.text.trim(),
+                            sendAmount.text.trim())
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparing
+                    text: "Preparing and checking the wallet-owned request…"
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparationError.length > 0
+                    text: sendDialog.preparationError
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparedTransaction !== null
+                    text: sendDialog.preparedTransaction
+                        ? "Prepared and verified · Request "
+                            + sendDialog.preparedTransaction.requestId
+                            + " · Pending · Software signing"
+                        : ""
+                    color: root.primary
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    objectName: "sendReviewFeeButton"
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparedTransaction !== null
+                    text: sendDialog.feeReviewBusy
+                        ? "Reviewing fee…"
+                        : sendDialog.feeReview ? "Review fee again" : "Review fee"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: !!root.backend
+                        && sendDialog.preparedTransaction !== null
+                        && !sendDialog.feeReviewBusy
+                    onClicked: root.backend.reviewWalletSend(
+                        Number(sendDialog.preparedTransaction.requestId))
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: sendDialog.feeReviewBusy
+                    text: "Simulating this exact transaction. Nothing is signed for submission or sent."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!root.backend
+                        && sendDialog.preparedTransaction !== null
+                        && (root.backend.sendReviewError || "").length > 0
+                    text: root.backend ? root.backend.sendReviewError || "" : ""
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    objectName: "sendFeeReviewDetails"
+                    visible: sendDialog.feeReview !== null
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        objectName: "sendFeeMaximum"
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Maximum fee · " + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
+                            : ""
+                        color: root.primary
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        objectName: "sendFeeTotal"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: sendDialog.maximumDebit.length
+                            ? "Amount + maximum fee · " + root.formatBaseUnits(sendDialog.maximumDebit)
+                            : ""
+                        color: root.primary
+                        font.pixelSize: 13
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        objectName: "sendFeeBalanceWarning"
+                        Layout.fillWidth: true
+                        visible: sendDialog.maximumDebit.length > 0
+                            && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
+                        text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
+                            + ") may not cover the amount plus the maximum fee."
+                        color: "#e0a458"
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
+                                + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
+                            : ""
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: sendDialog.feeReview
+                            ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
+                                + (sendDialog.feeReview.kind === "private"
+                                    ? " · Any unused reserve is refunded."
+                                    : " · The fee charged cannot exceed the maximum.")
+                            : ""
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Submission not enabled"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: false
+                }
+            }
+
+            Button {
+                Layout.fillWidth: true
+                text: "Cancel"
+            palette.button: "#252b32"
+            palette.buttonText: "#e5f7f1"
+                onClicked: sendDialog.close()
+            }
+        }
+    }
+
+    Popup {
+        id: zoneBindDialog
+        objectName: "zoneBindDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(560, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        // The zone the user is looking at; only this exact ID can be bound.
+        readonly property string shownZone: root.zoneBinding.zoneId || ""
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                text: "Bind wallet to verified zone"
+                color: root.primary
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: root.secondary
+                font.pixelSize: 12
+                text: "Signatures are tied to a zone. Binding saves this reviewed zone in the "
+                    + "wallet's configuration so it can never sign for a different one. "
+                    + "Your keys and encrypted storage are not changed. Sending stays disabled."
+            }
+
+            Repeater {
+                model: [
+                    {label: "Network", value: root.zoneBinding.network || ""},
+                    {label: "Sequencer", value: root.zoneBinding.sequencer || ""},
+                    {label: "Zone ID", value: zoneBindDialog.shownZone},
+                    {label: "Genesis hash", value: root.zoneBinding.genesisHash || ""},
+                    {label: "Channel", value: root.zoneBinding.channelId || ""},
+                    {label: "Verified", value: root.zoneBinding.source || ""}
+                ]
+
+                ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        text: modelData.label
+                        color: root.secondary
+                        font.pixelSize: 10
+                    }
+                    Text {
+                        // Hex values in monospace; prose in the app font.
+                        readonly property bool hex: modelData.label !== "Network"
+                            && modelData.label !== "Verified"
+                        Layout.fillWidth: true
+                        wrapMode: hex ? Text.WrapAnywhere : Text.WordWrap
+                        text: modelData.value
+                        color: root.primary
+                        font.pixelSize: 12
+                        font.family: hex ? "Menlo" : Qt.application.font.family
+                    }
+                }
+            }
+
+            Text {
+                objectName: "zoneBindResult"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: text.length > 0
+                font.pixelSize: 12
+                color: root.backend && root.backend.zoneBindingResult === "zone_bound"
+                    ? root.cyan : "#e07a7a"
+                text: {
+                    var r = root.backend ? root.backend.zoneBindingResult : ""
+                    if (!r)
+                        return ""
+                    if (r === "zone_bound")
+                        return "Bound. Close and reopen this wallet to apply the zone."
+                    return "Not bound: " + r
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    text: root.backend && root.backend.zoneBindingResult === "zone_bound"
+                        ? "Close" : "Cancel"
+                    onClicked: zoneBindDialog.close()
+                }
+
+                Button {
+                    objectName: "zoneBindConfirmButton"
+                    text: root.backend && root.backend.zoneBindingBusy ? "Binding…" : "Bind wallet to this zone"
+                    visible: !(root.backend && root.backend.zoneBindingResult === "zone_bound")
+                    enabled: !!root.backend && !root.backend.zoneBindingBusy
+                        && root.zoneBinding.code === "zone_bindable"
+                        && zoneBindDialog.shownZone.length === 64
+                    onClicked: root.backend.bindWalletZone(zoneBindDialog.shownZone)
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: receiveDialog
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+        onClosed: expanded = false
+
+        property string accountId: ""
+        property string accountKind: ""
+        property bool expanded: false
+
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 16
+
+            Text {
+                text: "Receive"
+                color: root.primary
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                text: receiveDialog.accountKind + " identifier"
+                color: root.secondary
+                font.pixelSize: 13
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 8
+                    color: "#10151B"
+                    border.color: root.line
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 8
+                        spacing: 10
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.privacyMode
+                                ? "Hidden in Privacy Mode"
+                                : receiveDialog.accountId.length > 30
+                                    ? receiveDialog.accountId.slice(0, 18)
+                                      + "…"
+                                      + receiveDialog.accountId.slice(-12)
+                                    : receiveDialog.accountId
+                            color: root.primary
+                            font.family: "Monospace"
+                            font.pixelSize: 13
+                            elide: Text.ElideMiddle
+                            maximumLineCount: 1
+                        }
+
+                        Button {
+                            id: receiveExpandButton
+                            text: receiveDialog.expanded
+                                ? "Collapse"
+                                : "Expand ↗"
+                            enabled: !root.privacyMode
+                            implicitWidth: 95
+                            implicitHeight: 32
+
+                            background: Rectangle {
+                                radius: 8
+                                color: "#252B31"
+                                border.color: root.line
+                            }
+
+                            contentItem: Text {
+                                text: receiveExpandButton.text
+                                color: receiveExpandButton.enabled
+                                    ? root.primary : root.secondary
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            onClicked: {
+                                receiveDialog.expanded =
+                                    !receiveDialog.expanded
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: receiveDialog.expanded
+                        && !root.privacyMode
+                    spacing: 6
+
+                    Button {
+                        id: receiveScrollLeft
+                        text: "◀"
+                        implicitWidth: 36
+                        implicitHeight: 42
+                        enabled: receiveAddressScroll.contentX > 0
+                        onClicked: {
+                            receiveAddressScroll.contentX = Math.max(
+                                0, receiveAddressScroll.contentX - 120)
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 42
+                        radius: 8
+                        color: "#10151B"
+                        border.color: root.cyan
+                        clip: true
+
+                        Flickable {
+                            id: receiveAddressScroll
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            clip: true
+
+                            contentWidth: receiveAddressText.implicitWidth
+                            contentHeight: height
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            Text {
+                                id: receiveAddressText
+                                text: receiveDialog.accountId
+                                color: root.primary
+                                font.family: "Monospace"
+                                font.pixelSize: 13
+                                anchors.verticalCenter: parent.verticalCenter
+                                wrapMode: Text.NoWrap
+                            }
+                        }
+                    }
+
+                    Button {
+                        id: receiveScrollRight
+                        text: "▶"
+                        implicitWidth: 36
+                        implicitHeight: 42
+                        enabled: receiveAddressScroll.contentX
+                            < Math.max(
+                                0,
+                                receiveAddressScroll.contentWidth
+                                    - receiveAddressScroll.width)
+
+                        onClicked: {
+                            receiveAddressScroll.contentX = Math.min(
+                                Math.max(
+                                    0,
+                                    receiveAddressScroll.contentWidth
+                                        - receiveAddressScroll.width),
+                                receiveAddressScroll.contentX + 120)
+                        }
+                    }
+                }
+
+                Text {
+                    visible: receiveDialog.expanded
+                        && !root.privacyMode
+                    text: "Full identifier · scroll horizontally to inspect"
+                    color: root.secondary
+                    font.pixelSize: 11
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Verify the receiving format before transferring funds."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 12
+
+                Button {
+                    id: receiveCopyButton
+                    text: "Copy"
+                    implicitWidth: 110
+                    implicitHeight: 38
+
+                    enabled: !root.privacyMode
+                        && receiveDialog.accountId.length > 0
+
+                    background: Rectangle {
+                        radius: 10
+                        color: receiveCopyButton.enabled
+                            ? "#164039" : "#252B31"
+                        border.color: receiveCopyButton.enabled
+                            ? "#329A88" : root.line
+                    }
+
+                    contentItem: Text {
+                        text: receiveCopyButton.text
+                        color: receiveCopyButton.enabled
+                            ? root.primary : root.secondary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: {
+                        root.copyToClipboard(receiveDialog.accountId)
+                        text = "Copied"
+                    }
+                }
+
+                Button {
+                    id: receiveCloseButton
+                    text: "Close"
+                    implicitWidth: 110
+                    implicitHeight: 38
+
+                    background: Rectangle {
+                        radius: 10
+                        color: "#252B31"
+                        border.color: root.line
+                    }
+
+                    contentItem: Text {
+                        text: receiveCloseButton.text
+                        color: root.primary
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: receiveDialog.close()
                 }
             }
         }
@@ -3186,28 +4961,77 @@ Repeater {
 
                     onClicked: {
                         if (root.backend)
-                            root.backend.clearRecoveryPhrase()
+                            root.backend.confirmWalletBackup(root.backend.storagePath)
                     }
                 }
             }
         }
     }
 
+    // Recovery phrase backup: show the words numbered (not selectable, so
+    // they are not casually copied to the clipboard), then ask for three of
+    // them at random positions before the phrase is cleared for good.
     Rectangle {
+        id: recoveryBackup
+        objectName: "recoveryBackupOverlay"
         visible: root.recoveryPhrase.length > 0
 
         anchors.fill: parent
         color: root.color
         z: 30
 
+        readonly property var words:
+            root.recoveryPhrase.trim().length
+                ? root.recoveryPhrase.trim().split(/\s+/) : []
+        property bool verifying: false
+        property var checkIndices: []
+        property bool mismatch: false
+
+        function pickIndices() {
+            var chosen = []
+            while (chosen.length < Math.min(3, words.length)) {
+                var i = Math.floor(Math.random() * words.length)
+                if (chosen.indexOf(i) < 0)
+                    chosen.push(i)
+            }
+            chosen.sort(function(a, b) { return a - b })
+            checkIndices = chosen
+        }
+
+        function resetCheck() {
+            verifying = false
+            mismatch = false
+            checkIndices = []
+            recoveryCheck0.text = ""
+            recoveryCheck1.text = ""
+            recoveryCheck2.text = ""
+        }
+
+        function confirmWords() {
+            var fields = [recoveryCheck0, recoveryCheck1, recoveryCheck2]
+            for (var k = 0; k < checkIndices.length; ++k) {
+                if (fields[k].text.trim().toLowerCase()
+                        !== words[checkIndices[k]].toLowerCase()) {
+                    mismatch = true
+                    return
+                }
+            }
+            resetCheck()
+            if (root.backend)
+                root.backend.clearRecoveryPhrase()
+        }
+
+        onVisibleChanged: resetCheck()
+
         ColumnLayout {
-            width: Math.min(600, parent.width - 48)
+            width: Math.min(620, parent.width - 48)
             anchors.centerIn: parent
             spacing: 16
 
             Text {
                 Layout.fillWidth: true
-                text: "Back up your recovery phrase"
+                text: recoveryBackup.verifying
+                    ? "Confirm your backup" : "Back up your recovery phrase"
                 color: root.primary
                 font.pixelSize: 23
                 font.weight: Font.DemiBold
@@ -3216,71 +5040,154 @@ Repeater {
 
             Text {
                 Layout.fillWidth: true
-                text:
-                    "Write these words down and store them somewhere safe. "
-                    + "Field will clear them from this screen after you continue."
-
+                text: recoveryBackup.verifying
+                    ? "Enter the words at these positions from your written copy. "
+                        + "Field clears the phrase after this and cannot show it again."
+                    : "Write these " + recoveryBackup.words.length + " words down in order "
+                        + "and keep them somewhere safe and offline. They are the only way "
+                        + "to restore this wallet."
                 color: root.secondary
                 font.pixelSize: 14
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
             }
 
-            TextArea {
+            GridLayout {
+                objectName: "recoveryWordGrid"
+                visible: !recoveryBackup.verifying
                 Layout.fillWidth: true
-                Layout.preferredHeight: 150
+                columns: 3
+                rowSpacing: 8
+                columnSpacing: 8
 
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
+                Repeater {
+                    model: recoveryBackup.words
 
-                text: root.recoveryPhrase
-                color: root.primary
-                font.family: "Monospace"
-                font.pixelSize: 15
+                    Rectangle {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        radius: 10
+                        color: root.panel
+                        border.width: 1
+                        border.color: "#31524f"
 
-                background: Rectangle {
-                    radius: 16
-                    color: root.panel
-                    border.width: 1
-                    border.color: "#31524f"
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            text: (index + 1) + ".  " + modelData
+                            color: root.primary
+                            font.family: "Menlo"
+                            font.pixelSize: 14
+                        }
+                    }
+                }
+            }
+
+            // Three fixed fields (not created in a Repeater) so they can be
+            // cleared reliably and never keep a word after confirmation.
+            GridLayout {
+                visible: recoveryBackup.verifying
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 8
+
+                Text {
+                    text: recoveryBackup.checkIndices.length > 0
+                        ? "Word " + (recoveryBackup.checkIndices[0] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck0
+                    objectName: "recoveryCheck0"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
+                }
+                Text {
+                    text: recoveryBackup.checkIndices.length > 1
+                        ? "Word " + (recoveryBackup.checkIndices[1] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck1
+                    objectName: "recoveryCheck1"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
+                }
+                Text {
+                    text: recoveryBackup.checkIndices.length > 2
+                        ? "Word " + (recoveryBackup.checkIndices[2] + 1) : ""
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+                TextField {
+                    id: recoveryCheck2
+                    objectName: "recoveryCheck2"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onTextChanged: recoveryBackup.mismatch = false
                 }
             }
 
             Text {
+                objectName: "recoveryMismatch"
                 Layout.fillWidth: true
-                text:
-                    "Do not share this phrase with anyone. "
-                    + "Field support will never ask for it."
-
-                color: root.cyan
+                visible: recoveryBackup.mismatch
+                text: "Those words do not match. Check your written copy, or go back to the phrase."
+                color: "#e07a7a"
                 font.pixelSize: 13
+                wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
             }
 
-            Rectangle {
+            Text {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 44
-                radius: 13
-                color: "#16302b"
-                border.width: 1
-                border.color: "#2d786b"
+                visible: !recoveryBackup.verifying
+                text: "Do not share this phrase or photograph it. Field support will never ask for it."
+                color: root.cyan
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+            }
 
-                Text {
-                    anchors.centerIn: parent
-                    text: "I've backed it up"
-                    color: root.primary
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Button {
+                    objectName: "recoveryBackButton"
+                    visible: recoveryBackup.verifying
+                    text: "Back to the phrase"
+                    onClicked: recoveryBackup.resetCheck()
                 }
 
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor; anchors.fill: parent
+                Item { Layout.fillWidth: true }
 
+                Button {
+                    objectName: "recoveryWrittenButton"
+                    visible: !recoveryBackup.verifying
+                    text: "I've written it down"
                     onClicked: {
-                        if (root.backend)
-                            root.backend.clearRecoveryPhrase()
+                        recoveryBackup.pickIndices()
+                        recoveryBackup.verifying = true
                     }
+                }
+
+                Button {
+                    objectName: "recoveryConfirmButton"
+                    visible: recoveryBackup.verifying
+                    text: "Confirm backup"
+                    enabled: recoveryCheck0.text.trim().length > 0
+                        && (recoveryBackup.checkIndices.length < 2 || recoveryCheck1.text.trim().length > 0)
+                        && (recoveryBackup.checkIndices.length < 3 || recoveryCheck2.text.trim().length > 0)
+                    onClicked: recoveryBackup.confirmWords()
                 }
             }
         }
@@ -3465,12 +5372,13 @@ Repeater {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
 
+                objectName: "operationOverlayLabel"
                 text:
-                    root.backend && root.backend.walletBusy
-                            ? "Creating wallet…"
-                            : root.operationLabel.length
-                                ? root.operationLabel
-                                : "Working…"
+                    root.operationLabel.length
+                        ? root.operationLabel
+                        : root.backend && root.backend.walletBusy
+                            ? (root.walletBusyLabel.length ? root.walletBusyLabel : "Working…")
+                            : "Working…"
 
                 color: root.primary
                 font.pixelSize: 13
@@ -3690,11 +5598,16 @@ Repeater {
                         color: "#16302b"
                         border.width: 1
                         border.color: "#2d786b"
-                        opacity: root.approvalBusy ? 0.5 : 1.0
+                        objectName: "approvalExecuteButton"
+                        // Submission is disabled in this preview: approving
+                        // would only ever fail, so the control is inert.
+                        opacity: root.approvalBusy || !root.submissionEnabled ? 0.4 : 1.0
 
                         Text {
                             anchors.centerIn: parent
-                            text: root.approvalBusy
+                            text: !root.submissionEnabled
+                                ? "Sending disabled"
+                                : root.approvalBusy
                                 ? "Working…"
                                 : root.approvalIsKeycard
                                     ? "Sign & approve"
@@ -3705,13 +5618,15 @@ Repeater {
                         }
 
                         MouseArea {
+                            objectName: "approvalExecuteMouse"
                             anchors.fill: parent
-                            enabled: !root.approvalBusy
+                            enabled: !root.approvalBusy && root.submissionEnabled
                             cursorShape: Qt.PointingHandCursor
 
                             onClicked: {
                                 if (!root.activeApproval
-                                        || !root.backend)
+                                        || !root.backend
+                                        || !root.submissionEnabled)
                                     return
 
                                 if (root.approvalIsKeycard) {
@@ -3743,7 +5658,9 @@ Repeater {
 
                 Text {
                     Layout.fillWidth: true
-                    text: root.approvalIsKeycard
+                    text: !root.submissionEnabled
+                        ? "Sending is disabled in this testnet preview. You can reject the request."
+                        : root.approvalIsKeycard
                         ? "PIN is requested only for this hardware signature."
                         : "Approve executes this pending LEZ transaction."
                     color: "#6f7b88"
@@ -3751,6 +5668,32 @@ Repeater {
                     horizontalAlignment: Text.AlignHCenter
                 }
             }
+        }
+    }
+
+    // Always visible on every screen: this build is for testnet only.
+    Rectangle {
+        id: experimentalBadge
+        objectName: "experimentalBadge"
+        z: 10001
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 14
+        anchors.bottomMargin: 14
+        width: experimentalText.implicitWidth + 20
+        height: 26
+        radius: 13
+        color: "#E61A1608"
+        border.width: 1
+        border.color: "#a8863a"
+
+        Text {
+            id: experimentalText
+            anchors.centerIn: parent
+            text: "EXPERIMENTAL · TESTNET ONLY · no real funds"
+            color: "#e6c46a"
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
         }
     }
 

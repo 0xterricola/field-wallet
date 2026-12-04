@@ -2,6 +2,7 @@
 #define FIELD_WALLET_BACKEND_H
 
 #include <QObject>
+#include <QJsonObject>
 #include <QString>
 
 #include "rep_FieldWalletBackend_source.h"
@@ -43,17 +44,20 @@ public slots:
 
     void openWallet(
         QString configPath,
-        QString storagePath) override;
+        QString storagePath,
+        QString password) override;
 
     void switchWallet(
         QString configPath,
-        QString storagePath) override;
+        QString storagePath,
+        QString password) override;
 
     void renameWallet(
         QString storagePath,
         QString displayName) override;
 
     void clearRecoveryPhrase() override;
+    void confirmWalletBackup(QString storagePath) override;
 
     void selectAccount(QString accountId) override;
     void renameAccount(QString accountId, QString displayName) override;
@@ -63,6 +67,22 @@ public slots:
     void refreshKeycard() override;
     void connectKeycard(QString pin) override;
 
+    void prepareWalletSend(
+        QString sender,
+        QString recipient,
+        QString amountBaseUnits) override;
+
+    void reviewWalletSend(
+        qulonglong requestId) override;
+
+    void refreshWalletTransactions() override;
+    void pollWalletTransaction(qulonglong requestId) override;
+    void refreshZoneBinding() override;
+    void bindWalletZone(QString zoneId) override;
+
+    void cancelPendingWalletTransaction(
+        qulonglong requestId) override;
+    void refreshPendingWalletTransactions() override;
     void refreshApprovals() override;
     void rejectTransaction(qulonglong requestId) override;
     void executeTransaction(qulonglong requestId) override;
@@ -73,9 +93,15 @@ private:
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);
     void loadSavedWallets();
+    void applySyncState(const QJsonObject& result);
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;
+
+    quint64 m_sendContextGeneration = 0;
+    bool m_sendPreparedForContext = false;
+
+    void invalidateSendPreparation();
 };
 
 #endif // FIELD_WALLET_BACKEND_H

@@ -3,6 +3,13 @@ project(FieldWalletTests LANGUAGES CXX)
 
 include(LogosTest)
 
+# The module source, embedded for test_entry_point_guards.cpp: every public
+# wallet/provider/approval entry point must refuse when the process may not
+# operate (another instance holds the data folder, or initialization failed).
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/field_wallet_module.cpp FW_MODULE_SOURCE)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_module_source.inc
+     "R\"FWSRC(${FW_MODULE_SOURCE})FWSRC\"")
+
 logos_test(
     NAME field_wallet_tests
     TEST_SOURCES
@@ -21,12 +28,30 @@ logos_test(
         test_token_holding_codec.cpp
         test_owned_account.cpp
         test_approval_authorization.cpp
+        test_wallet_preparation_policy.cpp
+        test_wallet_lifecycle_gate.cpp
+        test_wallet_config_schema.cpp
+        test_diagnostic_log.cpp
+        test_fee_review.cpp
+        test_fee_review_journal.cpp
+        test_transaction_status_view.cpp
+        test_zone_binding.cpp
+        test_zone_binding_store.cpp
+        test_recovery_backup.cpp
+        test_durable_file.cpp
+        test_process_lock.cpp
+        test_entry_point_guards.cpp
+        test_account_persistence.cpp
+        test_restore_guard.cpp
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
     EXTRA_INCLUDES
         ../src
 )
+
+target_include_directories(
+    field_wallet_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 set_target_properties(
     field_wallet_tests
