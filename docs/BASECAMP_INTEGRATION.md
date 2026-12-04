@@ -156,6 +156,42 @@ symlink and does not overlap `HOME` or the real Logos data. It:
 Installing into the real Basecamp profile, and from a catalog, comes later
 (P1.4) and needs explicit authorization.
 
+## P1.0 results (2026-12-04, Basecamp 0.4.0)
+
+Native run at `cad21bc`, sandbox `~/.field-wallet-basecamp-p1-20261204-103845`:
+
+- Both portable packages built, passed `lgx verify`, installed from local
+  files and loaded in a disposable `--user-dir` profile. Basecamp loaded
+  `lez_core`, `field_wallet` and the `field_wallet_ui` view inside its QML
+  sandbox; the Field backend answered status. Real Logos data and LEZ wallet
+  folders were unchanged.
+- **QML debugging.** Basecamp ships Qt's standard `qmltooling` plugins
+  (`libqmldbg_*`), but its 0.4.0 source and the installed executable contain
+  no `QQmlDebuggingEnabler`, and the executable has no logos-qt-mcp markers.
+  Started with `-qmljsdebugger=port:39731` and `QML_DEBUG_ARGS=port:39732`,
+  Basecamp logged `Ignoring "-qmljsdebugger=port:39731". Debugging has not
+  been enabled.`; ports 39731, 39732 and 3768 stayed closed. Port 3768 also
+  stayed refused through 33 checks of the integration session.
+- **Preferences.** macOS stores Qt and AppKit preferences per user and
+  application identity, so `--user-dir` does not isolate them. The session
+  changed only `co.logos.LogosBasecamp:NSOSPLastRootDirectory` (the Open
+  panel's last folder). Field's display metadata (`walletDisplay.*`: wallet
+  and account names, last selected account) lives in the shared
+  `co.logos.ui-host` domain; Field now honours `FIELD_WALLET_SETTINGS_FILE`
+  (`40ea734`), which the sandbox points into the profile, and the sandbox
+  fails on any preference change other than the allowlisted key.
+- **Port 49562.** A wildcard TCP listener owned by a `logos_host` process:
+  Basecamp's bundled Logos Storage node (libp2p TCP transport, network
+  `logos.test`, started at launch, before Field loaded). It speaks libp2p,
+  not Logos IPC; module calls, including Field's, use local sockets. The
+  sandbox now attributes every listener to its process and fails if a
+  process with Field's plugins loaded holds one.
+- **LEZ Core.** The installed 0.8.0 package comes from
+  `logos-co/logos-modules-release` release `lez_core-v0.8.0` (published
+  2026-11-30T20:16Z), whose `logos-execution-zone-module` submodule is
+  `bffb708`, Field's pin; the repin landed at 14:32Z the same day. The P1.1
+  runner confirms this from the immutable release tag and workflow run.
+
 ## P1 roadmap and acceptance criteria
 
 ### P1.0 Checkpoint 1: Field launches inside Basecamp 0.4.0
