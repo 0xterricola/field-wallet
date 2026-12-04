@@ -1260,6 +1260,7 @@ std::string FieldWalletModule::wallet_create_named(
     out["mnemonic"] = mnemonic;
     out["configPath"] = paths.config;
     out["storagePath"] = paths.storage;
+    out["syncComplete"] = !sync_incomplete_;
 
     return diagnosticDump("create_named", out);
 }
@@ -1681,6 +1682,7 @@ std::string FieldWalletModule::wallet_create(
     out["mnemonic"] = mnemonic;
     out["configPath"] = paths->config;
     out["storagePath"] = paths->storage;
+    out["syncComplete"] = !sync_incomplete_;
 
     return diagnosticDump("create", out);
 }
@@ -1806,6 +1808,9 @@ std::string FieldWalletModule::wallet_open(
             out["state"] = "open";
             out["configPath"] = current_config_path_;
             out["storagePath"] = current_storage_path_;
+            // Authoritative, also while a nested call arrives during the
+            // sync retry of the first open.
+            out["syncComplete"] = !sync_incomplete_;
             return diagnosticDump("open", out);
         }
 
@@ -2047,6 +2052,7 @@ std::string FieldWalletModule::wallet_switch(
         out["state"] = "open";
         out["configPath"] = current_config_path_;
         out["storagePath"] = current_storage_path_;
+        out["syncComplete"] = !sync_incomplete_;
         return diagnosticDump("switch", out);
     }
 

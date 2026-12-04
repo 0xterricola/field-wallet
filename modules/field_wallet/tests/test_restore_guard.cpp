@@ -345,6 +345,37 @@ LOGOS_TEST(sync_state_is_published_before_the_wallet_and_before_any_retry)
     LOGOS_ASSERT_TRUE(begin < marked && marked < procedure && procedure < publish && publish < release);
 }
 
+// Daybreak CONDITIONAL GO: every successful response that reports an open
+// wallet carries the authoritative sync state, including the early
+// same-wallet answers of open and switch, which a nested call during the
+// first open's sync retry also receives. The UI treats a missing field as
+// unverified, so an omission would show a false warning, never hide one.
+LOGOS_TEST(every_open_wallet_response_reports_the_sync_state)
+{
+    const std::string needle = "out[\"state\"] = \"open\";";
+    int responses = 0;
+    for (std::size_t pos = kModuleSource.find(needle); pos != std::string::npos;
+         pos = kModuleSource.find(needle, pos + 1)) {
+        const std::size_t from = kModuleSource.rfind("return ", pos);
+        const std::size_t to = kModuleSource.find("return ", pos);
+        const std::string response = kModuleSource.substr(from, to - from);
+        LOGOS_ASSERT_TRUE(response.find("out[\"syncComplete\"] = ") != std::string::npos);
+        ++responses;
+    }
+    // status, create_named, restore_named, create, open (early and main),
+    // switch (early and main).
+    LOGOS_ASSERT_EQ(responses, 8);
+    for (const std::string method : {"wallet_open", "wallet_switch"}) {
+        const std::string b = body(method);
+        // The early same-wallet answer reads the flag that open publishes
+        // before wallet_open_, so it can never report an unproven sync.
+        const auto early = b.find("out[\"syncComplete\"] = !sync_incomplete_;");
+        const auto main_open = b.find("wallet_open_ = true;");
+        LOGOS_ASSERT_TRUE(early != std::string::npos && main_open != std::string::npos);
+        LOGOS_ASSERT_TRUE(early < main_open);
+    }
+}
+
 LOGOS_TEST(planted_markers_never_cost_a_valid_wallet)
 {
     for (const auto phase : {field::RestorePhase::Prepared, field::RestorePhase::Lez,

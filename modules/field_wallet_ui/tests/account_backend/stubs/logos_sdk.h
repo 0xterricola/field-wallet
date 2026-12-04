@@ -293,7 +293,7 @@ struct TestFieldWallet {
             return account_test::state.statusReply;
         return account_test::encode({{"ok", true}, {"state", "open"},
             {"configPath", account_test::state.storage + ".config"},
-            {"storagePath", account_test::state.storage}});
+            {"storagePath", account_test::state.storage}, {"syncComplete", true}});
     }
     QString wallet_list_saved() { return QStringLiteral("{\"ok\":true,\"wallets\":[]}"); }
     QString wallet_list_accounts() {
@@ -374,7 +374,8 @@ struct TestFieldWallet {
             account_test::encode({
                 {"ok", true},
                 {"configPath", s.storage + ".config"},
-                {"storagePath", s.storage}
+                {"storagePath", s.storage},
+                {"syncComplete", true}
             }),
             {}
         });

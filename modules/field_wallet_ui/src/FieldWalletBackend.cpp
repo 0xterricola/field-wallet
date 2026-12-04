@@ -401,11 +401,12 @@ void FieldWalletBackend::refreshWallet()
 
 // A restored wallet whose chain sync is not proven: balances may be stale
 // and the module refuses transaction preparation until a sync succeeds.
+// Only an explicit boolean true counts as complete; an absent or malformed
+// field is treated as unverified.
 void FieldWalletBackend::applySyncState(const QJsonObject& result)
 {
-    setSyncIncomplete(
-        result.contains(QStringLiteral("syncComplete")) &&
-        !result.value(QStringLiteral("syncComplete")).toBool());
+    const QJsonValue complete = result.value(QStringLiteral("syncComplete"));
+    setSyncIncomplete(!(complete.isBool() && complete.toBool()));
 }
 
 void FieldWalletBackend::loadSavedWallets()

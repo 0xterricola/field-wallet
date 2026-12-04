@@ -1,6 +1,7 @@
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -64,7 +65,7 @@ QString runCreateAndOpen(const QByteArray& setting) {
         {"mnemonic", "zebra quartz lantern orbit maple violet ember canyon "
                      "harbor pilot meadow anchor"},
         {"configPath", "/test/config.json"},
-        {"storagePath", account_test::state.storage}});
+        {"storagePath", account_test::state.storage}, {"syncComplete", true}});
 
     FieldWalletBackend backend;
     backend.createWallet("test-unlock-phrase", QString());
@@ -945,7 +946,7 @@ private slots:
         QVERIFY(backend.sendError().contains("sync"));
         QVERIFY(!backend.sendBusy());
 
-        // A proven sync (or a status without the key) clears the state.
+        // Only a proven sync clears the state.
         account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
             {"configPath", account_test::state.storage + ".config"},
             {"storagePath", account_test::state.storage}, {"syncComplete", true}});
@@ -954,6 +955,74 @@ private slots:
         account_test::state.statusReply.clear();
         backend.refreshWallet();
         QVERIFY(!backend.syncIncomplete());
+    }
+    void syncStateFailsTowardUnverified() {
+        auto& st = account_test::state;
+        const QString storage = st.storage;
+        auto reply = [&](const QJsonValue& sync, bool present) {
+            QJsonObject o{{"ok", true}, {"state", "open"},
+                {"configPath", storage + ".config"}, {"storagePath", storage}};
+            if (present)
+                o.insert("syncComplete", sync);
+            return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        };
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+
+        // Repeated open of an incomplete-sync wallet: the module's early
+        // same-wallet answer carries the state, and it stays incomplete.
+        st.statusReply = reply(false, true);
+        for (int i = 0; i < 3; ++i) {
+            backend.openWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+        }
+        // Same-wallet switch while sync is incomplete.
+        const int switches = st.switches;
+        backend.switchWallet("ignored", storage, "test-unlock-phrase");
+        QCOMPARE(st.switches, switches + 1);
+        QVERIFY(backend.syncIncomplete());
+
+        // Missing or malformed fields never count as complete, including a
+        // "complete" answer arriving while a sync retry is still running.
+        st.statusReply = reply(true, true);
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        const QList<QPair<QJsonValue, bool>> unverified = {
+            {QJsonValue(), false}, {QJsonValue(QJsonValue::Null), true},
+            {QJsonValue("true"), true}, {QJsonValue(1), true}, {QJsonValue("yes"), true},
+            {QJsonValue(QJsonArray{true}), true}, {QJsonValue(QJsonObject{{"ok", true}}), true}};
+        for (const auto& [value, present] : unverified) {
+            st.statusReply = reply(true, true);
+            backend.refreshWallet();
+            QVERIFY(!backend.syncIncomplete());
+            st.statusReply = reply(value, present);
+            backend.openWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+            st.statusReply = reply(true, true);
+            backend.refreshWallet();
+            st.statusReply = reply(value, present);
+            backend.switchWallet("ignored", storage, "test-unlock-phrase");
+            QVERIFY(backend.syncIncomplete());
+            st.statusReply = reply(value, present);
+            backend.refreshWallet();
+            QVERIFY(backend.syncIncomplete());
+        }
+
+        // A failed sync retry keeps the warning and the preparation refusal.
+        st.statusReply = reply(false, true);
+        backend.refreshWallet();
+        QVERIFY(backend.syncIncomplete());
+        const int prepares = st.sendPrepares;
+        backend.prepareWalletSend(publicId, QString(64, 'e'), "100");
+        QCOMPARE(st.sendPrepares, prepares);
+        QVERIFY(backend.sendError().contains("sync"));
+
+        // A successful sync clears it.
+        st.statusReply = reply(true, true);
+        backend.refreshWallet();
+        QVERIFY(!backend.syncIncomplete());
+        st.statusReply.clear();
     }
     void busyAccountPersistenceIsRetryableWithoutClearingAccounts() {
         FieldWalletBackend backend;
