@@ -2,8 +2,9 @@
 
 Target: LEZ testnet v0.4 (`lez_core` 0.8.0 at `bffb708`, LEZ v0.4.1 at
 `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
-Released as Testnet Preview 3 (`field-wallet-testnet-preview-3`, commit
-`cb88803`), merged to `main` through PR #2. Testnet only.
+Released as Testnet Preview 4 (`field-wallet-testnet-preview-4`) on `main`.
+Previews 2 and 3 (`3dc8c8f`, `cb88803`) were withdrawn; see
+`SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md`. Testnet only.
 
 Status key:
 - **Validated**: exercised live against testnet in the native app.

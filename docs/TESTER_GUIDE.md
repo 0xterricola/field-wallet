@@ -27,11 +27,18 @@ pull request #2.
 ```sh
 git clone https://github.com/0xterricola/field-wallet.git
 cd field-wallet
-git checkout --detach field-wallet-testnet-preview-3
-git rev-parse HEAD        # must equal the published commit hash
+git checkout --detach field-wallet-testnet-preview-4
+git rev-parse HEAD
 cd modules/field_wallet_ui
 nix build .#release --accept-flake-config -o ~/field-wallet-testnet
 ```
+
+`git rev-parse HEAD` must print the commit hash published on the release page.
+Install only with `.#release`. Do not use `ui-dev` or `nix run` for testing:
+they are development builds and include a debugging inspector reachable over
+the network. Testnet Previews 2 and 3 were withdrawn for that reason
+(`docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md`); if you installed one,
+quit it and rebuild from this preview.
 
 Every dependency is pinned by the committed `flake.lock` files, so the same
 commit builds the same app.

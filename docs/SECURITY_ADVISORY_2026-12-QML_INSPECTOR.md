@@ -1,9 +1,10 @@
 # Security advisory: network-reachable QML inspector in Testnet Previews 2 and 3
 
-Status: **affected releases withdrawn; remediation prepared, pending
-independent review.** The GitHub releases and tags for Previews 2 and 3 were
-deleted on 2026-12-04 and will not be recreated. No fixed release has been
-published; Preview 4 awaits independent security clearance.
+Status: **fixed in Testnet Preview 4; affected releases withdrawn.** Daybreak
+issued an independent **GO** for the remediation at
+`aff581a15ddf20a3386b38d673965d03d95b3578` (2026-12-04), merged to `main` and
+released as `field-wallet-testnet-preview-4`. The GitHub releases and tags for
+Previews 2 and 3 were deleted on 2026-12-04 and will not be recreated.
 Severity: **High.** Discovered and confirmed 2026-12-03.
 
 ## Summary
@@ -28,7 +29,8 @@ submission at its disabled submission gate
 |---|---|---|---|
 | Testnet Preview 3 | `cb88803a0e25ff1e126afaef9aaece21d6bc01d3` | Yes (confirmed natively) | Withdrawn: release and tag deleted |
 | Testnet Preview 2 | `3dc8c8fcbc36c347d8e431fa7a6424b135165d20` | Yes (same pinned host and inspector) | Withdrawn: release and tag deleted |
-| Release build of any commit before the fix | e.g. `main` until the fix is merged | Yes | Do not distribute |
+| Release build of any commit before the fix | before `aff581a` | Yes | Do not distribute |
+| Testnet Preview 4 | `field-wallet-testnet-preview-4` | **No** (fixed) | Current pre-release |
 | Development builds (`.#ui-dev`, `nix run`) | all | Yes, by design for debugging; see below | Developer use only |
 
 The commits remain in the repository history, so a release built from them
@@ -165,6 +167,34 @@ Fix commit `b3639d2`, branch head `de6d641`:
   266/266, every startup check passed, including the new checks: no TCP
   listening sockets in the app process tree, and port 3768 closed.
 
+## Final verification (aff581a, 2026-12-04)
+
+Daybreak's conditions on the first remediation (fail-closed socket
+validation, advisory corrections, native evidence) were addressed in
+`3597650` and `aff581a`, and Daybreak issued a final **GO** at `aff581a`.
+
+Native run on macOS (Apple Silicon) at `aff581a`, disposable data only:
+
+- Validator self-tests 13/13 (`scripts/tests/test-check-no-listeners.sh`),
+  including the active-interface case.
+- `.#release-security-check`, release build
+  (`/nix/store/p4qsf2bs5zwl7kcz1cw68kbcgipzxi38-field-wallet-testnet`), the
+  development build keeping the inspector on a separate host, and
+  `.#release-launcher-test` all passed.
+- Packaged release started with the hostile debugging variables: three
+  `-qmljsdebugger` launches refused (exit 64, no data created); the backend
+  answered status; module and UI plugin loaded from the store; the fail-closed
+  check found the application process, saw open files of all 6 processes in
+  its tree, reported no TCP listener and no bound UDP socket without error,
+  and port 3768 was refused on `127.0.0.1`, `::1`, `192.168.1.124` and three
+  global IPv6 interface addresses; no inspector or Qt QML debugger message.
+- Core 266/266, UI backend and amount suites, QML 23/23.
+- Clean GitHub checkout of `aff581a` (`VALIDATE_TESTS=1`): release
+  `/nix/store/p4qsf2bs5zwl7kcz1cw68kbcgipzxi38-field-wallet-testnet`, core
+  266/266, every startup check passed, including "no network listeners
+  (fail-closed inspection of the app process tree)" and "port 3768 refused on
+  loopback and active interfaces".
+
 ## Development builds
 
 `.#ui-dev` and `nix run` still include the inspector, and it still listens on
@@ -187,7 +217,8 @@ same network exposure. The Field module itself contains no inspector.
 
 ## Upstream
 
-Field plans to report to Logos:
+Field is reporting to Logos (drafts prepared; not published with exploit
+details):
 
 - `logos-standalone-app`: default `enableInspector` to `false` for the
   default package, provide an explicit inspector variant for development and

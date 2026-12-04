@@ -1,13 +1,13 @@
 # Field Wallet: LEZ testnet v0.4 preview (experimental)
 
-Release tag `field-wallet-testnet-preview-3`, merged to `main` from
-`chore/testnet-v04-migration` (pull request #2). The tagged commit hash is
-published with the GitHub release. Independent security review: GO at
-`ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`; the release head differs from it
-only in documentation. Release build (macOS Apple Silicon):
-`/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`. The
-testnet zone pin was rechecked against the live network before release. Targets `lez_core` 0.8.0 (`bffb708`) and LEZ v0.4.1
-(`3478211`). Install: `docs/TESTER_GUIDE.md`. Full status of every feature:
+Release tag `field-wallet-testnet-preview-4` on `main`. The tagged commit
+hash is published with the GitHub release. Independent security review: GO
+for the release fix at `aff581a15ddf20a3386b38d673965d03d95b3578`; the tagged
+commit differs from it only in documentation and the merge into `main`.
+Release build (macOS Apple Silicon):
+`/nix/store/p4qsf2bs5zwl7kcz1cw68kbcgipzxi38-field-wallet-testnet`. Targets
+`lez_core` 0.8.0 (`bffb708`) and LEZ v0.4.1 (`3478211`). Install:
+`docs/TESTER_GUIDE.md`. Full status of every feature:
 `docs/RELEASE_CAPABILITIES.md`.
 
 **Testnet only and experimental. Sending is disabled.**
@@ -41,7 +41,22 @@ testnet zone pin was rechecked against the live network before release. Targets 
 - After a restore, sending stays blocked and a banner is shown until the
   wallet has provably synced to the chain tip.
 
-## Changes since preview 2
+## Changes since preview 3 (security release)
+
+- **Previews 2 and 3 are withdrawn.** Their packaged app included a QML
+  inspector from the Logos standalone host that listened on every network
+  interface without authentication and could drive the wallet interface
+  (`docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md`). Affected commits:
+  `cb88803a0e25ff1e126afaef9aaece21d6bc01d3` (Preview 3) and
+  `3dc8c8fcbc36c347d8e431fa7a6424b135165d20` (Preview 2). If you used them on
+  a shared network, treat any recovery phrase shown and any password typed as
+  exposed.
+- The release is now built with the inspector compiled out and without the
+  inspector library. Release checks fail if it returns, and every release
+  validation fails closed unless the running app holds no network listener.
+- No wallet functionality changed.
+
+## Changes in preview 3
 
 - New accounts are saved and synced to disk before their IDs are shown; if a
   save cannot be confirmed, accounts are hidden until restart.
@@ -74,6 +89,13 @@ testnet zone pin was rechecked against the live network before release. Targets 
   controls are inert while sending is disabled.
 
 ## Known limitations
+
+- **Development builds** (`ui-dev`, `nix run`) still include the inspector,
+  reachable over the network without authentication, as provided upstream.
+  Install and test only with `.#release`.
+- **Basecamp:** its distributed build configuration disables the inspector
+  according to its source, but the runtime behaviour of shipped Basecamp
+  packages has not been verified.
 
 - Sending is disabled; fee review is a dry run only.
 - "Reported included by sequencer" means the sequencer reported the

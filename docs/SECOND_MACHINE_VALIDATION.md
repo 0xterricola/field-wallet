@@ -12,11 +12,12 @@ sw_vers; uname -m; nix --version
 
 ## 2. Automated checks from a clean clone
 
-Use the release tag once it exists (`field-wallet-testnet-preview-3`);
-before that, use the branch and record the commit it resolves to.
+Use the release tag `field-wallet-testnet-preview-4`. The validator also
+checks that the running release holds no network listener (no debugging
+inspector) on loopback or any active interface.
 
 ```sh
-REF=field-wallet-testnet-preview-3   # or chore/testnet-v04-migration
+REF=field-wallet-testnet-preview-4
 git clone --branch "$REF" https://github.com/0xterricola/field-wallet.git fw-validate
 cd fw-validate
 git rev-parse HEAD

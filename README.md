@@ -13,7 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xterricola/field-wallet/blob/security/disable-qml-inspector/docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md"><b>Security advisory: Previews 2 and 3 withdrawn</b></a>
+  <a href="https://github.com/0xterricola/field-wallet/releases/tag/field-wallet-testnet-preview-4"><b>Latest release: Testnet Preview 4</b></a>
+  ·
+  <a href="docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md">Security advisory</a>
   ·
   <a href="docs/TESTER_GUIDE.md">Tester guide</a>
   ·
@@ -22,13 +24,10 @@
   <a href="docs/RELEASE_CAPABILITIES.md">Capabilities</a>
 </p>
 
-> **No release is currently available.** Testnet Previews 2 and 3 have been
-> withdrawn because their packaged app exposed a debugging inspector to the
-> network ([advisory](https://github.com/0xterricola/field-wallet/blob/security/disable-qml-inspector/docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)). Do not run them. Preview 4 is pending
-> independent security review.
->
-> Field is experimental and testnet only. Sending transactions is disabled.
-> Do not use real funds or a recovery phrase that protects anything of value.
+> **Experimental, testnet only.** Sending transactions is disabled. Do not use
+> real funds or a recovery phrase that protects anything of value. Testnet
+> Previews 2 and 3 were withdrawn for a security issue fixed in Preview 4
+> ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)); do not run them.
 
 Field is a desktop wallet for Logos Execution Zones, packaged as Logos
 modules. It manages password-encrypted software wallets holding multiple
@@ -45,20 +44,20 @@ see [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) for status.
 
 | Preview | Commit | Status |
 | --- | --- | --- |
+| [Testnet Preview 4](https://github.com/0xterricola/field-wallet/releases/tag/field-wallet-testnet-preview-4) | published with the release | **Current** (GitHub pre-release) |
 | Testnet Preview 3 | `cb88803a0e25ff1e126afaef9aaece21d6bc01d3` | Withdrawn (release and tag deleted) |
 | Testnet Preview 2 | `3dc8c8fcbc36c347d8e431fa7a6424b135165d20` | Withdrawn (release and tag deleted) |
-| Testnet Preview 4 | — | Pending independent security review |
 
-Both withdrawn previews packaged the Logos standalone host with a QML
-inspector that listened on every network interface without authentication.
-The details, impact and what testers should do are in the
-[security advisory](https://github.com/0xterricola/field-wallet/blob/security/disable-qml-inspector/docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md). The fix, which builds the release without the
-inspector and adds release checks that keep it out, is on the
-`security/disable-qml-inspector` branch awaiting review.
-
-The previews target LEZ testnet v0.4: Logos LEZ v0.4.1 (`3478211`) through
-`lez_core` 0.8.0 (`bffb708`), with software wallets only and transaction
-submission switched off in code.
+- Targets LEZ testnet v0.4: Logos LEZ v0.4.1 (`3478211`) through `lez_core`
+  0.8.0 (`bffb708`). Software wallets only; transaction submission is
+  switched off in code.
+- Preview 4 builds the release without the QML inspector that made Previews
+  2 and 3 reachable over the network, and adds release checks that keep it
+  out. Daybreak issued an independent **GO** for this fix at
+  `aff581a15ddf20a3386b38d673965d03d95b3578`
+  ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)).
+- Validated on a single machine (macOS, Apple Silicon). Results from other
+  machines are welcome: see [Contributing and testing](#contributing-and-testing).
 
 ## Current capabilities
 
@@ -79,19 +78,37 @@ covered by tests only: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.
 
 ## Quick start
 
-There is no release to install until Preview 4 is cleared and published. The
-[tester guide](docs/TESTER_GUIDE.md) will be updated with its pinned
-installation commands then.
+Requirements: macOS on Apple Silicon (the validated platform),
+[Nix](https://nixos.org/download) with flakes enabled, several GB of free disk
+space and patience for the first build.
 
-Developers can build from source as described in
-[Development and testing](#development-and-testing), using throwaway wallets
-on a trusted network only.
+```sh
+git clone https://github.com/0xterricola/field-wallet.git
+cd field-wallet
+git checkout --detach field-wallet-testnet-preview-4
+git rev-parse HEAD
+cd modules/field_wallet_ui
+nix build .#release --accept-flake-config -o ~/field-wallet-testnet
+~/field-wallet-testnet/bin/field-wallet-testnet
+```
+
+`git rev-parse HEAD` must print the commit published on the
+[release page](https://github.com/0xterricola/field-wallet/releases/tag/field-wallet-testnet-preview-4).
+Install only with `.#release`. Never use `ui-dev` or `nix run` for testing:
+those are development builds and include a network-reachable debugging
+inspector.
+
+The launcher keeps wallets in its own data folder,
+`~/Library/Application Support/FieldWallet-testnet-v04` on macOS, and refuses
+to use your Logos folders. What to try, warnings you may see and how to report
+problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
 
 ## Security and privacy
 
 - **Security advisory.** A network-reachable QML inspector in the packaged
   Logos standalone host led to the withdrawal of Previews 2 and 3
-  ([advisory](https://github.com/0xterricola/field-wallet/blob/security/disable-qml-inspector/docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)). The fix is under independent review.
+  ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)). Preview 4 removes it from the release, and
+  every release validation now fails if the app holds any network listener.
 - **Independent review.** Daybreak reviewed the migration through several
   rounds and issued a **GO** for Preview 3 at
   `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`. Every finding, its reproduction,
@@ -205,8 +222,7 @@ UI flake's dev shell ([details](modules/field_wallet_ui/tests/README.md)).
 Development builds (`ui-dev`, `nix run`) include the Logos QML inspector for
 debugging, and it listens on every network interface without
 authentication. Use them only on a trusted network, with throwaway wallets.
-On `main`, the release build includes it too until the fix on
-`security/disable-qml-inspector` is merged.
+The release build (`.#release`) does not include it.
 
 From a clean clone of any branch or commit:
 
@@ -215,7 +231,7 @@ VALIDATE_TESTS=1 bash scripts/validate-clean-checkout.sh \
   https://github.com/0xterricola/field-wallet.git main
 ```
 
-Validation of the Preview 3 code (macOS, Apple Silicon): **266 core tests**,
+Validation of the Preview 4 code (macOS, Apple Silicon): **266 core tests**,
 the backend and amount suites, **23 QML tests**, the standalone `ui-dev`
 build, the release build and the launcher isolation test all pass, and a
 clean GitHub checkout builds and starts in isolation. There is no CI
@@ -252,8 +268,8 @@ A proposed order, not a committed schedule:
 
 Testers and developers are very welcome.
 
-- **Testing reopens with Preview 4.** The [tester guide](docs/TESTER_GUIDE.md)
-  describes what to try and how to report problems.
+- **Try Preview 4** with the [tester guide](docs/TESTER_GUIDE.md) and report
+  what you see.
 - **Validate on your machine** with the
   [second-machine procedure](docs/SECOND_MACHINE_VALIDATION.md): about
   15 minutes plus the first build. Reports from other Macs and from Linux are
