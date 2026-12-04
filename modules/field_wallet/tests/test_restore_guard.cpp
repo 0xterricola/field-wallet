@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -126,6 +127,40 @@ std::string body(const std::string& method)
     }
     return kModuleSource.substr(start, end - start);
 }
+
+// The module's restore settles the gate and the sync flag in one place.
+const char* const kSettle =
+    "field::settleRestore(restore_gate_, sync_incomplete_, sync_before_restore, run.outcome);";
+
+// The module's restore sequence around the tested procedure, as in
+// wallet_restore_named (checked against the source below): take the gate,
+// remember the flag, mark the session incomplete, run, map an exception to
+// an unfinished outcome, settle. A fresh create is refused unless the gate
+// is idle and reports syncComplete = !sync_incomplete_; fee review and every
+// preparation path refuse while sync_incomplete_ is set.
+struct RestoreSession {
+    field::RestoreGate gate;
+    bool sync_incomplete = false;
+    std::optional<field::RestoreOutcome> attempt(const fs::path& anchor, const fs::path& folder,
+                                                 const field::RestoreSteps& steps)
+    {
+        if (!gate.begin())
+            return std::nullopt;
+        const bool before = sync_incomplete;
+        sync_incomplete = true;
+        field::RestoreRun run;
+        try {
+            run = field::runRestoreProcedure(anchor, folder, steps);
+        } catch (...) {
+            run = {field::RestoreOutcome::Unfinished, "wallet_restore_failed"};
+        }
+        field::settleRestore(gate, sync_incomplete, before, run.outcome);
+        return run.outcome;
+    }
+    bool createAllowed() const { return gate.status() == field::RestoreGate::Status::Idle; }
+    bool reportedSyncComplete() const { return !sync_incomplete; }
+    bool feeReviewAllowed() const { return !sync_incomplete; }
+};
 
 } // namespace
 
@@ -338,11 +373,14 @@ LOGOS_TEST(sync_state_is_published_before_the_wallet_and_before_any_retry)
     }
     const std::string restore = body("wallet_restore_named");
     const auto begin = restore.find("restore_gate_.begin()");
+    const auto before = restore.find("const bool sync_before_restore = sync_incomplete_;");
     const auto marked = restore.find("sync_incomplete_ = true;");
     const auto procedure = restore.find("field::runRestoreProcedure(");
-    const auto publish = restore.find("sync_incomplete_ = !sync_complete;");
-    const auto release = restore.find("restore_gate_.succeed();");
-    LOGOS_ASSERT_TRUE(begin < marked && marked < procedure && procedure < publish && publish < release);
+    const auto settle = restore.find(kSettle);
+    LOGOS_ASSERT_TRUE(begin != std::string::npos && before != std::string::npos &&
+                      marked != std::string::npos && procedure != std::string::npos &&
+                      settle != std::string::npos);
+    LOGOS_ASSERT_TRUE(begin < before && before < marked && marked < procedure && procedure < settle);
 }
 
 // Daybreak CONDITIONAL GO: every successful response that reports an open
@@ -374,6 +412,104 @@ LOGOS_TEST(every_open_wallet_response_reports_the_sync_state)
         LOGOS_ASSERT_TRUE(early != std::string::npos && main_open != std::string::npos);
         LOGOS_ASSERT_TRUE(early < main_open);
     }
+}
+
+// Daybreak final: a restore that fails before LEZ is called must not leave
+// the session's sync flag set for the next wallet created in the process;
+// any failure after LEZ was called keeps the conservative state.
+LOGOS_TEST(pre_lez_restore_failure_leaves_no_stale_sync_state)
+{
+    using O = field::RestoreOutcome;
+    struct PreLez { const char* name; O expected; };
+    for (const PreLez c : {PreLez{"marker", O::NotStarted}, PreLez{"config", O::Interrupted},
+                           PreLez{"lez-marker", O::Interrupted}}) {
+        RestoreSandbox box;
+        RestoreSession session;
+        fs::path folder = box.wallets / "restored";
+        FakeLez lez{folder};
+        field::RestoreSteps steps = lez.steps();
+        if (std::string(c.name) == "marker") {
+            // The prepared marker cannot be written: its parent is a file.
+            write(box.anchor / "blocker", "not a directory");
+            folder = box.anchor / "blocker" / "restored";
+        } else if (std::string(c.name) == "config") {
+            steps.writeConfig = [] { return false; };
+        } else {
+            // The marker path turns into a directory, so the "lez" phase
+            // cannot be recorded and LEZ is never called.
+            steps.writeConfig = [&] {
+                fs::remove(folder / field::kRestorePendingFile);
+                fs::create_directories(folder / field::kRestorePendingFile / "x");
+                return true;
+            };
+        }
+        int lez_calls = 0;
+        auto created = steps.createVault;
+        steps.createVault = [&, created] { ++lez_calls; return created(); };
+
+        const auto outcome = session.attempt(box.anchor, folder, steps);
+        LOGOS_ASSERT_TRUE(outcome.has_value() && *outcome == c.expected);
+        LOGOS_ASSERT_EQ(lez_calls, 0);
+        // Same process, no restart: a fresh wallet may be created, reports a
+        // complete sync and is eligible for fee review.
+        LOGOS_ASSERT_TRUE(session.createAllowed());
+        LOGOS_ASSERT_TRUE(session.reportedSyncComplete());
+        LOGOS_ASSERT_TRUE(session.feeReviewAllowed());
+        // Repeated pre-LEZ failures change nothing, and a later restore can
+        // still start.
+        LOGOS_ASSERT_TRUE(session.attempt(box.anchor, folder, steps).has_value());
+        LOGOS_ASSERT_FALSE(session.sync_incomplete);
+        LOGOS_ASSERT_TRUE(session.gate.begin());
+    }
+}
+
+LOGOS_TEST(post_lez_restore_failure_keeps_conservative_sync_state)
+{
+    for (int failing = 0; failing < 4; ++failing) {
+        RestoreSandbox box;
+        RestoreSession session;
+        FakeLez lez{box.wallets / "restored"};
+        field::RestoreSteps steps = lez.steps();
+        if (failing == 0) steps.createVault = [] { return false; };
+        if (failing == 1) steps.restoreKeys = [] { return false; };
+        if (failing == 2) steps.saveStorage = [] { return false; };
+        if (failing == 3) lez.crash_inside_restore = true;  // exception inside LEZ
+        const auto outcome = session.attempt(box.anchor, lez.folder, steps);
+        LOGOS_ASSERT_TRUE(outcome.has_value() && *outcome == field::RestoreOutcome::Unfinished);
+        LOGOS_ASSERT_TRUE(session.sync_incomplete);
+        LOGOS_ASSERT_FALSE(session.reportedSyncComplete());
+        LOGOS_ASSERT_FALSE(session.feeReviewAllowed());
+        // Latched until restart: no create, no further restore.
+        LOGOS_ASSERT_FALSE(session.createAllowed());
+        LOGOS_ASSERT_FALSE(session.attempt(box.anchor, box.wallets / "again", lez.steps()).has_value());
+        LOGOS_ASSERT_TRUE(session.sync_incomplete);
+        LOGOS_ASSERT_TRUE(field::restorePendingAt((lez.folder / "storage.json").string()));
+    }
+    // A completed restore whose chain sync is unproven stays incomplete; a
+    // proven one is complete.
+    for (const bool sync_ok : {false, true}) {
+        RestoreSandbox box;
+        RestoreSession session;
+        FakeLez lez{box.wallets / "restored"};
+        lez.sync_ok = sync_ok;
+        session.attempt(box.anchor, lez.folder, lez.steps());
+        LOGOS_ASSERT_EQ(session.sync_incomplete, !sync_ok);
+        LOGOS_ASSERT_TRUE(session.createAllowed());
+    }
+    // The module follows this sequence.
+    const std::string restore = body("wallet_restore_named");
+    const auto procedure = restore.find("field::runRestoreProcedure(");
+    const auto exception = restore.find("run = {field::RestoreOutcome::Unfinished, \"wallet_restore_failed\"};");
+    const auto settle = restore.find(kSettle);
+    LOGOS_ASSERT_TRUE(procedure < exception && exception < settle && settle != std::string::npos);
+    // The gate is settled nowhere else in the restore.
+    for (const char* direct : {"restore_gate_.abandonBeforeLez()", "restore_gate_.markUnfinished()",
+                               "restore_gate_.succeed()", "sync_incomplete_ = !sync_complete"})
+        LOGOS_ASSERT_TRUE(restore.find(direct) == std::string::npos);
+    // A fresh create reports the session flag and fee review refuses on it.
+    LOGOS_ASSERT_TRUE(body("wallet_create").find("out[\"syncComplete\"] = !sync_incomplete_;") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_create_named").find("out[\"syncComplete\"] = !sync_incomplete_;") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_review_transfer").find("if (sync_incomplete_)") != std::string::npos);
 }
 
 LOGOS_TEST(planted_markers_never_cost_a_valid_wallet)
@@ -583,5 +719,5 @@ LOGOS_TEST(unproven_chain_sync_blocks_every_transaction_preparation_path)
     for (const std::string method : {"wallet_open", "wallet_switch"})
         LOGOS_ASSERT_TRUE(body(method).find("!retryIncompleteSync(storage_path)") != std::string::npos);
     const std::string restore = body("wallet_restore_named");
-    LOGOS_ASSERT_TRUE(restore.find("sync_incomplete_ = !sync_complete;") != std::string::npos);
+    LOGOS_ASSERT_TRUE(restore.find(kSettle) != std::string::npos);
 }

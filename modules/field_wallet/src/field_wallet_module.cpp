@@ -1400,6 +1400,7 @@ std::string FieldWalletModule::wallet_restore_named(
         out["code"] = "restore_in_progress";
         return diagnosticDump("restore_named", out);
     }
+    const bool sync_before_restore = sync_incomplete_;
     sync_incomplete_ = true;  // until the restore proves its chain sync
 
     // The procedure (restore_guard.h) marks the folder before every
@@ -1454,17 +1455,19 @@ std::string FieldWalletModule::wallet_restore_named(
         run = {field::RestoreOutcome::Unfinished, "wallet_restore_failed"};
     }
 
+    // Publish the final sync state before the gate stops refusing other
+    // calls; restore the previous state only where LEZ never ran.
+    field::settleRestore(restore_gate_, sync_incomplete_, sync_before_restore, run.outcome);
+
     switch (run.outcome) {
     case field::RestoreOutcome::NotStarted:
     case field::RestoreOutcome::Interrupted:
         // LEZ was never called: nothing to latch. The folder (if any) is kept
         // unchanged and listed as an interrupted restore for manual handling.
-        restore_gate_.abandonBeforeLez();
         out["ok"] = false;
         out["code"] = run.code;
         return diagnosticDump("restore_named", out);
     case field::RestoreOutcome::Unfinished:
-        restore_gate_.markUnfinished();
         out["ok"] = false;
         out["code"] = run.code;
         out["restartRequired"] = true;
@@ -1475,10 +1478,7 @@ std::string FieldWalletModule::wallet_restore_named(
         break;
     }
 
-    // Publish the final sync state before the gate stops refusing other calls.
     const bool sync_complete = run.outcome == field::RestoreOutcome::Completed;
-    sync_incomplete_ = !sync_complete;
-    restore_gate_.succeed();
 
     out["ok"] = true;
     out["state"] = "open";

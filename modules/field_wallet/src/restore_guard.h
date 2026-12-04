@@ -329,4 +329,35 @@ inline RestoreRun runRestoreProcedure(const std::filesystem::path& anchor,
     return {synced ? RestoreOutcome::Completed : RestoreOutcome::CompletedSyncIncomplete, ""};
 }
 
+// Settles the gate and the session's sync flag after one restore attempt.
+// The restore sets the flag when it takes the gate (sync_before is its value
+// just before). Where LEZ demonstrably never ran, the previous state is put
+// back before the gate reopens, so a wallet created next in the same process
+// does not inherit it. Every outcome after LEZ was called keeps the
+// conservative state: an unfinished one stays incomplete and latched until
+// restart.
+inline void settleRestore(RestoreGate& gate, bool& sync_incomplete, bool sync_before,
+                          RestoreOutcome outcome)
+{
+    switch (outcome) {
+    case RestoreOutcome::NotStarted:
+    case RestoreOutcome::Interrupted:
+        sync_incomplete = sync_before;
+        gate.abandonBeforeLez();
+        return;
+    case RestoreOutcome::Unfinished:
+        sync_incomplete = true;
+        gate.markUnfinished();
+        return;
+    case RestoreOutcome::Completed:
+        sync_incomplete = false;
+        gate.succeed();
+        return;
+    case RestoreOutcome::CompletedSyncIncomplete:
+        sync_incomplete = true;
+        gate.succeed();
+        return;
+    }
+}
+
 } // namespace field
