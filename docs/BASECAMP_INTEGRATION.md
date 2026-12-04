@@ -1,0 +1,177 @@
+# Basecamp integration (P1)
+
+Goal: run Field Wallet inside Logos Basecamp, then make it installable from
+a module catalog, without changing wallet behaviour or weakening the
+Preview 4 security guarantees. Branch: `basecamp/p1-integration`, from `main`
+at `7f932dc`. Stable reference: `field-wallet-testnet-preview-4`.
+
+Constraints for all P1 work: transaction submission stays disabled; no QML
+inspector or debugger in anything packaged; no downgrade of installed
+Basecamp modules; validation only in a disposable Basecamp profile with
+disposable wallets; no catalog or release publication without explicit
+authorization.
+
+## What already worked (recovered, 2026-09-29)
+
+An earlier Field build ran inside Basecamp. The evidence is preserved in
+`~/.field-wallet-basecamp-test-20260929-211033/`:
+
+- Basecamp **0.3.1-rc.1** (portable build) from
+  `/Applications/LogosBasecamp.app`, started with `HOME` set to that folder,
+  so its whole profile lived under
+  `<HOME>/Library/Application Support/Logos/LogosBasecamp` and the real
+  profile was untouched.
+- The Field UI was installed from a local package
+  (`logos-field_wallet_ui-module.lgx`; manifest version 0.6.0, type
+  `ui_qml`, variant `darwin-arm64`, dependency `field_wallet`). The core
+  modules `field_wallet` and `lez_core` sat in the profile's `modules/`.
+- Clicking Field Wallet loaded `lez_core`, then `field_wallet`, then the UI.
+  Basecamp configured its QML sandbox for the plugin
+  (`Sandbox configured for plugin=field_wallet_ui ... untrustedRoots=2`) and
+  reported `Successfully loaded UI module: "field_wallet_ui"`.
+
+That build predates the v0.4 migration (LEZ 0.3, Keycard branch). P1 reuses
+the method, not the binaries.
+
+## Reused from Observer
+
+Observer (`~/Developer/observer`) already ships through Basecamp:
+
+- Packages are each module flake's `lgx-portable` output, checked with
+  `nix run github:logos-co/logos-package#lgx -- verify` and a content
+  listing of `variants/darwin-arm64/<plugin>.dylib`.
+- Installation is documented for Basecamp's Package Manager
+  (`docs/INSTALL_BASECAMP.md`): add the repository, install core then UI,
+  load them in the Module and Apps inspectors.
+- Catalog: `logos-repo.json` (schema 1) points at a signed `index.json`
+  release asset with a `trustedSigners` DID, produced by GitHub workflows
+  (`observer-release-core.yml`, `observer-release-candidates.yml`,
+  `observer-rebuild-index.yml`, `observer-catalog-validate.yml`).
+
+Field's two modules are built with the same `logos-module-builder`
+functions (`mkLogosModule`, `mkLogosQmlModule`), so the same outputs apply.
+The catalog architecture is adopted later in P1 (see P1.4), not now.
+
+## Dependencies and compatibility
+
+| Item | Field pin | Installed in Basecamp | Status |
+|---|---|---|---|
+| Basecamp | packages built with `logos-module-builder` `4b79982` | 0.4.0 | to verify (checkpoint 1) |
+| LEZ Core (`lez_core`) | `logos-blockchain/logos-execution-zone-module` `bffb708` (0.8.0, LEZ v0.4.1 `3478211`) | 0.8.0 | revision to compare (inventory) |
+| JSON-RPC Bridge | not a dependency | installed | trust boundary below |
+| Observer | not a dependency | core 0.1.5, UI 0.1.4 | coexistence to verify |
+
+Module boundaries are Logos IPC calls by method name, so Field needs a
+`lez_core` with the same method surface it was generated against, not the
+same binary. `scripts/basecamp/inventory.sh` records the installed LEZ Core
+manifest, hashes and library details for the comparison.
+
+## Trust boundaries
+
+- **Basecamp QML sandbox.** Basecamp loads `ui_qml` plugins with a sandbox
+  that marks the plugin's install and entry folders as untrusted roots.
+  Field's UI must work within it; it needs no additional permissions.
+- **QML inspector.** Field's packages contain no inspector (checked by
+  `package.sh`). Inside Basecamp the host decides: Basecamp's distributed
+  build configuration disables the inspector according to its source, and
+  `sandbox.sh` checks at runtime that port 3768 never listens while Field
+  runs in Basecamp.
+- **JSON-RPC Bridge.** The bridge exposes the methods of listed modules over
+  loopback HTTP and WebSocket. Its own documentation describes it as a
+  confused deputy whose `expose.modules` list is a containment filter, not
+  authorization. **Field's `field_wallet` module must never be added to the
+  bridge's exposed modules.** Through the bridge, every request arrives with
+  the bridge's module identity: wallet and approval methods would still be
+  refused (they accept only the `field_wallet_ui` caller), but provider
+  methods would treat the bridge as one dApp shared by every local client.
+- **Data location.** Under Basecamp, Field's provider and journal state lives
+  in the profile's `module_data/field_wallet/`, and LEZ wallet files follow
+  the LEZ module's configuration. Both are inside the disposable profile
+  when Basecamp runs with a disposable `HOME`. P1.1 records the exact paths.
+
+## Packaging
+
+```sh
+bash scripts/basecamp/package.sh
+```
+
+It builds `modules/field_wallet#lgx-portable` and
+`modules/field_wallet_ui#lgx-portable`, writes `field_wallet.lgx` and
+`field_wallet_ui.lgx` to `.basecamp-out/`, and checks each with
+`lgx verify`, for the `darwin-arm64` plugin, for portable library paths and
+for the absence of inspector code.
+
+## Disposable validation environment
+
+```sh
+bash scripts/basecamp/inventory.sh .basecamp-out/inventory
+bash scripts/basecamp/sandbox.sh
+```
+
+`inventory.sh` reads the installed Basecamp, LEZ Core, JSON-RPC Bridge and
+Observer manifests (configuration files only). `sandbox.sh` quits nothing on
+its own: Basecamp must not be running. It creates
+`~/.field-wallet-basecamp-p1-<timestamp>`, copies the installed LEZ Core into
+it, launches Basecamp with `HOME` pointing there and records the log.
+
+## Local installation (sandbox)
+
+1. Quit Basecamp.
+2. Run `bash scripts/basecamp/package.sh`, then
+   `bash scripts/basecamp/sandbox.sh`.
+3. In the sandboxed Basecamp, open **Package Manager** and install from a
+   local file: first `.basecamp-out/field_wallet.lgx`, then
+   `.basecamp-out/field_wallet_ui.lgx`.
+4. Load Field Wallet Core in **Settings > Module Inspector** and Field Wallet
+   in **Settings > Apps Inspector** if Basecamp has not loaded them, then
+   open **Field Wallet** from the sidebar.
+5. Use only new, disposable wallets. Quit Basecamp; the script then reports
+   whether Field loaded, whether port 3768 stayed closed and whether the real
+   profile was untouched.
+
+Installing into the real Basecamp profile, and from a catalog, comes later
+(P1.4) and needs explicit authorization.
+
+## P1 roadmap and acceptance criteria
+
+### P1.0 Checkpoint 1: Field launches inside Basecamp 0.4.0
+
+- Inventory recorded: Basecamp version and build commits, installed LEZ Core
+  version and manifest, JSON-RPC Bridge and Observer versions.
+- Both packages build with `lgx-portable`, pass `lgx verify`, contain the
+  `darwin-arm64` plugin, have no `/nix/store` references and no inspector
+  markers.
+- In a disposable profile: `lez_core`, `field_wallet` and `field_wallet_ui`
+  load; Basecamp sandboxes the UI; the Field backend answers status; port
+  3768 never listens; the real profile is not modified.
+
+### P1.1 Wallet lifecycle in Basecamp
+
+- Create, back up, open, restore and switch disposable wallets; create public
+  and private accounts; show public balances; run fee review (dry run).
+- Restore quarantine and sync-incomplete gating behave as in the release.
+- Exact data locations recorded and confined to the profile.
+
+### P1.2 Security parity
+
+- No network listener attributable to Field; port 3768 closed.
+- Field never exposed through the JSON-RPC Bridge; documented for users.
+- A second Basecamp instance on the same profile cannot operate the wallet.
+- Diagnostics off by default; submission still disabled.
+
+### P1.3 Coexistence and compatibility
+
+- Field runs alongside Observer and the JSON-RPC Bridge without conflicts.
+- LEZ Core revision compatibility confirmed against Field's pin; behaviour
+  with a newer LEZ Core documented.
+
+### P1.4 Catalog publication (requires authorization)
+
+- `logos-repo.json` and a signed index, following Observer's workflows.
+- Install from the catalog into a disposable profile, core then UI.
+- Installation guide for users, in the style of Observer's.
+
+### P1.5 Review
+
+- Independent review of the Basecamp packaging, trust boundaries and catalog
+  before any public catalog entry.
