@@ -86,8 +86,6 @@ Item {
         property int restores: 0
         property bool restoreForwarded: false
         property bool syncIncomplete: false
-        property string resolvedRestore: ""
-        function resolveRestore(name, action) { resolvedRestore = name + ":" + action }
         function restoreNamedWallet(name, phrase, password, sequencer) {
             restores++
             restoreForwarded = name === "restoretest"
@@ -140,7 +138,6 @@ Item {
             fakeBackend.walletPollBusy = false
             fakeBackend.polledRequest = ""
             fakeBackend.syncIncomplete = false
-            fakeBackend.resolvedRestore = ""
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -459,36 +456,30 @@ Item {
             compare(fakeBackend.confirmedBackupPath, "")
             fakeBackend.walletState = "open"
         }
-        function test_quarantinedRestoreIsNeverOpenedAndOffersOnlyTheSafeAction() {
+        function test_quarantinedRestoreIsNeverOpenedAndOffersNoRecoveryAction() {
             fakeBackend.walletState = "configured"
             var dialog = findChild(view, "restoreRecoveryDialog")
             verify(!findChild(view, "restoreFinishButton"))
-            var discard = findChild(view, "restoreDiscardButton")
-            var cases = [
-                {state: "interrupted", discard: true},
-                {state: "incomplete", discard: false},
-                {state: "completed_unconfirmed", discard: false},
-                {state: "unreadable", discard: false}]
-            for (var i = 0; i < cases.length; ++i) {
-                var wallet = {id: "kept", name: "kept", restoreState: cases[i].state,
-                              folder: "/w/wallets/kept",
-                              configPath: "/w/wallets/kept/config.json",
-                              storagePath: "/w/wallets/kept/storage.json"}
-                view.requestWalletOpen(wallet)
-                tryCompare(dialog, "opened", true)
-                verify(!findChild(view, "unlockWalletDialog").opened)
-                compare(discard.visible, cases[i].discard)
-                if (cases[i].state !== "interrupted")
-                    verify(findChild(view, "restoreRecoveryText").text.indexOf("/w/wallets/kept") >= 0)
-                dialog.close()
-                tryCompare(dialog, "opened", false)
+            verify(!findChild(view, "restoreDiscardButton"))
+            var states = ["interrupted", "incomplete", "completed_unconfirmed", "unreadable"]
+            // Repeated attempts: every state only explains and hands the folder over.
+            for (var attempt = 0; attempt < 2; ++attempt) {
+                for (var i = 0; i < states.length; ++i) {
+                    var wallet = {id: "kept", name: "kept", restoreState: states[i],
+                                  folder: "/w/wallets/kept",
+                                  configPath: "/w/wallets/kept/config.json",
+                                  storagePath: "/w/wallets/kept/storage.json"}
+                    view.requestWalletOpen(wallet)
+                    tryCompare(dialog, "opened", true)
+                    verify(!findChild(view, "unlockWalletDialog").opened)
+                    var text = findChild(view, "restoreRecoveryText").text
+                    verify(text.indexOf("/w/wallets/kept") >= 0)
+                    verify(text.indexOf("new name") >= 0)
+                    verify(text.toLowerCase().indexOf("discard") < 0)
+                    dialog.close()
+                    tryCompare(dialog, "opened", false)
+                }
             }
-            compare(fakeBackend.resolvedRestore, "")
-            view.requestWalletOpen({id: "kept", name: "kept", restoreState: "interrupted",
-                                    folder: "/w/wallets/kept"})
-            tryCompare(dialog, "opened", true)
-            mouseClick(discard)
-            compare(fakeBackend.resolvedRestore, "kept:discard")
             compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
         }

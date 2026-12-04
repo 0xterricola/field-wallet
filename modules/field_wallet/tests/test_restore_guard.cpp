@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -90,12 +91,39 @@ struct FakeLez {
     }
 };
 
+// Everything in a folder, by relative path: contents of regular files, the
+// target of symlinks, "<dir>" for directories. Used to prove nothing changed.
+std::map<std::string, std::string> snapshot(const fs::path& folder)
+{
+    std::map<std::string, std::string> out;
+    if (!fs::exists(fs::symlink_status(folder)))
+        return out;
+    for (auto it = fs::recursive_directory_iterator(folder); it != fs::recursive_directory_iterator(); ++it) {
+        const std::string rel = fs::relative(it->path(), folder).string();
+        const fs::file_status st = it->symlink_status();
+        if (fs::is_symlink(st))
+            out[rel] = "<link>" + fs::read_symlink(it->path()).string();
+        else if (fs::is_directory(st))
+            out[rel] = "<dir>";
+        else
+            out[rel] = read(it->path());
+    }
+    return out;
+}
+
 std::string body(const std::string& method)
 {
     const std::size_t start = kModuleSource.find("std::string FieldWalletModule::" + method + "(");
     if (start == std::string::npos)
         return {};
-    const std::size_t end = kModuleSource.find("\nstd::string FieldWalletModule::", start + 1);
+    // Up to the next member definition, whatever its return type.
+    std::size_t end = std::string::npos;
+    for (const char* next : {"\nstd::string FieldWalletModule::", "\nbool FieldWalletModule::",
+                             "\nvoid FieldWalletModule::"}) {
+        const std::size_t found = kModuleSource.find(next, start + 1);
+        if (found < end)
+            end = found;
+    }
     return kModuleSource.substr(start, end - start);
 }
 
@@ -159,10 +187,8 @@ LOGOS_TEST(crash_at_every_restore_boundary_preserves_storage_after_restart)
             if (c.storage)
                 LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage_at_crash);
         }
-        // Discard is refused wherever encrypted storage exists.
-        if (c.storage)
-            LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) !=
-                              field::RestoreActionResult::Done);
+        // Nothing is ever removed, whatever the state.
+        LOGOS_ASSERT_TRUE(fs::exists(lez.folder));
         if (c.storage)
             LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage_at_crash);
         LOGOS_ASSERT_EQ(read(unrelated / "storage.json"), std::string("unrelated-vault"));
@@ -183,9 +209,7 @@ LOGOS_TEST(crash_inside_upstream_restore_keeps_the_partial_vault_marked_incomple
     LOGOS_ASSERT_TRUE(crashed);
     LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state == field::RestoreState::Incomplete);
     LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-keys-partial"));
-    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                      field::RestoreActionResult::NotAllowed);
-    LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("restored-keys-partial"));
+    LOGOS_ASSERT_TRUE(field::restorePendingAt((lez.folder / "storage.json").string()));
 }
 
 LOGOS_TEST(failed_steps_never_remove_anything)
@@ -248,12 +272,13 @@ LOGOS_TEST(completed_restore_interrupted_before_unmark_stays_quarantined_and_int
         } catch (const Crash&) {
         }
         const std::string storage = read(lez.folder / "storage.json");
+        const auto before = snapshot(lez.folder);
         // Repeated recovery attempts: nothing can make it usable or lose it.
         for (int attempt = 0; attempt < 3; ++attempt) {
             LOGOS_ASSERT_TRUE(field::restorePendingAt((lez.folder / "storage.json").string()));
-            LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                              field::RestoreActionResult::NotAllowed);
+            LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state != field::RestoreState::None);
             LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), storage);
+            LOGOS_ASSERT_TRUE(snapshot(lez.folder) == before);
         }
     }
 }
@@ -289,14 +314,13 @@ LOGOS_TEST(forged_copied_or_stale_markers_never_promote_a_vault)
         // Storage replaced after the marker was written.
         write(lez.folder / "storage.json", "random-seed-vault");
         LOGOS_ASSERT_TRUE(field::restorePendingAt((lez.folder / "storage.json").string()));
-        LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                          field::RestoreActionResult::NotAllowed);
+        LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state != field::RestoreState::None);
         LOGOS_ASSERT_EQ(read(lez.folder / "storage.json"), std::string("random-seed-vault"));
     }
     LOGOS_ASSERT_EQ(read(unrelated / "storage.json"), std::string("unrelated-vault"));
     // The module offers no way to promote a quarantined vault.
     LOGOS_ASSERT_TRUE(kModuleSource.find("finishCompletedRestore") == std::string::npos);
-    LOGOS_ASSERT_TRUE(body("wallet_resolve_restore").find("action != \"discard\"") != std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("wallet_resolve_restore") == std::string::npos);
 }
 
 LOGOS_TEST(sync_state_is_published_before_the_wallet_and_before_any_retry)
@@ -333,10 +357,6 @@ LOGOS_TEST(planted_markers_never_cost_a_valid_wallet)
         const field::RestoreInspection inspection = field::inspectRestore(valid);
         LOGOS_ASSERT_TRUE(inspection.state != field::RestoreState::None);
         LOGOS_ASSERT_TRUE(inspection.state != field::RestoreState::Interrupted);
-        // Discard is never allowed beside existing storage.
-        LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, valid) !=
-                          field::RestoreActionResult::Done);
-        // Finish is allowed only for persisted/synced, and keeps the wallet.
         LOGOS_ASSERT_EQ(read(valid / "storage.json"), std::string("{\"vault\":\"valid\"}"));
         LOGOS_ASSERT_TRUE(fs::exists(valid / "config.json"));
         LOGOS_ASSERT_EQ(read(other / "storage.json"), std::string("other-vault"));
@@ -353,8 +373,6 @@ LOGOS_TEST(malformed_markers_are_unreadable_and_change_nothing)
         const fs::path valid = box.wallet("valid");
         write(valid / field::kRestorePendingFile, marker);
         LOGOS_ASSERT_TRUE(field::inspectRestore(valid).state == field::RestoreState::Unreadable);
-        LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, valid) ==
-                          field::RestoreActionResult::NotAllowed);
         LOGOS_ASSERT_EQ(read(valid / "storage.json"), std::string("{\"vault\":\"valid\"}"));
         LOGOS_ASSERT_EQ(read(valid / field::kRestorePendingFile), marker);
     }
@@ -373,9 +391,13 @@ LOGOS_TEST(malformed_markers_are_unreadable_and_change_nothing)
     LOGOS_ASSERT_TRUE(fs::exists(box.outside / "marker"));
 }
 
-LOGOS_TEST(discard_removes_only_an_interrupted_restore_with_nothing_encrypted)
+// Daybreak CONDITIONAL GO: a "prepared" marker copied into an unrelated
+// folder makes it look like Field's own interrupted restore, so no state may
+// authorize removing anything. Field offers no recovery action at all.
+LOGOS_TEST(quarantined_restores_have_no_recovery_action_and_are_never_modified)
 {
     RestoreSandbox box;
+    // Field's own interrupted restore: config and marker only.
     FakeLez lez{box.wallets / "interrupted"};
     try {
         field::runRestoreProcedure(box.anchor, lez.folder, lez.steps([](field::RestoreBoundary at) {
@@ -384,22 +406,50 @@ LOGOS_TEST(discard_removes_only_an_interrupted_restore_with_nothing_encrypted)
         }));
     } catch (const Crash&) {
     }
-    const fs::path keep = box.wallet("keep");
     LOGOS_ASSERT_TRUE(field::inspectRestore(lez.folder).state == field::RestoreState::Interrupted);
+    const std::string prepared = read(lez.folder / field::kRestorePendingFile);
 
-    // Anything unexpected in the folder blocks the discard.
-    write(lez.folder / "notes.txt", "x");
-    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                      field::RestoreActionResult::NotAllowed);
-    fs::remove(lez.folder / "notes.txt");
+    // An unrelated config-only folder (someone's own settings, or a wallet
+    // whose storage lives elsewhere) with the prepared marker copied in: it
+    // is indistinguishable from the interrupted restore above.
+    const fs::path unrelated_config = box.wallets / "unrelated-config";
+    fs::create_directories(unrelated_config);
+    write(unrelated_config / "config.json", "{\"user\":\"settings\"}");
+    write(unrelated_config / field::kRestorePendingFile, prepared);
+    LOGOS_ASSERT_TRUE(field::inspectRestore(unrelated_config).state == field::RestoreState::Interrupted);
 
-    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                      field::RestoreActionResult::Done);
-    LOGOS_ASSERT_FALSE(fs::exists(lez.folder));
-    LOGOS_ASSERT_EQ(read(keep / "storage.json"), std::string("{\"vault\":\"valid\"}"));
-    // A second discard has nothing to act on.
-    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, lez.folder) ==
-                      field::RestoreActionResult::NotAllowed);
+    // The same copied marker beside encrypted storage, and an untouched
+    // unrelated config-only folder without any marker.
+    const fs::path vault = box.wallet("vault", "encrypted-vault");
+    write(vault / field::kRestorePendingFile, prepared);
+    const fs::path plain_config = box.wallets / "plain-config";
+    fs::create_directories(plain_config);
+    write(plain_config / "config.json", "{}");
+
+    const auto all = snapshot(box.base);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        for (const fs::path& folder : {lez.folder, unrelated_config, vault})
+            LOGOS_ASSERT_TRUE(field::restorePendingAt((folder / "storage.json").string()));
+        LOGOS_ASSERT_FALSE(field::restorePendingAt((plain_config / "storage.json").string()));
+        LOGOS_ASSERT_TRUE(field::inspectRestore(plain_config).state == field::RestoreState::None);
+        LOGOS_ASSERT_TRUE(snapshot(box.base) == all);
+    }
+    LOGOS_ASSERT_EQ(read(vault / "storage.json"), std::string("encrypted-vault"));
+    LOGOS_ASSERT_EQ(read(unrelated_config / "config.json"), std::string("{\"user\":\"settings\"}"));
+
+    // The module exposes no recovery action and removes nothing in a
+    // quarantined folder; its only removals are a create's own failure
+    // cleanup and the sync marker after a proven retry.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("wallet_resolve_restore") == std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("discardInterruptedRestore") == std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("finishCompletedRestore") == std::string::npos);
+    for (const std::string method : {"wallet_list_saved", "wallet_restore_named", "wallet_open",
+                                     "wallet_switch", "wallet_create_named"}) {
+        const std::string b = body(method);
+        LOGOS_ASSERT_TRUE(b.find("removeRegularFileUnder") == std::string::npos);
+        LOGOS_ASSERT_TRUE(b.find("removeEmptyDirectoryUnder") == std::string::npos);
+        LOGOS_ASSERT_TRUE(b.find("remove_all") == std::string::npos);
+    }
 }
 
 LOGOS_TEST(recovery_actions_never_follow_symlinks_out_of_the_data_folder)
@@ -418,8 +468,7 @@ LOGOS_TEST(recovery_actions_never_follow_symlinks_out_of_the_data_folder)
           field::restoreMarkerContents(field::RestorePhase::Prepared));
     fs::create_symlink(box.outside / "victim2", box.wallets / "aliased2");
 
-    LOGOS_ASSERT_TRUE(field::discardInterruptedRestore(box.anchor, box.wallets / "aliased2") !=
-                      field::RestoreActionResult::Done);
+    LOGOS_ASSERT_TRUE(field::inspectRestore(box.wallets / "aliased2").state != field::RestoreState::None);
     LOGOS_ASSERT_EQ(read(box.outside / "victim" / "storage.json"), std::string("victim-vault"));
     LOGOS_ASSERT_TRUE(fs::exists(box.outside / "victim" / field::kRestorePendingFile));
     LOGOS_ASSERT_FALSE(fs::exists(box.outside / "victim" / field::kSyncIncompleteFile));
@@ -446,10 +495,8 @@ LOGOS_TEST(module_never_deletes_restores_and_refuses_quarantined_names)
     // Quarantined wallets are never opened or switched to.
     LOGOS_ASSERT_TRUE(body("wallet_open").find("field::restorePendingAt(storage_path)") != std::string::npos);
     LOGOS_ASSERT_TRUE(body("wallet_switch").find("field::restorePendingAt(storage_path)") != std::string::npos);
-    // The only change to a quarantined folder is the explicit discard.
-    const std::string resolve = body("wallet_resolve_restore");
-    LOGOS_ASSERT_TRUE(resolve.find("field::finishCompletedRestore(") == std::string::npos);
-    LOGOS_ASSERT_TRUE(resolve.find("field::discardInterruptedRestore(") != std::string::npos);
+    // Nothing ever changes a quarantined folder.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("wallet_resolve_restore") == std::string::npos);
     LOGOS_ASSERT_TRUE(body("wallet_list_saved").find("restoreState") != std::string::npos);
 }
 

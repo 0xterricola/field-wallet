@@ -1457,7 +1457,7 @@ std::string FieldWalletModule::wallet_restore_named(
     case field::RestoreOutcome::NotStarted:
     case field::RestoreOutcome::Interrupted:
         // LEZ was never called: nothing to latch. The folder (if any) is kept
-        // and listed as an interrupted restore that can be discarded.
+        // unchanged and listed as an interrupted restore for manual handling.
         restore_gate_.abandonBeforeLez();
         out["ok"] = false;
         out["code"] = run.code;
@@ -1948,64 +1948,6 @@ bool FieldWalletModule::retryIncompleteSync(const std::string& storage_path)
         return false;
     bool removed = false;
     return field::removeRegularFileUnder(marker->anchor, marker->target, removed);
-}
-
-// Explicit recovery for a restore kept in quarantine (restore_guard.h): only
-// "discard" a restore interrupted before LEZ was called. No marker phase can
-// promote a quarantined vault to a usable wallet.
-std::string FieldWalletModule::wallet_resolve_restore(
-    const std::string& wallet_name,
-    const std::string& action)
-{
-    if (auto refused = refuseIfNotOperational("wallet_resolve_restore"))
-        return *refused;
-
-    nlohmann::json out;
-
-    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
-        out["ok"] = false;
-        out["code"] = "approval_not_authorized";
-        return diagnosticDump("resolve_restore", out);
-    }
-    if (!isSafeWalletName(wallet_name) || action != "discard") {
-        out["ok"] = false;
-        out["code"] = "invalid_request";
-        return diagnosticDump("resolve_restore", out);
-    }
-    if (wallet_open_) {
-        out["ok"] = false;
-        out["code"] = "wallet_already_open";
-        return diagnosticDump("resolve_restore", out);
-    }
-
-    logos::CallError path_error;
-    const auto defaults = defaultWalletPaths(modules(), path_error);
-    if (!path_error.ok() || !defaults.has_value()) {
-        out["ok"] = false;
-        out["code"] = "wallet_dir_unavailable";
-        return diagnosticDump("resolve_restore", out);
-    }
-    const WalletPaths paths = namedWalletPaths(*defaults, wallet_name);
-    const auto lifecycle = field::evaluateWalletLifecyclePaths(
-        wallet_lifecycle_verified_, disposableRootRequested(), configuredDisposableRoot(),
-        {paths.config, paths.storage});
-    const auto folder = anchoredWalletFolder(paths, *defaults);
-    if (!lifecycle.allowed || !folder.has_value()) {
-        out["ok"] = false;
-        out["code"] = lifecycle.allowed ? "wallet_dir_unavailable" : lifecycle.code;
-        return diagnosticDump("resolve_restore", out);
-    }
-
-    const field::RestoreActionResult result =
-        field::discardInterruptedRestore(folder->anchor, folder->target);
-    out["ok"] = result == field::RestoreActionResult::Done;
-    if (result == field::RestoreActionResult::NotAllowed)
-        out["code"] = "restore_action_not_allowed";
-    else if (result == field::RestoreActionResult::Failed)
-        out["code"] = "restore_action_failed";
-    out["action"] = action;
-    out["walletId"] = wallet_name;
-    return diagnosticDump("resolve_restore", out);
 }
 
 std::string FieldWalletModule::wallet_switch(

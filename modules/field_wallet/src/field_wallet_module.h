@@ -44,9 +44,6 @@ public:
 
     /// Confirm that the recovery phrase has been backed up.
     std::string wallet_confirm_recovery_backup(const std::string& storage_path);
-    // Explicit recovery for a restore kept in quarantine: only action
-    // "discard" (stopped before LEZ, no encrypted storage).
-    std::string wallet_resolve_restore(const std::string& wallet_name, const std::string& action);
 
     /// List Field-managed wallet vaults available on disk.
     std::string wallet_list_saved();

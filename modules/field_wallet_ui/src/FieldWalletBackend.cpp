@@ -1205,25 +1205,6 @@ void FieldWalletBackend::confirmWalletBackup(QString storagePath)
     refreshWallet();
 }
 
-void FieldWalletBackend::resolveRestore(QString walletName, QString action)
-{
-    setWalletError(QString());
-    if (walletBusy() || walletSwitchBusy() || walletName.isEmpty() ||
-        action != QStringLiteral("discard"))
-        return;
-
-    QJsonObject result;
-    if (!parseLogged("resolve_restore",
-            m_logos->field_wallet.wallet_resolve_restore(walletName, action),
-            result)) {
-        setWalletError(QStringLiteral("restore recovery: invalid response"));
-    } else if (!result.value(QStringLiteral("ok")).toBool()) {
-        setWalletError(QStringLiteral("restore recovery: ") +
-            resultCode(result, QStringLiteral("unknown error")));
-    }
-    loadSavedWallets();
-}
-
 void FieldWalletBackend::selectAccount(QString selectedAccountId)
 {
     invalidateSendPreparation();

@@ -70,10 +70,6 @@ struct State {
     qulonglong lastApprovalRequestId = 0;
     qulonglong lastKeycardRequestId = 0;
 
-    QString resolveRestoreReply;
-    int resolveRestores = 0;
-    QString lastResolveWallet;
-    QString lastResolveAction;
 
     QString sendRecoveryReply;
     int sendCancellations = 0;
@@ -384,16 +380,6 @@ struct TestFieldWallet {
         });
     }
 
-    QString wallet_resolve_restore(const QString& walletName, const QString& action)
-    {
-        auto& st = account_test::state;
-        ++st.resolveRestores;
-        st.lastResolveWallet = walletName;
-        st.lastResolveAction = action;
-        return st.resolveRestoreReply.isEmpty()
-            ? account_test::encode({{"ok", true}})
-            : st.resolveRestoreReply;
-    }
     QString wallet_confirm_recovery_backup(const QString& storagePath)
     {
         auto& st = account_test::state;

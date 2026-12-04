@@ -24,10 +24,12 @@
 // it is the intended recovery rather than create_new's random-seed vault, and
 // a hash stored beside it would not either (whoever can write one can write
 // both). So no marker phase ever makes a quarantined wallet usable; the
-// phases only explain the state to the user. The one explicit action is
-// discard, for a restore interrupted before LEZ was called, whose folder holds
-// only Field's own config: nothing encrypted exists to lose. Everything else
-// stays as it is, and the user restores again under a new name.
+// phases only explain the state to the user. Nor does any marker phase
+// authorize removing anything: a marker copied into an unrelated folder
+// would make that folder look like Field's own interrupted restore. Field
+// therefore offers no recovery action at all. Every quarantined folder stays
+// exactly as it is, the user restores again under a new name, and the
+// folder is handed to the user for manual handling.
 
 #include <atomic>
 #include <cstdint>
@@ -325,42 +327,6 @@ inline RestoreRun runRestoreProcedure(const std::filesystem::path& anchor,
         return {RestoreOutcome::Unfinished, "restore_finalize_failed"};
     at(RestoreBoundary::AfterUnmark);
     return {synced ? RestoreOutcome::Completed : RestoreOutcome::CompletedSyncIncomplete, ""};
-}
-
-enum class RestoreActionResult { Done, NotAllowed, Failed };
-
-// Explicit "discard": only for a restore interrupted before LEZ was called,
-// and only while the folder holds nothing but Field's own config and marker
-// (regular files). Never touches encrypted storage, which cannot exist here.
-inline RestoreActionResult discardInterruptedRestore(const std::filesystem::path& anchor,
-                                                     const std::filesystem::path& folder)
-{
-    namespace fs = std::filesystem;
-    if (inspectRestore(folder).state != RestoreState::Interrupted)
-        return RestoreActionResult::NotAllowed;
-    std::error_code ec;
-    const fs::file_status folder_status = fs::symlink_status(folder, ec);
-    if (ec || !fs::is_directory(folder_status) || fs::is_symlink(folder_status))
-        return RestoreActionResult::NotAllowed;
-    fs::directory_iterator it(folder, ec);
-    const fs::directory_iterator end;
-    while (!ec && it != end) {
-        const std::string name = it->path().filename().string();
-        std::error_code status_error;
-        const fs::file_status status = it->symlink_status(status_error);
-        if (status_error || !fs::is_regular_file(status) ||
-            (name != "config.json" && name != kRestorePendingFile))
-            return RestoreActionResult::NotAllowed;
-        it.increment(ec);
-    }
-    if (ec)
-        return RestoreActionResult::Failed;
-    bool removed = false;
-    if (!removeRegularFileUnder(anchor, folder / "config.json", removed) ||
-        !removeRegularFileUnder(anchor, folder / kRestorePendingFile, removed) ||
-        !removeEmptyDirectoryUnder(anchor, folder, removed))
-        return RestoreActionResult::Failed;
-    return RestoreActionResult::Done;
 }
 
 } // namespace field

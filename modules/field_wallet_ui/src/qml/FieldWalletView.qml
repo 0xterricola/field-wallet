@@ -244,8 +244,11 @@ Rectangle {
         var name = wallet.name || "this wallet"
         var folder = wallet.folder || ""
         if (wallet.restoreState === "interrupted")
-            return "The restore of " + name + " stopped before any wallet was created. "
-                + "No encrypted wallet exists in its folder. You can discard it and restore again."
+            return "The restore of " + name + " appears to have stopped before any wallet was "
+                + "created, but its marker alone cannot prove where the files in its folder came "
+                + "from. Field keeps them unchanged and will not open or remove them. Restore "
+                + "again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
         if (wallet.restoreState === "completed_unconfirmed")
             return "The restore of " + name + " appears to have saved, but Field closed before "
                 + "confirming it, and its marker alone cannot prove the wallet in its folder holds "
@@ -3533,17 +3536,6 @@ Repeater {
                 Button {
                     text: "Close"
                     onClicked: restoreRecoveryDialog.close()
-                }
-                Button {
-                    objectName: "restoreDiscardButton"
-                    text: "Discard"
-                    visible: !!restoreRecoveryDialog.wallet
-                        && restoreRecoveryDialog.wallet.restoreState === "interrupted"
-                    onClicked: {
-                        var w = restoreRecoveryDialog.wallet
-                        restoreRecoveryDialog.close()
-                        root.backend.resolveRestore(w.id, "discard")
-                    }
                 }
             }
         }
