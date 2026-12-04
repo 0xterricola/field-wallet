@@ -729,8 +729,106 @@ harness; the module cannot be instantiated without the Logos runtime.
   2026-12-04T01:23Z): release
   `/nix/store/61imffhvn9zry9gcrsw71pk7r817frz9-field-wallet-testnet`, core
   263/263, every startup check passed.
-- Native rerun of all suites and builds on the final tree and the per-commit
-  check of `3aa5e32` (`.v04-validation/check-commit.sh`) to be recorded when
-  reported.
+- Native rerun of every suite and build on `288076d` (rerun22): core 263/263,
+  backend and amount suites, QML 23/23, standalone ui-dev build, release build
+  and launcher isolation test all passed.
+- Standalone check of `3aa5e32` (`.v04-validation/check-commit.sh`): core
+  262/262, UI suites (QML 23/23), release
+  `/nix/store/hkf40ydzj46zbmcm1z5ah2lqz29xss27-field-wallet-testnet`.
 
 Transaction submission stays disabled, PR #2 unmerged, preview tags unchanged.
+
+## Daybreak CONDITIONAL GO on f1d1aaf: final findings (2026-12-03)
+
+Daybreak reviewed `f1d1aaf` (code `288076d`) and issued a CONDITIONAL GO.
+D3 is resolved for encrypted wallet safety, and D4's core synchronization
+guards are effective. Two findings remained; both are addressed and nothing
+else was changed.
+
+| Finding | Status | Commit |
+|---|---|---|
+| Destructive restore recovery (Discard) | Confirmed, action removed | `80e4c40` |
+| Same-wallet sync responses omit `syncComplete` | Confirmed, fixed | `04b64b2` |
+
+### Discard could not establish provenance: removed in `80e4c40`
+
+Confirmed: Discard removed `config.json`, the marker and the folder whenever
+the folder held only those two regular files and the marker read `prepared`.
+A `prepared` marker copied into an unrelated config-only folder makes it
+indistinguishable from Field's own interrupted restore, so Discard could
+delete a config Field never wrote. The marker cannot prove provenance, for
+the same reason it cannot prove completion (D3).
+
+Remediation: `wallet_resolve_restore`, `discardInterruptedRestore`, the
+backend `resolveRestore` slot and the dialog's Discard button are removed.
+Nothing replaces them. Every quarantined restore folder, whatever its state,
+is preserved without modification. The dialog explains the state, says the
+marker cannot prove where the files came from, names the folder for manual
+handling and asks the user to restore again under a new name. Quarantined
+names stay refused for create, restore, open and switch.
+
+Tests: Field's own interrupted restore, an unrelated config-only folder with
+the `prepared` marker copied in (classified identically), the same marker
+beside encrypted storage, and an unmarked config-only folder; a snapshot of
+the whole sandbox is unchanged across repeated recovery attempts. Crash,
+forged-marker, malformed-marker and symlink tests now assert preservation
+instead of a refused discard. Source checks: no recovery action exists in the
+module, and the list, restore, open, switch and create paths contain no
+removal. QML: no Discard or Finish button in any state, every state names the
+folder, and nothing opens.
+
+Limitation: a restore interrupted before LEZ was called leaves a config-only
+folder that the user removes by hand if they want the name back; Field never
+removes it.
+
+### Same-wallet sync responses: fixed in `04b64b2`
+
+Confirmed: the early same-wallet success responses of `wallet_open` and
+`wallet_switch` omitted `syncComplete`, and `applySyncState` read an absent
+field as complete. A repeated open or same-wallet switch of an incomplete-sync
+wallet, including a nested call arriving during the first open's sync retry,
+would clear the banner and make Send look enabled. The core guards still
+refused preparation. Reviewing the other lifecycle responses found the same
+omission in the success responses of `wallet_create` and
+`wallet_create_named`.
+
+Remediation: all eight successful responses that report an open wallet
+(status, create, create_named, restore_named, and the early and main paths of
+open and switch) carry `syncComplete` from `sync_incomplete_`, which open and
+switch publish before the wallet becomes visible (D4). The backend counts only
+an explicit boolean `true` as complete; an absent, null, string, numeric,
+array or object value is unverified. The ten core preparation and execution
+guards and the submission master switch are unchanged.
+
+Tests: a source check that every open-wallet response carries the field and
+that the early answers read the flag published before `wallet_open_`; it
+fails on the previous revision on exactly the four omissions. Backend: three
+repeated opens and a same-wallet switch of an incomplete-sync wallet stay
+incomplete; missing and malformed fields through open, switch and status are
+unverified; a failed sync keeps the warning and the preparation refusal; a
+successful sync clears it.
+
+Limitation: as for D4, the nested interleaving is covered by source-order
+checks, not driven live; the module cannot run outside the Logos runtime. A
+missing field now shows the warning, so a future omission would produce a
+false warning rather than hide a real one.
+
+### Validation
+
+- Native rerun of every suite and build on `04b64b2` (rerun23): core 264/264,
+  backend and amount suites, QML 23/23, standalone ui-dev build, release build
+  and launcher isolation test all passed.
+- Standalone check of `80e4c40`: core 263/263, UI suites (QML 23/23), release
+  `/nix/store/jnskjibc4zgdbc69dvrvwbrnrzdx2l2c-field-wallet-testnet`.
+- Clean checkout of `04b64b2` from GitHub (`VALIDATE_TESTS=1`,
+  2026-12-04T02:00Z): release
+  `/nix/store/sx2k0f1mdsncgxpr6f2ipd24297qgrv1-field-wallet-testnet`, core
+  264/264, every startup check passed (decoy QML never loaded, second instance
+  refused, existing Logos data untouched).
+- A first native run found a stale QML test reset of the removed
+  `resolvedRestore` property; it was folded into the unpushed first commit
+  before the runs above.
+
+No destructive recovery action remains. No real wallet secrets, funded wallet
+mutations or broadcasts were involved. Transaction submission stays disabled,
+PR #2 unmerged, preview tags unchanged.
