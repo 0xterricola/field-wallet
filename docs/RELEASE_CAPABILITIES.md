@@ -23,15 +23,16 @@ Status key:
 | Switch between named wallets | Validated | Survives restart. |
 | Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |
 | Lifecycle outside a disposable root | Tested | Verified mode (reviewed). A configured root still confines it, including the tester launcher. |
-| Durable config and journal writes | Tested | Anchored to a verified folder, no symlinks followed, unpredictable exclusive temporary files, flush, rename, directory flush. Fails closed. |
-| Single process per data folder and wallet | Tested | Exclusive locks; a second instance reports `another_instance_running` or `wallet_in_use`. |
+| Durable config and journal writes | Tested | Field-managed persistence only: anchored to a verified folder, no symlinks followed, unpredictable exclusive temporary files, flush, rename, directory flush. Fails closed. File operations inside upstream LEZ are not covered. |
+| Single process per data folder and wallet | Tested | Exclusive locks between cooperating Field processes; a second instance reports `another_instance_running` or `wallet_in_use`. Programs using `lez_core` directly are not covered. |
 
 ## Accounts and balances
 
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Public accounts: create, list, rename, select | Validated | |
-| Private (shielded) accounts: create, list | Validated | Created in a live wallet; private balances not yet exercised. |
+| Private (shielded) accounts: create, list | Validated | Created in a live wallet. |
+| Private balance display | Present | Implemented; not validated live. |
 | Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
 
@@ -55,6 +56,12 @@ Status key:
 | Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
 | Cancel pending request | Tested | |
 
+## Sync after restore
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Incomplete-sync gate | Tested; validated live | Fee review and every transaction-preparation path are refused until a restored wallet has synced to a positive chain tip. Submission is disabled regardless of sync state. |
+
 ## Activity and status
 
 | Capability | Status | Notes |
@@ -68,8 +75,13 @@ Status key:
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Keycard account read and signing | Unsupported | Disabled upstream in v0.4.1; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Wallet-scoped grants and proposals ported. Durable revocation, fail-closed on save failure. Not validated live. Approval controls are inert while submission is disabled. |
+| Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
+| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Approval controls are inert while submission is disabled. |
+| Wallet Provider SDK package | Unsupported | Not yet packaged or documented for third-party developers. |
+| dApp connection and approval interface | Unsupported | Not yet implemented beyond inert controls. |
+| Fungible tokens | Unsupported | Codec helpers exist but are not connected to balances, transfers or the interface. |
+| Wallet CLI | Unsupported | Not yet implemented. |
+| Basecamp runtime integration and catalog installation | Unsupported | Not verified. |
 | Provider and approval execution | Disabled | Same master switch. |
 
 ## Privacy and diagnostics

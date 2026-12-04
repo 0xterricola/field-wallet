@@ -63,15 +63,15 @@ see [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) for status.
 
 | | |
 | --- | --- |
-| **Encrypted wallets** | Create, open and switch between named, password-encrypted v0.4 software wallets. Only one Field process can use a data folder or wallet at a time. |
-| **Recovery** | The recovery phrase is shown once as numbered words and confirmed with three random words before it is cleared. Restore from a phrase with a full chain sync; a restore that fails or is interrupted is kept unchanged and never opened. |
-| **Public and private accounts** | Create, name and select multiple public and private (shielded) accounts per wallet. New accounts are saved to disk before their IDs are shown. |
+| **Encrypted wallets** | Create, open and switch between named, password-encrypted v0.4 software wallets. Cooperating Field processes cannot use the same data folder or wallet at the same time. |
+| **Recovery** | The recovery phrase is shown once as numbered words and confirmed with three random words before it is cleared. Restore from a phrase with a full chain sync; a restore that fails or is interrupted is kept unchanged and never opened. Until a restored wallet's chain sync is proven, fee review and transaction preparation are refused. |
+| **Public and private accounts** | Create, name and select multiple public and private (shielded) accounts per wallet; public and private account creation is validated live. New accounts are saved to disk before their IDs are shown. Private balances and private transfer routes are implemented but not yet validated live. |
 | **Verified zone binding** | New wallets are bound to an independently verified testnet zone. Existing wallets are bound only after you review and confirm the zone, and an existing zone is never overwritten. |
-| **Balances and receive** | Public balances in exact base units with digit grouping. Show and copy an account address to receive. |
+| **Balances and receive** | Public balances in exact base units with digit grouping (validated live). Show and copy an account address to receive. |
 | **Fee review** | Prepare a transfer and review its fee with a dry run that broadcasts nothing. |
 | **Activity** | Requests persist across restarts. Uncertain outcomes are marked "do not resend" and are never retried. |
 | **Privacy screen** | Hide the interface with the privacy toggle or **Cmd+L / Ctrl+L**. This is a visual screen; it does not lock or encrypt the wallet. |
-| **Provider infrastructure** | Logos modules request separate, wallet-scoped capabilities (account identity, balance, transfer proposals) that the user grants and can revoke. Execution stays disabled with submission. |
+| **Provider infrastructure** | Backend only: Logos modules can request separate, wallet-scoped capabilities (account identity, balance, transfer proposals) that are granted and revoked through the wallet, covered by unit tests. Not yet a packaged SDK, not validated with a live dApp, and without a finished approval interface; execution is disabled with submission. |
 
 Feature-by-feature status, including what is validated live and what is
 covered by tests only: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
@@ -109,22 +109,31 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   Logos standalone host led to the withdrawal of Previews 2 and 3
   ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)). Preview 4 removes it from the release, and
   every release validation now fails if the app holds any network listener.
-- **Independent review.** Daybreak reviewed the migration through several
-  rounds and issued a **GO** for Preview 3 at
-  `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`. Every finding, its reproduction,
-  fix and tests are recorded in
-  [docs/DAYBREAK_REVIEW_REMEDIATION.md](docs/DAYBREAK_REVIEW_REMEDIATION.md).
+- **Independent reviews.** Daybreak issued two scoped verdicts, neither of
+  which is a comprehensive security certification: a **GO** for the v0.4
+  migration and its remediation at
+  `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`
+  ([record](docs/DAYBREAK_REVIEW_REMEDIATION.md)), and a final **GO** for the
+  Preview 4 inspector remediation at
+  `aff581a15ddf20a3386b38d673965d03d95b3578`
+  ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)).
 - **Submission is off in code.** `kTransactionSubmissionEnabled = false`
   closes every send route, and a test asserts it.
 - **Nondestructive recovery.** Field never deletes wallet data to recover from
   a failed or interrupted restore. Such a wallet is quarantined: listed with
   its state, never opened, switched to or reused, and left for you to handle.
-  After a restore, sending stays blocked until the wallet has provably synced
-  to the chain tip.
-- **Process isolation.** One process per data folder and wallet; wallet file
-  writes are confined to a verified folder, never follow symlinks, and are
-  flushed before they replace anything. The release launcher loads only its
+  After a restore, fee review and transaction preparation are refused until
+  the wallet has provably synced to the chain tip. Submission is disabled
+  regardless of sync state.
+- **Process isolation.** Cooperating Field processes hold exclusive locks, so
+  only one can use a data folder or wallet at a time; programs that use
+  `lez_core` directly are not covered. The release launcher loads only its
   packaged interface and refuses shared and Logos folders.
+- **Field-managed persistence.** Field's own writes (wallet configs, the
+  transaction journal, restore and recovery markers) are anchored to a
+  verified folder, never follow symlinks, and are flushed before they replace
+  anything. File operations performed inside upstream LEZ are not covered by
+  these guarantees.
 - **Durable, conservative transaction records.** Requests are journaled before
   anything could be sent; an outcome that cannot be proven is treated as
   "may have been sent" and never retried.
@@ -138,8 +147,13 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
 ## Current limitations
 
 - **Sending is disabled.** Fee review is a dry run only.
-- **Keycard and other hardware signers are unavailable**; LEZ v0.4.1 disables
-  them upstream.
+- **Keycard is unavailable.** The previous integration has to be adapted to
+  LEZ v0.4 key rotation and the current upstream wallet interfaces, which
+  expose no Keycard entry points ([review](docs/KEYCARD_V04_REVIEW.md)).
+- **Not yet implemented:** fungible-token support, a packaged Wallet Provider
+  SDK, the dApp connection and approval interface, and a wallet CLI.
+- **Basecamp:** running Field inside Basecamp and installing it from a module
+  catalog have not been verified.
 - **Legacy v0.3 wallets are not supported** and are refused; there is no
   migration.
 - **Seed restore recovers discovered accounts.** Restoring from a phrase
@@ -219,31 +233,47 @@ nix build '.#release-launcher-test' --no-link
 UI flake's dev shell ([details](modules/field_wallet_ui/tests/README.md)).
 `./run-field-wallet` starts the development app with QML reloading.
 
-Development builds (`ui-dev`, `nix run`) include the Logos QML inspector for
-debugging, and it listens on every network interface without
-authentication. Use them only on a trusted network, with throwaway wallets.
-The release build (`.#release`) does not include it.
+Development outputs (`ui-dev`, `nix run`, `./run-field-wallet`) include the
+Logos QML inspector for debugging, and it listens on every network interface
+without authentication. Use them only in an isolated development environment
+with disposable wallets. The release build (`.#release`) is built without the
+inspector; it is the only output to install or test.
 
-From a clean clone of any branch or commit:
+Release checks:
+
+```sh
+cd modules/field_wallet_ui
+nix build '.#release-security-check' --no-link
+cd ../..
+bash scripts/tests/test-check-no-listeners.sh
+```
+
+`.#release-security-check` fails if the release contains the inspector or a
+QML debugging enabler. The second command runs the self-tests of the
+fail-closed no-listener check used by the validator below.
+
+Clean-clone validation takes a repository URL and a branch or tag name (not
+a commit hash; the default is a historical branch, so always pass one):
 
 ```sh
 VALIDATE_TESTS=1 bash scripts/validate-clean-checkout.sh \
-  https://github.com/0xterricola/field-wallet.git main
+  https://github.com/0xterricola/field-wallet.git field-wallet-testnet-preview-4
 ```
 
 Validation of the Preview 4 code (macOS, Apple Silicon): **266 core tests**,
-the backend and amount suites, **23 QML tests**, the standalone `ui-dev`
-build, the release build and the launcher isolation test all pass, and a
-clean GitHub checkout builds and starts in isolation. There is no CI
+the backend and amount suites, **23 QML tests**, 13 validator self-tests, the
+release security check, the standalone `ui-dev` build, the release build and
+the launcher isolation test all pass, and a clean GitHub checkout builds,
+starts in isolation and holds no network listener. There is no CI
 workflow yet.
 
 ## Roadmap
 
 A proposed order, not a committed schedule:
 
-1. **Release security hardening.** Remove development-only functionality
-   from release builds and add release checks that keep it out.
-2. **Basecamp integration and module catalog publication.** Run Field inside
+1. **Release security hardening (done in Preview 4).** The release is built
+   without the QML inspector, and release checks keep it out.
+2. **Basecamp integration and module catalog publication (next).** Run Field inside
    Basecamp and publish installable modules through a Logos module catalog.
 3. **Safe transaction execution.** Resolve the submission blockers (upstream
    fee caps, explicit fee-payer authorization, reconciliation and receipts),
@@ -260,8 +290,8 @@ A proposed order, not a committed schedule:
    verified before approval.
 8. **CLI, platform compatibility and integration CI.** A wallet CLI, Linux
    validation alongside macOS, and real-sequencer integration tests in CI.
-9. **Hardware signing (optional, later).** Keycard support once upstream LEZ
-   re-enables external signers
+9. **Hardware signing (optional, later).** Keycard support adapted to LEZ
+   v0.4 key rotation and the upstream wallet interfaces
    ([proposal](docs/proposals/EXTERNAL_SIGNER_NONCE_ROTATION.md)).
 
 ## Contributing and testing
