@@ -2,6 +2,10 @@
 # Launch Logos Basecamp against a fresh, disposable profile for Field Wallet.
 #
 #   scripts/basecamp/sandbox.sh [SANDBOX_DIR]
+#   scripts/basecamp/sandbox.sh --resume SANDBOX_DIR
+#
+# --resume reopens a sandbox this script created (for restart and restore
+# tests); all checks run again for the new session.
 #
 # Isolation:
 #   - Basecamp's profile is selected explicitly with --user-dir and
@@ -37,7 +41,9 @@ set -uo pipefail
 WT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 APP="${BASECAMP_APP:-/Applications/LogosBasecamp.app}"
 REALDATA="$HOME/Library/Application Support/Logos"
-SBX="${1:-$HOME/.field-wallet-basecamp-p1-$(date +%Y%m%d-%H%M%S)}"
+RESUME=0
+if [ "${1:-}" = --resume ]; then RESUME=1; SBX="${2:?sandbox directory}"; else
+SBX="${1:-$HOME/.field-wallet-basecamp-p1-$(date +%Y%m%d-%H%M%S)}"; fi
 FAILED=0
 fail() { echo "FAIL  $*" | tee -a "${REP:-/dev/null}"; FAILED=1; }
 pass() { echo "PASS  $*" | tee -a "${REP:-/dev/null}"; }
@@ -46,7 +52,11 @@ die()  { echo "STOP: $*" >&2; exit 2; }
 
 # --- sandbox path checks (before creating anything) ---
 case "$SBX" in /*) ;; *) die "SANDBOX_DIR must be absolute" ;; esac
-[ -e "$SBX" ] || [ -L "$SBX" ] && die "sandbox path already exists: $SBX"
+if [ $RESUME = 1 ]; then
+  [ -d "$SBX" ] && [ ! -L "$SBX" ] && [ -f "$SBX/.field-basecamp-sandbox" ] || die "not a sandbox created by this script: $SBX"
+else
+  [ -e "$SBX" ] || [ -L "$SBX" ] && die "sandbox path already exists: $SBX"
+fi
 parent="$(dirname "$SBX")"
 [ -d "$parent" ] && [ ! -L "$parent" ] || die "sandbox parent is not a real directory: $parent"
 [ "$(cd "$parent" && pwd -P)" = "$parent" ] || die "sandbox parent path contains a symlink: $parent"
@@ -64,9 +74,21 @@ EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable
 pgrep -f "$EXE" >/dev/null && die "quit the running Basecamp first"
 for t in lsof pgrep python3 strings shasum; do command -v "$t" >/dev/null || die "required tool unavailable: $t"; done
 
-mkdir -m 700 "$SBX" || die "cannot create $SBX"
+if [ $RESUME = 0 ]; then
+  mkdir -m 700 "$SBX" || die "cannot create $SBX"
+  printf 'field-basecamp-sandbox\n' > "$SBX/.field-basecamp-sandbox"
+fi
 PROFILE="$SBX/profile"; mkdir -p "$PROFILE/modules" "$SBX/home" "$SBX/lee-home"
+SESSION="$(date +%Y%m%d-%H%M%S)"
+if [ $RESUME = 1 ]; then
+  mkdir -p "$SBX/sessions/$SESSION"
+  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt; do
+    [ -f "$SBX/$f" ] && mv "$SBX/$f" "$SBX/sessions/$SESSION/previous-$f"
+  done
+  rm -rf "$SBX/prefs-before" "$SBX/prefs-after" 2>/dev/null
+fi
 REP="$SBX/report.txt"; LOG="$SBX/basecamp.log"; : > "$REP"
+[ $RESUME = 1 ] && echo "Resumed session $SESSION (previous results in sessions/$SESSION)" | tee -a "$REP"
 echo "Sandbox: $SBX" | tee -a "$REP"
 echo "Basecamp: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null) ($EXE)" | tee -a "$REP"
 
@@ -81,7 +103,9 @@ CHECKS="$WT/scripts/basecamp/checks.py"
 
 # Stage LEZ Core into the selected profile.
 src="$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)"
-if [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
+if [ $RESUME = 1 ] && [ -f "$PROFILE/modules/lez_core/manifest.json" ]; then
+  pass "LEZ Core already staged in the sandbox profile"
+elif [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
   cp -R "$src" "$PROFILE/modules/lez_core"
   pass "LEZ Core $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version"))' "$src/manifest.json") staged in $PROFILE/modules (from $(dirname "$(dirname "$src")"))"
 else
@@ -220,6 +244,12 @@ lc "Basecamp sandboxed the Field UI" 'Sandbox configured for plugin=field_wallet
 lc "field_wallet backend answered status" 'op=status ok=true'
 lc "Field installed in the sandbox profile" "install=\"?$PROFILE/plugins/field_wallet_ui"
 ! grep -q 'QmlInspector' "$LOG" && pass "no QmlInspector log line" || fail "QmlInspector in Basecamp log"
+# Wallet lifecycle evidence (operation names and outcome codes only).
+grep -oE 'field_wallet diag: op=[a-z_]+ ok=(true|false)( code=[a-z_]+)?' "$LOG" | sed 's/field_wallet diag: //' |
+  sort | uniq -c | sed 's/^ */  /' > "$SBX/wallet-ops.txt"
+[ -s "$SBX/wallet-ops.txt" ] && { note "Field operations this session:"; tee -a "$REP" < "$SBX/wallet-ops.txt"; }
+wallets="$(find "$SBX" -name storage.json -not -path '*/sessions/*' 2>/dev/null | sed "s#^$SBX/##")"
+[ -n "$wallets" ] && note "wallet storage files (all inside the sandbox): $(echo $wallets)"
 changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
 [ -z "$changed" ] && pass "real Logos data not modified" || fail "real Logos data modified: $(echo $changed)"
 changedhome="$(find "$HOME/.lee" "$HOME/.logos_storage" -newer "$STAMP" -print 2>/dev/null | head -3)"
