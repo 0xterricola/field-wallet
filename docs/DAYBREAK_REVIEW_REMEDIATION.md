@@ -832,3 +832,58 @@ false warning rather than hide a real one.
 No destructive recovery action remains. No real wallet secrets, funded wallet
 mutations or broadcasts were involved. Transaction submission stays disabled,
 PR #2 unmerged, preview tags unchanged.
+
+## Final verification of 108bb7a: stale sync state (2026-12-03)
+
+Daybreak confirmed that all destructive recovery actions are removed and the
+same-wallet sync response defect is resolved, and raised one low-severity
+correctness finding.
+
+| Finding | Status | Commit |
+|---|---|---|
+| Stale sync state after a pre-LEZ restore failure | Confirmed, fixed | `3b678c3` |
+
+### Stale sync state after a pre-LEZ restore failure: fixed in `3b678c3`
+
+Confirmed: `wallet_restore_named` sets `sync_incomplete_` when it takes the
+restore gate. If writing the prepared marker, the config or the `lez` marker
+failed (`RestoreOutcome::NotStarted` or `Interrupted`, LEZ never called), the
+gate returned to idle with the flag still set. A restore cannot start while a
+wallet is open, so a fresh wallet created next in the same process reported
+`syncComplete: false` and was refused fee review and every preparation path
+until restart.
+
+Remediation: `settleRestore` (`restore_guard.h`) settles the gate and the flag
+in one place. Where LEZ demonstrably never ran, it puts back the value the
+flag had before the restore took the gate, then reopens the gate. An
+unfinished outcome after LEZ was called, including an exception, keeps the
+flag set and latches the gate until restart. A completed restore publishes its
+proven or unproven sync as before. Quarantine and restart requirements are
+unchanged; the module calls `settleRestore` instead of settling the gate on
+each branch.
+
+Tests (real procedure on real files, through a stand-in for the module's
+restore sequence that a source check ties to `wallet_restore_named`):
+prepared-marker, config and `lez`-marker write failures make no LEZ call,
+leave the flag clear, allow a fresh create that reports a complete sync and is
+eligible for fee review, and allow a later restore. Failures in `create_new`,
+`restore_storage` and save, and an exception inside LEZ, keep the flag set,
+refuse fee review, block create and a further restore, and keep the folder
+quarantined. Completed restores report an unproven or proven sync as before.
+Removing the reset fails all three pre-LEZ cases; the previous module source
+fails the source checks.
+
+Limitation: the module cannot run outside the Logos runtime, so the sequence
+is exercised through the stand-in rather than the module object.
+
+### Validation
+
+- Native rerun of every suite and build on `3b678c3` (rerun24): core 266/266,
+  backend and amount suites, QML 23/23, standalone ui-dev build, release build
+  and launcher isolation test all passed.
+- Clean checkout of `3b678c3` from GitHub (`VALIDATE_TESTS=1`,
+  2026-12-04T05:43Z): release
+  `/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`, core
+  266/266, every startup check passed.
+
+Transaction submission stays disabled, PR #2 unmerged, preview tags unchanged.
