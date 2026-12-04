@@ -8,8 +8,8 @@
 </h1>
 
 <p align="center">
-  A privacy-first desktop wallet and permissioned wallet provider for
-  <a href="https://logos.co">Logos</a> Execution Zones (LEZ).
+  A self-custodial wallet for Logos Execution Zones (LEZ), with public and
+  private accounts and a Wallet Provider SDK in development.
 </p>
 
 <p align="center">
@@ -26,13 +26,15 @@
 > preview. Do not use real funds or a recovery phrase that protects anything
 > of value.
 
-Field gives people a careful, readable way to hold public and private LEZ
-accounts, and gives Logos applications a permissioned way to ask for them.
-It builds on the official `lez_core` module: LEZ provides the cryptography,
-private execution, proofs and transaction construction; Field provides the
-wallet experience, application permissions and the approval boundary. Field
-is being built toward
-[Logos λPrize LP-0021](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md);
+Field is a desktop wallet for Logos Execution Zones, packaged as Logos
+modules. It manages password-encrypted software wallets holding multiple
+public and private accounts, with keys stored locally, and exposes a permissioned provider interface through which other Logos modules
+can request account access and propose transactions for user approval. Key
+storage, private execution, proof generation and transaction construction
+are delegated to the official `lez_core` module; Field implements wallet
+lifecycle, account management, application permissions and the approval
+boundary. Field targets LEZ testnet v0.4 and is being developed toward
+[Logos λPrize LP-0021: LEZ Wallet and Provider SDK](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md);
 see [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) for status.
 
 ## Latest release
@@ -221,21 +223,28 @@ workflow yet.
 
 A proposed order, not a committed schedule:
 
-1. **Transaction execution.** Resolve the submission blockers (upstream fee
-   caps, explicit fee-payer authorization, reconciliation and receipts),
+1. **Release security hardening.** Remove development-only functionality
+   from release builds and add release checks that keep it out.
+2. **Basecamp integration and module catalog publication.** Run Field inside
+   Basecamp and publish installable modules through a Logos module catalog.
+3. **Safe transaction execution.** Resolve the submission blockers (upstream
+   fee caps, explicit fee-payer authorization, reconciliation and receipts),
    validate end to end on disposable wallets, then enable sending through a
    reviewed change.
-2. **Provider SDK.** Package and document the provider interface, connect it
-   to real connection, account-selection and approval prompts, and add
-   readable transaction effects.
-3. **Token support.** Fungible-token holdings and transfers for public and
+4. **Fungible token support.** Token holdings and transfers for public and
    private accounts.
-4. **Reference applications.** A faucet and an on-chain testimonial app built
-   on the SDK.
-5. **Platform compatibility.** Linux validation, multi-machine testing,
-   installable catalog releases and CI.
-6. **Hardware signing.** Keycard support once upstream LEZ re-enables external
-   signers ([proposal](docs/proposals/EXTERNAL_SIGNER_NONCE_ROTATION.md)).
+5. **Wallet Provider SDK and dApp approval flows.** Package and document the
+   provider interface and connect it to connection, account-selection and
+   approval prompts with readable transaction effects.
+6. **On-chain testimonial mini-app.** A reference application built on the
+   SDK.
+7. **Program source verification.** Show whether a called program's source is
+   verified before approval.
+8. **CLI, platform compatibility and integration CI.** A wallet CLI, Linux
+   validation alongside macOS, and real-sequencer integration tests in CI.
+9. **Hardware signing (optional, later).** Keycard support once upstream LEZ
+   re-enables external signers
+   ([proposal](docs/proposals/EXTERNAL_SIGNER_NONCE_ROTATION.md)).
 
 ## Contributing and testing
 
