@@ -17,14 +17,17 @@
 // The wallet folder carries a marker naming the last phase the restore
 // proved. It is replaced atomically at each boundary. A marked folder is
 // classified, preserved in place and never listed as openable, opened,
-// switched to or reused. Nothing removes it automatically. Two explicit,
-// user-initiated actions exist where they cannot lose data:
-//  - finish: a restore that proved its save (phase persisted or synced) had
-//    only its marker left behind; clearing it restores normal use. Without a
-//    proven chain sync the wallet is first marked sync-incomplete.
-//  - discard: a restore interrupted before LEZ was called holds only Field's
-//    own config file; nothing encrypted exists to lose.
-// Everything else stays as it is, with manual guidance.
+// switched to or reused. Nothing removes it automatically.
+//
+// A marker is not proof. It is an unauthenticated file beside the vault:
+// stale, copied or forged, it cannot show that the encrypted storage next to
+// it is the intended recovery rather than create_new's random-seed vault, and
+// a hash stored beside it would not either (whoever can write one can write
+// both). So no marker phase ever makes a quarantined wallet usable; the
+// phases only explain the state to the user. The one explicit action is
+// discard, for a restore interrupted before LEZ was called, whose folder holds
+// only Field's own config: nothing encrypted exists to lose. Everything else
+// stays as it is, and the user restores again under a new name.
 
 #include <atomic>
 #include <cstdint>
@@ -325,23 +328,6 @@ inline RestoreRun runRestoreProcedure(const std::filesystem::path& anchor,
 }
 
 enum class RestoreActionResult { Done, NotAllowed, Failed };
-
-// Explicit "finish": only for a restore that proved its save. Clears the
-// marker; without a proven chain sync the wallet is marked sync-incomplete
-// first, so it cannot prepare transactions until a sync succeeds.
-inline RestoreActionResult finishCompletedRestore(const std::filesystem::path& anchor,
-                                                  const std::filesystem::path& folder)
-{
-    const RestoreInspection inspection = inspectRestore(folder);
-    if (inspection.state != RestoreState::CompletedUnconfirmed)
-        return RestoreActionResult::NotAllowed;
-    if (inspection.phase != RestorePhase::Synced &&
-        !writeFileDurablyUnder(anchor, folder / kSyncIncompleteFile, "sync-incomplete\n"))
-        return RestoreActionResult::Failed;
-    bool removed = false;
-    return removeRegularFileUnder(anchor, folder / kRestorePendingFile, removed)
-        ? RestoreActionResult::Done : RestoreActionResult::Failed;
-}
 
 // Explicit "discard": only for a restore interrupted before LEZ was called,
 // and only while the folder holds nothing but Field's own config and marker

@@ -247,10 +247,11 @@ Rectangle {
             return "The restore of " + name + " stopped before any wallet was created. "
                 + "No encrypted wallet exists in its folder. You can discard it and restore again."
         if (wallet.restoreState === "completed_unconfirmed")
-            return "The restore of " + name + " saved the wallet, but Field closed before "
-                + "confirming it. Finish the restore to use the wallet. If its chain sync was "
-                + "not confirmed, Field retries it when you open the wallet, and sending stays "
-                + "disabled until it succeeds."
+            return "The restore of " + name + " appears to have saved, but Field closed before "
+                + "confirming it, and its marker alone cannot prove the wallet in its folder holds "
+                + "the keys of your recovery phrase. Field keeps it unchanged and will not open it. "
+                + "Restore again under a new name. The files stay in " + folder
+                + ". Remove them yourself only when you are sure you no longer need them."
         if (wallet.restoreState === "incomplete")
             return "The restore of " + name + " did not finish, so the wallet in its folder may "
                 + "not hold the keys of your recovery phrase. Field keeps it unchanged and will "
@@ -3542,17 +3543,6 @@ Repeater {
                         var w = restoreRecoveryDialog.wallet
                         restoreRecoveryDialog.close()
                         root.backend.resolveRestore(w.id, "discard")
-                    }
-                }
-                Button {
-                    objectName: "restoreFinishButton"
-                    text: "Finish restore"
-                    visible: !!restoreRecoveryDialog.wallet
-                        && restoreRecoveryDialog.wallet.restoreState === "completed_unconfirmed"
-                    onClicked: {
-                        var w = restoreRecoveryDialog.wallet
-                        restoreRecoveryDialog.close()
-                        root.backend.resolveRestore(w.id, "finish")
                     }
                 }
             }

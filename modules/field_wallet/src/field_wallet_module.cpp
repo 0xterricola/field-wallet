@@ -1944,9 +1944,9 @@ bool FieldWalletModule::retryIncompleteSync(const std::string& storage_path)
     return field::removeRegularFileUnder(marker->anchor, marker->target, removed);
 }
 
-// Explicit recovery for a restore kept in quarantine (restore_guard.h):
-// "finish" a restore that proved its save, or "discard" one interrupted
-// before LEZ was called. Nothing else is ever changed here.
+// Explicit recovery for a restore kept in quarantine (restore_guard.h): only
+// "discard" a restore interrupted before LEZ was called. No marker phase can
+// promote a quarantined vault to a usable wallet.
 std::string FieldWalletModule::wallet_resolve_restore(
     const std::string& wallet_name,
     const std::string& action)
@@ -1961,7 +1961,7 @@ std::string FieldWalletModule::wallet_resolve_restore(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("resolve_restore", out);
     }
-    if (!isSafeWalletName(wallet_name) || (action != "finish" && action != "discard")) {
+    if (!isSafeWalletName(wallet_name) || action != "discard") {
         out["ok"] = false;
         out["code"] = "invalid_request";
         return diagnosticDump("resolve_restore", out);
@@ -1990,9 +1990,8 @@ std::string FieldWalletModule::wallet_resolve_restore(
         return diagnosticDump("resolve_restore", out);
     }
 
-    const field::RestoreActionResult result = action == "finish"
-        ? field::finishCompletedRestore(folder->anchor, folder->target)
-        : field::discardInterruptedRestore(folder->anchor, folder->target);
+    const field::RestoreActionResult result =
+        field::discardInterruptedRestore(folder->anchor, folder->target);
     out["ok"] = result == field::RestoreActionResult::Done;
     if (result == field::RestoreActionResult::NotAllowed)
         out["code"] = "restore_action_not_allowed";

@@ -957,10 +957,12 @@ private slots:
     }
     void restoreRecoveryForwardsOnlyExplicitActions() {
         FieldWalletBackend backend;
-        backend.resolveRestore("funded", "finish");
+        backend.resolveRestore("funded", "discard");
         QCOMPARE(account_test::state.resolveRestores, 1);
         QCOMPARE(account_test::state.lastResolveWallet, QString("funded"));
-        QCOMPARE(account_test::state.lastResolveAction, QString("finish"));
+        QCOMPARE(account_test::state.lastResolveAction, QString("discard"));
+        // No marker can be "finished" into a usable wallet.
+        backend.resolveRestore("funded", "finish");
         backend.resolveRestore("funded", "delete");
         backend.resolveRestore("", "discard");
         QCOMPARE(account_test::state.resolveRestores, 1);

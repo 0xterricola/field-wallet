@@ -462,13 +462,13 @@ Item {
         function test_quarantinedRestoreIsNeverOpenedAndOffersOnlyTheSafeAction() {
             fakeBackend.walletState = "configured"
             var dialog = findChild(view, "restoreRecoveryDialog")
-            var finish = findChild(view, "restoreFinishButton")
+            verify(!findChild(view, "restoreFinishButton"))
             var discard = findChild(view, "restoreDiscardButton")
             var cases = [
-                {state: "interrupted", finish: false, discard: true},
-                {state: "incomplete", finish: false, discard: false},
-                {state: "completed_unconfirmed", finish: true, discard: false},
-                {state: "unreadable", finish: false, discard: false}]
+                {state: "interrupted", discard: true},
+                {state: "incomplete", discard: false},
+                {state: "completed_unconfirmed", discard: false},
+                {state: "unreadable", discard: false}]
             for (var i = 0; i < cases.length; ++i) {
                 var wallet = {id: "kept", name: "kept", restoreState: cases[i].state,
                               folder: "/w/wallets/kept",
@@ -477,19 +477,18 @@ Item {
                 view.requestWalletOpen(wallet)
                 tryCompare(dialog, "opened", true)
                 verify(!findChild(view, "unlockWalletDialog").opened)
-                compare(finish.visible, cases[i].finish)
                 compare(discard.visible, cases[i].discard)
-                if (cases[i].state === "incomplete" || cases[i].state === "unreadable")
+                if (cases[i].state !== "interrupted")
                     verify(findChild(view, "restoreRecoveryText").text.indexOf("/w/wallets/kept") >= 0)
                 dialog.close()
                 tryCompare(dialog, "opened", false)
             }
             compare(fakeBackend.resolvedRestore, "")
-            view.requestWalletOpen({id: "kept", name: "kept", restoreState: "completed_unconfirmed",
+            view.requestWalletOpen({id: "kept", name: "kept", restoreState: "interrupted",
                                     folder: "/w/wallets/kept"})
             tryCompare(dialog, "opened", true)
-            mouseClick(finish)
-            compare(fakeBackend.resolvedRestore, "kept:finish")
+            mouseClick(discard)
+            compare(fakeBackend.resolvedRestore, "kept:discard")
             compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
         }

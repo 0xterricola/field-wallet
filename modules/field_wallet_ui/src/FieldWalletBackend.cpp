@@ -1209,7 +1209,7 @@ void FieldWalletBackend::resolveRestore(QString walletName, QString action)
 {
     setWalletError(QString());
     if (walletBusy() || walletSwitchBusy() || walletName.isEmpty() ||
-        (action != QStringLiteral("finish") && action != QStringLiteral("discard")))
+        action != QStringLiteral("discard"))
         return;
 
     QJsonObject result;
