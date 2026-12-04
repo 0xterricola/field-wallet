@@ -15,6 +15,7 @@
 #include <QCryptographicHash>
 #include <QSettings>
 #include <QDebug>
+#include <memory>
 #include <optional>
 #include <QStringList>
 
@@ -112,6 +113,19 @@ bool parseLogged(
     return parsed;
 }
 
+// Wallet display metadata (names, last selected account) normally lives in
+// the host application's native settings, which on macOS are per user and
+// shared by every profile of the host. FIELD_WALLET_SETTINGS_FILE redirects
+// it to a dedicated INI file so that a disposable test profile cannot write
+// wallet metadata into shared preferences. Unset: unchanged behaviour.
+std::unique_ptr<QSettings> openDisplaySettings()
+{
+    const QString file = qEnvironmentVariable("FIELD_WALLET_SETTINGS_FILE");
+    if (!file.isEmpty())
+        return std::make_unique<QSettings>(file, QSettings::IniFormat);
+    return std::make_unique<QSettings>();
+}
+
 QString walletMetadataKey(
     const QString& storagePath)
 {
@@ -144,7 +158,8 @@ void rememberWalletAccount(
         return;
     }
 
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
+    QSettings& settings = *displaySettings;
 
     const QString prefix =
         walletMetadataKey(storagePath);
@@ -438,7 +453,8 @@ void FieldWalletBackend::loadSavedWallets()
             .toArray();
 
     QJsonArray wallets;
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
+    QSettings& settings = *displaySettings;
 
     for (const QJsonValue& value :
          sourceWallets) {
@@ -593,7 +609,8 @@ void FieldWalletBackend::loadAccountsAndBalance(
         }
     }
 
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
+    QSettings& settings = *displaySettings;
     QJsonArray namedAccounts;
     int publicCount = 0;
     int privateCount = 0;
@@ -983,7 +1000,8 @@ void FieldWalletBackend::renameWallet(
         return;
     }
 
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
+    QSettings& settings = *displaySettings;
 
     const QString prefix =
         walletMetadataKey(storagePath);
@@ -1250,7 +1268,8 @@ void FieldWalletBackend::renameAccount(QString selectedAccountId, QString displa
         QJsonObject account = accounts.at(i).toObject();
         if (account.value(QStringLiteral("accountId")).toString() != selectedAccountId)
             continue;
-        QSettings settings;
+        const auto displaySettings = openDisplaySettings();
+        QSettings& settings = *displaySettings;
         settings.setValue(accountNameKey(storagePath(), selectedAccountId), displayName);
         settings.sync();
         if (settings.status() != QSettings::NoError) {

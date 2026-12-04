@@ -841,6 +841,33 @@ private slots:
         const auto accounts = QJsonDocument::fromJson(reopened.accountsJson().toUtf8()).array();
         QCOMPARE(accounts.at(1).toObject().value("name").toString(), QString("Private savings"));
     }
+    void displaySettingsCanBeRedirectedToAFile() {
+        // A disposable Basecamp profile sets FIELD_WALLET_SETTINGS_FILE so that
+        // wallet display metadata never reaches shared per-user preferences.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath("field-display.ini");
+        qputenv("FIELD_WALLET_SETTINGS_FILE", file.toUtf8());
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.renameWallet(account_test::state.storage, "Disposable");
+            backend.renameAccount(publicId, "Disposable account");
+        }
+        qunsetenv("FIELD_WALLET_SETTINGS_FILE");
+        const QStringList redirected =
+            QSettings(file, QSettings::IniFormat).allKeys().filter("walletDisplay/");
+        QVERIFY(redirected.size() >= 3);   // display name, account name, selection
+        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+
+        // Unset, the host's default settings are used again, as before.
+        {
+            FieldWalletBackend backend;
+            backend.renameWallet(account_test::state.storage, "Default");
+        }
+        QVERIFY(!QSettings().allKeys().filter("walletDisplay/").isEmpty());
+        QCOMPARE(QSettings(file, QSettings::IniFormat).allKeys().filter("walletDisplay/"), redirected);
+    }
     void invalidRenameDoesNotChangeNames() {
         FieldWalletBackend backend;
         backend.refreshWallet();
