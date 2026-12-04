@@ -109,25 +109,49 @@ bash scripts/basecamp/sandbox.sh
 ```
 
 `inventory.sh` reads the installed Basecamp, LEZ Core, JSON-RPC Bridge and
-Observer manifests (configuration files only). `sandbox.sh` quits nothing on
-its own: Basecamp must not be running. It creates
-`~/.field-wallet-basecamp-p1-<timestamp>`, copies the installed LEZ Core into
-it, launches Basecamp with `HOME` pointing there and records the log.
+Observer manifests (configuration files only).
+
+`sandbox.sh` requires Basecamp to be quit and a new sandbox path (default
+`~/.field-wallet-basecamp-p1-<timestamp>`) that does not exist, contains no
+symlink and does not overlap `HOME` or the real Logos data. It:
+
+- confirms from the installed binary's `--help` that it supports
+  `--user-dir` (Basecamp 0.4.0 `app/main.cpp`: the path becomes
+  `LOGOS_USER_DIR` and is used as-is for plugins, modules, module data, logs
+  and the single-instance socket);
+- starts Basecamp with `--user-dir <sandbox>/profile` and
+  `LOGOS_USER_DIR=<sandbox>/profile`, plus `HOME` and `LEE_WALLET_HOME_DIR`
+  inside the sandbox so LEZ wallet files stay out of the real home;
+- stages only the installed LEZ Core in `<sandbox>/profile/modules`;
+- confirms the logged "Base data directory" is the sandbox profile before
+  anything is installed, and stops Basecamp otherwise;
+- backs up the per-user Logos preference files under
+  `~/Library/Preferences`, because Qt preferences on macOS are keyed by the
+  application identity rather than the data directory, and fails if they
+  change;
+- checks for the QML inspector fail-closed: no inspector markers in the
+  Basecamp bundle; while it runs, Basecamp's process is found and visible to
+  `lsof`, holds no listener on port 3768, and 3768 is refused on loopback and
+  every active interface. Other Basecamp listeners are recorded but not
+  failed, since Basecamp has legitimate networking components;
+- after Basecamp quits, checks that Field loaded from the sandbox profile and
+  that the real Logos data, LEZ wallet folder and preferences are unchanged,
+  and exits nonzero if any check failed.
 
 ## Local installation (sandbox)
 
 1. Quit Basecamp.
 2. Run `bash scripts/basecamp/package.sh`, then
-   `bash scripts/basecamp/sandbox.sh`.
+   `bash scripts/basecamp/sandbox.sh`, and wait for it to confirm the
+   sandbox data directory.
 3. In the sandboxed Basecamp, open **Package Manager** and install from a
    local file: first `.basecamp-out/field_wallet.lgx`, then
    `.basecamp-out/field_wallet_ui.lgx`.
 4. Load Field Wallet Core in **Settings > Module Inspector** and Field Wallet
    in **Settings > Apps Inspector** if Basecamp has not loaded them, then
    open **Field Wallet** from the sidebar.
-5. Use only new, disposable wallets. Quit Basecamp; the script then reports
-   whether Field loaded, whether port 3768 stayed closed and whether the real
-   profile was untouched.
+5. For checkpoint 1, do not create a wallet. Quit Basecamp; the script then
+   reports the acceptance checks and exits nonzero if any failed.
 
 Installing into the real Basecamp profile, and from a catalog, comes later
 (P1.4) and needs explicit authorization.
