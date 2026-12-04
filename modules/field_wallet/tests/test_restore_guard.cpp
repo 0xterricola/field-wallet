@@ -299,6 +299,28 @@ LOGOS_TEST(forged_copied_or_stale_markers_never_promote_a_vault)
     LOGOS_ASSERT_TRUE(body("wallet_resolve_restore").find("action != \"discard\"") != std::string::npos);
 }
 
+LOGOS_TEST(sync_state_is_published_before_the_wallet_and_before_any_retry)
+{
+    for (const std::string method : {"wallet_open", "wallet_switch"}) {
+        const std::string b = body(method);
+        const auto incomplete = b.find("sync_incomplete_ = field::syncIncompleteAt(storage_path);");
+        const auto open = b.find("wallet_open_ = true;");
+        const auto retry = b.find("retryIncompleteSync(storage_path)");
+        LOGOS_ASSERT_TRUE(incomplete != std::string::npos && open != std::string::npos &&
+                          retry != std::string::npos);
+        LOGOS_ASSERT_TRUE(incomplete < open && open < retry);
+        // Cleared only by a proven retry.
+        LOGOS_ASSERT_TRUE(b.find("sync_incomplete_ = !retryIncompleteSync(storage_path);") != std::string::npos);
+    }
+    const std::string restore = body("wallet_restore_named");
+    const auto begin = restore.find("restore_gate_.begin()");
+    const auto marked = restore.find("sync_incomplete_ = true;");
+    const auto procedure = restore.find("field::runRestoreProcedure(");
+    const auto publish = restore.find("sync_incomplete_ = !sync_complete;");
+    const auto release = restore.find("restore_gate_.succeed();");
+    LOGOS_ASSERT_TRUE(begin < marked && marked < procedure && procedure < publish && publish < release);
+}
+
 LOGOS_TEST(planted_markers_never_cost_a_valid_wallet)
 {
     for (const auto phase : {field::RestorePhase::Prepared, field::RestorePhase::Lez,

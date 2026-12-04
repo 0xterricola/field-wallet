@@ -1399,6 +1399,7 @@ std::string FieldWalletModule::wallet_restore_named(
         out["code"] = "restore_in_progress";
         return diagnosticDump("restore_named", out);
     }
+    sync_incomplete_ = true;  // until the restore proves its chain sync
 
     // The procedure (restore_guard.h) marks the folder before every
     // boundary and never removes anything but its own marker once the save
@@ -1473,9 +1474,10 @@ std::string FieldWalletModule::wallet_restore_named(
         break;
     }
 
-    restore_gate_.succeed();
+    // Publish the final sync state before the gate stops refusing other calls.
     const bool sync_complete = run.outcome == field::RestoreOutcome::Completed;
     sync_incomplete_ = !sync_complete;
+    restore_gate_.succeed();
 
     out["ok"] = true;
     out["state"] = "open";
@@ -1906,6 +1908,10 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    // Publish the conservative sync state before the wallet is visible as
+    // open: Logos can dispatch nested inbound calls while the outbound retry
+    // below waits on LEZ, and none may prepare a transaction meanwhile.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path);
     wallet_open_ = true;
     current_config_path_ = config_path;
     refreshZoneBinding();
@@ -1913,8 +1919,8 @@ std::string FieldWalletModule::wallet_open(
 
     // A restored wallet whose chain sync was not proven retries it here, and
     // stays unable to prepare transactions until a sync succeeds and is saved.
-    sync_incomplete_ = field::syncIncompleteAt(storage_path) &&
-        !retryIncompleteSync(storage_path);
+    if (sync_incomplete_)
+        sync_incomplete_ = !retryIncompleteSync(storage_path);
     out["syncComplete"] = !sync_incomplete_;
 
     out["ok"] = true;
@@ -2139,6 +2145,10 @@ std::string FieldWalletModule::wallet_switch(
         return diagnosticDump("switch", out);
     }
 
+    // Publish the conservative sync state before the wallet is visible as
+    // open: Logos can dispatch nested inbound calls while the outbound retry
+    // below waits on LEZ, and none may prepare a transaction meanwhile.
+    sync_incomplete_ = field::syncIncompleteAt(storage_path);
     wallet_open_ = true;
     current_config_path_ = config_path;
     refreshZoneBinding();
@@ -2146,8 +2156,8 @@ std::string FieldWalletModule::wallet_switch(
 
     // Same rule as open: an unproven chain sync is retried, and blocks
     // transaction preparation until it succeeds.
-    sync_incomplete_ = field::syncIncompleteAt(storage_path) &&
-        !retryIncompleteSync(storage_path);
+    if (sync_incomplete_)
+        sync_incomplete_ = !retryIncompleteSync(storage_path);
     out["syncComplete"] = !sync_incomplete_;
 
     out["ok"] = true;
