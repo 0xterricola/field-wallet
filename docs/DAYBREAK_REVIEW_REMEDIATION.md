@@ -655,3 +655,82 @@ record, using `eea9b89` as the fixed implementation revision and `a594b92`
 as the previous review baseline. Focus on marker transitions and explicit
 recovery permissions, save/sync crash windows, unproven-sync transaction
 guards, all earlier A/R/F findings, and continued submission disablement.
+
+## Limited re-review of eea9b89: D3 and D4 (2026-12-03)
+
+The limited independent review found the automatic wallet-deletion defect
+resolved and incomplete-sync protection substantially implemented, and raised
+two medium findings. Both were reproduced or traced in source before changes.
+
+| Finding | Status | Commit |
+|---|---|---|
+| D3 Restore marker provenance | Confirmed, fixed | `3aa5e32` |
+| D4 Sync state publication ordering | Reachable, fixed | `288076d` |
+
+### D3. Restore marker provenance: confirmed, fixed in `3aa5e32`
+
+Reproduced: `finishCompletedRestore` accepted a marker claiming phase
+`persisted` or `synced`, beside any nonempty regular `storage.json`, as proof of
+completion. The existing planted-marker test showed finish succeeding on a
+planted `persisted` marker; on an incomplete vault (create_new's random,
+unseen seed) the same path would make that vault usable.
+
+Threat model: the marker is an unauthenticated file in the data folder. A
+stale, copied or forged marker cannot prove that the storage beside it is the
+intended recovery. Binding a hash or attempt id to it would not help against
+anyone who can write the folder, since they can write both (or plant an
+ordinary wallet outright). Completion therefore cannot be established safely
+from on-disk evidence.
+
+Remediation: the finish action is removed. A restore that saved but was not
+confirmed stays quarantined and preserved like any unproven restore; the dialog
+says its marker cannot prove the vault holds the recovery phrase's keys and
+asks the user to restore again under a new name, showing the folder for manual
+handling. `wallet_resolve_restore` accepts only `discard`, which never touches
+encrypted storage. No automatic cleanup was introduced.
+
+Tests: forged `persisted` and `synced` markers on an incomplete vault; a
+completed restore's marker copied onto it; storage replaced after the marker;
+legitimately completed restores interrupted at save, persisted, chain sync and
+before unmark, with repeated recovery attempts; unrelated wallets preserved;
+source checks that no finish path remains.
+
+Limitation: a restore that completed but crashed before its marker was removed
+must be restored again (about 75 s at block ~3,700); its files stay preserved.
+
+### D4. Sync state publication ordering: reachable, fixed in `288076d`
+
+Traced: Logos dispatches inbound calls in a nested event loop while an outbound
+call waits (`account_persistence.h`, observed in the account-persistence work).
+`wallet_open` and `wallet_switch` set `wallet_open_` and then ran the chain sync
+retry, which waits on LEZ for up to minutes, assigning `sync_incomplete_` only
+afterwards; a nested preparation call in that window saw an open wallet with
+`sync_incomplete_` still false. The restore released its gate before assigning
+the sync state (no outbound call in between, so not reachable there, fixed for
+ordering).
+
+Remediation: open and switch set `sync_incomplete_` from the marker before
+publishing `wallet_open_` and clear it only after a proven retry; the restore
+marks the session incomplete when it takes its gate and publishes the final
+state before releasing it. The ten preparation and execution guards and the
+proven-sync rule (positive tip, last synced block reached) are unchanged. No
+new locks: plain assignments on the module thread.
+
+Tests: source-order checks (state before `wallet_open_`, before the retry,
+cleared only by a proven retry; restore marks before the procedure and
+publishes before release), plus the existing offline, zero-height and
+ten-guard tests. Limitation: the interleaving itself is not driven in a test
+harness; the module cannot be instantiated without the Logos runtime.
+
+### Validation
+
+- Core suite: `3aa5e32` 262/262, `288076d` 263/263 (workspace builds).
+- Clean checkout of `288076d` from GitHub (`VALIDATE_TESTS=1`,
+  2026-12-04T01:23Z): release
+  `/nix/store/61imffhvn9zry9gcrsw71pk7r817frz9-field-wallet-testnet`, core
+  263/263, every startup check passed.
+- Native rerun of all suites and builds on the final tree and the per-commit
+  check of `3aa5e32` (`.v04-validation/check-commit.sh`) to be recorded when
+  reported.
+
+Transaction submission stays disabled, PR #2 unmerged, preview tags unchanged.
