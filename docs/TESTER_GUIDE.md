@@ -27,7 +27,7 @@ pull request #2.
 ```sh
 git clone https://github.com/0xterricola/field-wallet.git
 cd field-wallet
-git checkout --detach field-wallet-testnet-preview-2
+git checkout --detach field-wallet-testnet-preview-3
 git rev-parse HEAD        # must equal the published commit hash
 cd modules/field_wallet_ui
 nix build .#release --accept-flake-config -o ~/field-wallet-testnet

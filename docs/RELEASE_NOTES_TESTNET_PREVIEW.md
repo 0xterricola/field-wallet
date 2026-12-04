@@ -1,9 +1,8 @@
 # Field Wallet: LEZ testnet v0.4 preview (experimental)
 
-Proposed release tag `field-wallet-testnet-preview-3` on
-`chore/testnet-v04-migration` (not yet created). The tagged commit hash and
-its release store path are published with the release and on pull request
-#2. Independent security review: GO at
+Release tag `field-wallet-testnet-preview-3`, merged to `main` from
+`chore/testnet-v04-migration` (pull request #2). The tagged commit hash is
+published with the GitHub release. Independent security review: GO at
 `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d`; the release head differs from it
 only in documentation. Release build (macOS Apple Silicon):
 `/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`. The
@@ -94,6 +93,8 @@ testnet zone pin was rechecked against the live network before release. Targets 
 - A restore that completed but was interrupted before Field confirmed it
   must be repeated under a new name; the earlier folder is kept for you to
   remove by hand.
-- Validated on macOS Apple Silicon only.
+- **Validated on a single machine (macOS, Apple Silicon) only.** Validation
+  on other machines is deferred to external testers
+  (`docs/SECOND_MACHINE_VALIDATION.md`); please report results.
 - Deposits from L1 are credited by the sequencer: quickly when it pins them,
   otherwise after L1 finality, which can take hours.

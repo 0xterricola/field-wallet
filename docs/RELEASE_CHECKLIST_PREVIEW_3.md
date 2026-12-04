@@ -66,9 +66,9 @@ The shipped pin (`modules/field_wallet/src/zone_binding.h`, `kZonePins`):
 
 ## 3. Second-machine validation
 
-- [ ] `docs/SECOND_MACHINE_VALIDATION.md` on a machine other than the
-  developer's, against the release head. Record the commit, machine, validator
-  summary, release store path and each manual step.
+- *Deferred to external testers* (maintainer decision, 2026-12-04):
+  `docs/SECOND_MACHINE_VALIDATION.md` against the tag. The release notes
+  disclose single-machine Apple Silicon validation.
 
 ## 4. Documentation
 

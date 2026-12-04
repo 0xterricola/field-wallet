@@ -132,7 +132,9 @@ not block this preview.
   `/nix/store/ndwqrr5daazrlrmik64a3pfcp2258ch5-field-wallet-testnet`.
 - [x] Independent security review: GO at `ce83c3e`
   (`docs/DAYBREAK_REVIEW_REMEDIATION.md`).
-- [ ] Same validation on a second machine (`docs/SECOND_MACHINE_VALIDATION.md`).
+- [ ] *Deferred to external testers:* same validation on a second machine
+  (`docs/SECOND_MACHINE_VALIDATION.md`); the release notes disclose
+  single-machine Apple Silicon validation.
 - [ ] PR #2: reviewed (GO); the open items of sections C and D are explicitly
   deferred with submission disabled. Merge only when explicitly authorized.
 
