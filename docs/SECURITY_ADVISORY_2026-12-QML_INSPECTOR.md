@@ -108,6 +108,43 @@ empty, disposable data folder:
 - Loopback-only binding was rejected as the fix: the release has no need for
   an inspector at all.
 
+## Remediation validation (macOS, Apple Silicon, 2026-12-04)
+
+Fix commit `b3639d2`, branch head `de6d641`:
+
+- `.#release-security-check` passed:
+  - the release closure contains only the inspector-free host
+    `/nix/store/az935cf7fsf0633w0xd9gxfkj4nql9hd-logos-standalone-app-1.0.0`;
+  - `logos-qt-mcp` is not in the closure;
+  - no Logos or Field path in the closure contains inspector markers;
+  - the host binaries contain no QML debugging enabler.
+- Release `/nix/store/p4qsf2bs5zwl7kcz1cw68kbcgipzxi38-field-wallet-testnet`
+  built. The development build still uses the inspector-enabled host
+  (`/nix/store/vfzdcnscq2pssd29khd6462g0p04vdiy-logos-standalone-app-1.0.0`,
+  the same host as Preview 3); the release host is different and contains no
+  inspector.
+- `.#release-launcher-test` passed, including the new `-qmljsdebugger`
+  variants and the dropped debugging variables.
+- Runtime test of the packaged release with an empty disposable data folder,
+  started with `QML_INSPECTOR_PORT=3768`, `QT_QML_DEBUG=1`,
+  `QML_DEBUG_ARGS=port:3768,block` and `QT_QML_DEBUG_NO_WARNING=1`:
+  - three `-qmljsdebugger` launches were refused (exit 64) and created no
+    data folder;
+  - the app started and `field_wallet` answered status; the module and UI
+    plugin loaded;
+  - none of the 6 processes in the app tree held a TCP listening socket or a
+    UDP socket;
+  - port 3768 was closed on `127.0.0.1` and on the LAN address
+    `192.168.1.124`;
+  - no inspector or Qt QML debugger message was logged.
+- Full native regression: core 266/266, UI backend and amount suites, QML
+  23/23, `ui-dev` build, release build, launcher isolation test.
+- Clean GitHub checkout of `security/disable-qml-inspector` at `de6d641`
+  (`VALIDATE_TESTS=1`, 2026-12-04T08:02Z): release
+  `/nix/store/p4qsf2bs5zwl7kcz1cw68kbcgipzxi38-field-wallet-testnet`, core
+  266/266, every startup check passed, including the new checks: no TCP
+  listening sockets in the app process tree, and port 3768 closed.
+
 ## Development builds
 
 `.#ui-dev` and `nix run` still include the inspector, and it still listens on
