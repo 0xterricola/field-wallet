@@ -19,6 +19,8 @@
 #                  --access-policy (copied into the sandbox as evidence)
 #   REPORT_LOG     newline-separated regexes counted in the session log and
 #                  reported, never failed (evidence for other modules)
+#   SANDBOX_LEZ_CORE_LGX   do not stage LEZ Core; the session installs this
+#                  package with Package Manager (a profile without LEZ Core)
 #   SANDBOX_LEZ_CORE_DIR   stage LEZ Core from this module folder instead of
 #                  the installed one (needed in an account with no Basecamp data)
 #   SANDBOX_CLEAN_ACCOUNT=1 with SANDBOX_PRIMARY_USER=<name>: run only in a
@@ -127,7 +129,10 @@ CHECKS="$WT/scripts/basecamp/checks.py"
 
 # Stage LEZ Core into the selected profile.
 src="${SANDBOX_LEZ_CORE_DIR:-$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)}"
-if [ $RESUME = 1 ] && [ -f "$PROFILE/modules/lez_core/manifest.json" ]; then
+if [ -n "${SANDBOX_LEZ_CORE_LGX:-}" ]; then
+  [ -f "$SANDBOX_LEZ_CORE_LGX" ] || die "SANDBOX_LEZ_CORE_LGX not found: $SANDBOX_LEZ_CORE_LGX"
+  note "LEZ Core is installed in the session from $SANDBOX_LEZ_CORE_LGX (Package Manager), not staged"
+elif [ $RESUME = 1 ] && [ -f "$PROFILE/modules/lez_core/manifest.json" ]; then
   pass "LEZ Core already staged in the sandbox profile"
 elif [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
   cp -R "$src" "$PROFILE/modules/lez_core"
