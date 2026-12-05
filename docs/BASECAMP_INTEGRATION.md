@@ -332,8 +332,10 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
   - the externally-opened-wallet signal is present;
   - the policy controls behave as expected.
 - Blockers B1 (wallet opened elsewhere), B2 (shared default wallet labelled)
-  and B3 (display metadata follows the profile) are implemented with tests;
-  see [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
+  and B3 (display metadata follows the profile) are implemented with tests:
+  B1 at `22f9a57`, with live verification pending; B2 and B3 with packaging
+  and runtime validation pending. See
+  [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 - Standalone behaviour and LP-0021 scope unchanged; Create and Import remain.
 
 ### P1.2 Module interoperability and authorization

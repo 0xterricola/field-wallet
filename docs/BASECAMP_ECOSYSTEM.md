@@ -511,10 +511,39 @@ Operator CLI rejection does not establish those properties.
 |---|---|---|---|
 | B1 | **E2: wallet opened elsewhere.** Field reports a wallet another app opened in `lez_core` as openable. Its create, import and open then fail with errors | Field core: before create, restore, open or switch, treat a non-empty `get_sequencer_addr()` (or `open`'s already-open code) when Field holds no wallet as `wallet_open_elsewhere`; `wallet_status` reports it; the UI lock and restart notice cover it. Guards stay unchanged | Unit and QML tests; phase A signal; one regression session |
 | B2 | **E3: shared default wallet.** Field's default wallet is the official app's default wallet | Label it as shared with other LEZ apps in the wallet list. Field's `.field-*` markers are ignored by the official app (source: it reads only `config.json` and `storage.json`) | QML test; T1 from bc5 |
-| B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Under Basecamp, keep them in Field's instance persistence folder (which follows `--user-dir`); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
+| B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Keep them in Field's instance persistence folder (which follows the profile, `--user-dir` included); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
 | B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
 | B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
 | B6 | **Consolidated native regression** | Individual checks passed; corrected runner awaits end-to-end validation | Native regression report |
+
+Status (2026-12-05):
+
+- **B1 is implemented** (`22f9a57`): the core refuses externally opened LEZ
+  wallet sessions. Live verification against a session another app opened is
+  pending.
+- **B2 is implemented; packaging and runtime validation are pending.**
+  - `wallet_list_saved` marks each wallet `kind: shared_default` or `named`
+    (`wallet_display.h`). Paths, ids, storage and markers are unchanged.
+  - The UI sets `shared` on each wallet, from the marker, or from the
+    `default` id with an older core.
+  - Each row shows "shared with other LEZ apps" for the shared wallet. A
+    user's own label is kept; only the internal `default` label is replaced
+    by "LEZ Wallet".
+- **B3 is implemented; packaging and runtime validation are pending.**
+  - **Where it comes from:** the new core entry point
+    `wallet_display_metadata_location` returns
+    `<instance persistence>/display-metadata.ini`. The runtime derives that
+    folder from the active profile. Only `field_wallet_ui` gets it, and only
+    while the core holds the profile's instance lock. `ui-host` has no
+    profile identity, and neither its Qt `LogosAPI` nor its environment
+    offers a profile path, so the location must come from the core.
+  - **How the UI uses it:** `FIELD_WALLET_SETTINGS_FILE` still overrides the
+    location. With no location, nothing is stored: there is no fallback to
+    the host's shared settings and no import of them. Names fall back to
+    their defaults, and renames report that they cannot be saved; an
+    unwritable file is reported too.
+  - **Legacy settings:** earlier names in the host's shared settings are
+    left untouched.
 
 ### Deferred upstream (not Field's to fix; track and disclose)
 
