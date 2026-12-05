@@ -483,6 +483,30 @@ Item {
             compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
         }
+        function test_sharedDefaultWalletIsLabelledAndNamedWalletsAreNot() {
+            // The default LEZ wallet may belong to any LEZ app; Field's named
+            // wallets do not carry the label. A user's own name is kept.
+            compare(view.walletKindLabel({shared: true}), "  \u00b7  shared with other LEZ apps")
+            compare(view.walletKindLabel({shared: false}), "")
+            compare(view.walletKindLabel({}), "")
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "Everyday", shared: true,
+                 configPath: "/w/config.json", storagePath: "/w/storage.json"},
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            var sharedRow = null
+            var namedRow = null
+            tryVerify(function() {
+                sharedRow = findChild(view, "walletName_default")
+                namedRow = findChild(view, "walletName_trip")
+                return sharedRow !== null && namedRow !== null
+            })
+            compare(sharedRow.text, "Everyday  \u00b7  shared with other LEZ apps")
+            compare(namedRow.text, "trip")
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
         function test_incompleteChainSyncShowsBannerAndDisablesSend() {
             var banner = findChild(view, "syncIncompleteBanner")
             verify(!banner.visible)

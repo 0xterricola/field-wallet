@@ -237,6 +237,12 @@ Rectangle {
             && wallet.storagePath === backend.storagePath
     }
 
+    // The shared default LEZ wallet may also be used by other LEZ apps (the
+    // official LEZ Wallet keeps its wallet there); named wallets are Field's.
+    function walletKindLabel(wallet) {
+        return wallet && wallet.shared === true ? "  ·  shared with other LEZ apps" : ""
+    }
+
     function restoreStateLabel(state) {
         if (state === "interrupted") return "  ·  restore interrupted"
         if (state === "incomplete") return "  ·  restore not finished"
@@ -1829,6 +1835,7 @@ Repeater {
 
                                         Text {
                                             id: walletNameText
+                                            objectName: "walletName_" + (modelData.walletId || "")
 
                                             anchors.left: parent.left
                                             anchors.verticalCenter:
@@ -1838,6 +1845,7 @@ Repeater {
                                                 (modelData.name === "Default"
                                                     ? "Default"
                                                     : modelData.name)
+                                                + root.walletKindLabel(modelData)
                                                 + (modelData.recoveryPending === true
                                                     ? "  ·  backup not confirmed" : "")
                                                 + root.restoreStateLabel(modelData.restoreState)

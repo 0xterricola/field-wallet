@@ -29,6 +29,11 @@ struct State {
     QMap<QString, QJsonArray> inventories;
     QString inventoryReply;
     QString statusReply;
+    QString savedWalletsReply;
+    // The core's profile-local display metadata file; empty = unavailable.
+    QString displayFile;
+    QString displayLocationReply;
+    int displayLocationCalls = 0;
     QString balanceReply;
     QString creationReply;
     bool creationTransportFailure = false;
@@ -297,7 +302,20 @@ struct TestFieldWallet {
             {"configPath", account_test::state.storage + ".config"},
             {"storagePath", account_test::state.storage}, {"syncComplete", true}});
     }
-    QString wallet_list_saved() { return QStringLiteral("{\"ok\":true,\"wallets\":[]}"); }
+    QString wallet_list_saved() {
+        if (!account_test::state.savedWalletsReply.isEmpty())
+            return account_test::state.savedWalletsReply;
+        return QStringLiteral("{\"ok\":true,\"wallets\":[]}");
+    }
+    QString wallet_display_metadata_location() {
+        auto& s = account_test::state;
+        ++s.displayLocationCalls;
+        if (!s.displayLocationReply.isEmpty())
+            return s.displayLocationReply;
+        if (s.displayFile.isEmpty())
+            return QStringLiteral("{\"ok\":false,\"code\":\"display_metadata_unavailable\"}");
+        return account_test::encode({{"ok", true}, {"path", s.displayFile}});
+    }
     QString wallet_list_accounts() {
         auto& s = account_test::state;
         if (!s.inventoryReply.isEmpty()) return s.inventoryReply;

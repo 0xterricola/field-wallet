@@ -4,6 +4,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QDir>
+#include <QFileInfo>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QtTest/QTest>
 
@@ -118,8 +121,12 @@ private slots:
     }
     void init() {
         QSettings().clear();
+        QDir(settingsDir.filePath("profile-a")).removeRecursively();
+        QDir(settingsDir.filePath("profile-b")).removeRecursively();
         account_test::state = {};
         auto& s = account_test::state;
+        // The core's profile-local display metadata file (module_data).
+        s.displayFile = settingsDir.filePath("profile-a/display-metadata.ini");
         s.inventories[s.storage] = {account_test::account(publicId, "public")};
         s.inventories["/test/vault-b/storage.json"] = {account_test::account(otherId, "public")};
     }
@@ -844,9 +851,111 @@ private slots:
         const auto accounts = QJsonDocument::fromJson(reopened.accountsJson().toUtf8()).array();
         QCOMPARE(accounts.at(1).toObject().value("name").toString(), QString("Private savings"));
     }
-    void displaySettingsCanBeRedirectedToAFile() {
-        // A disposable Basecamp profile sets FIELD_WALLET_SETTINGS_FILE so that
-        // wallet display metadata never reaches shared per-user preferences.
+    static QJsonArray savedWallets(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.savedWalletsJson().toUtf8()).array();
+    }
+    static QJsonObject walletById(const QJsonArray& wallets, const QString& id) {
+        for (const auto& value : wallets)
+            if (value.toObject().value("walletId").toString() == id)
+                return value.toObject();
+        return {};
+    }
+    static QString savedWalletsReply(bool withKinds) {
+        QJsonObject shared{{"id", "default"}, {"name", "LEZ Wallet"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"}};
+        QJsonObject named{{"id", "trip"}, {"name", "trip"},
+            {"configPath", "/test/wallets/trip/config.json"}, {"storagePath", "/test/wallets/trip/storage.json"}};
+        if (withKinds) {
+            shared["kind"] = "shared_default";
+            named["kind"] = "named";
+        }
+        return account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared, named}}});
+    }
+    void sharedDefaultWalletIsDistinguishedFromNamedWallets() {
+        // The default LEZ wallet may have been created by any LEZ app, the
+        // official LEZ Wallet included; Field's named wallets are its own.
+        account_test::state.savedWalletsReply = savedWalletsReply(true);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const auto wallets = savedWallets(backend);
+        const auto shared = walletById(wallets, "default");
+        const auto named = walletById(wallets, "trip");
+        QCOMPARE(shared.value("shared").toBool(false), true);
+        QCOMPARE(shared.value("name").toString(), QString("LEZ Wallet"));
+        QCOMPARE(shared.value("storagePath").toString(), QString("/test/vault-a/storage.json"));
+        QCOMPARE(named.value("shared").toBool(true), false);
+        QCOMPARE(named.value("name").toString(), QString("trip"));
+
+        // A core without the marker: only the "default" id is the shared wallet.
+        account_test::state.savedWalletsReply = savedWalletsReply(false);
+        FieldWalletBackend older;
+        older.refreshWallet();
+        QCOMPARE(walletById(savedWallets(older), "default").value("shared").toBool(false), true);
+        QCOMPARE(walletById(savedWallets(older), "trip").value("shared").toBool(true), false);
+    }
+    void userWalletLabelsAreKeptForSharedAndNamedWallets() {
+        account_test::state.savedWalletsReply = savedWalletsReply(true);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.renameWallet("/test/vault-a/storage.json", "Everyday");
+        backend.renameWallet("/test/wallets/trip/storage.json", "Travel");
+        auto wallets = savedWallets(backend);
+        QCOMPARE(walletById(wallets, "default").value("name").toString(), QString("Everyday"));
+        QCOMPARE(walletById(wallets, "default").value("shared").toBool(false), true);
+        QCOMPARE(walletById(wallets, "trip").value("name").toString(), QString("Travel"));
+        // The old internal label is never shown as a name.
+        backend.renameWallet("/test/vault-a/storage.json", "default");
+        QCOMPARE(walletById(savedWallets(backend), "default").value("name").toString(), QString("LEZ Wallet"));
+        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+    }
+    void displayMetadataPersistsAcrossRestartsOfTheSameProfile() {
+        auto& st = account_test::state;
+        st.savedWalletsReply = savedWalletsReply(true);
+        st.inventories[st.storage] = {account_test::account(publicId, "public"),
+                                      account_test::account(privateId, "private")};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.renameWallet(st.storage, "Everyday");
+            backend.renameAccount(privateId, "Savings");
+            backend.selectAccount(privateId);
+        }
+        FieldWalletBackend restarted;
+        restarted.refreshWallet();
+        QCOMPARE(walletById(savedWallets(restarted), "default").value("name").toString(), QString("Everyday"));
+        const auto accounts = QJsonDocument::fromJson(restarted.accountsJson().toUtf8()).array();
+        QCOMPARE(accounts.at(1).toObject().value("name").toString(), QString("Savings"));
+        QCOMPARE(restarted.accountId(), privateId);
+        QVERIFY(QFileInfo::exists(st.displayFile));
+        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+    }
+    void displayMetadataIsIsolatedBetweenProfiles() {
+        auto& st = account_test::state;
+        st.savedWalletsReply = savedWalletsReply(true);
+        st.inventories[st.storage] = {account_test::account(publicId, "public"),
+                                      account_test::account(privateId, "private")};
+        {
+            FieldWalletBackend profileA;
+            profileA.refreshWallet();
+            profileA.renameWallet(st.storage, "Profile A wallet");
+            profileA.renameAccount(publicId, "Profile A account");
+            profileA.selectAccount(privateId);
+        }
+        // The same wallet files opened from another profile.
+        const QString fileA = st.displayFile;
+        st.displayFile = settingsDir.filePath("profile-b/display-metadata.ini");
+        FieldWalletBackend profileB;
+        profileB.refreshWallet();
+        QCOMPARE(walletById(savedWallets(profileB), "default").value("name").toString(), QString("LEZ Wallet"));
+        const auto accounts = QJsonDocument::fromJson(profileB.accountsJson().toUtf8()).array();
+        QCOMPARE(accounts.at(0).toObject().value("name").toString(), QString("Public account 1"));
+        QCOMPARE(profileB.accountId(), publicId);   // profile A's selection is not shared
+        QVERIFY(QSettings(fileA, QSettings::IniFormat).allKeys().filter("walletDisplay/").size() >= 3);
+        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+    }
+    void displaySettingsFileOverrideTakesPrecedence() {
+        // FIELD_WALLET_SETTINGS_FILE (disposable test profiles) wins over the
+        // profile location; neither ever writes the host's shared settings.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString file = dir.filePath("field-display.ini");
@@ -861,15 +970,58 @@ private slots:
         const QStringList redirected =
             QSettings(file, QSettings::IniFormat).allKeys().filter("walletDisplay/");
         QVERIFY(redirected.size() >= 3);   // display name, account name, selection
-        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+        QVERIFY(!QFileInfo::exists(account_test::state.displayFile));
+        QCOMPARE(account_test::state.displayLocationCalls, 0);
 
-        // Unset, the host's default settings are used again, as before.
+        // Unset: the profile-local file, never the host's settings.
         {
             FieldWalletBackend backend;
-            backend.renameWallet(account_test::state.storage, "Default");
+            backend.renameWallet(account_test::state.storage, "Profile");
         }
-        QVERIFY(!QSettings().allKeys().filter("walletDisplay/").isEmpty());
+        QVERIFY(!QSettings(account_test::state.displayFile, QSettings::IniFormat)
+                     .allKeys().filter("walletDisplay/").isEmpty());
         QCOMPARE(QSettings(file, QSettings::IniFormat).allKeys().filter("walletDisplay/"), redirected);
+        QVERIFY(QSettings().allKeys().filter("walletDisplay/").isEmpty());
+    }
+    void unavailableDisplayMetadataIsNeverStoredElsewhere() {
+        auto& st = account_test::state;
+        st.savedWalletsReply = savedWalletsReply(true);
+        const QStringList refusals = {
+            QStringLiteral("{\"ok\":false,\"code\":\"another_instance_running\"}"),
+            QStringLiteral("{\"ok\":false,\"code\":\"approval_not_authorized\"}"),
+            QStringLiteral("{\"ok\":true,\"path\":\"relative/display-metadata.ini\"}"),
+            QStringLiteral("not json"),
+        };
+        for (const QString& refusal : refusals) {
+            st.displayLocationReply = refusal;
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            // Wallets and accounts still list, under their default names.
+            QCOMPARE(walletById(savedWallets(backend), "default").value("name").toString(), QString("LEZ Wallet"));
+            QCOMPARE(backend.accountId(), publicId);
+            backend.renameWallet(st.storage, "Lost");
+            QVERIFY(backend.walletError().contains("cannot be saved"));
+            backend.renameAccount(publicId, "Lost account");
+            QVERIFY(backend.walletError().contains("cannot be saved"));
+            QVERIFY(QSettings().allKeys().isEmpty());
+            QVERIFY(!QFileInfo::exists(st.displayFile));
+        }
+
+        // A location that cannot be written: the rename reports it.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile blocker(dir.filePath("not-a-folder"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        st.displayLocationReply.clear();
+        st.displayFile = dir.filePath("not-a-folder/display-metadata.ini");
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.renameWallet(st.storage, "Unwritable");
+        QCOMPARE(backend.walletError(), QString("Could not save the wallet name."));
+        backend.renameAccount(publicId, "Unwritable account");
+        QCOMPARE(backend.walletError(), QString("Could not save the account name."));
+        QVERIFY(QSettings().allKeys().isEmpty());
     }
     void lifecycleActionsRequireAConfirmedClosedWallet() {
         // LEZ keeps one wallet open per session and cannot close it: create
