@@ -98,6 +98,7 @@ private:
     // create or import, ask the core for its state: true only when it
     // confirms that no wallet is open; otherwise sets walletError.
     bool confirmNoWalletOpen(const QString& operation);
+    bool applyExternalWalletRefusal(const QJsonObject& result);
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;

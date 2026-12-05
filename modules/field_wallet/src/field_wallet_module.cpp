@@ -155,6 +155,28 @@ bool lezDependencyReady(
     return error.ok() && !version.empty();
 }
 
+// LEZ Core owns one shared wallet handle per module instance.
+// Field must not operate on a handle it did not open.
+std::optional<std::string> externalWalletRefusal(
+    LogosModules& logos_modules,
+    bool field_wallet_open)
+{
+    if (field_wallet_open)
+        return std::nullopt;
+
+    logos::CallError error;
+    const auto sequencer =
+        logos_modules.lez_core.get_sequencer_addr(&error);
+
+    if (!error.ok())
+        return "dependency_not_ready";
+
+    if (!sequencer.empty())
+        return "wallet_open_elsewhere";
+
+    return std::nullopt;
+}
+
 std::optional<WalletPaths> defaultWalletPaths(
     LogosModules& logos_modules,
     logos::CallError& error)
@@ -841,6 +863,15 @@ std::string FieldWalletModule::wallet_status()
         return diagnosticDump("status", out);
     }
 
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
+        return diagnosticDump("status", out);
+    }
+
     logos::CallError path_error;
 
     const auto paths =
@@ -1113,6 +1144,15 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
+        return diagnosticDump("create_named", out);
+    }
+
     logos::CallError path_error;
 
     const auto default_paths =
@@ -1331,6 +1371,15 @@ std::string FieldWalletModule::wallet_restore_named(
         return diagnosticDump("restore_named", out);
     }
 
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
+        return diagnosticDump("restore_named", out);
+    }
+
     logos::CallError path_error;
 
     const auto default_paths =
@@ -1538,6 +1587,15 @@ std::string FieldWalletModule::wallet_create(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
+        return diagnosticDump("create", out);
+    }
+
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
         return diagnosticDump("create", out);
     }
 
@@ -1886,6 +1944,15 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
+        return diagnosticDump("open", out);
+    }
+
     // Another Field Wallet process may not use the same wallet folder.
     if (!wallet_lock_.acquire(
             std::filesystem::path(storage_path).parent_path() / field::kWalletLockFile)) {
@@ -2042,6 +2109,15 @@ std::string FieldWalletModule::wallet_switch(
             ready_error)) {
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
+        return diagnosticDump("switch", out);
+    }
+
+    if (const auto code =
+            externalWalletRefusal(modules(), wallet_open_)) {
+        out["ok"] = false;
+        out["code"] = *code;
+        if (*code == "wallet_open_elsewhere")
+            out["restartRequired"] = true;
         return diagnosticDump("switch", out);
     }
 

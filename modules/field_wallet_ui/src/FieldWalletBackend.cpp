@@ -332,6 +332,22 @@ void FieldWalletBackend::chooseWalletFolder()
 #endif
 }
 
+bool FieldWalletBackend::applyExternalWalletRefusal(
+    const QJsonObject& result)
+{
+    if (result.value(QStringLiteral("ok")).toBool() ||
+        resultCode(result, QString()) != QStringLiteral("wallet_open_elsewhere"))
+        return false;
+
+    setWalletState(QStringLiteral("error"));
+    clearAccountData();
+    setWalletError(QStringLiteral(
+        "Another application has a wallet open in LEZ Core. "
+        "Restart Field Wallet (in Basecamp, restart Basecamp) "
+        "before opening, creating or importing a wallet."));
+    return true;
+}
+
 void FieldWalletBackend::refreshWallet()
 {
     invalidateSendPreparation();
@@ -364,6 +380,9 @@ void FieldWalletBackend::refreshWallet()
     if (!status
              .value(QStringLiteral("ok"))
              .toBool()) {
+        if (applyExternalWalletRefusal(status))
+            return;
+
         setWalletState(
             QStringLiteral("error"));
 
@@ -713,10 +732,14 @@ void FieldWalletBackend::loadAccountsAndBalance(
 bool FieldWalletBackend::confirmNoWalletOpen(const QString& operation)
 {
     QJsonObject status;
-    if (!parseLogged("status",
-            m_logos->field_wallet.wallet_status(),
-            status) ||
-        !status.value(QStringLiteral("ok")).toBool(true) ||
+    const bool parsed = parseLogged("status",
+        m_logos->field_wallet.wallet_status(), status);
+
+    if (parsed && applyExternalWalletRefusal(status))
+        return false;
+
+    if (!parsed ||
+        !status.value(QStringLiteral("ok")).toBool() ||
         !status.contains(QStringLiteral("state"))) {
         setWalletError(operation +
             QStringLiteral(": wallet state could not be confirmed; nothing was changed."));
@@ -778,6 +801,11 @@ void FieldWalletBackend::createWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     if (!mnemonic.isEmpty())
                         setRecoveryPhrase(mnemonic);
 
@@ -865,6 +893,11 @@ void FieldWalletBackend::createNamedWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     if (!mnemonic.isEmpty())
                         setRecoveryPhrase(mnemonic);
 
@@ -964,6 +997,11 @@ void FieldWalletBackend::restoreNamedWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     QString message =
                         QStringLiteral("restore: ") +
                         resultCode(
@@ -1076,6 +1114,10 @@ void FieldWalletBackend::openWallet(
     if (!result
              .value(QStringLiteral("ok"))
              .toBool()) {
+        if (applyExternalWalletRefusal(result)) {
+            return;
+        }
+
         setWalletError(
             QStringLiteral("open: ") +
             resultCode(
@@ -1152,6 +1194,11 @@ void FieldWalletBackend::switchWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletSwitchBusy(false);
+                        return;
+                    }
+
                     refreshWallet();
 
                     setWalletError(

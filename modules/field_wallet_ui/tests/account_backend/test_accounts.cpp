@@ -904,6 +904,36 @@ private slots:
         QCOMPARE(st.restoreCalls, 1);
         st.statusReply.clear();
     }
+    void externalWalletBlocksLifecycleActions() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        st.statusReply = account_test::encode({
+            {"ok", false},
+            {"code", "wallet_open_elsewhere"},
+            {"restartRequired", true}
+        });
+
+        backend.refreshWallet();
+        QCOMPARE(backend.walletState(), QString("error"));
+        QVERIFY(backend.walletError().contains("Another application"));
+        QVERIFY(backend.walletError().contains("Restart"));
+        QVERIFY(backend.accountId().isEmpty());
+
+        backend.createWallet("pw", {});
+        backend.createNamedWallet("external-test", "pw", {});
+        backend.restoreNamedWallet("external-test",
+                                   "test seed words only", "pw", {});
+
+        QCOMPARE(st.createCalls, 0);
+        QCOMPARE(st.restoreCalls, 0);
+        QVERIFY(!backend.walletBusy());
+        QVERIFY(backend.walletError().contains("Another application"));
+
+        st.statusReply.clear();
+    }
+
     void invalidRenameDoesNotChangeNames() {
         FieldWalletBackend backend;
         backend.refreshWallet();
