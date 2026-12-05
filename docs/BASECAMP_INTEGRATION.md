@@ -322,19 +322,17 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
   sandbox, and the lifecycle-lock regression at `46d30b7`.
 - One wallet per session stays; safe closure is deferred upstream (see above).
 
-### P1.1b Existing wallet and ecosystem compatibility — clearance for P1.3
+### P1.1b Existing wallet and ecosystem compatibility — in progress (clearance for P1.3)
 
-- Foreign open handle detected: with a wallet open in `lez_core` by another
-  app, Field's create, import, open and switch refuse with a clear message and
-  change no files (E2, T3, T4).
-- Existing official LEZ Wallet wallets open in Field without phrase re-entry
-  or copied storage, and Field-created wallets open in the official app (T1,
-  T2, T5).
-- The shared default wallet is labelled as shared, and Field's sidecars are
-  shown to be harmless to the official app or moved (E3, T5).
-- Under Basecamp, Field's display metadata follows the profile (E5).
-- Standalone behaviour and LP-0021 scope unchanged; Create and Import remain,
-  conditional on the global `lez_core` state.
+- Automated checks (`lez-interop.sh`) and one guided session (`bc5.sh`) pass:
+  - an official-style wallet opens in Field without its phrase;
+  - a Field wallet reads through LEZ Core alone;
+  - the externally-opened-wallet signal is present;
+  - the policy controls behave as expected.
+- Blockers B1 (wallet opened elsewhere), B2 (shared default wallet labelled)
+  and B3 (display metadata follows the profile) are implemented with tests;
+  see [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
+- Standalone behaviour and LP-0021 scope unchanged; Create and Import remain.
 
 ### P1.2 Module interoperability and authorization
 
@@ -353,7 +351,8 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.3 Catalog distribution (requires authorization)
 
-- Entry condition: P1.1b and P1.2 accepted.
+- Entry condition: P1.1b and P1.2 accepted, B4 (disclosure) published and
+  B5 (package authenticity) decided.
 - `logos-repo.json` and a signed index, following Observer's workflows;
   install from the catalog into a disposable profile, core then UI; user
   installation guide.
