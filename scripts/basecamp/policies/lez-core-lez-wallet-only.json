@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "mode": "enforce",
+  "restrictions": {
+    "lez_core": { "allowedCallers": ["lez_wallet_ui"] }
+  }
+}

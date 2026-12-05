@@ -24,6 +24,17 @@ class PrefsDiff(unittest.TestCase):
         plist(self.a, "co.logos.LogosBasecamp", self.base)
         self.assertEqual(checks.prefs_diff(self.b, self.a, self.allow)[1], [])
 
+    def test_allowed_domain_may_appear_and_change_but_others_still_fail(self):
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSNavPanelExpandedSizeForOpenMode="{3, 4}"))
+        plist(self.a, "com.logos.ExecutionZoneWalletUI", {"configPath": "/sbx/wallet/config.json"})
+        lines, bad = checks.prefs_diff(self.b, self.a, self.allow,
+                                       ["co.logos.LogosBasecamp", "*ExecutionZoneWalletUI*"])
+        self.assertEqual(bad, [])
+        self.assertTrue(any("new preference domain com.logos.ExecutionZoneWalletUI" in l for l in lines))
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Leak"}}})
+        self.assertEqual(len(checks.prefs_diff(self.b, self.a, self.allow,
+                                               ["co.logos.LogosBasecamp", "*ExecutionZoneWalletUI*"])[1]), 1)
+
     def test_allowlisted_key_change_passes(self):
         plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSOSPLastRootDirectory=b"y" * 20))
         lines, bad = checks.prefs_diff(self.b, self.a, self.allow)

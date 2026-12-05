@@ -19,6 +19,15 @@
 #                  --access-policy (copied into the sandbox as evidence)
 #   REPORT_LOG     newline-separated regexes counted in the session log and
 #                  reported, never failed (evidence for other modules)
+#   SANDBOX_LEZ_CORE_DIR   stage LEZ Core from this module folder instead of
+#                  the installed one (needed in an account with no Basecamp data)
+#   SANDBOX_CLEAN_ACCOUNT=1 with SANDBOX_PRIMARY_USER=<name>: run only in a
+#                  separate macOS account that holds no wallet, no saved
+#                  official-wallet paths outside the sandbox, and cannot read
+#                  the primary user's Library. Preferences written here belong
+#                  to that account; nothing is written to the primary user's.
+#   SANDBOX_STATUS_CHECK=report  report, not fail, the Field status check
+#                  (for a session whose policy denies Field its LEZ Core)
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -117,7 +126,7 @@ CHECKS="$WT/scripts/basecamp/checks.py"
 [ -f "$CHECKS" ] || die "missing $CHECKS"
 
 # Stage LEZ Core into the selected profile.
-src="$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)"
+src="${SANDBOX_LEZ_CORE_DIR:-$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)}"
 if [ $RESUME = 1 ] && [ -f "$PROFILE/modules/lez_core/manifest.json" ]; then
   pass "LEZ Core already staged in the sandbox profile"
 elif [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
@@ -144,6 +153,27 @@ done
 
 # Qt preferences: back up per-user Logos preference files.
 PREFS="$HOME/Library/Preferences"
+
+# Clean-account preflight (read-only): fail closed before Basecamp starts.
+if [ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ]; then
+  P="${SANDBOX_PRIMARY_USER:-}"; ok=1
+  [ -n "$P" ] || die "SANDBOX_CLEAN_ACCOUNT needs SANDBOX_PRIMARY_USER"
+  [ "$(id -un)" != "$P" ] && pass "running as $(id -un), not the primary user $P" || { fail "running as the primary user $P"; ok=0; }
+  if ls "/Users/$P/Library" >/dev/null 2>&1 || [ -r "/Users/$P/Library/Application Support" ]; then
+    fail "the primary user's Library is readable from this account"; ok=0
+  else pass "the primary user's Library is not readable from this account"; fi
+  n="$(find "$REALDATA" "$HOME/.lee" "$HOME/.logos_storage" \( -name storage.json -o -name config.json \) 2>/dev/null | wc -l | tr -d ' ')"
+  [ "$n" = 0 ] && pass "no wallet files in this account outside the sandbox" || { fail "$n wallet files in this account outside the sandbox"; ok=0; }
+  for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
+    [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+    for k in configPath storagePath; do
+      v="$(defaults read "$dom" "$k" 2>/dev/null)"; [ -n "$v" ] || continue
+      inside "$(canon "$v")" "$S" && pass "official LEZ Wallet $k points inside the sandbox" ||
+        { fail "official LEZ Wallet $k points outside the sandbox"; ok=0; }
+    done
+  done
+  [ $ok = 1 ] || die "clean-account preflight failed; Basecamp not started"
+fi
 mkdir -p "$SBX/prefs-before"
 prefsum() { for f in "$PREFS"/*[Ll]ogos*.plist; do [ -f "$f" ] && echo "$(shasum -a 256 "$f" | cut -d' ' -f1) $(basename "$f")"; done | sort; }
 for f in "$PREFS"/*[Ll]ogos*.plist; do
@@ -152,46 +182,6 @@ for f in "$PREFS"/*[Ll]ogos*.plist; do
 done
 prefsum > "$SBX/prefs-before.sha256"
 note "Logos preference files before launch: $(cut -d' ' -f2 "$SBX/prefs-before.sha256" | tr '\n' ' ')"
-
-# The official LEZ Wallet reopens the last wallet paths it saved in per-user
-# preferences (not per profile). Park those keys for the session so it cannot
-# reach a wallet outside the sandbox, and put them back exactly afterwards.
-EZW_KEYS="configPath storagePath ignoredStoragePath ignoredStorageModified"
-PARK="$SBX/lez-wallet-prefs-parked"; rm -rf "$PARK"; mkdir -p "$PARK"
-for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
-  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
-  defaults export "$dom" "$PARK/$dom.plist" 2>/dev/null || die "cannot back up preferences $dom"
-  for k in $EZW_KEYS; do defaults delete "$dom" "$k" >/dev/null 2>&1; done
-  note "official LEZ Wallet preference keys parked for this session ($dom)"
-done
-unpark() {
-  [ -d "$PARK" ] || return 0
-  for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
-    [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
-    for k in $EZW_KEYS; do defaults delete "$dom" "$k" >/dev/null 2>&1; done
-    if [ ! -f "$PARK/$dom.plist" ] && [ -z "$(defaults read "$dom" 2>/dev/null | tr -d '{}[:space:]')" ]; then
-      defaults delete "$dom" >/dev/null 2>&1   # created during the session, now empty
-    fi
-  done
-  for b in "$PARK"/*.plist; do
-    [ -f "$b" ] || continue
-    python3 - "$b" $EZW_KEYS <<'PY' | while IFS=$'\t' read -r dom key typ val; do defaults write "$dom" "$key" "-$typ" "$val"; done
-import os, plistlib, sys, datetime
-path = sys.argv[1]; dom = os.path.basename(path)[:-len(".plist")]
-d = plistlib.load(open(path, "rb"))
-for k in sys.argv[2:]:
-    if k not in d: continue
-    v = d[k]
-    t = ("bool" if isinstance(v, bool) else "int" if isinstance(v, int) else "float" if isinstance(v, float)
-         else "date" if isinstance(v, datetime.datetime) else "string")
-    if t == "date": v = v.strftime("%Y-%m-%d %H:%M:%S +0000")
-    if t == "bool": v = "true" if v else "false"
-    print(f"{dom}\t{k}\t{t}\t{v}")
-PY
-  done
-  rm -rf "$PARK"
-}
-trap unpark EXIT
 
 STAMP="$SBX/.stamp"; touch "$STAMP"; sleep 1
 
@@ -204,7 +194,7 @@ if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
   BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
   note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
 fi
-env HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
+env -u LOGOS_ACCOUNTS_LEZ_PAYER HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
     FIELD_WALLET_DIAGNOSTICS=basic FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini" \
     "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
 BC=$!
@@ -311,7 +301,11 @@ lc "lez_core loaded" 'Module loaded: lez_core'
 lc "field_wallet core loaded" 'Module loaded: field_wallet( |$)'
 lc "field_wallet_ui loaded in Basecamp" 'Successfully loaded UI module: "field_wallet_ui"'
 lc "Basecamp sandboxed the Field UI" 'Sandbox configured for plugin=field_wallet_ui'
-lc "field_wallet backend answered status" 'op=status ok=true'
+if [ "${SANDBOX_STATUS_CHECK:-fail}" = report ]; then
+  grep -qE 'op=status ok=true' "$LOG" && note "field_wallet status answered ok" || note "field_wallet status did not answer ok (expected under this policy)"
+else
+  lc "field_wallet backend answered status" 'op=status ok=true'
+fi
 lc "Field installed in the sandbox profile" "install=\"?$PROFILE/plugins/field_wallet_ui"
 ! grep -q 'QmlInspector' "$LOG" && pass "no QmlInspector log line" || fail "QmlInspector in Basecamp log"
 # Wallet lifecycle evidence (operation names and outcome codes only).
@@ -349,6 +343,7 @@ for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; 
   [ -f "$m" ] && python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("name"), m.get("version"), m.get("type",""))' "$m"
 done 2>/dev/null | sort > "$SBX/modules.txt"
 note "modules in the profile: $(tr '\n' ';' < "$SBX/modules.txt")"
+grep -q '^accounts_ui ' "$SBX/modules.txt" && fail "Accounts is installed in the sandbox (it can sign and relay; not part of this plan)"
 if [ -n "${REPORT_LOG:-}" ]; then
   while IFS= read -r pat; do
     [ -n "$pat" ] || continue
@@ -361,14 +356,15 @@ changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
 [ -z "$changed" ] && pass "real Logos data not modified" || fail "real Logos data modified: $(echo $changed)"
 changedhome="$(find "$HOME/.lee" "$HOME/.logos_storage" -newer "$STAMP" -print 2>/dev/null | head -3)"
 [ -z "$changedhome" ] && pass "real LEZ wallet and storage folders not modified" || fail "real home data modified: $(echo $changedhome)"
-unpark
 mkdir -p "$SBX/prefs-after"
 for f in "$PREFS"/*[Ll]ogos*.plist; do
   [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
   defaults export "$dom" "$SBX/prefs-after/$dom.plist" 2>/dev/null || cp -p "$f" "$SBX/prefs-after/"
 done
+ALLOWDOM=()
+[ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ] && ALLOWDOM=(--allow-domain co.logos.LogosBasecamp --allow-domain '*ExecutionZoneWalletUI*')
 python3 "$CHECKS" prefs-diff "$SBX/prefs-before" "$SBX/prefs-after" \
-  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory > "$SBX/prefs-diff.txt"
+  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory ${ALLOWDOM[@]+"${ALLOWDOM[@]}"} > "$SBX/prefs-diff.txt"
 prc=$?; sed 's/^/  /' "$SBX/prefs-diff.txt" | tee -a "$REP"
 [ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog key" ||
   fail "shared preferences changed outside the allowlist (originals in $SBX/prefs-before)"

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Checks used by scripts/basecamp/sandbox.sh (unit-tested in tests/).
 
-  checks.py prefs-diff BEFORE_DIR AFTER_DIR [--allow DOMAIN:KEY]...
+  checks.py prefs-diff BEFORE_DIR AFTER_DIR [--allow DOMAIN:KEY]... [--allow-domain PATTERN]...
       Compare <domain>.plist files. Prints changed key paths with types and
       sizes only (never values). Exit 1 on any change not allowlisted, on a
-      new or vanished domain, or on an unreadable file.
+      new or vanished domain, or on an unreadable file. --allow-domain (a
+      shell-style pattern) reports every change in matching domains, creation
+      included, without failing: only for a separate test account.
   checks.py scan-markers PATH...
       Exit 1 if a file contains logos-qt-mcp inspector markers. Qt's standard
       qmltooling plugins (libqmldbg_*) are reported as information only: they
@@ -36,15 +38,17 @@ def _desc(v):
     return type(v).__name__ + (f" len={len(v)}" if hasattr(v, "__len__") else "")
 
 
-def prefs_diff(before_dir, after_dir, allow):
+def prefs_diff(before_dir, after_dir, allow, allow_domains=()):
     """Return (report_lines, violations)."""
+    import fnmatch
     lines, bad = [], []
+    free = lambda dom: any(fnmatch.fnmatchcase(dom, p) for p in allow_domains)
     names = lambda d: {f[:-6] for f in os.listdir(d) if f.endswith(".plist")}
     b_dom, a_dom = names(before_dir), names(after_dir)
     for dom in sorted(a_dom - b_dom):
-        bad.append(f"new preference domain {dom}")
+        (lines if free(dom) else bad).append(f"new preference domain {dom}")
     for dom in sorted(b_dom - a_dom):
-        bad.append(f"preference domain vanished {dom}")
+        (lines if free(dom) else bad).append(f"preference domain vanished {dom}")
     for dom in sorted(b_dom & a_dom):
         try:
             b = _flat(plistlib.load(open(os.path.join(before_dir, dom + ".plist"), "rb")))
@@ -58,7 +62,7 @@ def prefs_diff(before_dir, after_dir, allow):
             kind = "added" if k not in b else "removed" if k not in a else "changed"
             line = f"{dom}: {kind} {k} [{_desc(b[k]) if k in b else '-'} -> {_desc(a[k]) if k in a else '-'}]"
             lines.append(line)
-            if f"{dom}:{k}" not in allow:
+            if f"{dom}:{k}" not in allow and not free(dom):
                 bad.append(line)
     return lines, bad
 
@@ -125,7 +129,8 @@ def main(argv):
     cmd = argv[1]
     if cmd == "prefs-diff":
         allow = {argv[i + 1] for i, a in enumerate(argv) if a == "--allow" and i + 1 < len(argv)}
-        lines, bad = prefs_diff(argv[2], argv[3], allow)
+        domains = [argv[i + 1] for i, a in enumerate(argv) if a == "--allow-domain" and i + 1 < len(argv)]
+        lines, bad = prefs_diff(argv[2], argv[3], allow, domains)
         for l in lines:
             print(("ALLOWED  " if l not in bad else "CHANGED  ") + l)
         for b in bad:
