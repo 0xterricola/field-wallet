@@ -288,44 +288,74 @@ Requirements before in-process switching:
 
 ## P1 roadmap and acceptance criteria
 
-### P1.0 Checkpoint 1: Field launches inside Basecamp 0.4.0
+Order is a gate: P1.3 (catalog) needs P1.1b and P1.2 cleared, and nothing is
+published without explicit authorization. Ecosystem findings and the native
+interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
-- Inventory recorded: Basecamp version and build commits, installed LEZ Core
-  version and manifest, JSON-RPC Bridge and Observer versions.
+### P1.0 Runtime integration — done
+
+- Inventory recorded: Basecamp version and build commits, LEZ Core version and
+  manifest, JSON-RPC Bridge and Observer versions.
 - Both packages build with `lgx-portable`, pass `lgx verify`, contain the
   `darwin-arm64` plugin, have no `/nix/store` references and no inspector
   markers.
-- In a disposable profile: `lez_core`, `field_wallet` and `field_wallet_ui`
-  load; Basecamp sandboxes the UI; the Field backend answers status; port
-  3768 never listens; the real profile is not modified.
+- In a disposable profile `lez_core`, `field_wallet` and `field_wallet_ui`
+  load, the backend answers, port 3768 never listens, and the real profile is
+  unchanged.
 
-### P1.1 Wallet lifecycle in Basecamp
+### P1.1 Wallet lifecycle — done, regression pending
 
-- Create, back up, open, restore and switch disposable wallets; create public
-  and private accounts; show public balances; run fee review (dry run).
-- Restore quarantine and sync-incomplete gating behave as in the release.
-- Exact data locations recorded and confined to the profile.
+- Done natively: create with phrase confirmation, public and private
+  accounts, renames, persistence across restart, wrong password refused,
+  restore with matching identity, storage and display metadata confined to the
+  sandbox.
+- Open: native lifecycle regression (bc3) for `30ae461` passes. One wallet per
+  session stays; safe closure is deferred upstream (see above).
 
-### P1.2 Security parity
+### P1.1b Existing wallet and ecosystem compatibility — clearance for P1.3
 
-- No network listener attributable to Field; port 3768 closed.
-- Field never exposed through the JSON-RPC Bridge; documented for users.
+- Foreign open handle detected: with a wallet open in `lez_core` by another
+  app, Field's create, import, open and switch refuse with a clear message and
+  change no files (E2, T3, T4).
+- Existing official LEZ Wallet wallets open in Field without phrase re-entry
+  or copied storage, and Field-created wallets open in the official app (T1,
+  T2, T5).
+- The shared default wallet is labelled as shared, and Field's sidecars are
+  shown to be harmless to the official app or moved (E3, T5).
+- Under Basecamp, Field's display metadata follows the profile (E5).
+- Standalone behaviour and LP-0021 scope unchanged; Create and Import remain,
+  conditional on the global `lez_core` state.
+
+### P1.2 Module interoperability and authorization
+
+- E1 documented for users and providers, the `lez_core` access-policy
+  mitigation tested natively (T6 with and without the policy), and the
+  upstream request for caller restrictions on key and signing methods filed.
+- Field never exposed through the JSON-RPC Bridge, and `lez_core` exposure
+  warned against (E7).
+- No network listener attributable to Field; port 3768 closed; diagnostics off
+  by default; submission disabled.
 - A second Basecamp instance on the same profile cannot operate the wallet.
-- Diagnostics off by default; submission still disabled.
+- Coexistence with Observer, the JSON-RPC Bridge, the official LEZ Wallet and
+  Accounts verified (T1–T8).
+- Decision recorded on Basecamp intents for connect and approval hand-off
+  (E8); Field keeps its own authorization either way.
 
-### P1.3 Coexistence and compatibility
+### P1.3 Catalog distribution (requires authorization)
 
-- Field runs alongside Observer and the JSON-RPC Bridge without conflicts.
-- LEZ Core revision compatibility confirmed against Field's pin; behaviour
-  with a newer LEZ Core documented.
+- Entry condition: P1.1b and P1.2 accepted.
+- `logos-repo.json` and a signed index, following Observer's workflows;
+  install from the catalog into a disposable profile, core then UI; user
+  installation guide.
 
-### P1.4 Catalog publication (requires authorization)
+### P1.4 Regression and independent security review
 
-- `logos-repo.json` and a signed index, following Observer's workflows.
-- Install from the catalog into a disposable profile, core then UI.
-- Installation guide for users, in the style of Observer's.
+- Full native regression on the catalog build (lifecycle, interoperability,
+  isolation, inspector).
+- Independent review of packaging, trust boundaries, E1–E7 and the catalog
+  before any public entry.
 
-### P1.5 Review
+### P1.5 Public Basecamp release (requires authorization)
 
-- Independent review of the Basecamp packaging, trust boundaries and catalog
-  before any public catalog entry.
+- Release notes stating the single-wallet session, the shared `lez_core`
+  model and its limits; release only after P1.4 sign-off.
