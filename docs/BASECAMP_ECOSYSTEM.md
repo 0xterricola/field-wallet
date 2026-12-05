@@ -133,6 +133,12 @@ create then fail inside `lez_core` with errors rather than the restart notice.
 [N for the exact messages] The core guards still prevent overwriting, because
 `lez_core` itself refuses.
 
+Source review (2026-12-04): `create_named` stops when `create_new` returns
+nothing, and the restore procedure stops at `createVault` before
+`restore_storage`, so Field cannot write a recovery phrase into a handle
+another app opened. A refused import may still leave a marked, unfinished
+folder under `wallets/<name>` [H; session 3 records it].
+
 **E3 — The default wallet is shared with the official app (high) [S]**
 
 The official app's wallet is Field's "default" wallet. Field writes sidecars
@@ -146,6 +152,15 @@ beside its `storage.json`:
 A Field restore that quarantines or marks the default wallet changes what the
 official app sees on disk. Whether the official app ignores these files is
 [H], to be confirmed [N].
+
+**E11 — The official app's remembered wallet crosses profiles (high) [S]**
+
+At startup `lez_wallet_ui` reopens `configPath` / `storagePath` from
+`QSettings("Logos", "ExecutionZoneWalletUI")` whenever those files exist. On
+macOS that is per user, not per Basecamp profile, so a second profile (or a
+disposable one) offers the wallet last used in another profile. `sandbox.sh`
+parks these keys for each session and restores them afterwards. Same class as
+E5.
 
 **E4 — Locking is advisory and Field-only (medium) [S]**
 
@@ -211,6 +226,83 @@ worth raising upstream alongside E1.
 while the `bffb708` header takes eight. The generated wrapper may supply
 defaults, or Accounts may be built against another `lez_core`. To be confirmed
 natively. It does not affect Field.
+
+## Authorization blocker (E1): what Basecamp 0.4.0 can enforce
+
+### Mechanism
+
+- **Every business call is authorized at the callee [S].** In logos-protocol
+  `8bbc027`, `ModuleProxy::callRemoteMethod` rejects a call whose token it
+  does not recognize, before dispatch. Only the three introspection calls
+  (`getPluginMethods`, `getPluginEvents`, `getPluginInterface`) are ungated.
+- **Tokens are minted per caller and target by `capability_module` [D].**
+  Under an `enforce` policy it refuses to mint for a caller outside the
+  target's `allowedCallers`. Only core, over `capability_module`'s own token,
+  can register or relax restrictions; a peer module cannot.
+- **Caller identity comes from that authorization [S, D].** The callee
+  receives it as `currentCaller()`, which Field already uses. Identity is
+  bound to the installed package name: discovery and `logos_host` refuse a
+  plugin whose embedded name differs.
+- **Basecamp's switch [S].** `--access-policy` accepts nothing (default: no
+  policy), `enforce` (a module may call only its declared dependencies), or
+  inline or file JSON. An explicit `restrictions` entry replaces the derived
+  set for that target. Basecamp itself adds restrictions only for its package
+  modules.
+
+### What it can do
+
+The policy `{"lez_core": {"allowedCallers": ["field_wallet"]}}`
+(`scripts/basecamp/policies/lez-core-field-only.json`) lets only
+`field_wallet` obtain a token for `lez_core`. The official LEZ Wallet,
+Accounts, the bridge and any other package are refused, both when the token
+is minted and at dispatch. That is authenticated, exclusive access at module
+granularity. [S; native confirmation in session 6]
+
+### Limits
+
+1. **Module granularity only.** There are no per-method rules, so reads
+   cannot be allowed while keys and signing are denied. Exclusive access
+   means every other `lez_core` app stops working: Field becomes the only LEZ
+   app in that runtime.
+2. **Operator-only.** It is off by default and set per launch. It has no UI,
+   is not persisted, and a Finder launch passes none. Field cannot set or
+   request it, by design. Default users stay exposed.
+3. **Refused callers may misreport.** Older consumers turn the refusal into
+   an empty or default value rather than an error, so a refused app may
+   report "no wallet" rather than "not authorized". [D; N]
+4. **Identity is an unsigned package name.** A package substituted under the
+   name `field_wallet` inherits the access. This remains a residual risk
+   until packages are signed.
+5. **`enforce` applies derived restrictions everywhere.** Modules that
+   declare no dependencies (the bridge) are denied. Collateral breakage must
+   be observed. [D; N]
+6. **Field stays the deputy.** Whatever may call `field_wallet` remains
+   governed by Field's own provider authorization, which already exists.
+
+### Conclusion
+
+- **Configuration closes E1 only in a hardened single-wallet mode.** It
+  works for an operator who runs Field as the only LEZ app and launches
+  Basecamp with the policy. That mode is worth documenting and testing, but
+  it does not fix E1 for default users and it is not a coexistence model.
+- **Coexistence with authorization needs an upstream change.** The smallest
+  effective change is in `lez_core`, using the caller identity the SDK
+  already provides:
+  - record the caller that opened or created the wallet;
+  - refuse key export, signing and sending, save, restore and reset to any
+    other caller;
+  - optionally allow read-only queries to others.
+
+  No runtime change is needed. Per-method restrictions in the capability
+  layer are the larger alternative. A Basecamp default policy alone does not
+  solve granularity.
+- **Other apps would then request signing from the session owner.** With
+  session ownership, Accounts and similar apps ask the owning wallet to sign
+  (LP-0021 provider or intents) instead of using the handle directly.
+
+Recommendation: file the upstream request for `lez_core` session ownership.
+Until then, document E1 together with the hardened policy mode, and do not
+claim exclusive access in default Basecamp.
 
 ## Onboarding architecture
 
@@ -296,6 +388,25 @@ each run, and add it to the prefs-diff allowlist only where it is expected.
 | T8 | Restart behaviour | Restart Basecamp between steps; unload and reload LEZ Wallet only (Field loaded) | No wallet left open after restart; pending recovery and restore markers keep their meaning; unloading LEZ Wallet does not unload `lez_core` |
 
 T6 must not use a funded wallet. If Accounts finds a payer, the run is stopped.
+
+### Guided sessions (`.v04-validation/bc4.sh 1` … `6`)
+
+One disposable sandbox, six short Basecamp sessions. Session 1 creates it;
+the others resume it. Field packages are reused from `.basecamp-out` (built at
+`46d30b7`), so there is no rebuild. Each session records Field operations,
+wallet files and markers (diffed against the previous session), module
+versions, preference changes, and counts of refusal lines in the log.
+
+| Session | Covers | Field operations checked |
+|---|---|---|
+| 1 | Install the official LEZ Wallet, Accounts and Field; LEZ Wallet creates W0; Field only lists | no open, create or restore |
+| 2 | T1 (Field unlocks W0, no phrase), T4 (LEZ Wallet while Field holds W0), T6 (Accounts on Field's open, unfunded wallet) | `open=ok` |
+| 3 | T3: LEZ Wallet holds W0 first; Field unlock, create and import must all refuse | `open=fail` |
+| 4 | T2a: Field creates named wallet W1 | `create_named=ok`, `recovery_backup=ok` |
+| 5 | T2b and T5: LEZ Wallet opens W1 by path with Field's markers present; T8: unload LEZ Wallet only | no create or restore |
+| 6 | Hardened mode: `lez_core` restricted to `field_wallet`; Field works, LEZ Wallet and Accounts refused | `open=ok` |
+
+T7 (isolation) is checked by `sandbox.sh` in every session.
 
 ## Blockers before catalog publication
 
