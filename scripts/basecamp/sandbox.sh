@@ -15,6 +15,10 @@
 #                  "create_named=ok open=fail:wallet_open_failed open=ok");
 #                  checked against Field's diagnostic outcomes
 #   FORBID_OPS     operations that must not reach the core at all
+#   SANDBOX_ACCESS_POLICY  optional JSON file passed to Basecamp as
+#                  --access-policy (copied into the sandbox as evidence)
+#   REPORT_LOG     newline-separated regexes counted in the session log and
+#                  reported, never failed (evidence for other modules)
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -93,7 +97,7 @@ PROFILE="$SBX/profile"; mkdir -p "$PROFILE/modules" "$SBX/home" "$SBX/lee-home"
 SESSION="$(date +%Y%m%d-%H%M%S)"
 if [ $RESUME = 1 ]; then
   mkdir -p "$SBX/sessions/$SESSION"
-  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt; do
+  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt; do
     [ -f "$SBX/$f" ] && mv "$SBX/$f" "$SBX/sessions/$SESSION/previous-$f"
   done
   rm -rf "$SBX/prefs-before" "$SBX/prefs-after" 2>/dev/null
@@ -149,12 +153,60 @@ done
 prefsum > "$SBX/prefs-before.sha256"
 note "Logos preference files before launch: $(cut -d' ' -f2 "$SBX/prefs-before.sha256" | tr '\n' ' ')"
 
+# The official LEZ Wallet reopens the last wallet paths it saved in per-user
+# preferences (not per profile). Park those keys for the session so it cannot
+# reach a wallet outside the sandbox, and put them back exactly afterwards.
+EZW_KEYS="configPath storagePath ignoredStoragePath ignoredStorageModified"
+PARK="$SBX/lez-wallet-prefs-parked"; rm -rf "$PARK"; mkdir -p "$PARK"
+for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
+  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+  defaults export "$dom" "$PARK/$dom.plist" 2>/dev/null || die "cannot back up preferences $dom"
+  for k in $EZW_KEYS; do defaults delete "$dom" "$k" >/dev/null 2>&1; done
+  note "official LEZ Wallet preference keys parked for this session ($dom)"
+done
+unpark() {
+  [ -d "$PARK" ] || return 0
+  for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
+    [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+    for k in $EZW_KEYS; do defaults delete "$dom" "$k" >/dev/null 2>&1; done
+    if [ ! -f "$PARK/$dom.plist" ] && [ -z "$(defaults read "$dom" 2>/dev/null | tr -d '{}[:space:]')" ]; then
+      defaults delete "$dom" >/dev/null 2>&1   # created during the session, now empty
+    fi
+  done
+  for b in "$PARK"/*.plist; do
+    [ -f "$b" ] || continue
+    python3 - "$b" $EZW_KEYS <<'PY' | while IFS=$'\t' read -r dom key typ val; do defaults write "$dom" "$key" "-$typ" "$val"; done
+import os, plistlib, sys, datetime
+path = sys.argv[1]; dom = os.path.basename(path)[:-len(".plist")]
+d = plistlib.load(open(path, "rb"))
+for k in sys.argv[2:]:
+    if k not in d: continue
+    v = d[k]
+    t = ("bool" if isinstance(v, bool) else "int" if isinstance(v, int) else "float" if isinstance(v, float)
+         else "date" if isinstance(v, datetime.datetime) else "string")
+    if t == "date": v = v.strftime("%Y-%m-%d %H:%M:%S +0000")
+    if t == "bool": v = "true" if v else "false"
+    print(f"{dom}\t{k}\t{t}\t{v}")
+PY
+  done
+  rm -rf "$PARK"
+}
+trap unpark EXIT
+
 STAMP="$SBX/.stamp"; touch "$STAMP"; sleep 1
 
 # --- launch ---
+BCARGS=(--user-dir "$PROFILE")
+if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$SANDBOX_ACCESS_POLICY" 2>/dev/null ||
+    die "SANDBOX_ACCESS_POLICY is not readable JSON: $SANDBOX_ACCESS_POLICY"
+  cp "$SANDBOX_ACCESS_POLICY" "$SBX/access-policy-$SESSION.json"
+  BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
+  note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
+fi
 env HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
     FIELD_WALLET_DIAGNOSTICS=basic FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini" \
-    "$EXE" --user-dir "$PROFILE" > "$LOG" 2>&1 &
+    "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
 BC=$!
 
 base=""
@@ -283,12 +335,33 @@ fi
 for op in ${FORBID_OPS:-}; do
   grep -qE "field_wallet diag: op=$op " "$LOG" && fail "lifecycle: $op reached the core" || pass "lifecycle: $op never reached the core"
 done
+# Wallet files and Field markers: names, sizes and hashes only, never contents.
+( cd "$PROFILE" && find . -type f \( -name config.json -o -name storage.json -o -name '.field-*' \) 2>/dev/null |
+    sort | while read -r f; do printf '%s %s %s\n' "$(shasum -a 256 "$f" | cut -c1-16)" "$(wc -c < "$f" | tr -d ' ')" "$f"; done ) > "$SBX/wallet-files.txt"
+note "wallet files and Field markers in the profile ($(wc -l < "$SBX/wallet-files.txt" | tr -d ' ')):"
+sed 's/^/  /' "$SBX/wallet-files.txt" | tee -a "$REP"
+prev="$SBX/sessions/$SESSION/previous-wallet-files.txt"
+if [ -f "$prev" ]; then
+  if diff -q "$prev" "$SBX/wallet-files.txt" >/dev/null; then note "wallet files unchanged since the previous session"
+  else note "wallet files changed since the previous session:"; diff "$prev" "$SBX/wallet-files.txt" | grep '^[<>]' | sed 's/^/  /' | tee -a "$REP"; fi
+fi
+for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; do
+  [ -f "$m" ] && python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("name"), m.get("version"), m.get("type",""))' "$m"
+done 2>/dev/null | sort > "$SBX/modules.txt"
+note "modules in the profile: $(tr '\n' ';' < "$SBX/modules.txt")"
+if [ -n "${REPORT_LOG:-}" ]; then
+  while IFS= read -r pat; do
+    [ -n "$pat" ] || continue
+    note "log pattern '$pat': $(grep -cE "$pat" "$LOG") matches"
+  done <<< "$REPORT_LOG"
+fi
 wallets="$(find "$SBX" -name storage.json -not -path '*/sessions/*' 2>/dev/null | sed "s#^$SBX/##")"
 [ -n "$wallets" ] && note "wallet storage files (all inside the sandbox): $(echo $wallets)"
 changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
 [ -z "$changed" ] && pass "real Logos data not modified" || fail "real Logos data modified: $(echo $changed)"
 changedhome="$(find "$HOME/.lee" "$HOME/.logos_storage" -newer "$STAMP" -print 2>/dev/null | head -3)"
 [ -z "$changedhome" ] && pass "real LEZ wallet and storage folders not modified" || fail "real home data modified: $(echo $changedhome)"
+unpark
 mkdir -p "$SBX/prefs-after"
 for f in "$PREFS"/*[Ll]ogos*.plist; do
   [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
