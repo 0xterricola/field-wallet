@@ -324,7 +324,9 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.1b Existing wallet and ecosystem compatibility — in progress (clearance for P1.3)
 
-- Automated checks (`lez-interop.sh`) and one guided session (`bc5.sh`) pass:
+- Individual automated and guided compatibility checks passed natively on
+  2026-12-05 without the JSON-RPC Bridge. The corrected consolidated runner
+  (`scripts/basecamp/bc5.sh`) awaits a fresh end-to-end regression:
   - an official-style wallet opens in Field without its phrase;
   - a Field wallet reads through LEZ Core alone;
   - the externally-opened-wallet signal is present;

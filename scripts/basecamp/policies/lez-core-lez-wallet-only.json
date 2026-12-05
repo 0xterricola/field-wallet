@@ -2,6 +2,15 @@
   "version": 1,
   "mode": "enforce",
   "restrictions": {
-    "lez_core": { "allowedCallers": ["lez_wallet_ui"] }
+    "lez_core": {
+      "allowedCallers": [
+        "lez_wallet_ui"
+      ]
+    },
+    "field_wallet": {
+      "allowedCallers": [
+        "field_wallet_ui"
+      ]
+    }
   }
 }

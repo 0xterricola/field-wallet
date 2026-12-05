@@ -431,81 +431,77 @@ participants. The module-catalog requirement for core and UI packages is
 unchanged, so P1.3 remains required. `LP-0021_ALIGNMENT.md` should be
 refreshed separately.
 
-## Validation plan (simplified, 2026-12-04)
+## Native interoperability validation (2026-12-05)
 
-The six-session plan and the separate test account are superseded. They were
-not run.
+The JSON-RPC Bridge has been removed from the validation architecture.
+Field uses native Logos SDK communication, following Observer's approach.
 
-### Automated: `scripts/basecamp/lez-interop.sh`
+### Automated validation
 
-The script needs no Basecamp profile, no preferences and no personal wallet:
-- `logosctl` is pinned to `75ecb73`, the logoscore CLI revision that uses
-  liblogos `af19e51`, the runtime Basecamp 0.4.0 ships. It is the portable
-  build (`#ctl-bundle-dir`): the default build is a development runtime that
-  only installs `-dev` package variants, so it refuses catalog and Field
-  packages, which carry `darwin-arm64`;
-- it runs in its own disposable session folder;
-- LEZ Core 0.8.0 is installed and its installed manifest's root hash is
-  compared with the catalog's. `logosctl --root-hash` only chooses between
-  catalog releases and does not check a local file;
-- the JSON-RPC bridge is the test caller, an ordinary module whose identity is
-  `json_rpc_bridge`, exposing read-only methods only.
+`lez-interop.sh` uses the portable logosctl build at revision
+75ecb73, with LEZ Core 0.8.0 verified against its pinned manifest root hash.
 
-Nothing signs, submits or exports keys. The recovery phrase `create_new`
-returns is discarded unread.
-
-| Phase | Check | Covers |
+| Phase | Validation | Native result |
 |---|---|---|
-| A | Creates an official-LEZ-Wallet-style wallet W0 (that app's `config.json` shape, `create_new`, `save`) | fixture for T1 |
-| A | With W0 open, `get_sequencer_addr` is non-empty | E2: another app's wallet is detectable |
-| A | A second `create_new` is refused and writes nothing; `open` returns an error code | single handle, and the code Field must map |
-| A | The bridge lists W0's accounts | E1: another module uses a session it did not open |
-| A | The bridge calls `field_wallet.caller_identity` | E7: every bridge client arrives as one module |
-| A | Field refuses wallet methods to the bridge and to the operator CLI | Field's own boundary |
-| B | W0 reopens after a restart with identical accounts; a wrong password is refused | file round trip |
-| C | Policy: `lez_core` callable only by `field_wallet`, `field_wallet` by the bridge. Bridge to LEZ Core is refused, bridge to Field allowed | negative control, and specificity |
-| D | Policy: `lez_core` callable only by the bridge. Bridge to LEZ Core allowed | positive control, same caller |
-| E | Plain `enforce` (rules derived from declared dependencies). The bridge declares none and is refused | default enforce behaviour |
+| A | Official-style disposable wallet creation and persistence | PASS |
+| A | Existing wallet session detection | PASS |
+| A | Second wallet creation refused without writing storage | PASS |
+| A | Operator CLI denied protected Field wallet methods | PASS |
+| B | Wrong password rejected | PASS |
+| B | Restart and exact account identity preservation | PASS |
+| C | Authorized native Field to LEZ Core call | PASS |
+| D | Explicitly denied native Field to LEZ Core call | PASS |
 
-`--field-wallet DIR` reads a copy of a Field-created disposable wallet through
-LEZ Core alone, the path the official app uses (T2).
+### Guided Basecamp validation
 
-### One guided Basecamp session (`.v04-validation/bc5.sh`)
+The canonical runner is `scripts/basecamp/bc5.sh`.
 
-The script runs the automated checks, then three short launches of one
-disposable sandbox, then the T2 read-back:
+| Check | Native result |
+|---|---|
+| Official-style LEZ wallet opens in Field without its recovery phrase | PASS |
+| Selected account identity preserved | PASS |
+| Default wallet creation under enforced policy | PASS |
+| Recovery backup confirmation | PASS |
+| Unauthorized Field startup blocked | PASS |
+| Explicit runtime policy denial recorded | PASS |
+| Wallet files unchanged during denied session | PASS |
+| Field-created wallet reopened through LEZ Core alone | PASS |
+| Exact selected public account ID preserved | PASS |
+| Original files unchanged during independent read-back | PASS |
 
-| Launch | Policy | Steps | Expected Field operations |
-|---|---|---|---|
-| 1 | none | Install LEZ Core, Field core and Field UI from files; open W0 with "Choose wallet folder…" | `open=ok` (T1: official-style wallet, no phrase) |
-| 2 | `lez_core` callable only by `field_wallet` | Create `p1b-field` | `create_named=ok`, `recovery_backup=ok` (positive control under `enforce`) |
-| 3 | `lez_core` not callable by `field_wallet` | Try to unlock `p1b-field` | `open=fail` (negative control) |
+The successful positive control explicitly permits both
+field_wallet_ui to field_wallet and field_wallet to lez_core.
 
-The script records the current environment first, with a read-only
-inventory.
+The negative control permits the UI to contact Field, but denies
+Field access to LEZ Core. Field refuses startup with
+dependency_not_ready before an unlock operation can occur.
 
-### Native module-to-module calls (Observer's approach)
+### Evidence and limitations
 
-Observer moved from the HTTP bridge to native calls: its core module calls
-`chat_module` through the generated typed client, under its own module
-identity, and hands results to its child process over a private socket. For
-authorization tests the bridge already provides exactly that kind of caller
-(a loaded module calling `lez_core` by name under its own identity), so no
-probe module is built. If Field later needs a native companion process,
-Observer's pattern is the model.
+Operator-produced native evidence, December 5, 2026:
 
-### Not run natively, by decision
+- Headless regression: lez-interop-20261205-135547.
+- Basecamp sandbox: field-wallet-basecamp-p1-20261205-135607.
+- Independent read-back: lez-interop-20261205-141406.
 
-- **Field's behaviour when the official app holds the wallet (T3, T4).** Its
-  behaviour is source-confirmed: `lez_core` refuses, and Field's create and
-  restore stop. The detection signal is checked automatically in phase A. The
-  user-facing refusal is the B1 fix below, verified by its tests and a later
-  regression.
-- **Accounts and other apps that sign through `lez_core`.** These are
-  source-confirmed (E1), and phase A demonstrates the shared session without
-  signing.
-- **Running alongside the official app in one profile.** Deferred; that app
-  is not needed to validate Field.
+The guided checks passed individually after correcting the policies
+and adapting the procedure to the first-wallet creation flow.
+The consolidated runner has passed syntax validation but has not
+yet completed a fresh end-to-end run.
+
+No transaction submission was tested. Personal wallet files remained
+unchanged. Compatibility was tested using an official-style fixture,
+not a simultaneous official Wallet UI session.
+
+Independent inbound module authorization, cross-module shared-session
+access and default enforce behavior still require native validation.
+Operator CLI rejection does not establish those properties.
+
+### UI defects identified
+
+- First-wallet creation does not offer a custom wallet name.
+- Account dropdown contains an unreadable white menu item.
+- Dependency denial is presented as a generic startup failure.
 
 ## Release blockers (Field) and deferred upstream work
 
@@ -518,7 +514,7 @@ Observer's pattern is the model.
 | B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Under Basecamp, keep them in Field's instance persistence folder (which follows `--user-dir`); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
 | B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
 | B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
-| B6 | **bc5 passes** (automated checks and the three launches) | — | `.basecamp-out/bc5.txt` |
+| B6 | **Consolidated native regression** | Individual checks passed; corrected runner awaits end-to-end validation | Native regression report |
 
 ### Deferred upstream (not Field's to fix; track and disclose)
 
