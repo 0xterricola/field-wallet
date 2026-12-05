@@ -12,6 +12,7 @@
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
 #include "wallet_lifecycle_gate.h"
+#include "wallet_display.h"
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
 #include "submission_gate.h"
@@ -278,7 +279,7 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
 
     if (std::filesystem::exists(default_paths.config) &&
         std::filesystem::exists(default_paths.storage))
-        wallets.push_back({"default", "LEZ Wallet", default_paths});
+        wallets.push_back({field::kSharedDefaultWalletId, "LEZ Wallet", default_paths});
 
     const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
     std::error_code ec;
@@ -1050,6 +1051,9 @@ std::string FieldWalletModule::wallet_list_saved()
         wallets.push_back({
             {"id", wallet.id},
             {"name", wallet.name},
+            // The shared default wallet may belong to any LEZ app; named
+            // wallets are Field's own (wallet_display.h).
+            {"kind", field::savedWalletKind(wallet.id)},
             {"configPath", wallet.paths.config},
             {"storagePath", wallet.paths.storage},
             // Backup not yet confirmed: the wallet cannot be opened until
@@ -1069,6 +1073,7 @@ std::string FieldWalletModule::wallet_list_saved()
         wallets.push_back({
             {"id", restore.name},
             {"name", restore.name},
+            {"kind", field::kSavedWalletKindNamed},
             {"configPath", restore.paths.config},
             {"storagePath", restore.paths.storage},
             {"recoveryPending", false},
@@ -1081,6 +1086,34 @@ std::string FieldWalletModule::wallet_list_saved()
     out["ok"] = true;
     out["wallets"] = wallets;
 
+    return out.dump();
+}
+
+std::string FieldWalletModule::wallet_display_metadata_location()
+{
+    if (auto refused = refuseIfNotOperational("wallet_display_metadata_location"))
+        return *refused;
+
+    nlohmann::json out;
+
+    // Only Field's own UI keeps display metadata, and only for this profile.
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return out.dump();
+    }
+
+    // The operational guard holds this folder's instance lock, so the folder
+    // exists and no other Field process writes to it.
+    const auto file = field::displayMetadataFileIn(instancePersistencePath());
+    if (!file.has_value()) {
+        out["ok"] = false;
+        out["code"] = "display_metadata_unavailable";
+        return out.dump();
+    }
+
+    out["ok"] = true;
+    out["path"] = *file;
     return out.dump();
 }
 

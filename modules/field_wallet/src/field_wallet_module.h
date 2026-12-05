@@ -45,8 +45,11 @@ public:
     /// Confirm that the recovery phrase has been backed up.
     std::string wallet_confirm_recovery_backup(const std::string& storage_path);
 
-    /// List Field-managed wallet vaults available on disk.
+    /// List the shared default LEZ wallet and Field's named wallets on disk.
     std::string wallet_list_saved();
+
+    /// Return the profile-local file for the Field UI's display metadata.
+    std::string wallet_display_metadata_location();
 
     /// Create another named Field wallet without replacing an existing wallet.
     std::string wallet_create_named(const std::string& wallet_name, const std::string& password, const std::string& sequencer_addr);

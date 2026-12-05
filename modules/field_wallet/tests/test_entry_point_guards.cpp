@@ -171,3 +171,17 @@ LOGOS_TEST(external_session_guard_precedes_wallet_mutation)
         LOGOS_ASSERT_TRUE(auth < guard && guard < boundary);
     }
 }
+
+LOGOS_TEST(display_metadata_location_is_restricted_to_the_field_ui)
+{
+    const std::string marker = "\nstd::string FieldWalletModule::wallet_display_metadata_location()";
+    const std::size_t at = kModuleSource.find(marker);
+    LOGOS_ASSERT_TRUE(at != std::string::npos);
+    const std::size_t end = kModuleSource.find("\nstd::string FieldWalletModule::", at + marker.size());
+    const std::string body = kModuleSource.substr(at, end - at);
+    LOGOS_ASSERT_TRUE(body.find("field::isTrustedApprovalCaller(logos::currentCaller())") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("instancePersistencePath()") != std::string::npos);
+    // No fallback to a host-wide location.
+    LOGOS_ASSERT_TRUE(body.find("QStandardPaths") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("getenv") == std::string::npos);
+}
