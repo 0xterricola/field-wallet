@@ -43,15 +43,18 @@ while [ $# -gt 0 ]; do
 done
 
 # --- tools and packages (reused when present; nothing of Field is rebuilt) ---
+# The portable build is required: the default (dev) build only installs
+# "-dev" package variants, while catalog and Field packages carry the portable
+# darwin-arm64 variant. Same pinned revision; the dev build is kept unused.
 LOGOSCTL="${LOGOSCTL:-}"
 if [ -z "$LOGOSCTL" ]; then
-  link="$WT/.basecamp-out/logosctl-$LCLI_REV"
-  if [ ! -x "$link/bin/logosctl" ]; then
-    note "building logosctl $LCLI_REV once (upstream tool, kept at $link)"
-    nix build "github:logos-co/logos-logoscore-cli/$LCLI_REV" --out-link "$link" >> "$OUT/build.log" 2>&1 ||
-      die "could not build logosctl (see $OUT/build.log)"
+  link="$WT/.basecamp-out/logosctl-$LCLI_REV-portable"
+  if [ ! -e "$link" ]; then
+    note "building portable logosctl $LCLI_REV once (upstream tool, kept at $link)"
+    nix build "github:logos-co/logos-logoscore-cli/$LCLI_REV#ctl-bundle-dir" --out-link "$link" >> "$OUT/build.log" 2>&1 ||
+      die "could not build portable logosctl (see $OUT/build.log)"
   fi
-  LOGOSCTL="$link/bin/logosctl"
+  LOGOSCTL="$(find -L "$link" -name logosctl -type f -perm -u+x 2>/dev/null | head -1)"
 fi
 [ -x "$LOGOSCTL" ] || die "logosctl not executable: $LOGOSCTL"
 note "logosctl: $("$LOGOSCTL" --version 2>/dev/null | head -1)"
@@ -134,12 +137,27 @@ for a in (d if isinstance(d, list) else []):
     if isinstance(a, dict): out.append(str(a.get("account_id", ""))[:8])
 print(",".join(sorted(out)))' 2>/dev/null; }
 
+pkg_install() {  # $1 label, $2 file; output kept; a platform-variant mismatch is named as such
+  local log="$OUT/install-$1.log"
+  if ! L package install --file "$2" -y > "$log" 2>&1; then
+    tail -5 "$log" | sed 's/^/      /' | tee -a "$REP"
+    grep -q 'no variant matching this platform' "$log" "$S"/logs/daemon*.log 2>/dev/null &&
+      die "$1: runtime/package variant mismatch (not an integrity failure): $(grep -ho 'tried \[[^]]*\], package provides \[[^]]*\]' "$S"/logs/daemon*.log | tail -1)"
+    die "$1 package did not install (see $log)"
+  fi
+}
 install_pkgs() {
-  L package install --file "$LEZ_LGX" --root-hash "$LEZ_ROOT" -y >/dev/null 2>>"$OUT/calls.err" ||
-    die "LEZ Core 0.8.0 package did not install or did not match its pinned root hash"
-  pass "LEZ Core 0.8.0 installed, pinned to root hash ${LEZ_ROOT:0:12}"
-  L package install --file "$FIELD_LGX" -y >/dev/null 2>>"$OUT/calls.err" || die "Field core package did not install"
-  [ -n "$BRIDGE_LGX" ] && { L package install --file "$BRIDGE_LGX" -y >/dev/null 2>>"$OUT/calls.err" || die "bridge package did not install"; }
+  # Integrity: --root-hash only picks between catalog releases, so the pin is
+  # checked here against the installed manifest (the package manager verifies
+  # the package's own hashes while installing).
+  pkg_install lez_core "$LEZ_LGX"
+  local m; m="$(find "$S" -path '*/lez_core/manifest.json' -not -path '*/cache/*' 2>/dev/null | head -1)"
+  [ -n "$m" ] || die "LEZ Core installed but its manifest was not found"
+  local root; root="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("hashes",{}).get("root",""))' "$m")"
+  [ "$root" = "$LEZ_ROOT" ] && pass "LEZ Core 0.8.0 installed; root hash matches the pin (${LEZ_ROOT:0:12})" ||
+    die "integrity: installed LEZ Core root hash ${root:-none} does not match the pin $LEZ_ROOT"
+  pkg_install field_wallet "$FIELD_LGX"
+  [ -n "$BRIDGE_LGX" ] && pkg_install json_rpc_bridge "$BRIDGE_LGX"
   return 0
 }
 

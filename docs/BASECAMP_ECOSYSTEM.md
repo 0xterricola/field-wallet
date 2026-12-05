@@ -440,9 +440,14 @@ not run.
 
 The script needs no Basecamp profile, no preferences and no personal wallet:
 - `logosctl` is pinned to `75ecb73`, the logoscore CLI revision that uses
-  liblogos `af19e51`, the runtime Basecamp 0.4.0 ships;
+  liblogos `af19e51`, the runtime Basecamp 0.4.0 ships. It is the portable
+  build (`#ctl-bundle-dir`): the default build is a development runtime that
+  only installs `-dev` package variants, so it refuses catalog and Field
+  packages, which carry `darwin-arm64`;
 - it runs in its own disposable session folder;
-- LEZ Core 0.8.0 is installed pinned to its catalog root hash;
+- LEZ Core 0.8.0 is installed and its installed manifest's root hash is
+  compared with the catalog's. `logosctl --root-hash` only chooses between
+  catalog releases and does not check a local file;
 - the JSON-RPC bridge is the test caller, an ordinary module whose identity is
   `json_rpc_bridge`, exposing read-only methods only.
 
@@ -479,6 +484,16 @@ disposable sandbox, then the T2 read-back:
 The script records the current environment first, with a read-only
 inventory.
 
+### Native module-to-module calls (Observer's approach)
+
+Observer moved from the HTTP bridge to native calls: its core module calls
+`chat_module` through the generated typed client, under its own module
+identity, and hands results to its child process over a private socket. For
+authorization tests the bridge already provides exactly that kind of caller
+(a loaded module calling `lez_core` by name under its own identity), so no
+probe module is built. If Field later needs a native companion process,
+Observer's pattern is the model.
+
 ### Not run natively, by decision
 
 - **Field's behaviour when the official app holds the wallet (T3, T4).** Its
@@ -502,7 +517,7 @@ inventory.
 | B2 | **E3: shared default wallet.** Field's default wallet is the official app's default wallet | Label it as shared with other LEZ apps in the wallet list. Field's `.field-*` markers are ignored by the official app (source: it reads only `config.json` and `storage.json`) | QML test; T1 from bc5 |
 | B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Under Basecamp, keep them in Field's instance persistence folder (which follows `--user-dir`); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
 | B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
-| B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Decide: sign Field's packages and publish the signer for pinning (preferred, if the release tooling supports it), or publish unsigned with the catalog's sha256 pins and say so plainly | Catalog dry run in a disposable profile |
+| B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
 | B6 | **bc5 passes** (automated checks and the three launches) | — | `.basecamp-out/bc5.txt` |
 
 ### Deferred upstream (not Field's to fix; track and disclose)
