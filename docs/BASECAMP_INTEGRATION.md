@@ -257,6 +257,17 @@ without opening a form; click the open wallet's row to return to it; quit.
 Expected operations: `create_named` (or `create`) ok and `recovery_backup` ok;
 `restore_named` must not appear.
 
+### P1.1 completion (2026-12-04, `46d30b7`)
+
+Native regression passed, sandbox `~/.field-wallet-basecamp-p1-20261204-175936`:
+QML 24/24 (after `46d30b7`, which makes the lock test wait for the selection
+layout before clicking; the production lock was unchanged), backend and amount
+suites passing, 1,582 inspector checks passing, Create and Import dimmed with
+the restart notice while a wallet was open and the open wallet reachable from
+its row, storage and display metadata confined to the sandbox, real Logos data
+unchanged. P1.1 is complete; the evidence stays in place, alongside the
+earlier sessions in `~/.field-wallet-basecamp-p1-20261204-111959`.
+
 ### Deferred: safe wallet closure (upstream)
 
 Switching wallets without a restart is deferred. Findings (2026-12-04):
@@ -303,14 +314,13 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
   load, the backend answers, port 3768 never listens, and the real profile is
   unchanged.
 
-### P1.1 Wallet lifecycle — done, regression pending
+### P1.1 Wallet lifecycle — done (2026-12-04)
 
 - Done natively: create with phrase confirmation, public and private
   accounts, renames, persistence across restart, wrong password refused,
   restore with matching identity, storage and display metadata confined to the
-  sandbox.
-- Open: native lifecycle regression (bc3) for `30ae461` passes. One wallet per
-  session stays; safe closure is deferred upstream (see above).
+  sandbox, and the lifecycle-lock regression at `46d30b7`.
+- One wallet per session stays; safe closure is deferred upstream (see above).
 
 ### P1.1b Existing wallet and ecosystem compatibility — clearance for P1.3
 
