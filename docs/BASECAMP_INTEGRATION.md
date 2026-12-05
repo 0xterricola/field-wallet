@@ -217,6 +217,75 @@ with `wallet_already_open`. Fixed in `30ae461`: create and import are refused
 unless the core confirms no wallet is open, and the selection screen dims both
 actions and shows the restart notice while a wallet is open.
 
+### Lifecycle remediation review (`30ae461`, `42fcdf2`)
+
+The single-wallet session restriction stays. The remediation narrows what the
+UI offers; it does not change what the core allows.
+
+- Core guards unchanged: `wallet_create_requires_restart`,
+  `wallet_already_open` (create and restore), `wallet_open_requires_restart`
+  and `wallet_switch_requires_restart` still refuse while Field holds a wallet.
+- Backend (`confirmNoWalletOpen`): create, create-named and import ask
+  `wallet_status` first and proceed only on a readable `ok` reply whose state
+  is not `open`. A failed or unreadable status refuses locally. This is a
+  convenience check in front of the core, not a replacement for it.
+- UI: `walletLifecycleLocked` (`walletState === "open"`) dims
+  "+ Create wallet" and "Import wallet" and shows the restart notice instead of
+  opening a flow. Choosing another saved wallet already showed the
+  switch-requires-restart notice; returning to the open wallet still works.
+- `recovery_pending` takes precedence over `open` in `wallet_status`, so the
+  lock does not apply in that state. This is not reachable from the selection
+  screen: the recovery-backup screen covers it while the state is
+  `recovery_pending`, and the core guard still refuses if it were reached.
+- Field's checks see only Field's own handle. A wallet opened in the shared
+  `lez_core` by another app is not visible to `wallet_status`; see
+  [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md), finding E2.
+- `42fcdf2`: `sandbox.sh` takes per-session `SANDBOX_STEPS` and checks
+  `EXPECT_OPS` / `FORBID_OPS` against the wallet-operations log, so a session
+  that performed no wallet operation reports itself as runtime-only rather
+  than passing silently.
+
+Automated: `checks.py` tests pass; the backend and QML tests for the lock run
+first in the native regression (`.v04-validation/bc3.sh`), which stops before
+the Basecamp session if any fails.
+
+Native regression (bc3, one disposable session): install both packages; create
+one wallet and confirm its phrase; click the wallet name pill at the top right
+of the Field header to return to the selection screen; confirm "+ Create
+wallet" and "Import wallet" are dimmed and each click shows the restart notice
+without opening a form; click the open wallet's row to return to it; quit.
+Expected operations: `create_named` (or `create`) ok and `recovery_backup` ok;
+`restore_named` must not appear.
+
+### Deferred: safe wallet closure (upstream)
+
+Switching wallets without a restart is deferred. Findings (2026-12-04):
+
+- LEZ v0.4.1 `wallet_ffi_destroy` releases a wallet in-process; the shared
+  Tokio runtime survives, wallet code spawns no background tasks, and destroy
+  does not save.
+- LEZ Core 0.8.0 (`bffb708`, upstream HEAD) has no close method. It calls
+  `wallet_ffi_destroy` only from its destructor, and `open` / `create_new`
+  refuse while a handle exists. `reset_storage` deletes wallet storage and the
+  sequencer database without releasing the handle: it is not a close and Field
+  must never use it as one.
+- Basecamp 0.4.0 can unload a module with its dependents (graceful exit, up to
+  10 s for `aboutToUnload()`, destructor, then SIGKILL at 12 s). Only the user
+  can trigger it, other `lez_core` dependents are unloaded too, a kill skips
+  the destructor, and atomic saves are unverified. Not a safe switch.
+
+Requirements before in-process switching:
+
+1. Upstream `lez_core` `close()`: save, then `wallet_ffi_destroy`, clear the
+   handle; refuse while a sync, restore or sequencer operation runs; report
+   whether a handle is open and who opened it (see the ecosystem findings).
+2. Field resets every wallet-scoped state on close: provider grants and the
+   transaction journal re-scoped, pending provider requests rejected (not
+   dropped), restore gate, sync-incomplete and recovery markers, quarantine,
+   cached accounts and balances, display state.
+3. Tests: close during sync or restore is refused; reopen yields no state from
+   the previous wallet; a native session switches two disposable wallets.
+
 ## P1 roadmap and acceptance criteria
 
 ### P1.0 Checkpoint 1: Field launches inside Basecamp 0.4.0
