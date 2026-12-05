@@ -158,9 +158,10 @@ official app sees on disk. Whether the official app ignores these files is
 At startup `lez_wallet_ui` reopens `configPath` / `storagePath` from
 `QSettings("Logos", "ExecutionZoneWalletUI")` whenever those files exist. On
 macOS that is per user, not per Basecamp profile, so a second profile (or a
-disposable one) offers the wallet last used in another profile. `sandbox.sh`
-parks these keys for each session and restores them afterwards. Same class as
-E5.
+disposable one) offers the wallet last used in another profile. Neither the
+official app nor Basecamp offers a supported override for these preferences,
+so native tests run in a separate macOS account (see the native procedure).
+Same class as E5.
 
 **E4 — Locking is advisory and Field-only (medium) [S]**
 
@@ -300,9 +301,75 @@ granularity. [S; native confirmation in session 6]
   session ownership, Accounts and similar apps ask the owning wallet to sign
   (LP-0021 provider or intents) instead of using the handle directly.
 
-Recommendation: file the upstream request for `lez_core` session ownership.
-Until then, document E1 together with the hardened policy mode, and do not
-claim exclusive access in default Basecamp.
+Recommendation: file the upstream request (below). Until then, document E1
+together with the hardened policy mode, and do not claim exclusive access in
+default Basecamp.
+
+### Package identity and substitution [S, D]
+
+- **The runtime binds identity to the installed package name.** The plugin's
+  own `name()` must match, and `logos_host` refuses a mismatch, so a binary
+  cannot run under a name it does not implement.
+- **Basecamp's install trust (`InstallTrust`) guards some names.** Basecamp's
+  own apps and the names it calls modules under (`core`, `core_service`,
+  `main_ui`, `logos_link`) never install. Bundled and package-manager names
+  install only from Logos. A replacement signed by another publisher is
+  flagged (`replacesSignedBy`), and so is one replacing an unverifiable copy
+  (`replacesUnverified`). Approved plans pin each package by signer or by the
+  catalog's sha256.
+- **`field_wallet`, `field_wallet_ui`, `lez_wallet_ui` and `lez_core` are
+  ordinary names.** The official catalog carries no signatures, so the
+  substitution guard reduces to a warning in a dialog the user can approve.
+  Any local `.lgx` the user installs through Package Manager may claim them.
+- **Consequence for policies.** `allowedCallers` names a package, not a
+  publisher. Whoever installs a package under an allowed name inherits the
+  access: under hardened mode, that is a replacement named `field_wallet`. The
+  liblogos specification lists this as open until signature enforcement, and
+  same-user filesystem writes are outside the module model altogether.
+- **Required before relying on policies in production:**
+  - Field's catalog signs its packages, and users pin its signer.
+  - Upstream, allowed callers are bound to a publisher key or package digest
+    rather than a bare name.
+
+### Is session ownership enough?
+
+`lez_core` session ownership means: record the caller that opened or created
+the wallet, and refuse wallet-bound methods to every other caller. It closes
+E1's direct bypass of signing, key export, save and restore on an open
+wallet. Its sufficiency depends on what non-owners keep:
+
+- **If non-owners keep nothing** (owner-only while a wallet is open), it is
+  sufficient for E1. Other apps then reach the wallet only through the owning
+  wallet's provider API or intents, which is the LP-0021 model.
+- **If non-owners keep any read access, ownership alone is not enough.**
+  Reads are not harmless:
+  - private-account state and balances are the privacy LEZ exists to give;
+  - the set of public accounts one person holds links them together;
+  - key-management calls (create account, restore, reset, save) change the
+    vault itself.
+- **Separate capabilities would then be required**, enforced in `lez_core`
+  against `currentCaller()`:
+
+  | Capability | Who may hold it |
+  |---|---|
+  | public read | grantable |
+  | private read | owner only |
+  | key management | owner only |
+  | signing and submission | owner only; others obtain signatures through the owner's approval flow |
+
+- **What ownership does not cover:**
+  - **Lifecycle:** what happens when the owner unloads or crashes. The handle
+    must be destroyed or locked, never inherited.
+  - **Identity strength:** ownership is only as strong as the package name
+    (see above).
+  - **Same-user file access:** another process can still read the encrypted
+    `storage.json`; the password remains the barrier.
+
+Upstream request, in two tiers:
+1. Owner-only access to every wallet-bound method while a wallet is open,
+   plus a status call that names the owner (this also solves E2).
+2. A capability split for read, key management and signing, if Logos wants
+   non-wallet apps to read without a wallet's mediation.
 
 ## Onboarding architecture
 
@@ -364,49 +431,78 @@ participants. The module-catalog requirement for core and UI packages is
 unchanged, so P1.3 remains required. `LP-0021_ALIGNMENT.md` should be
 refreshed separately.
 
-## Native interoperability test plan
+## Native interoperability procedure
 
-All runs use `scripts/basecamp/sandbox.sh` (fresh `--user-dir`, its own
-`HOME` and LEZ home, settings redirected), disposable wallets with throwaway
-passwords, no funds, and submission disabled. The official LEZ Wallet and
-Accounts are installed into the sandbox profile only, from LGX files fetched
-for the purpose; nothing is installed into the real profile. Each run uses
-`SANDBOX_STEPS`, `EXPECT_OPS` and `FORBID_OPS`.
+### Safety design
 
-Snapshot `defaults export` for `Logos.ExecutionZoneWalletUI` before and after
-each run, and add it to the prefs-diff allowlist only where it is expected.
+- **A separate macOS test account, not preference parking.** Basecamp's
+  AppKit keys, the official LEZ Wallet's saved paths and Qt's native settings
+  are per user, and none of them has a supported override.
+  `CFFIXED_USER_HOME` is undocumented on current macOS, and its failure mode
+  would write the real preferences. A standard test account (or a macOS VM)
+  gives:
+  - separate preferences and keychain;
+  - your `~/Library`, which is mode 700, unreadable from it, so neither the
+    official app nor a file dialog can reach your wallets or Basecamp data.
 
-| # | Scenario | Steps | Pass condition |
-|---|---|---|---|
-| T1 | Official wallet, then Field | Create a wallet in LEZ Wallet, quit, restart, open Field | Field lists the default wallet as configured; unlocking with the same password shows the same public account IDs; no phrase asked |
-| T2 | Field wallet, then official app | Create a named wallet in Field, restart, open it in LEZ Wallet through "I already have a wallet" using `wallets/<name>/` | Same account IDs; LEZ Wallet saves without error; Field reopens it afterwards |
-| T3 | Wallet already open at Field start | Open a wallet in LEZ Wallet, then open Field | Field does not show the wallet as openable without warning; create, import and open refuse without changing files. Record the exact messages (input for requirement 1) |
-| T4 | Both apps running | Field opens wallet A; then open LEZ Wallet | LEZ Wallet reports another wallet open; no storage change; Field remains usable |
-| T5 | File compatibility | Byte hash of `storage.json` and `config.json` before and after each app opens and saves; list the sidecars | Only expected changes; LEZ Wallet behaves the same with Field's sidecars present |
-| T6 | Unauthorized cross-module use (E1) | Field opens an unfunded disposable wallet; open Accounts and attempt a registry write | Expected today: Accounts reads Field's wallet without approval and stops with "no public account … holds" (no funds, no broadcast). Evidence for E1; the fix is upstream |
-| T7 | Storage and session isolation | After T1–T6: real profile, LEZ home and prefs unchanged; Field's metadata only in the sandbox settings file | `sandbox.sh` PASS |
-| T8 | Restart behaviour | Restart Basecamp between steps; unload and reload LEZ Wallet only (Field loaded) | No wallet left open after restart; pending recovery and restore markers keep their meaning; unloading LEZ Wallet does not unload `lez_core` |
+  Nothing runs in, or writes to, your account except the bundle step.
+- **Fail-closed preflight** (`sandbox.sh`, `SANDBOX_CLEAN_ACCOUNT=1`).
+  Basecamp is not started unless all of these hold:
+  - the session runs as a user other than you;
+  - your Library is unreadable;
+  - the account holds no wallet files outside the sandbox;
+  - the official app's saved paths, if any, point inside the sandbox.
 
-T6 must not use a funded wallet. If Accounts finds a payer, the run is stopped.
+  The official app's other discovery path, `lez_core.wallet_dir()`, is inside
+  the sandbox profile.
+- **No broadcast path is exercised.**
+  - Accounts is not installed: its only `lez_core` use signs and submits,
+    possibly through a relay, and an installed Accounts fails the session.
+    Basecamp starts without `LOGOS_ACCOUNTS_LEZ_PAYER`, the override that
+    skips its payer search.
+  - Field's submission stays disabled.
+  - The official wallet's accounts are never funded; no faucet, Send or
+    Publish is used.
+  - E1's signing bypass therefore stays source-confirmed (Accounts'
+    `submitToWallet`). Its native evidence is the shared-session read in T4
+    and the policy controls below.
+- **Positive and negative authorization controls.** Session 6 runs two
+  mirror-image policies:
+  - 6a: `lez_core` callable only by `field_wallet`. Field opens W1; the
+    official app is refused.
+  - 6b: `lez_core` callable only by `lez_wallet_ui`. Field is refused; the
+    official app opens W1.
 
-### Guided sessions (`.v04-validation/bc4.sh 1` … `6`)
+  Each identity is both allowed and refused under the same mode, which
+  separates caller-specific enforcement from blanket `enforce` breakage.
+- **Evidence leaves the test account as text only.** The account copies
+  reports, logs, wallet-file listings (hash prefix, size, path) and
+  preference diffs to the bundle's `evidence/` folder; wallet files stay in
+  the test account.
 
-One disposable sandbox, six short Basecamp sessions. Session 1 creates it;
-the others resume it. Field packages are reused from `.basecamp-out` (built at
-`46d30b7`), so there is no rebuild. Each session records Field operations,
-wallet files and markers (diffed against the previous session), module
-versions, preference changes, and counts of refusal lines in the log.
+### Steps
+
+1. **Once:** create a standard macOS user (for example `fieldtest`) in System
+   Settings, log in once, and make sure Basecamp in `/Applications` opens.
+2. **In your account:** `.v04-validation/bc4-bundle.sh`. It copies the
+   sandbox scripts, policies, both Field packages (built at `46d30b7`, no
+   rebuild) and the installed LEZ Core module (code only) into
+   `/Users/Shared/field-p1b-<stamp>/`, with a SHA-256 manifest.
+3. **In the test account:** `bash /Users/Shared/field-p1b-<stamp>/bc4.sh 1`,
+   then `2` to `6`. Each run checks the manifest and the preflight, prints its
+   steps, and copies its evidence back.
 
 | Session | Covers | Field operations checked |
 |---|---|---|
-| 1 | Install the official LEZ Wallet, Accounts and Field; LEZ Wallet creates W0; Field only lists | no open, create or restore |
-| 2 | T1 (Field unlocks W0, no phrase), T4 (LEZ Wallet while Field holds W0), T6 (Accounts on Field's open, unfunded wallet) | `open=ok` |
-| 3 | T3: LEZ Wallet holds W0 first; Field unlock, create and import must all refuse | `open=fail` |
-| 4 | T2a: Field creates named wallet W1 | `create_named=ok`, `recovery_backup=ok` |
-| 5 | T2b and T5: LEZ Wallet opens W1 by path with Field's markers present; T8: unload LEZ Wallet only | no create or restore |
-| 6 | Hardened mode: `lez_core` restricted to `field_wallet`; Field works, LEZ Wallet and Accounts refused | `open=ok` |
+| 1 | Install the official LEZ Wallet (catalog) and Field (bundle); LEZ Wallet creates W0; Field only lists | no open, create, restore or switch |
+| 2 | T1: Field unlocks W0 with its password, no phrase. T4: LEZ Wallet while Field holds W0 | `open=ok` |
+| 3 | T3: LEZ Wallet holds W0; Field unlock, create and import refused | `open=fail`, `create_named=fail`, `restore_named=fail` |
+| 4 | T2a: Field creates W1 | `create_named=ok`, `recovery_backup=ok` |
+| 5 | T2b and T5: LEZ Wallet opens W1 by path beside Field's markers. T8: unload LEZ Wallet only | no open, create or restore |
+| 6 | 6a and 6b mirror-image policies | 6a `open=ok`; 6b `open=fail` |
 
-T7 (isolation) is checked by `sandbox.sh` in every session.
+T6 (Accounts) is not run natively, by design (above). T7 (isolation) is
+checked in every session.
 
 ## Blockers before catalog publication
 
