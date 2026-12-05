@@ -525,7 +525,11 @@ Item {
             view.walletHomeVisible = true
             var create = findChild(view, "homeCreateWalletButton")
             var importButton = findChild(view, "homeImportWalletButton")
-            tryVerify(function() { return create.visible && importButton.visible })
+            // Visible is not laid out: the selection screen's layout positions
+            // the buttons on the next polish, and a click before that lands on
+            // whatever covers a zero-size item.
+            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
+            tryVerify(function() { return laidOut(create) && laidOut(importButton) })
             verify(create.opacity < 1)
             verify(importButton.opacity < 1)
             mouseClick(create)
@@ -542,12 +546,12 @@ Item {
             view.walletHomeNotice = ""
             view.walletHomeVisible = false
             fakeBackend.walletState = "configured"
-            tryVerify(function() { return create.visible })
+            tryVerify(function() { return laidOut(create) })
             compare(create.opacity, 1)
             mouseClick(create)
             verify(view.showCreateAnother)
             view.showCreateAnother = false
-            tryVerify(function() { return importButton.visible })
+            tryVerify(function() { return laidOut(importButton) })
             mouseClick(importButton)
             compare(view.importMode, "choose")
             view.importMode = ""
