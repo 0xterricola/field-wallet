@@ -186,6 +186,29 @@ bridge.
 tests assert it. This limits Field only: as explained above, a module that
 calls LEZ Core directly is not affected by Field's switch.
 
+### Execution safeguards, and what they cannot cover
+
+For when submission is eventually enabled, Field's execution path already:
+
+- executes only wallet-originated, software-signed public-to-public transfers
+  (the execution eligibility policy);
+- runs one execution at a time across all requests, including its final fee
+  re-check, and never alongside a fee review, a wallet switch, open, create
+  or restore, or a zone change; a second attempt is refused at once rather
+  than queued;
+- records the request durably as executing before the first call that could
+  broadcast it, so a crash or an unrecordable result is recovered as
+  "outcome unknown" after a restart and is never sent again;
+- returns a request to pending only when the final dry run proves nothing was
+  sent, and treats every unverified failure as "outcome unknown".
+
+These safeguards are local to Field. They serialize Field's own calls in one
+Field process; they do not lock LEZ Core. Any other module that the access
+policy allows to call `lez_core` can sign and submit from the same open
+wallet at the same time, and Field can neither see nor prevent it. Only the
+hardened policy above, which lets nothing but Field call LEZ Core, removes
+that path.
+
 ## Wallet names from earlier versions
 
 Wallet names, account names and the last selected account are now stored per
