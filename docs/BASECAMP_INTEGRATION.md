@@ -424,3 +424,31 @@ testnet preview, not a production wallet release.
 
 - Release notes stating the single-wallet session, the shared `lez_core`
   model and its limits; release only after P1.4 sign-off.
+
+## Native onboarding acceptance (2026-12-06)
+
+Implementation revisions: `665608b`, `809daab`.
+Native package source: `d39a839`.
+
+- Independent source review: GO.
+- Native Qt 6.9.2 backend suite: PASS.
+- Native QML suite: 41 passed, zero failed.
+- Portable UI package build and verification: PASS.
+- Native shared wallet creation and recovery backup: PASS.
+- Existing wallet discovery and failed unlock followed by successful retry:
+  PASS, resumed session `20261206-125829`.
+- Wallet configuration and storage unchanged during unlock validation.
+- Runtime isolation and inspector checks: PASS.
+- Existing personal Logos and LEZ data unchanged.
+
+Local evidence: `.basecamp-out/onboarding-d39a839/`.
+
+The unsigned UI candidate was tested with Field Core 0.1.0,
+LEZ Core 0.8.0 and Basecamp 0.4.0 on macOS ARM64.
+
+UI candidate SHA-256:
+`7764e979c4590d7ad466d9be85ca4e7e8d59c2189e1d2d6ccf95cf624e97187c`.
+
+Native runtime evidence was operator-produced. Rendered usability was
+not independently reviewed. Backend disconnection recovery remains
+deferred. Transaction submission remains disabled.
