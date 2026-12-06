@@ -30,6 +30,26 @@
 #                  to that account; nothing is written to the primary user's.
 #   SANDBOX_STATUS_CHECK=report  report, not fail, the Field status check
 #                  (for a session whose policy denies Field its LEZ Core)
+#   SANDBOX_DISPLAY_SETTINGS=runtime  do not set FIELD_WALLET_SETTINGS_FILE:
+#                  Field's display metadata goes where the runtime puts it
+#                  (the field_wallet instance persistence directory reported
+#                  by wallet_display_metadata_location). Default: override,
+#                  redirected to <profile>/field_wallet_ui-display.ini.
+#   EXPECT_DISPLAY_METADATA=1  require exactly one display-metadata.ini, under
+#                  <profile>/module_data/field_wallet/, no copy elsewhere in
+#                  the sandbox and no override file (runtime mode only)
+#   EXPECT_DISPLAY_LABEL / FORBID_DISPLAY_LABEL  newline-separated
+#                  STORAGE_PATH|LABEL entries: the display name stored for
+#                  that wallet must (must not) be LABEL. The storage path is
+#                  tried as given and resolved.
+#   EXPECT_WALLET_FILES_UNCHANGED=1  fail if wallet files or Field markers
+#                  differ from the previous session of this sandbox
+#   FORBID_SUCCESS_OPS  operations that may be refused but must never succeed
+#   SANDBOX_B1_PROBE_FIXTURE=DIR (with SANDBOX_B1_PROBE_PASSWORD)  TEST ONLY:
+#                  enable the field_b1_probe module for this session
+#                  (FIELD_B1_PROBE=1); DIR must be a disposable wallet copy
+#                  inside this sandbox. Otherwise the FIELD_B1_PROBE* variables
+#                  are always removed and the probe, if installed, stays inert.
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -45,9 +65,13 @@
 #   - Qt preferences on macOS are per user and keyed by the application
 #     identity, not the data directory, so they are shared with the real
 #     profile. Field's display metadata is redirected into the sandbox with
-#     FIELD_WALLET_SETTINGS_FILE; Logos preference domains are snapshotted and
+#     FIELD_WALLET_SETTINGS_FILE, or (SANDBOX_DISPLAY_SETTINGS=runtime) left to
+#     the runtime, which places it in the profile's module_data; FIELD_WALLET_
+#     SETTINGS_FILE from the caller is never inherited. Logos preference domains are snapshotted and
 #     any change other than the allowlisted AppKit file-dialog key
-#     co.logos.LogosBasecamp:NSOSPLastRootDirectory fails.
+#     co.logos.LogosBasecamp:NSOSPLastRootDirectory and AppKit's spell-checker
+#     panel geometry keys (NSWindow Frame NSSpellCheckerSpellingPanel,
+#     NSWindow Frame NSSpellCheckerSubstitutionsPanel2) fails.
 #   - SANDBOX_DIR must not exist, must not be or contain a symlink, and must
 #     not overlap the real Logos data or HOME.
 #   - Only the installed LEZ Core module is copied in (to <profile>/modules);
@@ -108,7 +132,7 @@ PROFILE="$SBX/profile"; mkdir -p "$PROFILE/modules" "$SBX/home" "$SBX/lee-home"
 SESSION="$(date +%Y%m%d-%H%M%S)"
 if [ $RESUME = 1 ]; then
   mkdir -p "$SBX/sessions/$SESSION"
-  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt; do
+  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt display-metadata.txt; do
     [ -f "$SBX/$f" ] && mv "$SBX/$f" "$SBX/sessions/$SESSION/previous-$f"
   done
   rm -rf "$SBX/prefs-before" "$SBX/prefs-after" 2>/dev/null
@@ -199,8 +223,27 @@ if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
   BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
   note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
 fi
-env -u LOGOS_ACCOUNTS_LEZ_PAYER HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
-    FIELD_WALLET_DIAGNOSTICS=basic FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini" \
+DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
+DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
+case "$DISPLAY_MODE" in
+  override) note "display metadata: override file $PROFILE/field_wallet_ui-display.ini" ;;
+  runtime) DISPLAY_ENV=(); note "display metadata: runtime location (FIELD_WALLET_SETTINGS_FILE unset)" ;;
+  *) die "SANDBOX_DISPLAY_SETTINGS must be override or runtime" ;;
+esac
+DISPLAY_INI_BEFORE="$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f -exec shasum -a 256 {} + 2>/dev/null | sort)"
+PROBE_ENV=()
+if [ -n "${SANDBOX_B1_PROBE_FIXTURE:-}" ]; then
+  case "$(canon "$SANDBOX_B1_PROBE_FIXTURE")/" in
+    "$(canon "$SBX")/"*) ;;
+    *) die "SANDBOX_B1_PROBE_FIXTURE must be inside this sandbox" ;;
+  esac
+  [ -f "$SANDBOX_B1_PROBE_FIXTURE/.field-b1-disposable" ] || die "SANDBOX_B1_PROBE_FIXTURE is not a marked disposable copy"
+  [ -n "${SANDBOX_B1_PROBE_PASSWORD:-}" ] || die "SANDBOX_B1_PROBE_PASSWORD is required with SANDBOX_B1_PROBE_FIXTURE"
+  PROBE_ENV=(FIELD_B1_PROBE=1 FIELD_B1_PROBE_FIXTURE="$SANDBOX_B1_PROBE_FIXTURE" FIELD_B1_PROBE_PASSWORD="$SANDBOX_B1_PROBE_PASSWORD")
+  note "TEST ONLY: field_b1_probe enabled for this session (fixture ${SANDBOX_B1_PROBE_FIXTURE#$SBX/})"
+fi
+env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
+    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} \
     "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
 BC=$!
 
@@ -334,6 +377,11 @@ fi
 for op in ${FORBID_OPS:-}; do
   grep -qE "field_wallet diag: op=$op " "$LOG" && fail "lifecycle: $op reached the core" || pass "lifecycle: $op never reached the core"
 done
+for op in ${FORBID_SUCCESS_OPS:-}; do
+  grep -qE "field_wallet diag: op=$op ok=true" "$LOG" && fail "lifecycle: $op succeeded" || pass "lifecycle: $op never succeeded"
+done
+grep -qE 'field_b1_probe: active=true' "$LOG" && note "TEST ONLY: field_b1_probe was active this session"
+[ -z "${SANDBOX_B1_PROBE_FIXTURE:-}" ] && grep -qE 'field_b1_probe: (active=true|step=)' "$LOG" && fail "field_b1_probe acted in a session that did not enable it"
 # Wallet files and Field markers: names, sizes and hashes only, never contents.
 ( cd "$PROFILE" && find . -type f \( -name config.json -o -name storage.json -o -name '.field-*' \) 2>/dev/null |
     sort | while read -r f; do printf '%s %s %s\n' "$(shasum -a 256 "$f" | cut -c1-16)" "$(wc -c < "$f" | tr -d ' ')" "$f"; done ) > "$SBX/wallet-files.txt"
@@ -344,6 +392,49 @@ if [ -f "$prev" ]; then
   if diff -q "$prev" "$SBX/wallet-files.txt" >/dev/null; then note "wallet files unchanged since the previous session"
   else note "wallet files changed since the previous session:"; diff "$prev" "$SBX/wallet-files.txt" | grep '^[<>]' | sed 's/^/  /' | tee -a "$REP"; fi
 fi
+if [ "${EXPECT_WALLET_FILES_UNCHANGED:-0}" = 1 ]; then
+  [ -f "$prev" ] && diff -q "$prev" "$SBX/wallet-files.txt" >/dev/null &&
+    pass "wallet files and Field markers unchanged since the previous session" ||
+    fail "wallet files changed, or no previous session to compare (EXPECT_WALLET_FILES_UNCHANGED)"
+fi
+# Field display metadata: location, key names and the labels asked for; never other values.
+DISPLAY_INIS="$(find "$SBX" -type f \( -name display-metadata.ini -o -name field_wallet_ui-display.ini \) -not -path "$SBX/sessions/*" 2>/dev/null | sort)"
+DISPLAY_INI="$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f 2>/dev/null)"
+{ for f in $DISPLAY_INIS; do echo "file ${f#$SBX/}"; python3 "$CHECKS" display-keys "$f" | sed -E 's#([0-9a-f]{12})[0-9a-f]{52}#\1…#g; s/^/  /'; done; } > "$SBX/display-metadata.txt"
+[ -s "$SBX/display-metadata.txt" ] && { note "Field display metadata (key names only):"; sed 's/^/  /' "$SBX/display-metadata.txt" | tee -a "$REP"; }
+if [ "${EXPECT_DISPLAY_METADATA:-0}" = 1 ]; then
+  [ "$DISPLAY_MODE" = runtime ] || fail "EXPECT_DISPLAY_METADATA needs SANDBOX_DISPLAY_SETTINGS=runtime"
+  if [ -n "$DISPLAY_INI" ] && [[ "$DISPLAY_INI" != *$'\n'* ]] && [ "$DISPLAY_INIS" = "$DISPLAY_INI" ]; then
+    pass "display metadata created only in the Field instance directory: ${DISPLAY_INI#$SBX/}"
+  else
+    fail "display metadata not exactly one file under module_data/field_wallet (found: $(echo $DISPLAY_INIS))"
+  fi
+  [ ! -e "$PROFILE/field_wallet_ui-display.ini" ] && pass "no override display file" || fail "override display file present in runtime mode"
+fi
+display_label() {  # STORAGE_PATH -> label on stdout; rc 0 found, 3 none, other unreadable
+  local p="$1" r rc=3 alt
+  [ -n "$DISPLAY_INI" ] && [[ "$DISPLAY_INI" != *$'\n'* ]] || return 2
+  r="$(python3 "$CHECKS" display-label "$DISPLAY_INI" "$p")"; rc=$?
+  if [ $rc = 3 ]; then
+    alt="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$p")"
+    [ "$alt" != "$p" ] && { r="$(python3 "$CHECKS" display-label "$DISPLAY_INI" "$alt")"; rc=$?; }
+  fi
+  printf '%s' "$r"; return $rc
+}
+while IFS= read -r want; do
+  [ -n "$want" ] || continue
+  got="$(display_label "${want%%|*}")"; rc=$?
+  [ $rc = 0 ] && [ "$got" = "${want#*|}" ] && pass "display label '${want#*|}' stored for ${want%%|*}" ||
+    fail "display label for ${want%%|*}: expected '${want#*|}', got '${got}' (rc $rc)"
+done <<< "${EXPECT_DISPLAY_LABEL:-}"
+while IFS= read -r bad; do
+  [ -n "$bad" ] || continue
+  got="$(display_label "${bad%%|*}")"; rc=$?
+  case $rc in
+    0|3) [ "$got" != "${bad#*|}" ] && pass "display label '${bad#*|}' not stored for ${bad%%|*}" || fail "display label '${bad#*|}' leaked into this profile" ;;
+    *) [ "${EXPECT_DISPLAY_METADATA:-0}" = 1 ] && fail "display metadata unreadable for the forbidden-label check" || pass "no display metadata in this profile, so no '${bad#*|}'" ;;
+  esac
+done <<< "${FORBID_DISPLAY_LABEL:-}"
 for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; do
   [ -f "$m" ] && python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("name"), m.get("version"), m.get("type",""))' "$m"
 done 2>/dev/null | sort > "$SBX/modules.txt"
@@ -369,11 +460,15 @@ done
 ALLOWDOM=()
 [ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ] && ALLOWDOM=(--allow-domain co.logos.LogosBasecamp --allow-domain '*ExecutionZoneWalletUI*')
 python3 "$CHECKS" prefs-diff "$SBX/prefs-before" "$SBX/prefs-after" \
-  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory ${ALLOWDOM[@]+"${ALLOWDOM[@]}"} > "$SBX/prefs-diff.txt"
+  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory \
+  --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel' \
+  --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2' ${ALLOWDOM[@]+"${ALLOWDOM[@]}"} > "$SBX/prefs-diff.txt"
 prc=$?; sed 's/^/  /' "$SBX/prefs-diff.txt" | tee -a "$REP"
-[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog key" ||
+[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog and spell-checker panel keys" ||
   fail "shared preferences changed outside the allowlist (originals in $SBX/prefs-before)"
 [ -f "$PROFILE/field_wallet_ui-display.ini" ] && note "Field display metadata kept in the sandbox: $PROFILE/field_wallet_ui-display.ini"
+[ -n "$DISPLAY_INI_BEFORE" ] && [ "$DISPLAY_INI_BEFORE" = "$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f -exec shasum -a 256 {} + 2>/dev/null | sort)" ] &&
+  note "runtime display metadata unchanged this session"
 echo "Log: $LOG"; echo "Report: $REP"
 [ $FAILED = 0 ] && echo "SANDBOX CHECKPOINT: PASS" | tee -a "$REP" || echo "SANDBOX CHECKPOINT: FAIL" | tee -a "$REP"
 exit $FAILED

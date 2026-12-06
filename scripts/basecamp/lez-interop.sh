@@ -10,8 +10,10 @@
 # own session folder: no Basecamp profile, preference, Keychain item or
 # personal wallet is touched. Wallets are disposable and unfunded. Only these
 # LEZ Core calls are made: wallet_dir, create_new, open, save,
-# create_account_public, list_accounts, get_sequencer_addr, version. Nothing
-# signs, submits or exports keys.
+# create_account_public, list_accounts, get_sequencer_addr, version. Field is
+# called only as the operator, to confirm it refuses (wallet_status,
+# wallet_display_metadata_location, wallet_create_named) or for
+# lez_core_version under a policy. Nothing signs, submits or exports keys.
 # Recovery phrases returned by create_new are discarded unread.
 set -uo pipefail
 umask 077
@@ -193,6 +195,15 @@ load field_wallet || die "Field module did not load"
 
 call field_wallet wallet_status
 printf '%s' "$R" | grep -q approval_not_authorized && pass "boundary: Field refuses wallet methods to the operator CLI" || fail "Field answered the operator: $R"
+# Lifecycle and metadata-location requests from the operator CLI. This is the
+# operator boundary only: rejection of another native module (a module caller
+# inside Basecamp) needs a separate caller module and is not covered here.
+call field_wallet wallet_display_metadata_location
+printf '%s' "$R" | grep -q approval_not_authorized && ! printf '%s' "$R" | grep -q display-metadata &&
+  pass "boundary (operator CLI): metadata location refused, no path disclosed" || fail "Field answered metadata location to the operator: $R"
+call field_wallet wallet_create_named "b6-operator" "$PW" "http://127.0.0.1:9"
+printf '%s' "$R" | grep -q approval_not_authorized && [ -z "$(find "$SBX" -path '*field_wallet*' -name storage.json 2>/dev/null)" ] &&
+  pass "boundary (operator CLI): named wallet creation refused, nothing written" || fail "Field answered wallet_create_named to the operator: $R"
 stop_daemon
 
 # ======================================================== phase B: reopen (compatibility round trip)
