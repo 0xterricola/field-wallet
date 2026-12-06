@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "field-wallet",
+  "displayName": "Field Wallet",
+  "description": "Experimental wallet for the Logos Execution Zone.",
+  "homepage": "https://github.com/0xterricola/field-wallet",
+  "indexUrl": "https://0xterricola.github.io/field-wallet/index.json",
+  "trustedSigners": [
+    {
+      "name": "Field Wallet Release",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ"
+    }
+  ]
+}

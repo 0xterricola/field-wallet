@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 2,
+  "repositoryName": "field-wallet",
+  "generatedAt": "2026-12-06T10:59:33Z",
+  "packages": [
+    {
+      "name": "field_wallet",
+      "versions": [
+        {
+          "releasedAt": "2026-12-06T13:50:02Z",
+          "publisherRef": "field_wallet-v0.1.0",
+          "url": "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet.lgx",
+          "size": 3950195,
+          "sha256": "caf23f6a0be1837fcbc284cf755868d443e8f468936108095c997796b1439f45",
+          "rootHash": "eb70091ec54c913ed1f76e3909cda88a8dd466c3eb285a58c74073bdd404a712",
+          "manifest": {
+            "author": "0xterricola",
+            "category": "wallet",
+            "dependencies": [
+              "lez_core"
+            ],
+            "description": "Privacy-preserving wallet provider and approval layer for Logos Execution Zones",
+            "display_name": "Field Wallet",
+            "hashes": {
+              "assets": "8eed4baa175bfa966d6677dc511db37377a97645f25a056bcb464a91ccd41b86",
+              "root": "eb70091ec54c913ed1f76e3909cda88a8dd466c3eb285a58c74073bdd404a712",
+              "variants": "b74f0f71b07837bcce1d1b5461482c8fe25452f604df49bb3f3b0ab1687ef26f",
+              "variants/darwin-arm64": "ad639845f77127bb5f5d641ffd8b39d7a2e1b8289e9749a13ac84f9502950aee"
+            },
+            "icon": "",
+            "main": {
+              "darwin-arm64": "field_wallet_plugin.dylib"
+            },
+            "manifestVersion": "0.6.0",
+            "name": "field_wallet",
+            "type": "core",
+            "version": "0.1.0"
+          },
+          "signature": {
+            "algorithm": "ed25519",
+            "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ",
+            "linkedDids": [],
+            "signature": "tphIKkddohJH4FGA+TB3Itbo2PObK0dhHna4DfKqEXfhJzz6X7dFbLes6gQfTulqrbnJbFUPZ1to+i/o80xwDQ==",
+            "signer": {
+              "name": "Field Wallet Release",
+              "url": "https://github.com/0xterricola/field-wallet"
+            },
+            "version": 1
+          },
+          "urls": [
+            "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet.lgx"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "field_wallet_ui",
+      "versions": [
+        {
+          "releasedAt": "2026-12-06T13:50:02Z",
+          "publisherRef": "field_wallet_ui-v0.1.1",
+          "url": "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet_ui.lgx",
+          "size": 10097498,
+          "sha256": "cba07b06ea9620451a2cdd283a34ac5dc9b93fad11390b4db7cdb6edab587e9b",
+          "rootHash": "f11c43e02e81fe6237eb8fc45b643aef4e28858ec8e0b9a8842af573925636c3",
+          "manifest": {
+            "author": "0xterricola",
+            "category": "wallet",
+            "dependencies": [
+              "field_wallet"
+            ],
+            "description": "Field Wallet interface for Logos Execution Zone accounts, assets, permissions, and transaction approvals",
+            "display_name": "Field Wallet",
+            "hashes": {
+              "assets": "3393c85d6fa467ccbc1d3deb93b2ad460691912a5a7a68e8dfad2208a3690c9d",
+              "root": "f11c43e02e81fe6237eb8fc45b643aef4e28858ec8e0b9a8842af573925636c3",
+              "variants": "e40c35d122b9878a99bb097b4aca953a54f020fb08db8ec5c3eaab05465e3655",
+              "variants/darwin-arm64": "ca6ac73bab937ea0422e4e588e80c520a5b520ac6b8fb1b460b4879585955817"
+            },
+            "icon": "assets/icon.png",
+            "main": {
+              "darwin-arm64": "field_wallet_ui_plugin.dylib"
+            },
+            "manifestVersion": "0.6.0",
+            "name": "field_wallet_ui",
+            "type": "ui_qml",
+            "version": "0.1.1",
+            "view": "qml/FieldWalletView.qml"
+          },
+          "signature": {
+            "algorithm": "ed25519",
+            "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ",
+            "linkedDids": [],
+            "signature": "lYbsMCHYarHbu+M9EQCBRiDjV6GmF0bONaLTWKPGlDeUqAcrnXIW9Fbokqe2bQpwnhkls/kpmCAAoAll6QYsAw==",
+            "signer": {
+              "name": "Field Wallet Release",
+              "url": "https://github.com/0xterricola/field-wallet"
+            },
+            "version": 1
+          },
+          "icon": {
+            "path": "icons/f88924fdc77fd12c56c7fc39854b9437faf084b9a03f5ea3943cee8850a94e3f.png",
+            "sha256": "f88924fdc77fd12c56c7fc39854b9437faf084b9a03f5ea3943cee8850a94e3f",
+            "size": 21258
+          },
+          "urls": [
+            "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet_ui.lgx"
+          ]
+        }
+      ]
+    }
+  ]
+}
