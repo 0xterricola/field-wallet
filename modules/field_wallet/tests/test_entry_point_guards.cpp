@@ -185,3 +185,73 @@ LOGOS_TEST(display_metadata_location_is_restricted_to_the_field_ui)
     LOGOS_ASSERT_TRUE(body.find("QStandardPaths") == std::string::npos);
     LOGOS_ASSERT_TRUE(body.find("getenv") == std::string::npos);
 }
+
+namespace {
+
+std::string functionBody(const std::string& signature)
+{
+    const std::size_t at = kModuleSource.find(signature);
+    if (at == std::string::npos)
+        return {};
+    const std::size_t open = kModuleSource.find("\n{\n", at);
+    const std::size_t close = kModuleSource.find("\n}\n", open);
+    return kModuleSource.substr(open, close - open);
+}
+
+std::size_t countOf(const std::string& text, const std::string& needle)
+{
+    std::size_t n = 0;
+    for (std::size_t at = text.find(needle); at != std::string::npos;
+         at = text.find(needle, at + needle.size()))
+        ++n;
+    return n;
+}
+
+} // namespace
+
+LOGOS_TEST(execution_reaches_lez_only_through_the_eligibility_policy)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+
+    const std::size_t gate = impl.find("if (!field::kTransactionSubmissionEnabled)");
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    const std::size_t first_lez = impl.find("modules().lez_core.");
+    const std::size_t first_transfer = impl.find("runEligibleTransfer(");
+    LOGOS_ASSERT_TRUE(gate != std::string::npos);
+    LOGOS_ASSERT_TRUE(policy != std::string::npos);
+    LOGOS_ASSERT_TRUE(first_lez != std::string::npos);
+    LOGOS_ASSERT_TRUE(first_transfer != std::string::npos);
+    // The closed master switch comes first; the policy precedes every LEZ
+    // call of the execution path, including the fee re-check dry run.
+    LOGOS_ASSERT_TRUE(gate < policy);
+    LOGOS_ASSERT_TRUE(policy < first_lez);
+    LOGOS_ASSERT_TRUE(policy < first_transfer);
+    // The execution path never uses the any-route preview simulation and
+    // never calls a LEZ transfer directly.
+    LOGOS_ASSERT_EQ(countOf(impl, "simulateLezTransfer("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(impl, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer("), std::size_t(2));
+}
+
+LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
+{
+    // Every LEZ transfer call in the module is in one of the two helpers.
+    const std::string eligible = functionBody("std::string runEligibleTransfer(");
+    const std::string simulate = functionBody("std::string simulateLezTransfer(");
+    LOGOS_ASSERT_FALSE(eligible.empty());
+    LOGOS_ASSERT_FALSE(simulate.empty());
+    const std::size_t total = countOf(kModuleSource, "lez_core.transfer_");
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_") +
+                        countOf(simulate, "lez_core.transfer_"),
+                    total);
+    // The eligible path takes the policy's token and calls transfer_public only.
+    LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
+                      kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_public("), std::size_t(1));
+    // The preview simulation is always a dry run.
+    LOGOS_ASSERT_EQ(countOf(simulate, "\"\", true, &error)"), std::size_t(4));
+    LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
+}
