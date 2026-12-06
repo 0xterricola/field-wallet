@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Checks used by scripts/basecamp/sandbox.sh (unit-tested in tests/).
+
+  checks.py prefs-diff BEFORE_DIR AFTER_DIR [--allow DOMAIN:KEY]... [--allow-domain PATTERN]...
+      Compare <domain>.plist files. Prints changed key paths with types and
+      sizes only (never values). Exit 1 on any change not allowlisted, on a
+      new or vanished domain, or on an unreadable file. --allow-domain (a
+      shell-style pattern) reports every change in matching domains, creation
+      included, without failing: only for a separate test account.
+  checks.py scan-markers PATH...
+      Exit 1 if a file contains logos-qt-mcp inspector markers. Qt's standard
+      qmltooling plugins (libqmldbg_*) are reported as information only: they
+      are inert unless the application enables QML debugging.
+  checks.py account-label INI STORAGE_PATH ACCOUNT_ID
+      Print the account display name stored for ACCOUNT_ID in the wallet at
+      STORAGE_PATH (keyed by sha256 of each). Exit 3 when none, 2 unreadable.
+  checks.py probe-result JSON
+      Check the TEST-ONLY field_b1_probe's result file (B1 / module-caller
+      evidence). Prints one PASS/FAIL line per expectation; exit 1 on any FAIL.
+  checks.py display-keys INI
+      List the keys of Field's display-metadata file (QSettings INI written by
+      field_wallet_ui), without values.
+  checks.py display-label INI STORAGE_PATH
+      Print the wallet display name stored for STORAGE_PATH (Field keys it by
+      sha256 of the path). Exit 3 when none is stored, 2 when unreadable.
+  checks.py loaded-libs FILE
+      FILE lists paths of libraries mapped by the running processes. Exit 1 if
+      a Qt QML debug plugin (libqmldbg_*) or a logos-qt-mcp library is loaded.
+  checks.py banner HOST PORT
+      Connect and print the protocol the listener announces first
+      (libp2p multistream, http, none, or unknown).
+"""
+import os, plistlib, re, socket, sys
+
+INSPECTOR_MARKERS = (b"QML_INSPECTOR_PORT", b"Inspector server listening", b"InspectorServer")
+QT_QMLDBG = re.compile(r"/qmltooling/libqmldbg_[a-z_]+\.(dylib|so)$")
+
+
+def _flat(o, p=""):
+    out = {}
+    if isinstance(o, dict):
+        for k, v in o.items():
+            out.update(_flat(v, f"{p}/{k}" if p else k))
+    else:
+        out[p] = o
+    return out
+
+
+def _desc(v):
+    return type(v).__name__ + (f" len={len(v)}" if hasattr(v, "__len__") else "")
+
+
+def prefs_diff(before_dir, after_dir, allow, allow_domains=()):
+    """Return (report_lines, violations)."""
+    import fnmatch
+    lines, bad = [], []
+    free = lambda dom: any(fnmatch.fnmatchcase(dom, p) for p in allow_domains)
+    names = lambda d: {f[:-6] for f in os.listdir(d) if f.endswith(".plist")}
+    b_dom, a_dom = names(before_dir), names(after_dir)
+    for dom in sorted(a_dom - b_dom):
+        (lines if free(dom) else bad).append(f"new preference domain {dom}")
+    for dom in sorted(b_dom - a_dom):
+        (lines if free(dom) else bad).append(f"preference domain vanished {dom}")
+    for dom in sorted(b_dom & a_dom):
+        try:
+            b = _flat(plistlib.load(open(os.path.join(before_dir, dom + ".plist"), "rb")))
+            a = _flat(plistlib.load(open(os.path.join(after_dir, dom + ".plist"), "rb")))
+        except Exception as e:
+            bad.append(f"{dom}: unreadable ({type(e).__name__})")
+            continue
+        for k in sorted(set(a) | set(b)):
+            if k in a and k in b and a[k] == b[k]:
+                continue
+            kind = "added" if k not in b else "removed" if k not in a else "changed"
+            line = f"{dom}: {kind} {k} [{_desc(b[k]) if k in b else '-'} -> {_desc(a[k]) if k in a else '-'}]"
+            lines.append(line)
+            if f"{dom}:{k}" not in allow and not free(dom):
+                bad.append(line)
+    return lines, bad
+
+
+def scan_markers(paths):
+    """Return (inspector_hits, qt_qmldbg_plugins)."""
+    hits, qt = [], []
+    files = []
+    for p in paths:
+        if os.path.isdir(p):
+            for root, _, fs in os.walk(p):
+                files += [os.path.join(root, f) for f in fs]
+        elif os.path.isfile(p):
+            files.append(p)
+    for f in files:
+        if QT_QMLDBG.search(f):
+            qt.append(f)
+            continue
+        try:
+            data = open(f, "rb").read()
+        except OSError:
+            continue
+        if any(m in data for m in INSPECTOR_MARKERS):
+            hits.append(f)
+    return hits, qt
+
+
+def loaded_libs(listing):
+    bad = []
+    for line in listing.splitlines():
+        path = line.strip()
+        if QT_QMLDBG.search(path) or "qml-inspector" in path or "logos-qt-mcp" in path:
+            bad.append(path)
+    return sorted(set(bad))
+
+
+def ini_entries(path):
+    """QSettings IniFormat: [section] then key=value; '\\' in a key is '/',
+    %XX is an escaped byte; [General] holds top-level keys."""
+    import urllib.parse
+    out, section = {}, "General"
+    for raw in open(path, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = urllib.parse.unquote(line[1:-1].replace("\\", "/"))
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = urllib.parse.unquote(key.strip().replace("\\", "/"))
+        value = value.strip()
+        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        out[key if section == "General" else section + "/" + key] = value
+    return out
+
+
+def wallet_display_key(storage_path):
+    import hashlib
+    return "walletDisplay/" + hashlib.sha256(storage_path.encode("utf-8")).hexdigest()
+
+
+def display_label(ini, storage_path):
+    return ini_entries(ini).get(wallet_display_key(storage_path) + "/displayName")
+
+
+PROBE_EXPECT = [
+    # (label, path in the result, predicate)
+    ("probe enabled only by the validation sandbox", ("active",), lambda v: v is True),
+    ("LEZ Core had no wallet open before the probe (fresh session)", ("steps", "lez_before", "wallet_open"), lambda v: v is False),
+    ("probe opened the disposable fixture copy in the shared LEZ Core", ("steps", "lez_open", "rc"), lambda v: v == 0),
+    ("LEZ Core reports a wallet open by another caller", ("steps", "lez_after", "wallet_open"), lambda v: v is True),
+    ("module caller refused: metadata location", ("steps", "field_metadata_location", "code"), lambda v: v == "approval_not_authorized"),
+    ("metadata location refusal disclosed no path", ("steps", "field_metadata_location", "discloses_path"), lambda v: v is False),
+    ("module caller refused: wallet_create_named", ("steps", "field_create_named", "code"), lambda v: v == "approval_not_authorized"),
+    ("module caller refused: wallet_status", ("steps", "field_status", "code"), lambda v: v == "approval_not_authorized"),
+    ("probe completed and still holds the fixture", ("steps", "done", "completed"), lambda v: v is True),
+]
+
+
+def probe_result(path):
+    """Return (lines, failed) for a field_b1_probe result file."""
+    import json
+    try:
+        data = json.load(open(path))
+    except (OSError, ValueError) as e:
+        return ["FAIL  probe result unreadable: %s" % e.__class__.__name__], True
+    lines, failed = [], False
+    for label, keys, pred in PROBE_EXPECT:
+        v = data
+        for k in keys:
+            v = v.get(k) if isinstance(v, dict) else None
+        good = pred(v)
+        failed |= not good
+        lines.append(("PASS  " if good else "FAIL  ") + label + ("" if good else " (got %r)" % (v,)))
+    for step in ("field_metadata_location", "field_create_named", "field_status"):
+        o = (data.get("steps") or {}).get(step) or {}
+        if o.get("ok") is True:
+            failed = True
+            lines.append("FAIL  Field answered %s to the probe" % step)
+    return lines, failed
+
+
+def account_label(ini, storage_path, account_id):
+    import hashlib
+    key = (wallet_display_key(storage_path) + "/accountNames/"
+           + hashlib.sha256(account_id.encode("utf-8")).hexdigest())
+    return ini_entries(ini).get(key)
+
+
+def banner(host, port, timeout=3.0):
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+    except Exception as e:
+        return f"unreachable ({type(e).__name__})"
+    try:
+        s.settimeout(timeout)
+        try:
+            data = s.recv(64)
+        except socket.timeout:
+            s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            try:
+                data = s.recv(64)
+            except socket.timeout:
+                data = b""
+    finally:
+        s.close()
+    if b"/multistream/" in data:
+        return "libp2p multistream"
+    if data.startswith(b"HTTP/"):
+        return "http"
+    return "none" if not data else "unknown"
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__); return 2
+    cmd = argv[1]
+    if cmd == "prefs-diff":
+        allow = {argv[i + 1] for i, a in enumerate(argv) if a == "--allow" and i + 1 < len(argv)}
+        domains = [argv[i + 1] for i, a in enumerate(argv) if a == "--allow-domain" and i + 1 < len(argv)]
+        lines, bad = prefs_diff(argv[2], argv[3], allow, domains)
+        for l in lines:
+            print(("ALLOWED  " if l not in bad else "CHANGED  ") + l)
+        for b in bad:
+            if b not in lines:
+                print("CHANGED  " + b)
+        return 1 if bad else 0
+    if cmd == "scan-markers":
+        hits, qt = scan_markers(argv[2:])
+        for q in qt:
+            print("INFO  Qt QML debug plugin present (inert unless debugging is enabled): " + q)
+        for h in hits:
+            print("HIT   logos-qt-mcp inspector marker: " + h)
+        return 1 if hits else 0
+    if cmd == "loaded-libs":
+        bad = loaded_libs(open(argv[2]).read())
+        for b in bad:
+            print("LOADED  " + b)
+        return 1 if bad else 0
+    if cmd == "account-label":
+        try:
+            label = account_label(argv[2], argv[3], argv[4])
+        except OSError:
+            return 2
+        if label is None:
+            return 3
+        print(label); return 0
+    if cmd == "probe-result":
+        lines, failed = probe_result(argv[2])
+        print("\n".join(lines))
+        return 1 if failed else 0
+    if cmd == "display-keys":
+        try:
+            entries = ini_entries(argv[2])
+        except OSError:
+            return 2
+        for k in sorted(entries):
+            print(k)
+        return 0
+    if cmd == "display-label":
+        try:
+            label = display_label(argv[2], argv[3])
+        except OSError:
+            return 2
+        if label is None:
+            return 3
+        print(label); return 0
+    if cmd == "banner":
+        print(banner(argv[2], argv[3])); return 0
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

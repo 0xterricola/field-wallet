@@ -5,9 +5,12 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <memory>
+
 #include "rep_FieldWalletBackend_source.h"
 
 class LogosAPI;
+class QSettings;
 struct LogosModules;
 
 class FieldWalletBackend : public FieldWalletBackendSimpleSource
@@ -94,8 +97,17 @@ private:
     void createAccount(bool isPrivate);
     void loadSavedWallets();
     void applySyncState(const QJsonObject& result);
+    // LEZ keeps one wallet open per session and cannot close it. Before a
+    // create or import, ask the core for its state: true only when it
+    // confirms that no wallet is open; otherwise sets walletError.
+    bool confirmNoWalletOpen(const QString& operation);
+    bool applyExternalWalletRefusal(const QJsonObject& result);
+    // Display metadata (wallet and account names, the last selected account)
+    // for the active profile; nullptr when its location is not known.
+    std::unique_ptr<QSettings> openDisplaySettings();
 
     LogosAPI* m_logosAPI;
+    QString m_displaySettingsFile;
     LogosModules* m_logos;
 
     quint64 m_sendContextGeneration = 0;

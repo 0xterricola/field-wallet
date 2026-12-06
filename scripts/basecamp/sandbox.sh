@@ -1,0 +1,474 @@
+#!/usr/bin/env bash
+# Launch Logos Basecamp against a fresh, disposable profile for Field Wallet.
+#
+#   scripts/basecamp/sandbox.sh [SANDBOX_DIR]
+#   scripts/basecamp/sandbox.sh --resume SANDBOX_DIR
+#
+# --resume reopens a sandbox this script created (for restart and restore
+# tests); all checks run again for the new session.
+#
+# Session definition (environment):
+#   SANDBOX_STEPS  instructions printed once the sandbox profile is confirmed
+#                  (default: install the packages, or open Field on --resume)
+#   EXPECT_OPS     space-separated wallet operations this session must
+#                  perform, as op=ok or op=fail[:code] (for example
+#                  "create_named=ok open=fail:wallet_open_failed open=ok");
+#                  checked against Field's diagnostic outcomes
+#   FORBID_OPS     operations that must not reach the core at all
+#   SANDBOX_ACCESS_POLICY  optional JSON file passed to Basecamp as
+#                  --access-policy (copied into the sandbox as evidence)
+#   REPORT_LOG     newline-separated regexes counted in the session log and
+#                  reported, never failed (evidence for other modules)
+#   SANDBOX_LEZ_CORE_LGX   do not stage LEZ Core; the session installs this
+#                  package with Package Manager (a profile without LEZ Core)
+#   SANDBOX_LEZ_CORE_DIR   stage LEZ Core from this module folder instead of
+#                  the installed one (needed in an account with no Basecamp data)
+#   SANDBOX_CLEAN_ACCOUNT=1 with SANDBOX_PRIMARY_USER=<name>: run only in a
+#                  separate macOS account that holds no wallet, no saved
+#                  official-wallet paths outside the sandbox, and cannot read
+#                  the primary user's Library. Preferences written here belong
+#                  to that account; nothing is written to the primary user's.
+#   SANDBOX_STATUS_CHECK=report  report, not fail, the Field status check
+#                  (for a session whose policy denies Field its LEZ Core)
+#   SANDBOX_DISPLAY_SETTINGS=runtime  do not set FIELD_WALLET_SETTINGS_FILE:
+#                  Field's display metadata goes where the runtime puts it
+#                  (the field_wallet instance persistence directory reported
+#                  by wallet_display_metadata_location). Default: override,
+#                  redirected to <profile>/field_wallet_ui-display.ini.
+#   EXPECT_DISPLAY_METADATA=1  require exactly one display-metadata.ini, under
+#                  <profile>/module_data/field_wallet/, no copy elsewhere in
+#                  the sandbox and no override file (runtime mode only)
+#   EXPECT_DISPLAY_LABEL / FORBID_DISPLAY_LABEL  newline-separated
+#                  STORAGE_PATH|LABEL entries: the display name stored for
+#                  that wallet must (must not) be LABEL. The storage path is
+#                  tried as given and resolved.
+#   EXPECT_WALLET_FILES_UNCHANGED=1  fail if wallet files or Field markers
+#                  differ from the previous session of this sandbox
+#   FORBID_SUCCESS_OPS  operations that may be refused but must never succeed
+#   SANDBOX_B1_PROBE_FIXTURE=DIR (with SANDBOX_B1_PROBE_PASSWORD)  TEST ONLY:
+#                  enable the field_b1_probe module for this session
+#                  (FIELD_B1_PROBE=1); DIR must be a disposable wallet copy
+#                  inside this sandbox. Otherwise the FIELD_B1_PROBE* variables
+#                  are always removed and the probe, if installed, stays inert.
+# Without EXPECT_OPS the session is reported as runtime-only: it proves that
+# Field loads and answers, not that any wallet operation ran.
+#
+# Isolation:
+#   - Basecamp's profile is selected explicitly with --user-dir and
+#     LOGOS_USER_DIR (Basecamp 0.4.0, app/main.cpp: the path is used as-is
+#     for plugins/, modules/, module_data/, logs and the single-instance
+#     socket). Support is confirmed from the installed binary's --help, and
+#     the effective "Base data directory" is confirmed from its log before
+#     anything is installed; on a mismatch Basecamp is stopped.
+#   - HOME and LEE_WALLET_HOME_DIR also point into the sandbox, so LEZ wallet
+#     files and anything else resolved from HOME stay out of the real home.
+#   - Qt preferences on macOS are per user and keyed by the application
+#     identity, not the data directory, so they are shared with the real
+#     profile. Field's display metadata is redirected into the sandbox with
+#     FIELD_WALLET_SETTINGS_FILE, or (SANDBOX_DISPLAY_SETTINGS=runtime) left to
+#     the runtime, which places it in the profile's module_data; FIELD_WALLET_
+#     SETTINGS_FILE from the caller is never inherited. Logos preference domains are snapshotted and
+#     any change other than the allowlisted AppKit file-dialog key
+#     co.logos.LogosBasecamp:NSOSPLastRootDirectory and AppKit's spell-checker
+#     panel geometry keys (NSWindow Frame NSSpellCheckerSpellingPanel,
+#     NSWindow Frame NSSpellCheckerSubstitutionsPanel2) fails.
+#   - SANDBOX_DIR must not exist, must not be or contain a symlink, and must
+#     not overlap the real Logos data or HOME.
+#   - Only the installed LEZ Core module is copied in (to <profile>/modules);
+#     no module_data, wallets or keys.
+#
+# Debugging checks (fail closed):
+#   - static: no logos-qt-mcp inspector markers in the executable or any
+#     bundled or staged module, and no QQmlDebuggingEnabler symbol (Qt's
+#     standard qmltooling plugins are inert without it and only reported);
+#   - runtime, over Basecamp and all child processes: no Qt QML debug plugin
+#     or inspector library loaded, no debugger arguments, no listener on 3768
+#     and 3768 refused on loopback and every active interface.
+# Listeners: every other TCP listener is attributed to its owning process
+# and protocol; the processes hosting field_wallet and field_wallet_ui must
+# hold none. Exit status is nonzero if any acceptance check fails.
+set -uo pipefail
+WT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+APP="${BASECAMP_APP:-/Applications/LogosBasecamp.app}"
+REALDATA="$HOME/Library/Application Support/Logos"
+RESUME=0
+if [ "${1:-}" = --resume ]; then RESUME=1; SBX="${2:?sandbox directory}"; else
+SBX="${1:-$HOME/.field-wallet-basecamp-p1-$(date +%Y%m%d-%H%M%S)}"; fi
+FAILED=0
+fail() { echo "FAIL  $*" | tee -a "${REP:-/dev/null}"; FAILED=1; }
+pass() { echo "PASS  $*" | tee -a "${REP:-/dev/null}"; }
+note() { echo "NOTE  $*" | tee -a "${REP:-/dev/null}"; }
+die()  { echo "STOP: $*" >&2; exit 2; }
+
+# --- sandbox path checks (before creating anything) ---
+case "$SBX" in /*) ;; *) die "SANDBOX_DIR must be absolute" ;; esac
+if [ $RESUME = 1 ]; then
+  [ -d "$SBX" ] && [ ! -L "$SBX" ] && [ -f "$SBX/.field-basecamp-sandbox" ] || die "not a sandbox created by this script: $SBX"
+else
+  [ -e "$SBX" ] || [ -L "$SBX" ] && die "sandbox path already exists: $SBX"
+fi
+parent="$(dirname "$SBX")"
+[ -d "$parent" ] && [ ! -L "$parent" ] || die "sandbox parent is not a real directory: $parent"
+[ "$(cd "$parent" && pwd -P)" = "$parent" ] || die "sandbox parent path contains a symlink: $parent"
+canon() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+S="$(canon "$SBX")"; H="$(canon "$HOME")"; D="$(canon "$REALDATA")"
+inside() { case "$1/" in "$2"/*) return 0 ;; *) return 1 ;; esac; }
+[ "$S" = "$H" ] && die "sandbox is HOME"
+inside "$S" "$D" && die "sandbox is inside the real Logos data"
+inside "$D" "$S" && die "sandbox would contain the real Logos data"
+inside "$H" "$S" && die "sandbox would contain HOME"
+
+# --- Basecamp binary ---
+EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null)"
+[ -x "$EXE" ] || die "Basecamp executable not found: $EXE"
+pgrep -f "$EXE" >/dev/null && die "quit the running Basecamp first"
+for t in lsof pgrep python3 strings shasum; do command -v "$t" >/dev/null || die "required tool unavailable: $t"; done
+
+if [ $RESUME = 0 ]; then
+  mkdir -m 700 "$SBX" || die "cannot create $SBX"
+  printf 'field-basecamp-sandbox\n' > "$SBX/.field-basecamp-sandbox"
+fi
+PROFILE="$SBX/profile"; mkdir -p "$PROFILE/modules" "$SBX/home" "$SBX/lee-home"
+SESSION="$(date +%Y%m%d-%H%M%S)"
+if [ $RESUME = 1 ]; then
+  mkdir -p "$SBX/sessions/$SESSION"
+  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt display-metadata.txt; do
+    [ -f "$SBX/$f" ] && mv "$SBX/$f" "$SBX/sessions/$SESSION/previous-$f"
+  done
+  rm -rf "$SBX/prefs-before" "$SBX/prefs-after" 2>/dev/null
+fi
+REP="$SBX/report.txt"; LOG="$SBX/basecamp.log"; : > "$REP"
+[ $RESUME = 1 ] && echo "Resumed session $SESSION (previous results in sessions/$SESSION)" | tee -a "$REP"
+echo "Sandbox: $SBX" | tee -a "$REP"
+echo "Basecamp: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null) ($EXE)" | tee -a "$REP"
+
+# --user-dir support in the installed binary (--help prints and exits).
+HOME="$SBX/home" "$EXE" --help > "$SBX/help.txt" 2>&1 &
+hp=$!; for _ in $(seq 1 20); do kill -0 $hp 2>/dev/null || break; sleep 0.5; done; kill $hp 2>/dev/null
+grep -q -- '--user-dir' "$SBX/help.txt" && pass "installed Basecamp supports --user-dir" ||
+  { fail "installed Basecamp --help does not list --user-dir"; exit 1; }
+
+CHECKS="$WT/scripts/basecamp/checks.py"
+[ -f "$CHECKS" ] || die "missing $CHECKS"
+
+# Stage LEZ Core into the selected profile.
+src="${SANDBOX_LEZ_CORE_DIR:-$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)}"
+if [ -n "${SANDBOX_LEZ_CORE_LGX:-}" ]; then
+  [ -f "$SANDBOX_LEZ_CORE_LGX" ] || die "SANDBOX_LEZ_CORE_LGX not found: $SANDBOX_LEZ_CORE_LGX"
+  note "LEZ Core is installed in the session from $SANDBOX_LEZ_CORE_LGX (Package Manager), not staged"
+elif [ $RESUME = 1 ] && [ -f "$PROFILE/modules/lez_core/manifest.json" ]; then
+  pass "LEZ Core already staged in the sandbox profile"
+elif [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
+  cp -R "$src" "$PROFILE/modules/lez_core"
+  pass "LEZ Core $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version"))' "$src/manifest.json") staged in $PROFILE/modules (from $(dirname "$(dirname "$src")"))"
+else
+  fail "no installed lez_core found under $REALDATA/*/modules"
+fi
+
+# Static debugging checks on the executable and every bundled or staged module.
+python3 "$CHECKS" scan-markers "$EXE" "$APP/Contents/modules" "$APP/Contents/plugins" \
+  "$APP/Contents/Resources/qt/plugins" "$PROFILE/modules" > "$SBX/static-scan.txt"
+if [ $? = 0 ]; then
+  pass "no logos-qt-mcp inspector markers in the executable or bundled/staged modules"
+else
+  fail "logos-qt-mcp inspector markers: $(grep '^HIT' "$SBX/static-scan.txt" | tr '\n' ' ')"
+fi
+note "Qt standard QML debug plugins present (inert unless enabled): $(grep -c '^INFO' "$SBX/static-scan.txt")"
+dbgsym=""
+for bin in "$EXE" $(find "$APP/Contents/modules" "$APP/Contents/plugins" "$PROFILE/modules" -name '*.dylib' 2>/dev/null); do
+  nm "$bin" 2>/dev/null | grep -q 'QQmlDebuggingEnabler' && dbgsym="$dbgsym $bin"
+done
+[ -z "$dbgsym" ] && pass "no QQmlDebuggingEnabler in the executable or modules" || fail "QQmlDebuggingEnabler referenced by:$dbgsym"
+
+# Qt preferences: back up per-user Logos preference files.
+PREFS="$HOME/Library/Preferences"
+
+# Clean-account preflight (read-only): fail closed before Basecamp starts.
+if [ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ]; then
+  P="${SANDBOX_PRIMARY_USER:-}"; ok=1
+  [ -n "$P" ] || die "SANDBOX_CLEAN_ACCOUNT needs SANDBOX_PRIMARY_USER"
+  [ "$(id -un)" != "$P" ] && pass "running as $(id -un), not the primary user $P" || { fail "running as the primary user $P"; ok=0; }
+  if ls "/Users/$P/Library" >/dev/null 2>&1 || [ -r "/Users/$P/Library/Application Support" ]; then
+    fail "the primary user's Library is readable from this account"; ok=0
+  else pass "the primary user's Library is not readable from this account"; fi
+  n="$(find "$REALDATA" "$HOME/.lee" "$HOME/.logos_storage" \( -name storage.json -o -name config.json \) 2>/dev/null | wc -l | tr -d ' ')"
+  [ "$n" = 0 ] && pass "no wallet files in this account outside the sandbox" || { fail "$n wallet files in this account outside the sandbox"; ok=0; }
+  for f in "$PREFS"/*ExecutionZoneWalletUI*.plist; do
+    [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+    for k in configPath storagePath; do
+      v="$(defaults read "$dom" "$k" 2>/dev/null)"; [ -n "$v" ] || continue
+      inside "$(canon "$v")" "$S" && pass "official LEZ Wallet $k points inside the sandbox" ||
+        { fail "official LEZ Wallet $k points outside the sandbox"; ok=0; }
+    done
+  done
+  [ $ok = 1 ] || die "clean-account preflight failed; Basecamp not started"
+fi
+mkdir -p "$SBX/prefs-before"
+prefsum() { for f in "$PREFS"/*[Ll]ogos*.plist; do [ -f "$f" ] && echo "$(shasum -a 256 "$f" | cut -d' ' -f1) $(basename "$f")"; done | sort; }
+for f in "$PREFS"/*[Ll]ogos*.plist; do
+  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+  defaults export "$dom" "$SBX/prefs-before/$dom.plist" 2>/dev/null || cp -p "$f" "$SBX/prefs-before/"
+done
+prefsum > "$SBX/prefs-before.sha256"
+note "Logos preference files before launch: $(cut -d' ' -f2 "$SBX/prefs-before.sha256" | tr '\n' ' ')"
+
+STAMP="$SBX/.stamp"; touch "$STAMP"; sleep 1
+
+# --- launch ---
+BCARGS=(--user-dir "$PROFILE")
+if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$SANDBOX_ACCESS_POLICY" 2>/dev/null ||
+    die "SANDBOX_ACCESS_POLICY is not readable JSON: $SANDBOX_ACCESS_POLICY"
+  cp "$SANDBOX_ACCESS_POLICY" "$SBX/access-policy-$SESSION.json"
+  BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
+  note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
+fi
+DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
+DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
+case "$DISPLAY_MODE" in
+  override) note "display metadata: override file $PROFILE/field_wallet_ui-display.ini" ;;
+  runtime) DISPLAY_ENV=(); note "display metadata: runtime location (FIELD_WALLET_SETTINGS_FILE unset)" ;;
+  *) die "SANDBOX_DISPLAY_SETTINGS must be override or runtime" ;;
+esac
+DISPLAY_INI_BEFORE="$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f -exec shasum -a 256 {} + 2>/dev/null | sort)"
+PROBE_ENV=()
+if [ -n "${SANDBOX_B1_PROBE_FIXTURE:-}" ]; then
+  case "$(canon "$SANDBOX_B1_PROBE_FIXTURE")/" in
+    "$(canon "$SBX")/"*) ;;
+    *) die "SANDBOX_B1_PROBE_FIXTURE must be inside this sandbox" ;;
+  esac
+  [ -f "$SANDBOX_B1_PROBE_FIXTURE/.field-b1-disposable" ] || die "SANDBOX_B1_PROBE_FIXTURE is not a marked disposable copy"
+  [ -n "${SANDBOX_B1_PROBE_PASSWORD:-}" ] || die "SANDBOX_B1_PROBE_PASSWORD is required with SANDBOX_B1_PROBE_FIXTURE"
+  PROBE_ENV=(FIELD_B1_PROBE=1 FIELD_B1_PROBE_FIXTURE="$SANDBOX_B1_PROBE_FIXTURE" FIELD_B1_PROBE_PASSWORD="$SANDBOX_B1_PROBE_PASSWORD")
+  note "TEST ONLY: field_b1_probe enabled for this session (fixture ${SANDBOX_B1_PROBE_FIXTURE#$SBX/})"
+fi
+env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
+    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} \
+    "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
+BC=$!
+
+base=""
+for _ in $(seq 1 60); do
+  base="$(sed -n 's/^Base data directory: //p' "$LOG" | head -1)"
+  [ -n "$base" ] && break
+  kill -0 $BC 2>/dev/null || break; sleep 1
+done
+if [ -n "$base" ] && [ "$(canon "$base")" = "$(canon "$PROFILE")" ]; then
+  pass "effective Basecamp data directory is the sandbox profile ($base)"
+  echo
+  echo ">>> Basecamp is running on the sandbox profile."
+  if [ -n "${SANDBOX_STEPS:-}" ]; then
+    printf '%s\n' "$SANDBOX_STEPS" | sed 's/^/    /'
+  elif [ $RESUME = 1 ]; then
+    echo "    Open Field Wallet, then quit Basecamp."
+  else
+    echo "    Install from local files, core first:"
+    echo "      $WT/.basecamp-out/field_wallet.lgx"
+    echo "      $WT/.basecamp-out/field_wallet_ui.lgx"
+    echo "    Open Field Wallet, then quit Basecamp."
+  fi
+else
+  fail "effective data directory '${base:-unknown}' is not $PROFILE; stopping Basecamp"
+  kill $BC 2>/dev/null; sleep 2; kill -9 $BC 2>/dev/null
+fi
+
+# --- fail-closed inspector check while Basecamp runs ---
+tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
+ifaddrs() { ifconfig 2>/dev/null | awk '/^[a-z0-9]+:/{u=($0~/UP/&&$0!~/LOOPBACK/)} u&&$1=="inet"{print $2} u&&$1=="inet6"&&$2!~/^fe80/{sub(/%.*/,"",$2);print $2}'; }
+probe() { python3 - "$1" 3768 <<'PY'
+import socket, sys
+h, p = sys.argv[1], int(sys.argv[2]); s = socket.socket(socket.AF_INET6 if ":" in h else socket.AF_INET); s.settimeout(3)
+try: s.connect((h, p)); print("open")
+except ConnectionRefusedError: print("refused")
+except Exception as e: print("error:" + type(e).__name__)
+finally: s.close()
+PY
+}
+checks=0; insp_fail=0; visible=0
+while kill -0 $BC 2>/dev/null; do
+  pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
+  if "$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
+    visible=1
+  else
+    insp_fail=1; echo "$(date +%T) lsof cannot see Basecamp: $(cat "$SBX/lsof.err")" >> "$SBX/inspector.txt"
+  fi
+  out="$(lsof -nP -w -a -p "$pids" -iTCP:3768 -sTCP:LISTEN 2>&1)"; rc=$?
+  if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
+  elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
+  for a in 127.0.0.1 ::1 $(ifaddrs); do
+    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
+  done
+  lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 >> "$SBX/listeners-seen.txt"
+  ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
+  lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
+    awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
+  checks=$((checks + 1)); sleep 5
+done
+wait $BC 2>/dev/null
+
+echo; echo "=== results" | tee -a "$REP"
+grep -m1 '^LogosBasecamp version' "$LOG" | sed 's/^/  /' | tee -a "$REP"
+if [ $checks -gt 0 ] && [ $visible = 1 ] && [ $insp_fail = 0 ]; then
+  pass "inspector port 3768: $checks checks, Basecamp visible to lsof, no listener, refused on loopback and all interfaces"
+else
+  fail "inspector check (checks=$checks visible=$visible; see $SBX/inspector.txt)"
+fi
+[ -s "$SBX/listeners-seen.txt" ] && note "other Basecamp TCP listeners (recorded, not failed): $(awk '{print $1, $9}' "$SBX/listeners-seen.txt" | sort -u | tr '\n' ';')"
+# Runtime debugging checks over Basecamp and its child processes.
+cut -d' ' -f2- "$SBX/pid-libs.txt" 2>/dev/null | sort -u > "$SBX/loaded-libs.txt"
+if [ -s "$SBX/loaded-libs.txt" ]; then
+  python3 "$CHECKS" loaded-libs "$SBX/loaded-libs.txt" > "$SBX/loaded-debug.txt" &&
+    pass "no Qt QML debug plugin or inspector library loaded ($(wc -l < "$SBX/loaded-libs.txt" | tr -d ' ') libraries)" ||
+    fail "debug libraries loaded: $(tr '\n' ' ' < "$SBX/loaded-debug.txt")"
+  grep -E '/modules/|/plugins/' "$SBX/loaded-libs.txt" | grep -v '/qt/plugins/' > "$SBX/loaded-modules.txt"
+  python3 "$CHECKS" scan-markers $(cat "$SBX/loaded-modules.txt") > "$SBX/loaded-scan.txt" &&
+    pass "no inspector markers in the $(wc -l < "$SBX/loaded-modules.txt" | tr -d ' ') loaded module libraries" ||
+    fail "inspector markers in loaded modules: $(grep '^HIT' "$SBX/loaded-scan.txt" | tr '\n' ' ')"
+else
+  fail "could not list loaded libraries"
+fi
+sort -u -o "$SBX/processes-seen.txt" "$SBX/processes-seen.txt" 2>/dev/null
+grep -qiE 'qmljsdebugger|QML_DEBUG|--inspect' "$SBX/processes-seen.txt" &&
+  fail "debugger arguments in a Basecamp process" || pass "no debugger arguments in $(wc -l < "$SBX/processes-seen.txt" | tr -d ' ') Basecamp processes"
+grep -E 'QML Debugger: (Waiting|Connected)|QML debugging is enabled' "$LOG" >/dev/null &&
+  fail "Qt QML debugger reported active" || pass "Qt QML debugger not active"
+
+# Listener attribution: the processes hosting Field must hold no listener.
+fwpids="$(grep -E '/field_wallet(_ui)?(_plugin|/)' "$SBX/pid-libs.txt" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')"
+[ -n "$fwpids" ] && pass "processes hosting Field identified: $fwpids" || fail "could not identify the processes hosting Field"
+sort -u "$SBX/listeners-seen.txt" | awk '{print $2, $9}' | sort -u > "$SBX/listener-owners.txt"
+while read -r lpid laddr; do
+  [ -n "$lpid" ] || continue
+  cmd="$(grep -E "^ *$lpid " "$SBX/processes-seen.txt" | head -1 | cut -c1-200)"
+  case " $fwpids " in *" $lpid "*) fail "listener $laddr owned by a process hosting Field ($cmd)" ;; esac
+  note "listener $laddr owned by pid $lpid: ${cmd:-unknown}"
+done < "$SBX/listener-owners.txt"
+
+lc() { grep -qE "$2" "$LOG" && pass "$1" || fail "$1"; }
+lc "lez_core loaded" 'Module loaded: lez_core'
+lc "field_wallet core loaded" 'Module loaded: field_wallet( |$)'
+lc "field_wallet_ui loaded in Basecamp" 'Successfully loaded UI module: "field_wallet_ui"'
+lc "Basecamp sandboxed the Field UI" 'Sandbox configured for plugin=field_wallet_ui'
+if [ "${SANDBOX_STATUS_CHECK:-fail}" = report ]; then
+  grep -qE 'op=status ok=true' "$LOG" && note "field_wallet status answered ok" || note "field_wallet status did not answer ok (expected under this policy)"
+else
+  lc "field_wallet backend answered status" 'op=status ok=true'
+fi
+lc "Field installed in the sandbox profile" "install=\"?$PROFILE/plugins/field_wallet_ui"
+! grep -q 'QmlInspector' "$LOG" && pass "no QmlInspector log line" || fail "QmlInspector in Basecamp log"
+# Wallet lifecycle evidence (operation names and outcome codes only).
+grep -oE 'field_wallet diag: op=[a-z_]+ ok=(true|false)( code=[a-z_]+)?' "$LOG" | sed 's/field_wallet diag: //' |
+  sort | uniq -c | sed 's/^ */  /' > "$SBX/wallet-ops.txt"
+[ -s "$SBX/wallet-ops.txt" ] && { note "Field operations this session:"; tee -a "$REP" < "$SBX/wallet-ops.txt"; }
+if [ -n "${EXPECT_OPS:-}" ]; then
+  for want in $EXPECT_OPS; do
+    op="${want%%=*}"; res="${want#*=}"
+    case "$res" in
+      ok) pat="op=$op ok=true" ;;
+      fail) pat="op=$op ok=false" ;;
+      fail:*) pat="op=$op ok=false code=${res#fail:}" ;;
+      *) fail "bad EXPECT_OPS entry: $want"; continue ;;
+    esac
+    grep -qE "field_wallet diag: $pat( |$)" "$LOG" && pass "lifecycle: $want observed" || fail "lifecycle: $want not observed"
+  done
+else
+  note "runtime-only session: no wallet operation was required (EXPECT_OPS unset)"
+fi
+for op in ${FORBID_OPS:-}; do
+  grep -qE "field_wallet diag: op=$op " "$LOG" && fail "lifecycle: $op reached the core" || pass "lifecycle: $op never reached the core"
+done
+for op in ${FORBID_SUCCESS_OPS:-}; do
+  grep -qE "field_wallet diag: op=$op ok=true" "$LOG" && fail "lifecycle: $op succeeded" || pass "lifecycle: $op never succeeded"
+done
+grep -qE 'field_b1_probe: active=true' "$LOG" && note "TEST ONLY: field_b1_probe was active this session"
+[ -z "${SANDBOX_B1_PROBE_FIXTURE:-}" ] && grep -qE 'field_b1_probe: (active=true|step=)' "$LOG" && fail "field_b1_probe acted in a session that did not enable it"
+# Wallet files and Field markers: names, sizes and hashes only, never contents.
+( cd "$PROFILE" && find . -type f \( -name config.json -o -name storage.json -o -name '.field-*' \) 2>/dev/null |
+    sort | while read -r f; do printf '%s %s %s\n' "$(shasum -a 256 "$f" | cut -c1-16)" "$(wc -c < "$f" | tr -d ' ')" "$f"; done ) > "$SBX/wallet-files.txt"
+note "wallet files and Field markers in the profile ($(wc -l < "$SBX/wallet-files.txt" | tr -d ' ')):"
+sed 's/^/  /' "$SBX/wallet-files.txt" | tee -a "$REP"
+prev="$SBX/sessions/$SESSION/previous-wallet-files.txt"
+if [ -f "$prev" ]; then
+  if diff -q "$prev" "$SBX/wallet-files.txt" >/dev/null; then note "wallet files unchanged since the previous session"
+  else note "wallet files changed since the previous session:"; diff "$prev" "$SBX/wallet-files.txt" | grep '^[<>]' | sed 's/^/  /' | tee -a "$REP"; fi
+fi
+if [ "${EXPECT_WALLET_FILES_UNCHANGED:-0}" = 1 ]; then
+  [ -f "$prev" ] && diff -q "$prev" "$SBX/wallet-files.txt" >/dev/null &&
+    pass "wallet files and Field markers unchanged since the previous session" ||
+    fail "wallet files changed, or no previous session to compare (EXPECT_WALLET_FILES_UNCHANGED)"
+fi
+# Field display metadata: location, key names and the labels asked for; never other values.
+DISPLAY_INIS="$(find "$SBX" -type f \( -name display-metadata.ini -o -name field_wallet_ui-display.ini \) -not -path "$SBX/sessions/*" 2>/dev/null | sort)"
+DISPLAY_INI="$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f 2>/dev/null)"
+{ for f in $DISPLAY_INIS; do echo "file ${f#$SBX/}"; python3 "$CHECKS" display-keys "$f" | sed -E 's#([0-9a-f]{12})[0-9a-f]{52}#\1…#g; s/^/  /'; done; } > "$SBX/display-metadata.txt"
+[ -s "$SBX/display-metadata.txt" ] && { note "Field display metadata (key names only):"; sed 's/^/  /' "$SBX/display-metadata.txt" | tee -a "$REP"; }
+if [ "${EXPECT_DISPLAY_METADATA:-0}" = 1 ]; then
+  [ "$DISPLAY_MODE" = runtime ] || fail "EXPECT_DISPLAY_METADATA needs SANDBOX_DISPLAY_SETTINGS=runtime"
+  if [ -n "$DISPLAY_INI" ] && [[ "$DISPLAY_INI" != *$'\n'* ]] && [ "$DISPLAY_INIS" = "$DISPLAY_INI" ]; then
+    pass "display metadata created only in the Field instance directory: ${DISPLAY_INI#$SBX/}"
+  else
+    fail "display metadata not exactly one file under module_data/field_wallet (found: $(echo $DISPLAY_INIS))"
+  fi
+  [ ! -e "$PROFILE/field_wallet_ui-display.ini" ] && pass "no override display file" || fail "override display file present in runtime mode"
+fi
+display_label() {  # STORAGE_PATH -> label on stdout; rc 0 found, 3 none, other unreadable
+  local p="$1" r rc=3 alt
+  [ -n "$DISPLAY_INI" ] && [[ "$DISPLAY_INI" != *$'\n'* ]] || return 2
+  r="$(python3 "$CHECKS" display-label "$DISPLAY_INI" "$p")"; rc=$?
+  if [ $rc = 3 ]; then
+    alt="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$p")"
+    [ "$alt" != "$p" ] && { r="$(python3 "$CHECKS" display-label "$DISPLAY_INI" "$alt")"; rc=$?; }
+  fi
+  printf '%s' "$r"; return $rc
+}
+while IFS= read -r want; do
+  [ -n "$want" ] || continue
+  got="$(display_label "${want%%|*}")"; rc=$?
+  [ $rc = 0 ] && [ "$got" = "${want#*|}" ] && pass "display label '${want#*|}' stored for ${want%%|*}" ||
+    fail "display label for ${want%%|*}: expected '${want#*|}', got '${got}' (rc $rc)"
+done <<< "${EXPECT_DISPLAY_LABEL:-}"
+while IFS= read -r bad; do
+  [ -n "$bad" ] || continue
+  got="$(display_label "${bad%%|*}")"; rc=$?
+  case $rc in
+    0|3) [ "$got" != "${bad#*|}" ] && pass "display label '${bad#*|}' not stored for ${bad%%|*}" || fail "display label '${bad#*|}' leaked into this profile" ;;
+    *) [ "${EXPECT_DISPLAY_METADATA:-0}" = 1 ] && fail "display metadata unreadable for the forbidden-label check" || pass "no display metadata in this profile, so no '${bad#*|}'" ;;
+  esac
+done <<< "${FORBID_DISPLAY_LABEL:-}"
+for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; do
+  [ -f "$m" ] && python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("name"), m.get("version"), m.get("type",""))' "$m"
+done 2>/dev/null | sort > "$SBX/modules.txt"
+note "modules in the profile: $(tr '\n' ';' < "$SBX/modules.txt")"
+grep -q '^accounts_ui ' "$SBX/modules.txt" && fail "Accounts is installed in the sandbox (it can sign and relay; not part of this plan)"
+if [ -n "${REPORT_LOG:-}" ]; then
+  while IFS= read -r pat; do
+    [ -n "$pat" ] || continue
+    note "log pattern '$pat': $(grep -cE "$pat" "$LOG") matches"
+  done <<< "$REPORT_LOG"
+fi
+wallets="$(find "$SBX" -name storage.json -not -path '*/sessions/*' 2>/dev/null | sed "s#^$SBX/##")"
+[ -n "$wallets" ] && note "wallet storage files (all inside the sandbox): $(echo $wallets)"
+changed="$(find "$REALDATA" -newer "$STAMP" -print 2>/dev/null | head -5)"
+[ -z "$changed" ] && pass "real Logos data not modified" || fail "real Logos data modified: $(echo $changed)"
+changedhome="$(find "$HOME/.lee" "$HOME/.logos_storage" -newer "$STAMP" -print 2>/dev/null | head -3)"
+[ -z "$changedhome" ] && pass "real LEZ wallet and storage folders not modified" || fail "real home data modified: $(echo $changedhome)"
+mkdir -p "$SBX/prefs-after"
+for f in "$PREFS"/*[Ll]ogos*.plist; do
+  [ -f "$f" ] || continue; dom="$(basename "$f" .plist)"
+  defaults export "$dom" "$SBX/prefs-after/$dom.plist" 2>/dev/null || cp -p "$f" "$SBX/prefs-after/"
+done
+ALLOWDOM=()
+[ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ] && ALLOWDOM=(--allow-domain co.logos.LogosBasecamp --allow-domain '*ExecutionZoneWalletUI*')
+python3 "$CHECKS" prefs-diff "$SBX/prefs-before" "$SBX/prefs-after" \
+  --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory \
+  --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel' \
+  --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2' ${ALLOWDOM[@]+"${ALLOWDOM[@]}"} > "$SBX/prefs-diff.txt"
+prc=$?; sed 's/^/  /' "$SBX/prefs-diff.txt" | tee -a "$REP"
+[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog and spell-checker panel keys" ||
+  fail "shared preferences changed outside the allowlist (originals in $SBX/prefs-before)"
+[ -f "$PROFILE/field_wallet_ui-display.ini" ] && note "Field display metadata kept in the sandbox: $PROFILE/field_wallet_ui-display.ini"
+[ -n "$DISPLAY_INI_BEFORE" ] && [ "$DISPLAY_INI_BEFORE" = "$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f -exec shasum -a 256 {} + 2>/dev/null | sort)" ] &&
+  note "runtime display metadata unchanged this session"
+echo "Log: $LOG"; echo "Report: $REP"
+[ $FAILED = 0 ] && echo "SANDBOX CHECKPOINT: PASS" | tee -a "$REP" || echo "SANDBOX CHECKPOINT: FAIL" | tee -a "$REP"
+exit $FAILED

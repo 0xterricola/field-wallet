@@ -15,6 +15,7 @@
 #include <QCryptographicHash>
 #include <QSettings>
 #include <QDebug>
+#include <memory>
 #include <optional>
 #include <QStringList>
 
@@ -135,16 +136,18 @@ QString accountNameKey(const QString& storagePath, const QString& accountId)
 }
 
 void rememberWalletAccount(
+    QSettings* displaySettings,
     const QString& storagePath,
     const QString& accountId,
     const QString& accountKind)
 {
-    if (storagePath.isEmpty() ||
+    if (!displaySettings ||
+        storagePath.isEmpty() ||
         accountId.isEmpty()) {
         return;
     }
 
-    QSettings settings;
+    QSettings& settings = *displaySettings;
 
     const QString prefix =
         walletMetadataKey(storagePath);
@@ -317,6 +320,22 @@ void FieldWalletBackend::chooseWalletFolder()
 #endif
 }
 
+bool FieldWalletBackend::applyExternalWalletRefusal(
+    const QJsonObject& result)
+{
+    if (result.value(QStringLiteral("ok")).toBool() ||
+        resultCode(result, QString()) != QStringLiteral("wallet_open_elsewhere"))
+        return false;
+
+    setWalletState(QStringLiteral("error"));
+    clearAccountData();
+    setWalletError(QStringLiteral(
+        "Another application has a wallet open in LEZ Core. "
+        "Restart Field Wallet (in Basecamp, restart Basecamp) "
+        "before opening, creating or importing a wallet."));
+    return true;
+}
+
 void FieldWalletBackend::refreshWallet()
 {
     invalidateSendPreparation();
@@ -349,6 +368,9 @@ void FieldWalletBackend::refreshWallet()
     if (!status
              .value(QStringLiteral("ok"))
              .toBool()) {
+        if (applyExternalWalletRefusal(status))
+            return;
+
         setWalletState(
             QStringLiteral("error"));
 
@@ -438,7 +460,12 @@ void FieldWalletBackend::loadSavedWallets()
             .toArray();
 
     QJsonArray wallets;
-    QSettings settings;
+    // Without a profile-local location nothing is read or written; wallets
+    // still list with their default names.
+    const auto displaySettings = openDisplaySettings();
+    const auto stored = [&](const QString& key) {
+        return displaySettings ? displaySettings->value(key).toString() : QString();
+    };
 
     for (const QJsonValue& value :
          sourceWallets) {
@@ -456,32 +483,33 @@ void FieldWalletBackend::loadSavedWallets()
                     storagePath);
 
             const QString accountId =
-                settings.value(
-                    prefix +
-                    QStringLiteral("accountId"))
-                    .toString();
+                stored(prefix + QStringLiteral("accountId"));
 
             const QString accountKind =
-                settings.value(
-                    prefix +
-                    QStringLiteral("accountKind"))
-                    .toString();
+                stored(prefix + QStringLiteral("accountKind"));
 
             const QString walletId =
                 wallet.value(
                     QStringLiteral("id"))
                     .toString();
 
+            // The shared default LEZ wallet (any LEZ app may have created
+            // it) versus Field's named wallets. The core says which; a core
+            // that predates the marker only ever calls the default "default".
+            const QString kind =
+                wallet.value(QStringLiteral("kind")).toString();
+            const bool shared = kind.isEmpty()
+                ? walletId == QStringLiteral("default")
+                : kind == QStringLiteral("shared_default");
+            wallet[QStringLiteral("shared")] = shared;
+
             QString displayName =
-                settings.value(
-                    prefix +
-                    QStringLiteral("displayName"))
-                    .toString()
+                stored(prefix + QStringLiteral("displayName"))
                     .trimmed();
 
-            // Basecamp exposes one LEZ wallet vault. Migrate the old
-            // internal "default" label into a user-facing vault name.
-            if (walletId == QStringLiteral("default") &&
+            // A user's own label is kept. Otherwise the shared wallet reads
+            // "LEZ Wallet", and the internal "default" label never shows.
+            if (shared &&
                 (displayName.isEmpty() ||
                  displayName == QStringLiteral("default") ||
                  displayName == QStringLiteral("Default"))) {
@@ -496,8 +524,8 @@ void FieldWalletBackend::loadSavedWallets()
                     displayName = walletId;
             }
 
-            if (!displayName.isEmpty()) {
-                settings.setValue(
+            if (displaySettings && !displayName.isEmpty()) {
+                displaySettings->setValue(
                     prefix +
                         QStringLiteral("displayName"),
                     displayName);
@@ -593,7 +621,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
         }
     }
 
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
     QJsonArray namedAccounts;
     int publicCount = 0;
     int privateCount = 0;
@@ -603,10 +631,11 @@ void FieldWalletBackend::loadAccountsAndBalance(
         const bool isPrivate = account.value(QStringLiteral("accountKind")).toString() == QStringLiteral("private");
         const int number = isPrivate ? ++privateCount : ++publicCount;
         const QString key = accountNameKey(storagePath(), id);
-        QString name = settings.value(key).toString().trimmed();
+        QString name = displaySettings ? displaySettings->value(key).toString().trimmed() : QString();
         if (name.isEmpty()) {
             name = (isPrivate ? QStringLiteral("Private account %1") : QStringLiteral("Public account %1")).arg(number);
-            settings.setValue(key, name);
+            if (displaySettings)
+                displaySettings->setValue(key, name);
         }
         account[QStringLiteral("name")] = name;
         namedAccounts.append(account);
@@ -622,8 +651,9 @@ void FieldWalletBackend::loadAccountsAndBalance(
         return;
     }
 
-    const QString rememberedId = settings.value(
-        walletMetadataKey(storagePath()) + QStringLiteral("accountId")).toString();
+    const QString rememberedId = displaySettings
+        ? displaySettings->value(walletMetadataKey(storagePath()) + QStringLiteral("accountId")).toString()
+        : QString();
     const QString wantedId = preferredAccountId.isEmpty()
         ? rememberedId : preferredAccountId;
 
@@ -650,6 +680,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
     setAccountKind(accountKind);
 
     rememberWalletAccount(
+        openDisplaySettings().get(),
         storagePath(),
         accountId,
         accountKind);
@@ -693,6 +724,57 @@ void FieldWalletBackend::loadAccountsAndBalance(
     setWalletError(QString());
 }
 
+// Display metadata is per profile. Its file is the one the core module
+// reports inside its instance persistence folder, which the Logos runtime
+// derives from the active profile (ui-host itself has no profile identity:
+// its native settings are shared by every profile). FIELD_WALLET_SETTINGS_FILE
+// overrides it for tests. There is no fallback to the host's shared
+// preferences and no import of them: without a location nothing is stored.
+std::unique_ptr<QSettings> FieldWalletBackend::openDisplaySettings()
+{
+    const QString overrideFile = qEnvironmentVariable("FIELD_WALLET_SETTINGS_FILE");
+    if (!overrideFile.isEmpty())
+        return std::make_unique<QSettings>(overrideFile, QSettings::IniFormat);
+
+    if (m_displaySettingsFile.isEmpty() && m_logos) {
+        QJsonObject reply;
+        if (parseObject(m_logos->field_wallet.wallet_display_metadata_location(), reply) &&
+            reply.value(QStringLiteral("ok")).toBool(false)) {
+            const QString path = reply.value(QStringLiteral("path")).toString();
+            if (QDir::isAbsolutePath(path))
+                m_displaySettingsFile = QDir::cleanPath(path);
+        }
+    }
+    if (m_displaySettingsFile.isEmpty())
+        return nullptr;
+    return std::make_unique<QSettings>(m_displaySettingsFile, QSettings::IniFormat);
+}
+
+bool FieldWalletBackend::confirmNoWalletOpen(const QString& operation)
+{
+    QJsonObject status;
+    const bool parsed = parseLogged("status",
+        m_logos->field_wallet.wallet_status(), status);
+
+    if (parsed && applyExternalWalletRefusal(status))
+        return false;
+
+    if (!parsed ||
+        !status.value(QStringLiteral("ok")).toBool() ||
+        !status.contains(QStringLiteral("state"))) {
+        setWalletError(operation +
+            QStringLiteral(": wallet state could not be confirmed; nothing was changed."));
+        return false;
+    }
+    if (status.value(QStringLiteral("state")).toString() == QStringLiteral("open")) {
+        setWalletError(operation +
+            QStringLiteral(": a wallet is already open in this session, and LEZ cannot close it. "
+                           "Restart Field Wallet (in Basecamp, restart Basecamp), then try again."));
+        return false;
+    }
+    return true;
+}
+
 void FieldWalletBackend::createWallet(
     QString password,
     QString sequencerAddr)
@@ -701,6 +783,8 @@ void FieldWalletBackend::createWallet(
         return;
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("create wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos
@@ -738,6 +822,11 @@ void FieldWalletBackend::createWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     if (!mnemonic.isEmpty())
                         setRecoveryPhrase(mnemonic);
 
@@ -785,6 +874,8 @@ void FieldWalletBackend::createNamedWallet(
         return;
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("create wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos
@@ -823,6 +914,11 @@ void FieldWalletBackend::createNamedWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     if (!mnemonic.isEmpty())
                         setRecoveryPhrase(mnemonic);
 
@@ -885,6 +981,8 @@ void FieldWalletBackend::restoreNamedWallet(
     }
 
     setWalletError(QString());
+    if (!confirmNoWalletOpen(QStringLiteral("import wallet")))
+        return;
     setWalletBusy(true);
 
     m_logos
@@ -920,6 +1018,11 @@ void FieldWalletBackend::restoreNamedWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletBusy(false);
+                        return;
+                    }
+
                     QString message =
                         QStringLiteral("restore: ") +
                         resultCode(
@@ -983,16 +1086,25 @@ void FieldWalletBackend::renameWallet(
         return;
     }
 
-    QSettings settings;
+    const auto displaySettings = openDisplaySettings();
+    if (!displaySettings) {
+        setWalletError(QStringLiteral(
+            "Wallet names cannot be saved: this profile's Field data folder is not available."));
+        return;
+    }
 
     const QString prefix =
         walletMetadataKey(storagePath);
 
-    settings.setValue(
+    displaySettings->setValue(
         prefix + QStringLiteral("displayName"),
         displayName);
 
-    settings.sync();
+    displaySettings->sync();
+    if (displaySettings->status() != QSettings::NoError) {
+        setWalletError(QStringLiteral("Could not save the wallet name."));
+        return;
+    }
 
     loadSavedWallets();
 }
@@ -1031,6 +1143,10 @@ void FieldWalletBackend::openWallet(
     if (!result
              .value(QStringLiteral("ok"))
              .toBool()) {
+        if (applyExternalWalletRefusal(result)) {
+            return;
+        }
+
         setWalletError(
             QStringLiteral("open: ") +
             resultCode(
@@ -1107,6 +1223,11 @@ void FieldWalletBackend::switchWallet(
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
+                    if (applyExternalWalletRefusal(result)) {
+                        setWalletSwitchBusy(false);
+                        return;
+                    }
+
                     refreshWallet();
 
                     setWalletError(
@@ -1250,10 +1371,15 @@ void FieldWalletBackend::renameAccount(QString selectedAccountId, QString displa
         QJsonObject account = accounts.at(i).toObject();
         if (account.value(QStringLiteral("accountId")).toString() != selectedAccountId)
             continue;
-        QSettings settings;
-        settings.setValue(accountNameKey(storagePath(), selectedAccountId), displayName);
-        settings.sync();
-        if (settings.status() != QSettings::NoError) {
+        const auto displaySettings = openDisplaySettings();
+        if (!displaySettings) {
+            setWalletError(QStringLiteral(
+                "Account names cannot be saved: this profile's Field data folder is not available."));
+            return;
+        }
+        displaySettings->setValue(accountNameKey(storagePath(), selectedAccountId), displayName);
+        displaySettings->sync();
+        if (displaySettings->status() != QSettings::NoError) {
             setWalletError(QStringLiteral("Could not save the account name."));
             return;
         }
@@ -1329,7 +1455,7 @@ void FieldWalletBackend::createAccount(bool isPrivate)
                 setWalletError(QStringLiteral("Account creation returned an invalid account. Restart Field Wallet and check which accounts survived before using an address to receive funds."));
             } else {
                 // Remember success even if the following inventory refresh fails.
-                rememberWalletAccount(storagePath(), createdId, kind);
+                rememberWalletAccount(openDisplaySettings().get(), storagePath(), createdId, kind);
                 // Select the returned account, not the first pre-existing public account.
                 loadAccountsAndBalance(createdId);
             }

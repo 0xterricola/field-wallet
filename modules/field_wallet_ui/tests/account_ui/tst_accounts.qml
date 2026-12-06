@@ -483,6 +483,30 @@ Item {
             compare(fakeBackend.opens, 0)
             fakeBackend.walletState = "open"
         }
+        function test_sharedDefaultWalletIsLabelledAndNamedWalletsAreNot() {
+            // The default LEZ wallet may belong to any LEZ app; Field's named
+            // wallets do not carry the label. A user's own name is kept.
+            compare(view.walletKindLabel({shared: true}), "  \u00b7  shared with other LEZ apps")
+            compare(view.walletKindLabel({shared: false}), "")
+            compare(view.walletKindLabel({}), "")
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "Everyday", shared: true,
+                 configPath: "/w/config.json", storagePath: "/w/storage.json"},
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            var sharedRow = null
+            var namedRow = null
+            tryVerify(function() {
+                sharedRow = findChild(view, "walletName_default")
+                namedRow = findChild(view, "walletName_trip")
+                return sharedRow !== null && namedRow !== null
+            })
+            compare(sharedRow.text, "Everyday  \u00b7  shared with other LEZ apps")
+            compare(namedRow.text, "trip")
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
         function test_incompleteChainSyncShowsBannerAndDisablesSend() {
             var banner = findChild(view, "syncIncompleteBanner")
             verify(!banner.visible)
@@ -512,6 +536,49 @@ Item {
             verify(fakeBackend.namedCreatePasswordForwarded)
             view.showCreateAnother = false
             name.text = ""
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_homeCreateAndImportAreLockedWhileAWalletIsOpen() {
+            // Returning to the wallet selection screen leaves the backend wallet
+            // open; LEZ cannot close it, so create and import must not start.
+            var createsBefore = fakeBackend.namedCreates
+            var restoresBefore = fakeBackend.restores
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            view.walletHomeVisible = true
+            var create = findChild(view, "homeCreateWalletButton")
+            var importButton = findChild(view, "homeImportWalletButton")
+            // Visible is not laid out: the selection screen's layout positions
+            // the buttons on the next polish, and a click before that lands on
+            // whatever covers a zero-size item.
+            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
+            tryVerify(function() { return laidOut(create) && laidOut(importButton) })
+            verify(create.opacity < 1)
+            verify(importButton.opacity < 1)
+            mouseClick(create)
+            verify(!view.showCreateAnother)
+            compare(view.walletHomeNotice, view.walletRestartNotice)
+            view.walletHomeNotice = ""
+            mouseClick(importButton)
+            compare(view.importMode, "")
+            compare(view.walletHomeNotice, view.walletRestartNotice)
+            compare(fakeBackend.namedCreates, createsBefore)
+            compare(fakeBackend.restores, restoresBefore)
+
+            // With no wallet open, both actions start as before.
+            view.walletHomeNotice = ""
+            view.walletHomeVisible = false
+            fakeBackend.walletState = "configured"
+            tryVerify(function() { return laidOut(create) })
+            compare(create.opacity, 1)
+            mouseClick(create)
+            verify(view.showCreateAnother)
+            view.showCreateAnother = false
+            tryVerify(function() { return laidOut(importButton) })
+            mouseClick(importButton)
+            compare(view.importMode, "choose")
+            view.importMode = ""
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }

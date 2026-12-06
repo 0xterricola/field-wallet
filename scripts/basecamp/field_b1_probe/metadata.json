@@ -1,0 +1,34 @@
+{
+  "name": "field_b1_probe",
+  "display_name": "Field B1 probe (test only)",
+  "version": "0.0.1-test",
+  "description": "TEST ONLY. Holds a disposable wallet copy open in LEZ Core inside a B6 validation sandbox and records Field's refusals. Inert unless FIELD_B1_PROBE=1 inside a marked sandbox. Never released.",
+  "author": "field-wallet validation",
+  "type": "core",
+  "category": "test",
+  "interface": "universal",
+  "codegen": {
+    "impl_header": "src/field_b1_probe.h",
+    "impl_class": "FieldB1Probe"
+  },
+  "main": "field_b1_probe_plugin",
+  "dependencies": ["lez_core", "field_wallet"],
+  "dependency_overrides": {
+    "field_wallet": { "file": "lidl/field_wallet.lidl" }
+  },
+  "capabilities": [],
+  "include": [],
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": ["nlohmann_json"]
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

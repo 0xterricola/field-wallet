@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "mode": "enforce",
+  "restrictions": {
+    "lez_core": {
+      "allowedCallers": [
+        "field_wallet"
+      ]
+    },
+    "field_wallet": {
+      "allowedCallers": [
+        "field_wallet_ui"
+      ]
+    }
+  }
+}

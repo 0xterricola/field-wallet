@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/basecamp/checks.py."""
+import os, plistlib, socket, sys, tempfile, threading, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import checks
+
+
+def plist(d, name, data):
+    with open(os.path.join(d, name + ".plist"), "wb") as f:
+        plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+
+
+class PrefsDiff(unittest.TestCase):
+    def setUp(self):
+        self.b = tempfile.mkdtemp(); self.a = tempfile.mkdtemp()
+        base = {"NSOSPLastRootDirectory": b"x" * 10, "NSNavPanelExpandedSizeForOpenMode": "{1, 2}"}
+        plist(self.b, "co.logos.LogosBasecamp", base)
+        plist(self.b, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Real"}}})
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Real"}}})
+        self.allow = {"co.logos.LogosBasecamp:NSOSPLastRootDirectory"}
+        self.base = base
+
+    def test_unchanged_passes(self):
+        plist(self.a, "co.logos.LogosBasecamp", self.base)
+        self.assertEqual(checks.prefs_diff(self.b, self.a, self.allow)[1], [])
+
+    def test_spell_checker_window_frames_allowed_only_by_name(self):
+        allow = self.allow | {"co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel",
+                              "co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2"}
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, **{
+            "NSWindow Frame NSSpellCheckerSpellingPanel": "1 2 3 4 0 0 1440 900 ",
+            "NSWindow Frame NSSpellCheckerSubstitutionsPanel2": "5 6 7 8 0 0 1440 900 "}))
+        self.assertEqual(checks.prefs_diff(self.b, self.a, allow)[1], [])
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, **{
+            "NSWindow Frame NSSpellCheckerSpellingPanel": "1 2 3 4 0 0 1440 900 ",
+            "NSWindow Frame FieldWalletMain": "1 2 3 4 0 0 1440 900 "}))
+        bad = checks.prefs_diff(self.b, self.a, allow)[1]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("FieldWalletMain", bad[0])
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Changed"}}})
+        self.assertTrue(any("ui-host" in b for b in checks.prefs_diff(self.b, self.a, allow)[1]))
+
+    def test_allowed_domain_may_appear_and_change_but_others_still_fail(self):
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSNavPanelExpandedSizeForOpenMode="{3, 4}"))
+        plist(self.a, "com.logos.ExecutionZoneWalletUI", {"configPath": "/sbx/wallet/config.json"})
+        lines, bad = checks.prefs_diff(self.b, self.a, self.allow,
+                                       ["co.logos.LogosBasecamp", "*ExecutionZoneWalletUI*"])
+        self.assertEqual(bad, [])
+        self.assertTrue(any("new preference domain com.logos.ExecutionZoneWalletUI" in l for l in lines))
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Leak"}}})
+        self.assertEqual(len(checks.prefs_diff(self.b, self.a, self.allow,
+                                               ["co.logos.LogosBasecamp", "*ExecutionZoneWalletUI*"])[1]), 1)
+
+    def test_allowlisted_key_change_passes(self):
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSOSPLastRootDirectory=b"y" * 20))
+        lines, bad = checks.prefs_diff(self.b, self.a, self.allow)
+        self.assertEqual(bad, []); self.assertEqual(len(lines), 1)
+
+    def test_other_key_change_fails(self):
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSNavPanelExpandedSizeForOpenMode="{3, 4}"))
+        self.assertEqual(len(checks.prefs_diff(self.b, self.a, self.allow)[1]), 1)
+
+    def test_wallet_metadata_leak_fails_and_hides_values(self):
+        plist(self.a, "co.logos.LogosBasecamp", self.base)
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Real"},
+                                                            "bb": {"displayName": "secret-name"}}})
+        lines, bad = checks.prefs_diff(self.b, self.a, self.allow)
+        self.assertEqual(len(bad), 1)
+        self.assertIn("walletDisplay/bb/displayName", bad[0])
+        self.assertNotIn("secret-name", " ".join(lines + bad))
+
+    def test_allowlist_is_domain_specific(self):
+        plist(self.a, "co.logos.LogosBasecamp", self.base)
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Real"}},
+                                           "NSOSPLastRootDirectory": b"z"})
+        self.assertEqual(len(checks.prefs_diff(self.b, self.a, self.allow)[1]), 1)
+
+    def test_new_or_vanished_domain_fails(self):
+        plist(self.a, "co.logos.LogosBasecamp", self.base)
+        plist(self.a, "co.logos.new", {"k": 1})
+        self.assertTrue(any("new preference domain" in x for x in checks.prefs_diff(self.b, self.a, self.allow)[1]))
+        os.remove(os.path.join(self.a, "co.logos.LogosBasecamp.plist"))
+        self.assertTrue(any("vanished" in x for x in checks.prefs_diff(self.b, self.a, self.allow)[1]))
+
+    def test_unreadable_fails(self):
+        open(os.path.join(self.a, "co.logos.LogosBasecamp.plist"), "wb").write(b"garbage")
+        self.assertTrue(any("unreadable" in x for x in checks.prefs_diff(self.b, self.a, self.allow)[1]))
+
+
+class Markers(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.d, "qt/plugins/qmltooling"))
+        open(os.path.join(self.d, "qt/plugins/qmltooling/libqmldbg_inspector.dylib"), "wb").write(b"QmlInspector service")
+        open(os.path.join(self.d, "QtQuickWidgets"), "wb").write(b"... QmlInspector ...")
+        open(os.path.join(self.d, "clean.dylib"), "wb").write(b"nothing")
+
+    def test_qt_plugins_and_generic_strings_are_not_inspector_hits(self):
+        hits, qt = checks.scan_markers([self.d])
+        self.assertEqual(hits, []); self.assertEqual(len(qt), 1)
+
+    def test_logos_inspector_markers_are_hits(self):
+        for m in (b"QML_INSPECTOR_PORT", b"[QmlInspector] Inspector server listening on port", b"_ZN15InspectorServer6attach"):
+            p = os.path.join(self.d, "host.dylib"); open(p, "wb").write(b"x" + m + b"y")
+            self.assertEqual(checks.scan_markers([self.d])[0], [p])
+
+
+class LoadedLibs(unittest.TestCase):
+    def test_qmldbg_loaded_fails(self):
+        self.assertEqual(len(checks.loaded_libs(
+            "/A/QtCore\n/App/Contents/Resources/qt/plugins/qmltooling/libqmldbg_tcp.dylib\n")), 1)
+
+    def test_inspector_library_loaded_fails(self):
+        self.assertEqual(len(checks.loaded_libs("/nix/store/x-logos-qt-mcp/lib/libqml-inspector.a\n")), 1)
+
+    def test_normal_libraries_pass(self):
+        self.assertEqual(checks.loaded_libs("/A/QtQml\n/A/QtQuickWidgets\n/p/modules/field_wallet/x.dylib\n"), [])
+
+
+class DisplayMetadata(unittest.TestCase):
+    """INI text in the shape QSettings::IniFormat writes for field_wallet_ui."""
+    def setUp(self):
+        self.path = "/sbx/profile/module_data/lez_core/x/wallet/storage.json"
+        h = checks.wallet_display_key(self.path).split("/", 1)[1]
+        self.ini = os.path.join(tempfile.mkdtemp(), "display-metadata.ini")
+        with open(self.ini, "w") as f:
+            f.write("[General]\nversion=1\n\n[walletDisplay]\n"
+                    + h + "\\displayName=B6 Shared Label\n"
+                    + h + "\\accountId=" + "a" * 64 + "\n"
+                    + "ff\\displayName=\"Other, label\"\n")
+
+    def test_label_found_by_storage_path(self):
+        self.assertEqual(checks.display_label(self.ini, self.path), "B6 Shared Label")
+        self.assertEqual(checks.main(["checks.py", "display-label", self.ini, self.path]), 0)
+
+    def test_other_path_has_no_label(self):
+        self.assertIsNone(checks.display_label(self.ini, self.path + "x"))
+        self.assertEqual(checks.main(["checks.py", "display-label", self.ini, "/nope"]), 3)
+
+    def test_quoted_value_and_keys(self):
+        e = checks.ini_entries(self.ini)
+        self.assertEqual(e["walletDisplay/ff/displayName"], "Other, label")
+        self.assertEqual(e["version"], "1")
+        self.assertTrue(all(k.startswith("walletDisplay/") or k == "version" for k in e))
+
+    def test_account_label_keyed_by_wallet_path_and_account(self):
+        import hashlib
+        acct = "b" * 64
+        h = checks.wallet_display_key(self.path).split("/", 1)[1]
+        with open(self.ini, "a") as f:
+            f.write(h + "\\accountNames\\" + hashlib.sha256(acct.encode()).hexdigest() + "=B6 Copy Account\n")
+        self.assertEqual(checks.account_label(self.ini, self.path, acct), "B6 Copy Account")
+        self.assertIsNone(checks.account_label(self.ini, self.path + "x", acct))
+        self.assertIsNone(checks.account_label(self.ini, self.path, "c" * 64))
+        self.assertEqual(checks.main(["checks.py", "account-label", self.ini, self.path, acct]), 0)
+        self.assertEqual(checks.main(["checks.py", "account-label", self.ini, "/other", acct]), 3)
+        self.assertEqual(checks.main(["checks.py", "account-label", "/missing.ini", self.path, acct]), 2)
+
+    def test_unreadable(self):
+        self.assertEqual(checks.main(["checks.py", "display-label", "/missing.ini", self.path]), 2)
+        self.assertEqual(checks.main(["checks.py", "display-keys", "/missing.ini"]), 2)
+
+
+class ProbeResult(unittest.TestCase):
+    GOOD = {"probe": "field_b1_probe", "active": True, "reason": "enabled", "steps": {
+        "lez_before": {"call_ok": True, "wallet_open": False},
+        "lez_open": {"call_ok": True, "rc": 0},
+        "lez_after": {"call_ok": True, "wallet_open": True},
+        "field_metadata_location": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "field_create_named": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "field_status": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "done": {"completed": True, "holding_fixture": True}}}
+
+    def write(self, data):
+        import json
+        p = os.path.join(tempfile.mkdtemp(), "b1-probe-result.json")
+        with open(p, "w") as f:
+            json.dump(data, f)
+        return p
+
+    def variant(self, step, key, value):
+        import copy
+        d = copy.deepcopy(self.GOOD)
+        d["steps"][step][key] = value
+        return d
+
+    def test_complete_refusals_pass(self):
+        lines, failed = checks.probe_result(self.write(self.GOOD))
+        self.assertFalse(failed, lines)
+        self.assertEqual(checks.main(["checks.py", "probe-result", self.write(self.GOOD)]), 0)
+
+    def test_inactive_probe_fails(self):
+        self.assertTrue(checks.probe_result(self.write({"active": False, "reason": "not_enabled"}))[1])
+
+    def test_stale_session_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("lez_before", "wallet_open", True)))[1])
+
+    def test_open_failure_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("lez_open", "rc", 7)))[1])
+
+    def test_answered_or_disclosed_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_metadata_location", "discloses_path", True)))[1])
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_create_named", "code", "wallet_open_elsewhere")))[1])
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_status", "ok", True)))[1])
+
+    def test_missing_steps_and_unreadable_fail(self):
+        d = dict(self.GOOD); d = {k: v for k, v in d.items() if k != "steps"}; d["active"] = True
+        self.assertTrue(checks.probe_result(self.write(d))[1])
+        self.assertEqual(checks.main(["checks.py", "probe-result", "/missing.json"]), 1)
+
+
+class Banner(unittest.TestCase):
+    def serve(self, payload):
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+        def run():
+            c, _ = srv.accept()
+            if payload is not None: c.sendall(payload)
+            else:
+                c.recv(64); c.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+            c.close(); srv.close()
+        threading.Thread(target=run, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def test_multistream(self):
+        self.assertEqual(checks.banner("127.0.0.1", self.serve(b"\x13/multistream/1.0.0\n"), 1), "libp2p multistream")
+
+    def test_http(self):
+        self.assertEqual(checks.banner("127.0.0.1", self.serve(None), 1), "http")
+
+    def test_unreachable(self):
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+        self.assertTrue(checks.banner("127.0.0.1", p, 1).startswith("unreachable"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

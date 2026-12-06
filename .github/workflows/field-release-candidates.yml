@@ -1,0 +1,197 @@
+name: Field Wallet Signed Release Candidates
+
+# Builds both portable Basecamp packages (field_wallet, field_wallet_ui),
+# checks them, and -- only when dispatched manually on main and approved in
+# the protected "field-release" environment -- signs them with Field's own
+# release key and verifies the signatures. It publishes nothing: release
+# publication and the catalog index are later, separately authorized steps.
+#
+# Required configuration (see docs/RELEASE_SIGNING.md):
+#   environment "field-release" (required reviewers, deployment branch: main)
+#     secret   FIELD_RELEASE_JWK   Field Wallet release private key (JWK)
+#     variable FIELD_RELEASE_DID   its public did:jwk identity
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/field-release-candidates.yml
+      - scripts/basecamp/package.sh
+      - scripts/release/**
+      - modules/field_wallet/**
+      - modules/field_wallet_ui/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: field-release-candidates-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Pinned tools. Actions are pinned by commit; the tag is noted alongside.
+  LGX_REF: github:logos-co/logos-package/4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c
+
+jobs:
+  build:
+    name: Build and check portable packages (darwin-arm64)
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd # v31.8.4
+
+      - name: Build and check both packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          bash scripts/basecamp/package.sh "$OUT"
+          LGX="$(nix build --no-link --print-out-paths "$LGX_REF#lgx")/bin/lgx"
+          for module in field_wallet field_wallet_ui; do
+            PKG="$OUT/$module.lgx"
+            META="modules/$module/metadata.json"
+            NAME="$(jq -er .name "$META")"
+            VERSION="$(jq -er .version "$META")"
+            MANIFEST="$("$LGX" manifest "$PKG" --json)"
+            jq -e --arg n "$NAME" --arg v "$VERSION" \
+              '.name == $n and .version == $v and (.main | has("darwin-arm64"))' <<< "$MANIFEST" >/dev/null
+            # The pinned lgx prints nothing and exits 0 for an unsigned package,
+            # and exits 1 for an unreadable one. Assigning first lets set -e
+            # stop on a failure instead of reading it as "unsigned".
+            SIGNATURE="$("$LGX" signature "$PKG")"
+            test -z "$SIGNATURE"
+            echo "PASS: $module is a complete, unsigned darwin-arm64 candidate"
+          done
+          mkdir -p candidates
+          cp "$OUT/field_wallet.lgx" "$OUT/field_wallet_ui.lgx" candidates/
+
+      - name: Upload unsigned candidates
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: field-unsigned-candidates
+          path: candidates/*.lgx
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: Protected Field release signing
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: field-release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download unsigned candidates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: field-unsigned-candidates
+          path: unsigned
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd # v31.8.4
+
+      # Resolved in its own step, which receives no signing secret.
+      - name: Build pinned lgx
+        id: lgx
+        shell: bash
+        run: |
+          set -euo pipefail
+          LGX="$(nix build --no-link --print-out-paths "$LGX_REF#lgx")/bin/lgx"
+          test -x "$LGX"
+          "$LGX" --version
+          echo "path=$LGX" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and verify both packages
+        shell: bash
+        env:
+          KEY_JWK: ${{ secrets.FIELD_RELEASE_JWK }}
+          DID: ${{ vars.FIELD_RELEASE_DID }}
+          LGX: ${{ steps.lgx.outputs.path }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          # First, using shell built-ins only: put the key in one fresh,
+          # owner-only file under RUNNER_TEMP (outside the workspace and every
+          # artifact path) and drop it from the environment, so no external
+          # program ever inherits it.
+          if [ -z "${KEY_JWK:-}" ]; then
+            unset KEY_JWK
+            echo "Missing secret FIELD_RELEASE_JWK" >&2
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/field-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.jwk"
+          set -o noclobber
+          if ! printf '%s' "$KEY_JWK" > "$KEY_FILE"; then
+            # Drop the secret before exiting; leave a file we did not create.
+            unset KEY_JWK
+            echo "Could not create a fresh key file" >&2
+            exit 1
+          fi
+          set +o noclobber
+          unset KEY_JWK
+          trap 'rm -f "$KEY_FILE"' EXIT
+
+          # Fail closed on malformed configuration.
+          [[ "${DID:-}" == did:jwk:* ]] || { echo "Variable FIELD_RELEASE_DID is not a did:jwk DID" >&2; exit 1; }
+          [ -x "${LGX:-}" ] || { echo "lgx was not resolved" >&2; exit 1; }
+          # Once a catalog file exists, its published signer must be this DID.
+          if [ -f logos-repo.json ]; then
+            CATALOG_DID="$(jq -er '.trustedSigners[] | select(.name == "Field Wallet Release") | .did' logos-repo.json)"
+            [ "$CATALOG_DID" = "$DID" ] || { echo "logos-repo.json signer differs from FIELD_RELEASE_DID" >&2; exit 1; }
+          fi
+
+          mkdir -p signed
+          for module in field_wallet field_wallet_ui; do
+            SOURCE="unsigned/$module.lgx"
+            DEST="signed/$module.lgx"
+            test -s "$SOURCE"
+            cp "$SOURCE" "$DEST"
+            "$LGX" verify "$DEST" >/dev/null
+            # Exit 0 with no output means unsigned; a failure stops here.
+            SIGNATURE="$("$LGX" signature "$DEST")"
+            [ -z "$SIGNATURE" ] || { echo "$module is already signed" >&2; exit 1; }
+            ROOT_BEFORE="$("$LGX" manifest "$DEST" --json | jq -er .hashes.root)"
+
+            "$LGX" sign "$DEST" \
+              --key "$KEY_FILE" \
+              --name "Field Wallet Release" \
+              --url "https://github.com/0xterricola/field-wallet" >/dev/null
+
+            # Signing adds manifest.sig only: the content root must not change.
+            ROOT_AFTER="$("$LGX" manifest "$DEST" --json | jq -er .hashes.root)"
+            [ "$ROOT_BEFORE" = "$ROOT_AFTER" ] || { echo "$module content changed while signing" >&2; exit 1; }
+          done
+          rm -f "$KEY_FILE"
+
+          # Signer identity and trust, names, versions, variants, a scan for
+          # key-file names, and catalog hashes from the final signed files.
+          bash scripts/release/verify-signed-lgx.sh \
+            --lgx "$LGX" --did "$DID" --variants darwin-arm64 \
+            --hashes-out signed/catalog-hashes.json \
+            signed/field_wallet.lgx=modules/field_wallet/metadata.json \
+            signed/field_wallet_ui.lgx=modules/field_wallet_ui/metadata.json
+
+      - name: Upload signed candidates
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: field-signed-candidates
+          path: |
+            signed/field_wallet.lgx
+            signed/field_wallet_ui.lgx
+            signed/catalog-hashes.json
+          if-no-files-found: error
+          retention-days: 7

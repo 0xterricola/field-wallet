@@ -130,3 +130,58 @@ LOGOS_TEST(module_never_removes_or_creates_wallet_paths_by_name)
     LOGOS_ASSERT_TRUE(kModuleSource.find(
         "std::filesystem::create_directories(instancePersistencePath(), lock_dir_error);") != std::string::npos);
 }
+
+
+LOGOS_TEST(external_session_guard_precedes_wallet_mutation)
+{
+    struct GuardCase {
+        const char* method;
+        const char* boundary;
+    };
+
+    const GuardCase cases[] = {
+        {"wallet_status", "defaultWalletPaths("},
+        {"wallet_create", "writeWalletConfig("},
+        {"wallet_create_named", "writeWalletConfig("},
+        {"wallet_restore_named", "restore_gate_.begin("},
+        {"wallet_open", "wallet_lock_.acquire("},
+        {"wallet_switch", "wallet_lock_.acquire("}
+    };
+
+    for (const auto& entry : cases) {
+        const auto start = kModuleSource.find(
+            std::string("std::string FieldWalletModule::") +
+            entry.method + "(");
+
+        LOGOS_ASSERT_TRUE(start != std::string::npos);
+
+        const auto end = kModuleSource.find(
+            "\nstd::string FieldWalletModule::", start + 1);
+
+        const auto body = kModuleSource.substr(start, end - start);
+
+        const auto auth = body.find("isTrustedApprovalCaller(");
+        const auto guard = body.find(
+            "externalWalletRefusal(modules(), wallet_open_)");
+        const auto boundary = body.find(entry.boundary);
+
+        LOGOS_ASSERT_TRUE(auth != std::string::npos);
+        LOGOS_ASSERT_TRUE(guard != std::string::npos);
+        LOGOS_ASSERT_TRUE(boundary != std::string::npos);
+        LOGOS_ASSERT_TRUE(auth < guard && guard < boundary);
+    }
+}
+
+LOGOS_TEST(display_metadata_location_is_restricted_to_the_field_ui)
+{
+    const std::string marker = "\nstd::string FieldWalletModule::wallet_display_metadata_location()";
+    const std::size_t at = kModuleSource.find(marker);
+    LOGOS_ASSERT_TRUE(at != std::string::npos);
+    const std::size_t end = kModuleSource.find("\nstd::string FieldWalletModule::", at + marker.size());
+    const std::string body = kModuleSource.substr(at, end - at);
+    LOGOS_ASSERT_TRUE(body.find("field::isTrustedApprovalCaller(logos::currentCaller())") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("instancePersistencePath()") != std::string::npos);
+    // No fallback to a host-wide location.
+    LOGOS_ASSERT_TRUE(body.find("QStandardPaths") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("getenv") == std::string::npos);
+}
