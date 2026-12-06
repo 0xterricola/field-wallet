@@ -129,6 +129,12 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   only one can use a data folder or wallet at a time; programs that use
   `lez_core` directly are not covered. The release launcher loads only its
   packaged interface and refuses shared and Logos folders.
+- **Basecamp shares the LEZ wallet session.** In Basecamp, every module can
+  reach the wallet open in LEZ Core and, by default, call it without Field's
+  approval. Basecamp can be started in a hardened mode that lets only Field
+  call LEZ Core, at the cost of other LEZ apps. Never expose Field or LEZ Core
+  through the JSON-RPC Bridge. See
+  [Basecamp security boundaries](docs/BASECAMP_SECURITY.md).
 - **Field-managed persistence.** Field's own writes (wallet configs, the
   transaction journal, restore and recovery markers) are anchored to a
   verified folder, never follow symlinks, and are flushed before they replace
@@ -141,8 +147,11 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   outcome codes and never recovery phrases, passwords or keys.
 - **Known privacy limitations.** The upstream LEZ wallet stores its nullifier
   cache unencrypted and unauthenticated. Display names and the last selected
-  account are kept in the Logos app's settings. Field has no analytics, price
-  feeds or remote backup.
+  account are kept unencrypted in Field's data folder for the Basecamp
+  profile. Names from earlier versions stay in the shared settings and are not
+  migrated
+  ([details](docs/BASECAMP_SECURITY.md#wallet-names-from-earlier-versions)).
+  Field has no analytics, price feeds or remote backup.
 
 ## Current limitations
 
@@ -152,8 +161,10 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   expose no Keycard entry points ([review](docs/KEYCARD_V04_REVIEW.md)).
 - **Not yet implemented:** fungible-token support, a packaged Wallet Provider
   SDK, the dApp connection and approval interface, and a wallet CLI.
-- **Basecamp:** running Field inside Basecamp and installing it from a module
-  catalog have not been verified.
+- **Basecamp:** Field runs in Basecamp 0.4.0, validated in disposable
+  profiles from locally built packages; it is not yet installable from a
+  module catalog, and Basecamp shares the LEZ wallet session between apps
+  ([security boundaries](docs/BASECAMP_SECURITY.md)).
 - **Legacy v0.3 wallets are not supported** and are refused; there is no
   migration.
 - **Seed restore recovers discovered accounts.** Restoring from a phrase

@@ -195,6 +195,12 @@ Third-party applications must never:
 - read unauthorized private balances
 - silently expand their permissions
 
+Field enforces these rules for requests that reach it. In Basecamp, LEZ Core's
+wallet session is shared, and by default another module can call `lez_core`
+directly and avoid Field altogether. Field cannot prevent that by itself; see
+[Basecamp security boundaries](BASECAMP_SECURITY.md) for the hardened access
+policy, the operator and module paths, and the JSON-RPC Bridge rule.
+
 ## Open questions
 
 - Exact transport between third-party Basecamp modules and field_wallet

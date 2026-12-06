@@ -1,0 +1,214 @@
+# Field Wallet in Basecamp: security boundaries
+
+This page explains what Field Wallet does and does not control when it runs
+inside Logos Basecamp, for users and for developers of modules that talk to
+Field. It reflects Basecamp 0.4.0 with LEZ Core 0.8.0. The detailed findings
+and evidence are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
+
+## The short version
+
+- **The wallet session is shared.** In Basecamp, the wallet you unlock in
+  Field is opened inside LEZ Core (`lez_core`), and every app on the same
+  Basecamp profile reaches that one open session.
+- **Field's approvals cover requests made through Field.** By default,
+  Basecamp does not stop another installed module from calling LEZ Core
+  directly, and such calls skip Field's approval screens entirely.
+- **Hardened mode closes that path, at a cost.** You can start Basecamp with
+  a policy that lets only Field call LEZ Core. Other LEZ apps stop working in
+  that mode.
+- **Submission is off.** Field cannot send transactions in this release.
+
+## The shared LEZ Core session
+
+LEZ Core runs once per Basecamp profile and keeps one open wallet at a time.
+Field, the official LEZ Wallet app and any other module that depends on
+`lez_core` all use that same process and that same open wallet.
+
+LEZ Core 0.8.0 does not check which module is calling. While a wallet is
+open, any module that can reach LEZ Core can:
+- list the wallet's accounts and balances;
+- read its keys;
+- sign and submit transactions from it.
+
+Field's own protections apply only to requests that go through Field:
+- provider permissions and approval screens;
+- the transaction journal;
+- the disabled submission switch.
+
+**Default Basecamp does not enforce exclusive access.** It starts with no
+inter-module access policy, so any loaded module may call any other. Even
+with enforcement switched on in its general form (`--access-policy enforce`),
+any module that lists `lez_core` as a dependency may call it, and any package
+can list it.
+
+### What Field adds, and what it cannot add
+
+- **Wallets opened elsewhere are refused.** If another app already opened a
+  wallet in LEZ Core, Field detects it before creating, importing, opening or
+  switching, and refuses with a message instead of failing part-way.
+- **That check is not ownership.** It runs just before each action, so it is
+  not atomic: another app could open a wallet in between. LEZ Core's own
+  single-wallet rule then refuses Field's action, so Field never writes into
+  the other app's open wallet. It cannot guarantee that nothing changed on
+  disk, though: Field's preparatory steps may already have run.
+  - **A create** has written the new wallet's configuration and recovery
+    marker. Field removes them when LEZ Core refuses; if that removal fails,
+    they remain in the new wallet's folder.
+  - **An import** leaves its folder under `wallets/` marked as an unfinished
+    restore. That is by design: Field never deletes restore data, lists the
+    folder as unfinished and never opens it.
+
+  The check also does not stop other modules from using a wallet Field
+  opened.
+- **True ownership needs LEZ Core.** It would mean LEZ Core accepting key,
+  signing and session calls only from the app that opened the wallet. That is
+  an upstream change, recorded as deferred work.
+
+## Hardened mode: only Field may call LEZ Core
+
+Basecamp can install an access policy for one launch. Field's repository
+includes the policy validated in Basecamp:
+[`scripts/basecamp/policies/lez-core-field-only.json`](../scripts/basecamp/policies/lez-core-field-only.json).
+It lets only `field_wallet` call `lez_core`, and only Field's interface
+(`field_wallet_ui`) call `field_wallet`. The second rule is required: without
+it, enforce mode does not let Field's interface reach Field's core.
+
+```json
+{
+  "version": 1,
+  "mode": "enforce",
+  "restrictions": {
+    "lez_core": {
+      "allowedCallers": [
+        "field_wallet"
+      ]
+    },
+    "field_wallet": {
+      "allowedCallers": [
+        "field_wallet_ui"
+      ]
+    }
+  }
+}
+```
+
+### Starting Basecamp with it (macOS)
+
+1. **Quit Basecamp completely** (Basecamp > Quit, or ⌘Q). If Basecamp is
+   already running for your profile, a new launch only brings the running
+   window forward and the policy is not applied.
+2. **Start Basecamp from Terminal with the policy:**
+
+   ```sh
+   /Applications/LogosBasecamp.app/Contents/MacOS/LogosBasecamp \
+     --access-policy /path/to/field-wallet/scripts/basecamp/policies/lez-core-field-only.json
+   ```
+
+   `--access-policy` also accepts the JSON itself, if you do not have the
+   file:
+
+   ```sh
+   /Applications/LogosBasecamp.app/Contents/MacOS/LogosBasecamp --access-policy \
+     '{"version":1,"mode":"enforce","restrictions":{"lez_core":{"allowedCallers":["field_wallet"]},"field_wallet":{"allowedCallers":["field_wallet_ui"]}}}'
+   ```
+
+   The environment variable `LOGOS_ACCESS_POLICY` takes the same values when
+   no `--access-policy` option is given.
+3. **Check that it took effect.** Terminal shows a line starting with
+   `Installing inter-module access policy:`. If the file cannot be read or
+   is not valid JSON, Basecamp refuses to start rather than starting
+   unprotected.
+
+The policy lasts for that launch only. Starting Basecamp normally (Dock,
+Finder, Spotlight) starts it without a policy again.
+
+The option, its accepted forms, the refusal on a bad policy and the
+single-instance behaviour are taken from Basecamp 0.4.0's source. Field's
+sandbox validation launches Basecamp exactly this way.
+
+### What hardened mode costs
+
+- **Other LEZ apps stop working.** The official LEZ Wallet, Accounts, RLN
+  membership and anything else that uses LEZ Core are refused it. A refused
+  app may show empty results rather than an error.
+- **Every other module is held to its declared dependencies.** This is
+  `enforce` mode. Basecamp notes that some apps rely on calls they do not
+  declare and may stop working too. Basecamp adds its own rules for its
+  package manager.
+- **It protects the LEZ Core path only.** It does not change what Field
+  itself allows, and it is only as strong as package identity (below).
+
+**Provider compatibility:** The strict Field-only policy also restricts `field_wallet` to `field_wallet_ui`. Third-party modules cannot use Field's provider API under this policy.
+
+## Operators and modules are different paths
+
+Module access is one Logos module calling another inside a runtime, with
+tokens the runtime issues. Access policies such as the one above govern this
+path, by module name.
+
+Operator access is a person or tool driving a runtime from outside, for
+example a `logosctl` session with its operator token. Operators are not
+modules: they are not listed in `allowedCallers`, and the runtime's own
+service path is not restricted by module policies.
+- **Field refuses operators.** Its wallet and approval methods accept only its
+  own interface module (`field_wallet_ui`).
+- **LEZ Core does not.** It checks no caller at all, so anyone holding
+  operator access to a runtime can use its open wallet directly. Treat
+  operator tokens like passwords.
+
+## Signed packages and runtime identity
+
+When Field's packages are signed, the signature shows who published the file
+you install, and Basecamp warns when an update is signed by someone else.
+
+A signature does not decide which module may call which at runtime. The
+runtime identifies a module by its installed package name, and access
+policies name packages, not publishers. A different package installed under
+the name `field_wallet` would receive whatever that name is allowed. Install
+Field only from its own catalog or release page, and pay attention to
+Basecamp's warning if a replacement is signed by a different publisher.
+
+## Never expose Field or LEZ Core through the JSON-RPC Bridge
+
+The JSON-RPC Bridge forwards HTTP and WebSocket requests to the modules it is
+configured to expose, and every request arrives as the bridge itself.
+- **Exposing `field_wallet`** turns every local client into one app that
+  shares Field's permissions.
+- **Exposing `lez_core`** hands every local client the open wallet session
+  described above.
+
+Do not add either to the bridge's `expose.modules`. Field does not use the
+bridge.
+
+## Transaction submission is disabled
+
+`kTransactionSubmissionEnabled = false` closes every send route in Field, and
+tests assert it. This limits Field only: as explained above, a module that
+calls LEZ Core directly is not affected by Field's switch.
+
+## Wallet names from earlier versions
+
+Wallet names, account names and the last selected account are now stored per
+Basecamp profile, in Field's data folder for that profile (`module_data`).
+Earlier versions kept them in the shared settings of Basecamp's interface
+process. Those old entries are neither moved nor deleted: each profile starts
+with default names ("LEZ Wallet", "Public account 1" and so on) until you
+rename them. Wallets, accounts and keys are not affected.
+
+If you want to remove the old entries, they are under the `walletDisplay` key
+of the `co.logos.ui-host` preferences domain. This is optional, and other
+apps keep their own settings in the same domain, so remove only that key:
+
+```sh
+defaults read co.logos.ui-host walletDisplay     # look first: names only, no keys
+defaults delete co.logos.ui-host walletDisplay   # optional
+```
+
+## For developers of modules that use Field
+
+- **Request what you need through Field's provider interface**
+  ([PROVIDER.md](PROVIDER.md)), and expect an approval step.
+- **Do not call `lez_core` directly for a wallet Field opened.** Nothing in
+  default Basecamp stops you, but you would bypass the user's approval, and
+  hardened mode refuses you.
+- **Do not rely on the JSON-RPC Bridge to reach Field.**
