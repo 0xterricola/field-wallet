@@ -66,6 +66,7 @@ Item {
             namedCreatePasswordForwarded = password === "test-create-pass"
         }
         function executeTransaction(id) { executes++ }
+        function executeKeycardTransaction(id, pin) { executes++ }
         function rejectTransaction(id) {}
         property int recoveryClears: 0
         function clearRecoveryPhrase() { recoveryClears++; recoveryPhrase = "" }
@@ -664,6 +665,42 @@ Item {
             wait(50)
             compare(fakeBackend.executes, 0)
             fakeBackend.approvalTransactionsJson = "[]"
+            tryVerify(function() { return !view.approvalVisible })
+        }
+        function test_executionCapabilityMirrorsTheCorePolicy() {
+            // Only wallet-originated, software-signed public transfers are
+            // ever executable, and nothing is while submission is disabled.
+            verify(view.executionPolicyAllows("wallet", "public", "software"))
+            verify(!view.executionPolicyAllows("provider", "public", "software"))
+            verify(!view.executionPolicyAllows("wallet", "public", "keycard"))
+            verify(!view.executionPolicyAllows("wallet", "public", "unknown"))
+            verify(!view.executionPolicyAllows("wallet", "private", "software"))
+            verify(!view.executionPolicyAllows("wallet", "deshielded", "software"))
+            verify(!view.executionPolicyAllows("wallet", "", "software"))
+            verify(!view.executionPolicyAllows("wallet", undefined, "software"))
+            verify(!view.submissionEnabled)
+            verify(!view.executionRouteSupported("wallet", "public", "software"))
+        }
+        function test_providerApprovalNeverOffersExecutionOrAPin() {
+            fakeBackend.keycardAccountId = "11".repeat(32)
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: "4", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
+                moduleName: "app_a", origin: "provider"}])
+            tryVerify(function() { return view.approvalVisible })
+            verify(view.approvalIsKeycard)
+            verify(!view.approvalExecutable)
+            verify(!findChild(view, "approvalPin").visible)
+            verify(!findChild(view, "approvalExecuteMouse").enabled)
+            // Enter in the (hidden) PIN field dispatches nothing either.
+            var pin = findChild(view, "approvalPin")
+            pin.text = "123456"
+            pin.accepted()
+            wait(50)
+            compare(fakeBackend.executes, 0)
+            pin.text = ""
+            fakeBackend.approvalTransactionsJson = "[]"
+            fakeBackend.keycardAccountId = ""
             tryVerify(function() { return !view.approvalVisible })
         }
         // ---- Onboarding and usability (discovery first) ----

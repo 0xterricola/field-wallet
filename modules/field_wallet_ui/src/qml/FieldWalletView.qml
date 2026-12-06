@@ -696,6 +696,31 @@ Rectangle {
     // preview never offers a control that would try to send.
     readonly property bool submissionEnabled: false
 
+    // Mirrors the core's execution eligibility policy
+    // (execution_eligibility.h): only wallet-originated, software-signed
+    // public-to-public transfers can ever be executed, and only while
+    // submission is enabled. Provider (dApp) approvals, Keycard signing and
+    // private routes are never offered as executable.
+    function executionPolicyAllows(origin, kind, signingSource) {
+        return origin === "wallet"
+            && kind === "public"
+            && signingSource === "software"
+    }
+
+    function executionRouteSupported(origin, kind, signingSource) {
+        return submissionEnabled
+            && executionPolicyAllows(origin, kind, signingSource)
+    }
+
+    // The approval dialog shows provider requests, which the policy never
+    // executes, so it offers Reject only.
+    readonly property bool approvalExecutable:
+        !!activeApproval
+        && executionRouteSupported(
+            "provider",
+            activeApproval.kind,
+            approvalIsKeycard ? "keycard" : "software")
+
     readonly property bool executionUnsafe:
         !!(backend && backend.walletExecutionUnsafe)
     readonly property int unmatchedQuarantine:
@@ -5947,7 +5972,7 @@ Text {
 
         Rectangle {
             width: 440
-            height: root.approvalIsKeycard ? 490 : 430
+            height: root.approvalIsKeycard && root.approvalExecutable ? 490 : 430
             anchors.centerIn: parent
             radius: 22
             color: "#11161b"
@@ -6057,8 +6082,10 @@ Text {
 
                 TextField {
                     id: approvalPin
+                    objectName: "approvalPin"
 
-                    visible: root.approvalIsKeycard
+                    // A PIN is asked for only when the request can execute.
+                    visible: root.approvalIsKeycard && root.approvalExecutable
                     Layout.fillWidth: true
                     Layout.preferredHeight: 40
 
@@ -6071,6 +6098,7 @@ Text {
                         if (!root.activeApproval
                                 || !root.backend
                                 || root.approvalBusy
+                                || !root.approvalExecutable
                                 || text.length === 0)
                             return
 
@@ -6146,11 +6174,11 @@ Text {
                         objectName: "approvalExecuteButton"
                         // Submission is disabled in this preview: approving
                         // would only ever fail, so the control is inert.
-                        opacity: root.approvalBusy || !root.submissionEnabled ? 0.4 : 1.0
+                        opacity: root.approvalBusy || !root.approvalExecutable ? 0.4 : 1.0
 
                         Text {
                             anchors.centerIn: parent
-                            text: !root.submissionEnabled
+                            text: !root.approvalExecutable
                                 ? "Sending disabled"
                                 : root.approvalBusy
                                 ? "Working…"
@@ -6165,13 +6193,13 @@ Text {
                         MouseArea {
                             objectName: "approvalExecuteMouse"
                             anchors.fill: parent
-                            enabled: !root.approvalBusy && root.submissionEnabled
+                            enabled: !root.approvalBusy && root.approvalExecutable
                             cursorShape: Qt.PointingHandCursor
 
                             onClicked: {
                                 if (!root.activeApproval
                                         || !root.backend
-                                        || !root.submissionEnabled)
+                                        || !root.approvalExecutable)
                                     return
 
                                 if (root.approvalIsKeycard) {
@@ -6205,6 +6233,8 @@ Text {
                     Layout.fillWidth: true
                     text: !root.submissionEnabled
                         ? "Sending is disabled in this testnet preview. You can reject the request."
+                        : !root.approvalExecutable
+                        ? "Field does not execute requests from apps. You can reject the request."
                         : root.approvalIsKeycard
                         ? "PIN is requested only for this hardware signature."
                         : "Approve executes this pending LEZ transaction."
