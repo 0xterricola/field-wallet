@@ -1,0 +1,52 @@
+module field_wallet {
+  version "0.1.0"
+  description "Privacy-preserving wallet provider and approval layer for Logos Execution Zones"
+  category "wallet"
+  depends [lez_core]
+
+  method name() -> tstr
+  method version() -> tstr
+  method lez_core_version() -> tstr description "Returns the version reported by the underlying LEZ Core module."
+  method keycard_available() -> bool description "Return whether a compatible Secure-Channel-V2 Keycard is connected."
+  method keycard_get_public_account(pin: tstr, key_path: tstr) -> tstr description "Verify a Keycard PIN and derive its public LEE account for this key path."
+  method caller_identity() -> tstr description "Diagnostic representation of the authenticated Logos caller."
+  method wallet_status() -> tstr description "Return Field's trusted wallet lifecycle state."
+  method wallet_create(password: tstr, sequencer_addr: tstr) -> tstr description "Create Field's default LEZ wallet and return its recovery mnemonic."
+  method wallet_confirm_recovery_backup(storage_path: tstr) -> tstr description "Confirm that the recovery phrase has been backed up."
+  method wallet_list_saved() -> tstr description "List the shared default LEZ wallet and Field's named wallets on disk."
+  method wallet_display_metadata_location() -> tstr description "Return the profile-local file for the Field UI's display metadata."
+  method wallet_create_named(wallet_name: tstr, password: tstr, sequencer_addr: tstr) -> tstr description "Create another named Field wallet without replacing an existing wallet."
+  method wallet_restore_named(wallet_name: tstr, mnemonic: tstr, password: tstr, sequencer_addr: tstr) -> tstr description "Restore a recovery phrase into a new Field-managed wallet."
+  method wallet_open(config_path: tstr, storage_path: tstr, password: tstr) -> tstr description "Open an existing LEZ wallet for Field."
+  method wallet_switch(config_path: tstr, storage_path: tstr, password: tstr) -> tstr
+  method wallet_list_accounts() -> tstr description "List accounts owned by the underlying LEZ wallet for Field Wallet UI."
+  method wallet_get_balance(account_id: tstr) -> tstr description "Read the balance of one account owned by this wallet for Field Wallet UI."
+  method wallet_create_public_account() -> tstr description "Create one public account in the underlying LEZ wallet."
+  method wallet_create_private_account() -> tstr description "Create one private account in the underlying LEZ wallet."
+  method provider_request_capability(capability: tstr) -> tstr description "Request one wallet capability for the authenticated dApp caller."
+  method provider_get_accounts() -> tstr description "Return account identities explicitly approved for the authenticated dApp."
+  method provider_get_balance(account_id: tstr) -> tstr description "Read an approved account balance for the authenticated dApp caller."
+  method wallet_prepare_public_transfer(account_id: tstr, destination_account_id: tstr, amount_le16_hex: tstr) -> tstr description "Prepare a wallet-owned public native transfer without executing it."
+  method provider_propose_public_transfer(account_id: tstr, destination_account_id: tstr, amount_le16_hex: tstr) -> tstr description "Propose a public native transfer for later wallet approval."
+  method provider_propose_private_to_public_transfer(account_id: tstr, destination_account_id: tstr, amount_le16_hex: tstr) -> tstr description "Propose a private-to-public native transfer for later wallet approval."
+  method provider_propose_public_to_private_transfer(account_id: tstr, destination_account_id: tstr, amount_le16_hex: tstr) -> tstr description "Propose a public-to-owned-private native transfer for later wallet approval."
+  method provider_propose_private_to_private_transfer(account_id: tstr, destination_account_id: tstr, amount_le16_hex: tstr) -> tstr description "Propose a private-to-owned-private native transfer for later wallet approval."
+  method provider_get_transaction_status(request_id: uint) -> tstr description "Return the status of a transaction request owned by the authenticated dApp."
+  method approval_list_requests() -> tstr description "List pending dApp capability requests for Field Wallet UI."
+  method approval_list_transaction_requests() -> tstr description "List pending transaction proposals for Field Wallet UI."
+  method approval_reject_transaction(request_id: uint) -> tstr description "Reject one pending transaction proposal."
+  method wallet_list_pending_transactions() -> tstr description "Return status and exact details of a wallet-owned transaction."
+  method wallet_get_transaction_status(request_id: uint) -> tstr
+  method wallet_cancel_pending_transaction(request_id: uint) -> tstr description "Cancel a pending wallet-owned request without execution."
+  method wallet_review_transfer(request_id: uint) -> tstr description "Dry run a pending wallet-owned request exactly as prepared and store\nthe resulting fee review with it. Never signs for submission or\nbroadcasts. Requests must be reviewed before they can execute."
+  method wallet_list_transactions() -> tstr description "Every wallet-owned request of the open wallet with its outcome label\n(pending, executing, submitted, included, failed, rejected,\nindeterminate). Survives restarts via the journal."
+  method wallet_zone_binding_preview() -> tstr
+  method wallet_bind_zone(confirmed_zone_id: tstr) -> tstr
+  method wallet_poll_transaction(request_id: uint) -> tstr description "Poll a submitted or indeterminate wallet request by its stored hash.\nA positive poll records it as included; anything else leaves it\nunchanged (never failed, never retried)."
+  method wallet_execute_transaction(request_id: uint) -> tstr description "Execute a wallet-owned transaction with its persisted software signer."
+  method wallet_execute_transaction_keycard(request_id: uint, pin: tstr) -> tstr description "Execute a wallet-owned transaction using its persisted Keycard signer."
+  method approval_execute_transaction(request_id: uint) -> tstr description "Execute one approved pending transaction proposal."
+  method approval_execute_transaction_keycard(request_id: uint, pin: tstr) -> tstr description "Execute one approved public transfer using the connected Keycard."
+  method approval_grant_request(caller_key: tstr, account_id: tstr, account_kind: tstr, capability: tstr) -> tstr description "Grant one capability from an authenticated pending dApp request."
+  method approval_revoke(module_name: tstr, module_instance: tstr, account_id: tstr) -> tstr description "Revoke all capabilities for one approved dApp account binding."
+}

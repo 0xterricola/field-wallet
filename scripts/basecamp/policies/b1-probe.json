@@ -1,0 +1,1 @@
+{"version":1,"mode":"enforce","restrictions":{"lez_core":{"allowedCallers":["field_wallet","field_b1_probe"]},"field_wallet":{"allowedCallers":["field_wallet_ui","field_b1_probe"]}}}
