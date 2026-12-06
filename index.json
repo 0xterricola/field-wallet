@@ -1,13 +1,13 @@
 {
   "schemaVersion": 2,
   "repositoryName": "field-wallet",
-  "generatedAt": "2026-12-06T10:59:33Z",
+  "generatedAt": "2026-12-06T22:42:38Z",
   "packages": [
     {
       "name": "field_wallet",
       "versions": [
         {
-          "releasedAt": "2026-12-06T13:50:02Z",
+          "releasedAt": "2026-12-07T06:30:36Z",
           "publisherRef": "field_wallet-v0.1.0",
           "url": "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet.lgx",
           "size": 3950195,
@@ -57,12 +57,12 @@
       "name": "field_wallet_ui",
       "versions": [
         {
-          "releasedAt": "2026-12-06T13:50:02Z",
-          "publisherRef": "field_wallet_ui-v0.1.1",
-          "url": "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet_ui.lgx",
-          "size": 10097498,
-          "sha256": "cba07b06ea9620451a2cdd283a34ac5dc9b93fad11390b4db7cdb6edab587e9b",
-          "rootHash": "f11c43e02e81fe6237eb8fc45b643aef4e28858ec8e0b9a8842af573925636c3",
+          "releasedAt": "2026-12-07T06:30:38Z",
+          "publisherRef": "field_wallet_ui-v0.1.2",
+          "url": "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-2/field_wallet_ui.lgx",
+          "size": 10103552,
+          "sha256": "cb61254c9e3d982b27ebc3a78e2bcdb5651bc29b20319d7c45ed68087d799cd8",
+          "rootHash": "badf709ff747a639a8b5aaf72bbee6904c9017de854f33b252fb59dd1d927248",
           "manifest": {
             "author": "0xterricola",
             "category": "wallet",
@@ -73,9 +73,9 @@
             "display_name": "Field Wallet",
             "hashes": {
               "assets": "3393c85d6fa467ccbc1d3deb93b2ad460691912a5a7a68e8dfad2208a3690c9d",
-              "root": "f11c43e02e81fe6237eb8fc45b643aef4e28858ec8e0b9a8842af573925636c3",
-              "variants": "e40c35d122b9878a99bb097b4aca953a54f020fb08db8ec5c3eaab05465e3655",
-              "variants/darwin-arm64": "ca6ac73bab937ea0422e4e588e80c520a5b520ac6b8fb1b460b4879585955817"
+              "root": "badf709ff747a639a8b5aaf72bbee6904c9017de854f33b252fb59dd1d927248",
+              "variants": "60d2d8863cdfd0b7751adb077769c474f27660f2af362a0a6ae58e096d621f64",
+              "variants/darwin-arm64": "9ef17c871bed4fe7818ef9a16448ea2e71f1ebb1e644bbdc21b9e7932752b528"
             },
             "icon": "assets/icon.png",
             "main": {
@@ -84,14 +84,14 @@
             "manifestVersion": "0.6.0",
             "name": "field_wallet_ui",
             "type": "ui_qml",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "view": "qml/FieldWalletView.qml"
           },
           "signature": {
             "algorithm": "ed25519",
             "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ",
             "linkedDids": [],
-            "signature": "lYbsMCHYarHbu+M9EQCBRiDjV6GmF0bONaLTWKPGlDeUqAcrnXIW9Fbokqe2bQpwnhkls/kpmCAAoAll6QYsAw==",
+            "signature": "AkuJDzDi5ggiS+M+2fi8rZSr4P4v0QWH/d3ggKoREVtdzLeMP1xCHwDnsAYW7OyfFFVJFRXQ7kZmvGOxcxjrAA==",
             "signer": {
               "name": "Field Wallet Release",
               "url": "https://github.com/0xterricola/field-wallet"
@@ -104,7 +104,7 @@
             "size": 21258
           },
           "urls": [
-            "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-1/field_wallet_ui.lgx"
+            "https://github.com/0xterricola/field-wallet/releases/download/field-wallet-basecamp-preview-2/field_wallet_ui.lgx"
           ]
         }
       ]
