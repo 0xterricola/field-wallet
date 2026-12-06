@@ -50,6 +50,12 @@ public slots:
         QString storagePath,
         QString password) override;
 
+    void openWalletAttempt(
+        QString attemptId,
+        QString configPath,
+        QString storagePath,
+        QString password) override;
+
     void switchWallet(
         QString configPath,
         QString storagePath,
@@ -102,6 +108,11 @@ private:
     // confirms that no wallet is open; otherwise sets walletError.
     bool confirmNoWalletOpen(const QString& operation);
     bool applyExternalWalletRefusal(const QJsonObject& result);
+    // Opens a wallet; returns an empty string on success, else the error code.
+    QString openWalletWithOutcome(
+        const QString& configPath,
+        const QString& storagePath,
+        QString password);
     // Display metadata (wallet and account names, the last selected account)
     // for the active profile; nullptr when its location is not known.
     std::unique_ptr<QSettings> openDisplaySettings();

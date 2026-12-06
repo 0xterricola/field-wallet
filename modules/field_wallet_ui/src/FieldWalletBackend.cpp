@@ -1114,9 +1114,39 @@ void FieldWalletBackend::openWallet(
     QString storagePath,
     QString password)
 {
+    openWalletWithOutcome(configPath, storagePath, std::move(password));
+}
+
+void FieldWalletBackend::openWalletAttempt(
+    QString attemptId,
+    QString configPath,
+    QString storagePath,
+    QString password)
+{
+    const QString code =
+        openWalletWithOutcome(configPath, storagePath, std::move(password));
+    // Published last, after walletState and walletError: the caller's id
+    // makes every attempt's outcome a distinct value, even when two attempts
+    // fail with the same code.
+    const QJsonObject outcome{
+        {QStringLiteral("attempt"), attemptId},
+        {QStringLiteral("ok"), code.isEmpty()},
+        {QStringLiteral("code"), code}};
+    setWalletOpenOutcome(QString::fromUtf8(
+        QJsonDocument(outcome).toJson(QJsonDocument::Compact)));
+}
+
+QString FieldWalletBackend::openWalletWithOutcome(
+    const QString& configPath,
+    const QString& storagePath,
+    QString password)
+{
     invalidateSendPreparation();
-    if (accountBusy())
-        return;
+    if (accountBusy()) {
+        password.fill(QChar(0));
+        password.clear();
+        return QStringLiteral("account_busy");
+    }
 
     setWalletError(QString());
 
@@ -1137,23 +1167,23 @@ void FieldWalletBackend::openWallet(
         setWalletError(
             QStringLiteral(
                 "open: invalid response"));
-        return;
+        return QStringLiteral("invalid_response");
     }
 
     if (!result
              .value(QStringLiteral("ok"))
              .toBool()) {
         if (applyExternalWalletRefusal(result)) {
-            return;
+            return QStringLiteral("wallet_open_elsewhere");
         }
 
+        const QString code = resultCode(
+            result,
+            QStringLiteral(
+                "unknown error"));
         setWalletError(
-            QStringLiteral("open: ") +
-            resultCode(
-                result,
-                QStringLiteral(
-                    "unknown error")));
-        return;
+            QStringLiteral("open: ") + code);
+        return code.isEmpty() ? QStringLiteral("unknown error") : code;
     }
 
     setWalletState(
@@ -1172,6 +1202,7 @@ void FieldWalletBackend::openWallet(
 
     loadSavedWallets();
     loadAccountsAndBalance();
+    return QString();
 }
 
 void FieldWalletBackend::switchWallet(

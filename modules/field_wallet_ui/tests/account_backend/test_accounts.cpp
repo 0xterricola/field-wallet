@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QTest>
 
@@ -829,6 +830,50 @@ private slots:
         backend.switchWallet("ignored", "/test/vault-b/storage.json",
                              "test-unlock-phrase");
         QVERIFY(account_test::state.switchPasswordForwarded);
+    }
+    void openAttemptPublishesOneOutcomePerAttempt() {
+        auto& st = account_test::state;
+        auto outcome = [](FieldWalletBackend& b) {
+            return QJsonDocument::fromJson(b.walletOpenOutcome().toUtf8()).object();
+        };
+        FieldWalletBackend backend;
+        QSignalSpy spy(&backend, &FieldWalletBackend::walletOpenOutcomeChanged);
+
+        // Two failures with the same code are still two distinct outcomes,
+        // each carrying its own attempt id; walletError is already set when
+        // the outcome arrives.
+        st.statusReply = account_test::encode({{"ok", false}, {"code", "wallet_open_failed"}});
+        backend.openWalletAttempt("a1", "ignored", "/test/vault-a/storage.json", "wrong");
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(outcome(backend).value("attempt").toString(), QString("a1"));
+        QCOMPARE(outcome(backend).value("ok").toBool(), false);
+        QCOMPARE(outcome(backend).value("code").toString(), QString("wallet_open_failed"));
+        QVERIFY(backend.walletError().contains("wallet_open_failed"));
+        backend.openWalletAttempt("a2", "ignored", "/test/vault-a/storage.json", "wrong");
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(outcome(backend).value("attempt").toString(), QString("a2"));
+        QCOMPARE(outcome(backend).value("code").toString(), QString("wallet_open_failed"));
+
+        // Success: the wallet is open before the outcome is published.
+        st.statusReply.clear();
+        QObject::connect(&backend, &FieldWalletBackend::walletOpenOutcomeChanged, &backend, [&]() {
+            QCOMPARE(backend.walletState(), QString("open"));
+        });
+        backend.openWalletAttempt("a3", "ignored", "/test/vault-a/storage.json", "test-unlock-phrase");
+        QVERIFY(st.openPasswordForwarded);
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(outcome(backend).value("attempt").toString(), QString("a3"));
+        QCOMPARE(outcome(backend).value("ok").toBool(), true);
+        QCOMPARE(outcome(backend).value("code").toString(), QString());
+        QVERIFY(backend.walletError().isEmpty());
+        // The outcome never carries the password or the wallet path.
+        QVERIFY(!backend.walletOpenOutcome().contains("test-unlock-phrase"));
+        QVERIFY(!backend.walletOpenOutcome().contains("/test/"));
+    }
+    void plainOpenDoesNotPublishAnAttemptOutcome() {
+        FieldWalletBackend backend;
+        backend.openWallet("ignored", "/test/vault-a/storage.json", "test-unlock-phrase");
+        QVERIFY(backend.walletOpenOutcome().isEmpty());
     }
     void accountNamesPersistAndStayScopedToTheirWallet() {
         account_test::state.inventories[account_test::state.storage].append(account_test::account(privateId, "private"));
