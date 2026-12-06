@@ -70,7 +70,8 @@
 #     SETTINGS_FILE from the caller is never inherited. Logos preference domains are snapshotted and
 #     any change other than the allowlisted AppKit file-dialog key
 #     co.logos.LogosBasecamp:NSOSPLastRootDirectory and AppKit's spell-checker
-#     panel geometry keys (NSWindow Frame NSSpellCheckerSpellingPanel,
+#     panel and Go To Folder geometry keys (NSWindow Frame GoToSheet,
+#     NSWindow Frame NSSpellCheckerSpellingPanel,
 #     NSWindow Frame NSSpellCheckerSubstitutionsPanel2) fails.
 #   - SANDBOX_DIR must not exist, must not be or contain a symlink, and must
 #     not overlap the real Logos data or HOME.
@@ -461,10 +462,11 @@ ALLOWDOM=()
 [ "${SANDBOX_CLEAN_ACCOUNT:-0}" = 1 ] && ALLOWDOM=(--allow-domain co.logos.LogosBasecamp --allow-domain '*ExecutionZoneWalletUI*')
 python3 "$CHECKS" prefs-diff "$SBX/prefs-before" "$SBX/prefs-after" \
   --allow co.logos.LogosBasecamp:NSOSPLastRootDirectory \
+  --allow 'co.logos.LogosBasecamp:NSWindow Frame GoToSheet' \
   --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel' \
   --allow 'co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2' ${ALLOWDOM[@]+"${ALLOWDOM[@]}"} > "$SBX/prefs-diff.txt"
 prc=$?; sed 's/^/  /' "$SBX/prefs-diff.txt" | tee -a "$REP"
-[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted file-dialog and spell-checker panel keys" ||
+[ $prc = 0 ] && pass "shared preferences: no change except the allowlisted AppKit file-dialog and window geometry keys" ||
   fail "shared preferences changed outside the allowlist (originals in $SBX/prefs-before)"
 [ -f "$PROFILE/field_wallet_ui-display.ini" ] && note "Field display metadata kept in the sandbox: $PROFILE/field_wallet_ui-display.ini"
 [ -n "$DISPLAY_INI_BEFORE" ] && [ "$DISPLAY_INI_BEFORE" = "$(find "$PROFILE/module_data/field_wallet" -name display-metadata.ini -type f -exec shasum -a 256 {} + 2>/dev/null | sort)" ] &&

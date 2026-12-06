@@ -529,10 +529,10 @@ rejection does not stand in for it.
 | # | Blocker | Work | Evidence needed |
 |---|---|---|---|
 | B1 | **E2: wallet opened elsewhere.** *Resolved; verified natively (B6).* At the research date Field reported a wallet another app opened in `lez_core` as openable. Its create, import and open then fail with errors | Field core: before create, restore, open or switch, treat a non-empty `get_sequencer_addr()` (or `open`'s already-open code) when Field holds no wallet as `wallet_open_elsewhere`; `wallet_status` reports it; the UI lock and restart notice cover it. Guards stay unchanged | Unit and QML tests; phase A signal; one regression session |
-| B2 | **E3: shared default wallet.** Field's default wallet is the official app's default wallet | Label it as shared with other LEZ apps in the wallet list. Field's `.field-*` markers are ignored by the official app (source: it reads only `config.json` and `storage.json`) | QML test; T1 from bc5 |
+| B2 | **Shared default wallet.** Resolved; verified natively (B6) | Shared label and named wallet distinction implemented | B6 native regression |
 | B3 | **E5: display metadata outside the profile.** *Resolved; verified natively (B6).* At the research date wallet and account names keyed by storage path go to per-user preferences in normal use | Keep them in Field's instance persistence folder (which follows the profile, `--user-dir` included); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
-| B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
-| B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
+| B4 | **Security disclosure.** Accepted | Security boundaries documented | Independent review GO at `3ee96ef` |
+| B5 | **Package authenticity.** Signed candidate validation complete | Dedicated release DID and protected CI signing | Local verification and native installation; catalog dry run pending |
 | B6 | **Consolidated native regression** | `bc5.sh` covers B1 (with a test-only caller module), module-caller and operator rejection, B2 and B3 (below). **Passed natively 2026-12-05** | Native regression report |
 
 ### B6 consolidated native regression (passed 2026-12-05)
@@ -662,7 +662,7 @@ Status (2026-12-05):
     unwritable file is reported too.
   - **Legacy settings:** earlier names in the host's shared settings are
     left untouched.
-- **B4 is written, pending review.**
+- **B4 accepted by independent review at `3ee96ef`.**
   [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md) is linked from the README, the
   provider document and the integration document's trust boundaries. It
   covers:
@@ -675,18 +675,16 @@ Status (2026-12-05):
   - signing versus runtime identity;
   - the JSON-RPC Bridge rule and disabled submission;
   - legacy display names that are not migrated.
-- **B5: signing infrastructure is prepared; no package is signed.**
-  - **What exists:** `.github/workflows/field-release-candidates.yml`,
-    `scripts/release/verify-signed-lgx.sh` and
-    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). They follow Observer's
-    protected-DID approach under Field's own identity ("Field Wallet
-    Release"), with pinned actions and a pinned `lgx`, and fail closed on
-    missing or mismatched credentials. Catalog hashes come from the signed
-    files.
-  - **Checked locally** with a throwaway key; see the signing document.
-  - **Still needed:** the release key, the `field-release` environment with
-    `FIELD_RELEASE_JWK` and `FIELD_RELEASE_DID`, a CI run, and a signed
-    package verified and installed in a disposable Basecamp profile.
+- **B5: signed candidate validation complete (2026-12-06).**
+  - Protected signing succeeded at `5ef3ae1`.
+  - Both candidates verified against Field's release DID and CI hashes.
+  - Native signed installation and publisher recognition succeeded.
+  - All 164 inspector checks passed; personal wallet data unchanged.
+  - Original sandbox FAIL preserved: AppKit window geometry exception
+    resolved through the focused test and offline preference replay
+    following `5c22028`.
+  - Full evidence and limitations: [RELEASE_SIGNING.md](RELEASE_SIGNING.md).
+  - Catalog discovery, dependency resolution and publication remain pending.
 
 ### Deferred upstream (not Field's to fix; track and disclose)
 
