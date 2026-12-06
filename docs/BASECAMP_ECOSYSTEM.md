@@ -544,6 +544,31 @@ Status (2026-12-05):
     unwritable file is reported too.
   - **Legacy settings:** earlier names in the host's shared settings are
     left untouched.
+- **B4 is written, pending review.**
+  [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md) is linked from the README, the
+  provider document and the integration document's trust boundaries. It
+  covers:
+  - the shared LEZ Core session, and the default absence of exclusive access;
+  - the direct-call bypass of Field's approvals;
+  - B1's limits (detection, not atomic ownership);
+  - the hardened policy, with launch steps checked against Basecamp 0.4.0's
+    source, and its trade-offs;
+  - operator versus module access;
+  - signing versus runtime identity;
+  - the JSON-RPC Bridge rule and disabled submission;
+  - legacy display names that are not migrated.
+- **B5: signing infrastructure is prepared; no package is signed.**
+  - **What exists:** `.github/workflows/field-release-candidates.yml`,
+    `scripts/release/verify-signed-lgx.sh` and
+    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). They follow Observer's
+    protected-DID approach under Field's own identity ("Field Wallet
+    Release"), with pinned actions and a pinned `lgx`, and fail closed on
+    missing or mismatched credentials. Catalog hashes come from the signed
+    files.
+  - **Checked locally** with a throwaway key; see the signing document.
+  - **Still needed:** the release key, the `field-release` environment with
+    `FIELD_RELEASE_JWK` and `FIELD_RELEASE_DID`, a CI run, and a signed
+    package verified and installed in a disposable Basecamp profile.
 
 ### Deferred upstream (not Field's to fix; track and disclose)
 

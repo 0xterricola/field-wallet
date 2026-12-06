@@ -84,6 +84,12 @@ manifest, hashes and library details for the comparison.
   the bridge's module identity: wallet and approval methods would still be
   refused (they accept only the `field_wallet_ui` caller), but provider
   methods would treat the bridge as one dApp shared by every local client.
+  `lez_core` must never be exposed either: it would hand every local client
+  the shared wallet session.
+- **Shared LEZ Core session.** By default any module can call `lez_core`
+  directly and bypass Field's approvals; the hardened policy restricts it to
+  Field. User-facing explanation and launch steps:
+  [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md).
 - **Data location.** Under Basecamp, Field's provider and journal state lives
   in the profile's `module_data/field_wallet/`, and LEZ wallet files follow
   the LEZ module's configuration. Both are inside the disposable profile
@@ -355,8 +361,13 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.3 Catalog distribution (requires authorization)
 
-- Entry condition: P1.1b and P1.2 accepted, B4 (disclosure) published and
-  B5 (package authenticity) decided.
+- Entry condition: P1.1b and P1.2 accepted, B4 (disclosure,
+  [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md)) reviewed and published, and
+  B5 completed. B5 is decided as signing with Field's own release identity;
+  the infrastructure is prepared ([RELEASE_SIGNING.md](RELEASE_SIGNING.md)),
+  but no package has been signed. The release key and protected environment
+  must be configured, and a signed candidate verified and installed in a
+  disposable profile, before any catalog entry.
 - `logos-repo.json` and a signed index, following Observer's workflows;
   install from the catalog into a disposable profile, core then UI; user
   installation guide.
