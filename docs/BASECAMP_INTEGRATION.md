@@ -305,8 +305,10 @@ Requirements before in-process switching:
 
 ## P1 roadmap and acceptance criteria
 
-Order is a gate: P1.3 (catalog) needs P1.1b and P1.2 cleared, and nothing is
-published without explicit authorization. Ecosystem findings and the native
+Publication requires explicit authorization. On 2026-12-06, the
+maintainer authorized experimental P1.3 distribution with P1.1b, B4 and B5
+accepted within their documented evidence scope. Full P1.2 acceptance
+remains outstanding and is required before production readiness. Ecosystem findings and the native
 interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.0 Runtime integration — done
@@ -373,16 +375,43 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 - Decision recorded on Basecamp intents for connect and approval hand-off
   (E8); Field keeps its own authorization either way.
 
-### P1.3 Catalog distribution (requires authorization)
+### P1.3 Catalog distribution — accepted for experimental Preview 1
 
-- Entry condition: P1.1b and P1.2 accepted, B4 reviewed and B5 completed.
-  P1.1b, B4 and B5 are accepted within their documented evidence scope.
-  P1.2 clearance remains to be confirmed. Signed candidates exist;
-  catalog validation and publication authorization remain pending.
+Accepted on 2026-12-06 with explicit maintainer authorization.
 
-- `logos-repo.json` and a signed index, following Observer's workflows;
-  install from the catalog into a disposable profile, core then UI; user
-  installation guide.
+- Release: [Field Wallet Basecamp Preview 1](https://github.com/0xterricola/field-wallet/releases/tag/field-wallet-basecamp-preview-1).
+- Release source: `5ef3ae1d4ee48fa827508fe31cc7e263dffdd768`.
+- Catalog branch revision: `06f1665287f288a4f5d77865b6a77b7c1fa378eb`.
+- Repository: https://0xterricola.github.io/field-wallet/logos-repo.json
+- Published LGX assets matched the locally verified signed candidates.
+- Hosted repository descriptor and package index matched the validated
+  local catalog byte-for-byte.
+- LGX packages are signed. The catalog index is not independently signed.
+- Catalog installation resolved Field Core 0.1.0, Field UI 0.1.1
+  and LEZ Core 0.8.0 on Basecamp 0.4.0, macOS ARM64.
+- Native acceptance: PASS, resumed session `20261206-031229`.
+- Field core and UI loaded, backend status succeeded, inspector checks
+  passed, and existing Logos and LEZ data remained unchanged.
+- No wallet lifecycle operations or transaction submissions were performed.
+
+Local evidence: `.basecamp-out/catalog-validation-20261206/`.
+The initial discovery-only session failed installation checks; the resumed
+catalog installation session passed.
+
+#### Installation
+
+Add the repository URL in Basecamp Settings, enable the repository,
+open Package Manager and install Field Wallet with its dependencies.
+
+#### Deferred requirements
+
+Full P1.2 acceptance is not claimed. Broader coexistence testing,
+same-profile second-instance validation and the provider intent design
+remain outstanding. The maintainer elected not to file the upstream
+LEZ Core caller-restriction request.
+
+Transaction submission remains disabled. This is an experimental
+testnet preview, not a production wallet release.
 
 ### P1.4 Regression and independent security review
 
