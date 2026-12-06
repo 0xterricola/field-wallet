@@ -47,6 +47,7 @@ logos_test(
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
+        test_execution_eligibility.cpp
     EXTRA_INCLUDES
         ../src
 )

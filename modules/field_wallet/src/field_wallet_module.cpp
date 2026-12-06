@@ -16,6 +16,7 @@
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
 #include "submission_gate.h"
+#include "execution_eligibility.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
 #include "recovery_backup.h"
@@ -553,34 +554,52 @@ void removeWalletDirectoryAnchored(
         field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
 }
 
-// Calls the lez_core transfer for a request's route. `dry_run` simulates;
-// `fee_params_json` is "" for wallet defaults or pinned review parameters.
-std::string runLezTransfer(
+// Simulates the lez_core transfer for a request's route (dry run, wallet
+// default fee) for the fee review shown before execution. Never submits.
+std::string simulateLezTransfer(
     LogosModules& logos_modules,
     const field::TransactionRequest& request,
-    const std::string& fee_params_json,
-    bool dry_run,
     logos::CallError& error)
 {
     switch (request.kind) {
     case field::TransactionRequestKind::PublicNativeTransfer:
         return logos_modules.lez_core.transfer_public(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, "", true, &error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
         return logos_modules.lez_core.transfer_deshielded(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, "", true, &error);
     case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_shielded_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, "", true, &error);
     case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_private_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, "", true, &error);
     }
     return {};
+}
+
+// The execution path's only LEZ transfer call: the fee re-check dry run and
+// the submission. It takes an EligibleExecution, so it can only be reached
+// for a request that passed the execution eligibility policy, and it calls
+// only the routes that policy supports (transfer_public). `fee_params_json`
+// is "" for wallet defaults or the pinned review parameters.
+std::string runEligibleTransfer(
+    LogosModules& logos_modules,
+    const field::EligibleExecution& eligible,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    const field::TransactionRequest& request = eligible.request();
+    if (request.kind != field::TransactionRequestKind::PublicNativeTransfer)
+        return {};
+    return logos_modules.lez_core.transfer_public(
+        request.account_id, request.destination_account_id,
+        request.amount_le16_hex, fee_params_json, dry_run, &error);
 }
 
 // True only when the config parses and has the LEZ 0.3 shape. An unreadable
@@ -3659,7 +3678,7 @@ std::string FieldWalletModule::wallet_review_transfer(
     // come from this review at execution time.
     logos::CallError error;
     const std::string lez_result =
-        runLezTransfer(modules(), *request, "", true, error);
+        simulateLezTransfer(modules(), *request, error);
 
     if (!error.ok() || lez_result.empty()) {
         out["ok"] = false;
@@ -4066,6 +4085,21 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // Execution eligibility policy: wallet origin, persisted software
+    // signing authority and a supported public-to-public route only. Checked
+    // before any execution-related LEZ call; the checks below still apply.
+    const char* eligibility_error = nullptr;
+    const std::optional<field::EligibleExecution> eligible =
+        field::checkExecutionEligibility(
+            *request, required_origin, keycard_pin != nullptr,
+            &eligibility_error);
+
+    if (!eligible.has_value()) {
+        out["ok"] = false;
+        out["code"] = eligibility_error ? eligibility_error : "execution_route_unsupported";
+        return diagnosticDump("execute_transaction", out);
+    }
+
     if ((required_origin == field::TransactionOrigin::Wallet &&
          !field::isWalletRequestForStorage(
              *request, activeWalletScope())) ||
@@ -4196,7 +4230,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     {
         logos::CallError refresh_error;
         const std::string refreshed =
-            runLezTransfer(modules(), *request, "", true, refresh_error);
+            runEligibleTransfer(modules(), *eligible, "", true, refresh_error);
 
         if (!refresh_error.ok() || refreshed.empty()) {
             out["ok"] = false;
@@ -4252,8 +4286,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     logos::CallError error;
-    const std::string lez_result = runLezTransfer(
-        modules(), *request,
+    const std::string lez_result = runEligibleTransfer(
+        modules(), *eligible,
         field::pinnedFeeParamsJson(reviewed, route),
         false, error);
 
