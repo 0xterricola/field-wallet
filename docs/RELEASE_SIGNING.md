@@ -39,10 +39,14 @@ Four differences from Observer:
   first writes the key to its own file using shell built-ins only, unsets the
   variable, and only then runs anything else. The key goes to `lgx sign` as
   a file path, with no keys folder.
-- **Everything is pinned.** Actions are pinned by commit SHA, the `lgx`
-  tool to logos-package
-  `4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c`, and runner images to
-  `macos-15` and `ubuntu-24.04`.
+- **Actions and tools are pinned; runner images are not.** Actions are
+  pinned by commit SHA and the `lgx` tool to logos-package
+  `4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c`. The jobs run on the versioned
+  runner labels `macos-15` and `ubuntu-24.04`. A label fixes the operating
+  system release, not the image: GitHub updates the preinstalled software
+  on these images regularly, so two runs can use different image builds.
+  The image version each run used is recorded in its job log ("Runner
+  Image").
 
 The workflow publishes nothing. Releases and the catalog index (P1.3) are
 separate, separately authorized steps.

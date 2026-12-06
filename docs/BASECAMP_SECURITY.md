@@ -204,6 +204,26 @@ defaults read co.logos.ui-host walletDisplay     # look first: names only, no ke
 defaults delete co.logos.ui-host walletDisplay   # optional
 ```
 
+### Exception: the `FIELD_WALLET_SETTINGS_FILE` override
+
+The per-profile location above holds unless the environment that starts
+Basecamp sets `FIELD_WALLET_SETTINGS_FILE`. When it is set (to any non-empty
+value), Field's interface stores wallet names, account names and the selected
+account in that file instead (INI format), for every profile started from that
+environment. Field does not check where the file is, does not ask the core for
+the profile's location, and does not keep profiles apart: two profiles started
+with the same value share one file. A relative value is resolved against the
+interface process's working directory.
+
+The override exists for tests and the validation sandbox, which point it into
+a disposable folder. Leave it unset in normal use. It never reaches wallets,
+keys, recovery phrases or LEZ Core, and never changes what Field may do: only
+where display names are kept. Anyone who can set Basecamp's environment can
+already run code as you, so it is not a privilege boundary, but a stray value
+(for example a shell profile export) silently moves names out of the profile
+and between profiles. To check, run `launchctl getenv FIELD_WALLET_SETTINGS_FILE`
+and look at the environment of the shell that starts Basecamp.
+
 ## For developers of modules that use Field
 
 - **Request what you need through Field's provider interface**

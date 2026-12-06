@@ -1,7 +1,9 @@
 # Field Wallet in the Basecamp wallet ecosystem (P1.1b findings)
 
 Research date 2026-12-04. Research only: nothing here changes Field's code or
-guards. It records how Field coexists with the other Logos wallet components
+guards. Findings later resolved are kept as written and marked **Historical**;
+the current state is in "Release blockers" and "B6 consolidated native
+regression" below. It records how Field coexists with the other Logos wallet components
 at their Testnet v0.4 revisions, and what must hold before catalog
 publication.
 
@@ -74,9 +76,9 @@ pass through them today.
 | Who owns keys, handle and lifecycle? | `lez_core`, one process and one handle per runtime. Field and the official app are clients | S |
 | Does Field discover existing wallets automatically? | Yes, within the same profile: the official app's default wallet is Field's default wallet | S; N |
 | Can Field open wallets created by the official app by file location? | Yes in principle: `wallet_open(config, storage, password)` accepts any paths, and both apps create wallets through the same `lez_core` calls. v0.3 wallets stay refused | S; N |
-| Are storage and config formats compatible? | Same files, same writer (`lez_core`). Account names are not shared (E5) | S; N |
+| Are storage and config formats compatible? | Same files, same writer (`lez_core`). Account names are not shared (E5; since B3 they are kept per profile, still not shared with other apps) | S; N |
 | Can existing users use Field without re-entering a phrase or duplicating storage? | Yes in the same profile, with the wallet password. Standalone Field has its own `lez_core` directory, so the user opens the files by path | S; N |
-| What happens when another app already has a wallet open? | `lez_core` refuses `open` (`InternalError`) and `create_new` (empty). Field does not see that handle (E2) | S; N for Field's UX |
+| What happens when another app already has a wallet open? | `lez_core` refuses `open` (`InternalError`) and `create_new` (empty). Field does not see that handle (E2). **Historical:** since B1 Field detects it and reports `wallet_open_elsewhere` (verified natively, B6) | S; N for Field's UX |
 | Do apps share the same `lez_core` instance, handle and config? | Yes: one process, one handle, one `wallet_dir` | S |
 
 ## Compatibility matrix
@@ -126,6 +128,12 @@ signing methods, or signing behind a single approver.
 
 **E2 — Field's lifecycle state is local (high) [S]**
 
+> **Historical (superseded by B1).** Resolved at `22f9a57`: Field treats a
+> wallet open in `lez_core` that it did not open as `wallet_open_elsewhere`
+> before create, restore, open or switch, and `wallet_status` reports it.
+> Verified natively in B6 (launch A4). The text below records the state at
+> the research date.
+
 `wallet_status` reflects Field's own `wallet_open_` flag. A wallet opened in
 `lez_core` by another app is invisible to it. The lock from `30ae461` and
 `confirmNoWalletOpen` therefore do not cover that case. Field's own open and
@@ -172,6 +180,14 @@ possible when different `lez_core` processes point at the same files: standalone
 Field together with Basecamp, or two Basecamp instances on one profile. [N]
 
 **E5 — Metadata isolation in normal use (medium) [S]**
+
+> **Historical (superseded by B3).** Field's wallet and account names are now
+> kept in the profile's Field instance folder
+> (`module_data/field_wallet/<instance>/display-metadata.ini`), not in the
+> per-user `co.logos.ui-host` settings; verified natively in B6. Still true:
+> names are not shared with the official app, and `FIELD_WALLET_SETTINGS_FILE`
+> overrides the location (see [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md)).
+> The text below records the state at the research date.
 
 Field's account and wallet names live in Qt settings (`co.logos.ui-host`,
 `walletDisplay/*`), keyed by storage path. The official app uses LEZ labels
@@ -512,9 +528,9 @@ rejection does not stand in for it.
 
 | # | Blocker | Work | Evidence needed |
 |---|---|---|---|
-| B1 | **E2: wallet opened elsewhere.** Field reports a wallet another app opened in `lez_core` as openable. Its create, import and open then fail with errors | Field core: before create, restore, open or switch, treat a non-empty `get_sequencer_addr()` (or `open`'s already-open code) when Field holds no wallet as `wallet_open_elsewhere`; `wallet_status` reports it; the UI lock and restart notice cover it. Guards stay unchanged | Unit and QML tests; phase A signal; one regression session |
+| B1 | **E2: wallet opened elsewhere.** *Resolved; verified natively (B6).* At the research date Field reported a wallet another app opened in `lez_core` as openable. Its create, import and open then fail with errors | Field core: before create, restore, open or switch, treat a non-empty `get_sequencer_addr()` (or `open`'s already-open code) when Field holds no wallet as `wallet_open_elsewhere`; `wallet_status` reports it; the UI lock and restart notice cover it. Guards stay unchanged | Unit and QML tests; phase A signal; one regression session |
 | B2 | **E3: shared default wallet.** Field's default wallet is the official app's default wallet | Label it as shared with other LEZ apps in the wallet list. Field's `.field-*` markers are ignored by the official app (source: it reads only `config.json` and `storage.json`) | QML test; T1 from bc5 |
-| B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Keep them in Field's instance persistence folder (which follows the profile, `--user-dir` included); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
+| B3 | **E5: display metadata outside the profile.** *Resolved; verified natively (B6).* At the research date wallet and account names keyed by storage path go to per-user preferences in normal use | Keep them in Field's instance persistence folder (which follows the profile, `--user-dir` included); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
 | B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
 | B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
 | B6 | **Consolidated native regression** | `bc5.sh` covers B1 (with a test-only caller module), module-caller and operator rejection, B2 and B3 (below). **Passed natively 2026-12-05** | Native regression report |
@@ -534,6 +550,14 @@ test-only probe reused unchanged (sources sha256 `3c9d8d37e5d6…`).
   passed, including the shared-preference check in all six launches.
 - Earlier attempts are kept in `.basecamp-out/bc5-runs/`
   (20261205-193737-A1-failed, 20261205-194944, 20261205-200002).
+- **This evidence predates the probe correction** made after review
+  (Daybreak finding 3): the worker now opens the canonical fixture path the
+  gate accepted and re-checks it immediately before opening. The passing run
+  used the earlier probe build (sources sha256 `3c9d8d37e5d6…`), whose worker
+  re-read the fixture path from the environment. Field, the runner's
+  assertions and the gate's conditions are unchanged; B6 has not been
+  repeated with the corrected probe, which `build-b1-probe.sh` will rebuild
+  on the next run because its sources changed.
 
 | Area | Verified natively |
 |---|---|
@@ -593,8 +617,12 @@ unless all of these hold (`src/probe_gate.h`, unit-tested): `FIELD_B1_PROBE=1`
 (set by `sandbox.sh` only with `SANDBOX_B1_PROBE_FIXTURE`); its own instance
 folder is inside a sandbox carrying `sandbox.sh`'s marker; and the fixture is a
 plain folder inside that sandbox, outside its profile, holding the
-`.field-b1-disposable` marker. Then it opens the fixture copy in LEZ Core
-(never saves), calls Field as a module caller and records outcome codes only
+`.field-b1-disposable` marker. The worker uses only the canonical fixture path
+the gate accepted and re-checks it immediately before opening. A short race
+remains between that re-check and LEZ Core opening the files by path in its
+own process; it is limited to processes that can already write inside the
+user's mode-700 sandbox (field_b1_probe/README.md). Then it opens the fixture
+copy in LEZ Core (never saves), calls Field as a module caller and records outcome codes only
 in `b1-probe-result.json` in its instance folder. Its package goes to
 `.basecamp-out/test-only/`; `package.sh`, the release workflow and catalogs
 never name it, and Field does not depend on it (`tests/test_probe_isolation.py`).
