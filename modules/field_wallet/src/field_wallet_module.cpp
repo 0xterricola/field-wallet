@@ -669,6 +669,16 @@ std::optional<std::string> restoreRefusal(
     return diagnosticDump(operation, out);
 }
 
+// Another execution, fee review or wallet lifecycle change holds the
+// exclusive slot (TransactionState::tryEnterExclusive). Never waits.
+std::string operationInProgressRefusal(const char* operation)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = "operation_in_progress";
+    return diagnosticDump(operation, out);
+}
+
 std::string syncIncompleteRefusal(const char* operation)
 {
     nlohmann::json out;
@@ -1155,6 +1165,12 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_named");
+
     const auto disposable_root =
         configuredDisposableRoot();
 
@@ -1376,6 +1392,12 @@ std::string FieldWalletModule::wallet_restore_named(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("restore_named", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("restore_named");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -1609,6 +1631,12 @@ std::string FieldWalletModule::wallet_create(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("create", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -1901,6 +1929,12 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("open");
+
     const auto disposable_root =
         configuredDisposableRoot();
 
@@ -2092,6 +2126,12 @@ std::string FieldWalletModule::wallet_switch(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("switch", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("switch");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -3637,6 +3677,12 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("review_transfer");
+
     const std::string wallet_scope = activeWalletScope();
 
     if (!transaction_state_.ready() || wallet_scope.empty()) {
@@ -3773,6 +3819,12 @@ std::string FieldWalletModule::wallet_bind_zone(
         out["code"] = "permission_denied";
         return diagnosticDump("bind_zone", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("bind_zone");
 
     if (!wallet_open_ || current_config_path_.empty()) {
         out["ok"] = false;
@@ -4100,6 +4152,17 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // Serialization: one execution (including its final fee re-check) at a
+    // time across all requests, never alongside a review dry run or a wallet
+    // lifecycle change. Held until the outcome is recorded. A re-entrant
+    // call while LEZ Core is busy is refused, not queued.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired()) {
+        out["ok"] = false;
+        out["code"] = "operation_in_progress";
+        return diagnosticDump("execute_transaction", out);
+    }
+
     if ((required_origin == field::TransactionOrigin::Wallet &&
          !field::isWalletRequestForStorage(
              *request, activeWalletScope())) ||
@@ -4227,49 +4290,11 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     const field::FeeReview& reviewed = *request->fee_review;
     const field::TransferRoute route = field::transferRouteFor(request->kind);
 
-    {
-        logos::CallError refresh_error;
-        const std::string refreshed =
-            runEligibleTransfer(modules(), *eligible, "", true, refresh_error);
-
-        if (!refresh_error.ok() || refreshed.empty()) {
-            out["ok"] = false;
-            out["code"] = "fee_review_refresh_failed";
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
-
-        if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
-            if ((!transaction_state_.beginExecution(request_id) ||
-                 !transaction_state_.markIndeterminate(request_id, refreshed)) &&
-                !transaction_state_.quarantine(request_id, refreshed))
-                out["quarantine"] = "not_durable";
-            out["ok"] = false;
-            out["code"] = "dry_run_returned_tx_hash";
-            out["status"] = "indeterminate";
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        if (!fresh.review.has_value()) {
-            out["ok"] = false;
-            out["code"] = fresh.detail_code.empty()
-                ? std::string(field::feeReviewErrorCode(fresh.error))
-                : fresh.detail_code;
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        const field::FeeCheck changed =
-            field::checkFreshReview(reviewed, *fresh.review);
-
-        if (changed != field::FeeCheck::Match) {
-            out["ok"] = false;
-            out["code"] = "fee_review_changed";
-            out["reason"] = field::feeCheckCode(changed);
-            return diagnosticDump("execute_transaction", out);
-        }
-    }
-
+    // Durable safety barrier: journal the request as Executing before the
+    // first call that could broadcast it. From here on a crash, or a result
+    // that cannot be recorded, leaves it Executing on disk, and the next
+    // start recovers it as Indeterminate; it is never retried. Executing
+    // also blocks cancellation, rejection and re-review of this request.
     if (!transaction_state_.beginExecution(request_id)) {
         // Either the request changed state concurrently, it is quarantined,
         // or the Executing record could not be made durable. Nothing was
@@ -4283,6 +4308,42 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 ? "persistence_failed"
                 : "request_not_pending";
         return diagnosticDump("execute_transaction", out);
+    }
+
+    {
+        logos::CallError refresh_error;
+        const std::string refreshed =
+            runEligibleTransfer(modules(), *eligible, "", true, refresh_error);
+
+        const field::RefreshClassification fresh =
+            field::classifyRefreshOutcome(refresh_error.ok(), refreshed, reviewed);
+
+        if (fresh.outcome == field::RefreshOutcome::Indeterminate) {
+            // Unverified: possibly broadcast. Stays blocked; if even that
+            // cannot be journaled, the durable Executing record and the
+            // quarantine sidecar keep it blocked across a restart.
+            if (!transaction_state_.markIndeterminate(request_id, refreshed) &&
+                !transaction_state_.quarantine(request_id, refreshed))
+                out["quarantine"] = "not_durable";
+            out["ok"] = false;
+            out["code"] = fresh.code;
+            out["status"] = "indeterminate";
+            out["requestId"] = request_id;
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        if (fresh.outcome == field::RefreshOutcome::NotSent) {
+            // Provably nothing was sent: back to Pending for a new review.
+            const bool restored =
+                transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? fresh.code : "persistence_failed";
+            if (!fresh.reason.empty())
+                out["reason"] = fresh.reason;
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
     }
 
     logos::CallError error;

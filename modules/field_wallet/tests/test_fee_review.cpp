@@ -284,12 +284,15 @@ LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
     LOGOS_ASSERT_TRUE(accepted.outcome == ExecutionOutcome::Accepted);
     LOGOS_ASSERT_EQ(accepted.tx_hash, std::string("ab12"));
 
-    // Only pre-send failures and explicit refusals count as not sent.
-    for (const char* code : {"10", "11", "12", "21", "25", "26"})
+    // Only failures lez_core raises locally, before signing or sending,
+    // count as not sent.
+    for (const char* code : {"10", "11", "25", "26"})
         LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", std::string("transfer_public: wallet FFI error ") + code,
                                               false)) == ExecutionOutcome::Rejected);
-    // Network, storage, internal and unrecognised errors may follow a send.
+    // Network, storage, internal, unrecognised and unverified sequencer-side
+    // errors (insufficient funds 12, payer cannot fund 21) may follow a send.
     for (const char* error : {"transfer_public: wallet FFI error 8", "transfer_public: wallet FFI error 99",
+                              "transfer_public: wallet FFI error 12", "transfer_public: wallet FFI error 21",
                               "transfer_public: wallet FFI error 24", "rejected", "wallet FFI error 12x"}) {
         const auto maybeSent = field::classifyExecutionOutcome(true, submit(false, "", error, false));
         LOGOS_ASSERT_TRUE(maybeSent.outcome == ExecutionOutcome::Indeterminate);
