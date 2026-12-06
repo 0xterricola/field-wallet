@@ -14,6 +14,7 @@ R="$OUT/package-report.txt"; : > "$R"
 say() { printf '%s\n' "$*" | tee -a "$R"; }
 FAIL=0; fail() { say "FAIL  $*"; FAIL=1; }; ok() { say "PASS  $*"; }
 VARIANT="${VARIANT:-darwin-arm64}"
+# LGX_REF pins the lgx tool (the release workflow sets it); unset, the latest.
 
 build() {  # build MODULE_DIR NAME PLUGIN
   local dir="$1" name="$2" plugin="$3"
@@ -24,7 +25,7 @@ build() {  # build MODULE_DIR NAME PLUGIN
   [ -n "$lgx" ] || { fail "$name: no .lgx in build output"; return; }
   cp -f "$lgx" "$OUT/$name.lgx"; chmod u+w "$OUT/$name.lgx"
   ok "$name built: $(basename "$lgx") ($(du -h "$OUT/$name.lgx" | cut -f1)), sha256 $(shasum -a 256 "$OUT/$name.lgx" | cut -d' ' -f1)"
-  nix run github:logos-co/logos-package#lgx --accept-flake-config -- verify "$OUT/$name.lgx" > "$OUT/verify-$name.log" 2>&1 &&
+  nix run "${LGX_REF:-github:logos-co/logos-package}#lgx" --accept-flake-config -- verify "$OUT/$name.lgx" > "$OUT/verify-$name.log" 2>&1 &&
     ok "$name: lgx verify" || fail "$name: lgx verify (see $OUT/verify-$name.log)"
   tar -tzf "$OUT/$name.lgx" > "$OUT/contents-$name.txt" 2>/dev/null || { fail "$name: cannot list archive"; return; }
   grep -q "variants/$VARIANT/$plugin" "$OUT/contents-$name.txt" && ok "$name: variants/$VARIANT/$plugin present" ||
