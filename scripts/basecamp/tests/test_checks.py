@@ -24,6 +24,22 @@ class PrefsDiff(unittest.TestCase):
         plist(self.a, "co.logos.LogosBasecamp", self.base)
         self.assertEqual(checks.prefs_diff(self.b, self.a, self.allow)[1], [])
 
+    def test_spell_checker_window_frames_allowed_only_by_name(self):
+        allow = self.allow | {"co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel",
+                              "co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2"}
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, **{
+            "NSWindow Frame NSSpellCheckerSpellingPanel": "1 2 3 4 0 0 1440 900 ",
+            "NSWindow Frame NSSpellCheckerSubstitutionsPanel2": "5 6 7 8 0 0 1440 900 "}))
+        self.assertEqual(checks.prefs_diff(self.b, self.a, allow)[1], [])
+        plist(self.a, "co.logos.LogosBasecamp", dict(self.base, **{
+            "NSWindow Frame NSSpellCheckerSpellingPanel": "1 2 3 4 0 0 1440 900 ",
+            "NSWindow Frame FieldWalletMain": "1 2 3 4 0 0 1440 900 "}))
+        bad = checks.prefs_diff(self.b, self.a, allow)[1]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("FieldWalletMain", bad[0])
+        plist(self.a, "co.logos.ui-host", {"walletDisplay": {"aa": {"displayName": "Changed"}}})
+        self.assertTrue(any("ui-host" in b for b in checks.prefs_diff(self.b, self.a, allow)[1]))
+
     def test_allowed_domain_may_appear_and_change_but_others_still_fail(self):
         plist(self.a, "co.logos.LogosBasecamp", dict(self.base, NSNavPanelExpandedSizeForOpenMode="{3, 4}"))
         plist(self.a, "com.logos.ExecutionZoneWalletUI", {"configPath": "/sbx/wallet/config.json"})
@@ -99,6 +115,98 @@ class LoadedLibs(unittest.TestCase):
 
     def test_normal_libraries_pass(self):
         self.assertEqual(checks.loaded_libs("/A/QtQml\n/A/QtQuickWidgets\n/p/modules/field_wallet/x.dylib\n"), [])
+
+
+class DisplayMetadata(unittest.TestCase):
+    """INI text in the shape QSettings::IniFormat writes for field_wallet_ui."""
+    def setUp(self):
+        self.path = "/sbx/profile/module_data/lez_core/x/wallet/storage.json"
+        h = checks.wallet_display_key(self.path).split("/", 1)[1]
+        self.ini = os.path.join(tempfile.mkdtemp(), "display-metadata.ini")
+        with open(self.ini, "w") as f:
+            f.write("[General]\nversion=1\n\n[walletDisplay]\n"
+                    + h + "\\displayName=B6 Shared Label\n"
+                    + h + "\\accountId=" + "a" * 64 + "\n"
+                    + "ff\\displayName=\"Other, label\"\n")
+
+    def test_label_found_by_storage_path(self):
+        self.assertEqual(checks.display_label(self.ini, self.path), "B6 Shared Label")
+        self.assertEqual(checks.main(["checks.py", "display-label", self.ini, self.path]), 0)
+
+    def test_other_path_has_no_label(self):
+        self.assertIsNone(checks.display_label(self.ini, self.path + "x"))
+        self.assertEqual(checks.main(["checks.py", "display-label", self.ini, "/nope"]), 3)
+
+    def test_quoted_value_and_keys(self):
+        e = checks.ini_entries(self.ini)
+        self.assertEqual(e["walletDisplay/ff/displayName"], "Other, label")
+        self.assertEqual(e["version"], "1")
+        self.assertTrue(all(k.startswith("walletDisplay/") or k == "version" for k in e))
+
+    def test_account_label_keyed_by_wallet_path_and_account(self):
+        import hashlib
+        acct = "b" * 64
+        h = checks.wallet_display_key(self.path).split("/", 1)[1]
+        with open(self.ini, "a") as f:
+            f.write(h + "\\accountNames\\" + hashlib.sha256(acct.encode()).hexdigest() + "=B6 Copy Account\n")
+        self.assertEqual(checks.account_label(self.ini, self.path, acct), "B6 Copy Account")
+        self.assertIsNone(checks.account_label(self.ini, self.path + "x", acct))
+        self.assertIsNone(checks.account_label(self.ini, self.path, "c" * 64))
+        self.assertEqual(checks.main(["checks.py", "account-label", self.ini, self.path, acct]), 0)
+        self.assertEqual(checks.main(["checks.py", "account-label", self.ini, "/other", acct]), 3)
+        self.assertEqual(checks.main(["checks.py", "account-label", "/missing.ini", self.path, acct]), 2)
+
+    def test_unreadable(self):
+        self.assertEqual(checks.main(["checks.py", "display-label", "/missing.ini", self.path]), 2)
+        self.assertEqual(checks.main(["checks.py", "display-keys", "/missing.ini"]), 2)
+
+
+class ProbeResult(unittest.TestCase):
+    GOOD = {"probe": "field_b1_probe", "active": True, "reason": "enabled", "steps": {
+        "lez_before": {"call_ok": True, "wallet_open": False},
+        "lez_open": {"call_ok": True, "rc": 0},
+        "lez_after": {"call_ok": True, "wallet_open": True},
+        "field_metadata_location": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "field_create_named": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "field_status": {"call_ok": True, "ok": False, "code": "approval_not_authorized", "discloses_path": False},
+        "done": {"completed": True, "holding_fixture": True}}}
+
+    def write(self, data):
+        import json
+        p = os.path.join(tempfile.mkdtemp(), "b1-probe-result.json")
+        with open(p, "w") as f:
+            json.dump(data, f)
+        return p
+
+    def variant(self, step, key, value):
+        import copy
+        d = copy.deepcopy(self.GOOD)
+        d["steps"][step][key] = value
+        return d
+
+    def test_complete_refusals_pass(self):
+        lines, failed = checks.probe_result(self.write(self.GOOD))
+        self.assertFalse(failed, lines)
+        self.assertEqual(checks.main(["checks.py", "probe-result", self.write(self.GOOD)]), 0)
+
+    def test_inactive_probe_fails(self):
+        self.assertTrue(checks.probe_result(self.write({"active": False, "reason": "not_enabled"}))[1])
+
+    def test_stale_session_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("lez_before", "wallet_open", True)))[1])
+
+    def test_open_failure_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("lez_open", "rc", 7)))[1])
+
+    def test_answered_or_disclosed_fails(self):
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_metadata_location", "discloses_path", True)))[1])
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_create_named", "code", "wallet_open_elsewhere")))[1])
+        self.assertTrue(checks.probe_result(self.write(self.variant("field_status", "ok", True)))[1])
+
+    def test_missing_steps_and_unreadable_fail(self):
+        d = dict(self.GOOD); d = {k: v for k, v in d.items() if k != "steps"}; d["active"] = True
+        self.assertTrue(checks.probe_result(self.write(d))[1])
+        self.assertEqual(checks.main(["checks.py", "probe-result", "/missing.json"]), 1)
 
 
 class Banner(unittest.TestCase):
