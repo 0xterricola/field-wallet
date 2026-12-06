@@ -21,6 +21,11 @@ class FieldWalletBackend
     PROP(bool walletFolderHasStorage READONLY)
     PROP(bool walletBusy READONLY)
     PROP(bool walletSwitchBusy READONLY)
+    // Outcome of the latest openWalletAttempt, as compact JSON
+    // {"attempt": <caller's id>, "ok": bool, "code": "<error code or empty>"}.
+    // Set once per attempt, after walletState and walletError, so a caller can
+    // tell its own attempt's result from earlier or unrelated errors.
+    PROP(QString walletOpenOutcome READONLY)
     // The open wallet's chain sync after a restore is not proven.
     PROP(bool syncIncomplete READONLY)
 
@@ -63,6 +68,7 @@ class FieldWalletBackend
     SLOT(void createNamedWallet(QString walletName, QString password, QString sequencerAddr))
     SLOT(void restoreNamedWallet(QString walletName, QString mnemonic, QString password, QString sequencerAddr))
     SLOT(void openWallet(QString configPath, QString storagePath, QString password))
+    SLOT(void openWalletAttempt(QString attemptId, QString configPath, QString storagePath, QString password))
     SLOT(void switchWallet(QString configPath, QString storagePath, QString password))
     SLOT(void renameWallet(QString storagePath, QString displayName))
     SLOT(void clearRecoveryPhrase())
