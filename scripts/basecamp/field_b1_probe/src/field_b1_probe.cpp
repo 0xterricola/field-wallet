@@ -102,16 +102,16 @@ void FieldB1Probe::onContextReady()
               << " reason=" << gate.reason << std::endl;
     if (!gate.active)
         return;
-    worker_ = std::thread([this] { run(); });
+    // The worker gets the canonical fixture path the gate accepted, never the
+    // raw environment value.
+    worker_ = std::thread([this, gate, password = std::string(in.password)] { run(gate, password); });
 }
 
-void FieldB1Probe::run()
+void FieldB1Probe::run(field_b1_probe::GateResult gate, std::string password)
 {
     using namespace std::chrono_literals;
-    const std::string fixture = std::getenv("FIELD_B1_PROBE_FIXTURE");
-    const std::string password = std::getenv("FIELD_B1_PROBE_PASSWORD");
-    const std::string config = (std::filesystem::path(fixture) / "config.json").string();
-    const std::string storage = (std::filesystem::path(fixture) / "storage.json").string();
+    const std::string config = (gate.fixture / "config.json").string();
+    const std::string storage = (gate.fixture / "storage.json").string();
 
     nlohmann::json r = nlohmann::json::parse(probe_result());
     auto record = [&](const char* step, nlohmann::json value) {
@@ -139,7 +139,14 @@ void FieldB1Probe::run()
     }
 
     // 2. Hold the disposable fixture copy open in LEZ Core, as another app
-    //    would. Never saved, never written: open only.
+    //    would. Never saved, never written: open only. Re-check the accepted
+    //    fixture immediately before handing its paths to LEZ Core.
+    if (const std::string why = field_b1_probe::revalidateFixture(gate); !why.empty()) {
+        record("fixture_recheck", {{"ok", false}, {"reason", why}});
+        record("done", {{"completed", false}, {"why", "fixture_recheck_failed"}});
+        return;
+    }
+    record("fixture_recheck", {{"ok", true}});
     err.clear();
     const int64_t rc = modules().lez_core.open(config, storage, password, true, &err, 60000);
     nlohmann::json open_step{{"call_ok", err.ok()}, {"rc", rc}};

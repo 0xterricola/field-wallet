@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "logos_module_context.h"
+#include "probe_gate.h"
 
 class FieldB1Probe : public LogosModuleContext {
 public:
@@ -24,7 +25,7 @@ protected:
     void onContextReady() override;
 
 private:
-    void run();
+    void run(field_b1_probe::GateResult gate, std::string password);
     void publish();
 
     std::string result_ = "{\"active\":false,\"reason\":\"not_started\"}";

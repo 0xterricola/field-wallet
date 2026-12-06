@@ -32,6 +32,32 @@ int main()
     GateInput in{"1", fixs.c_str(), "pw", inst.string()};
     EXPECT(evaluateGate(in).active, "enabled inside a marked sandbox with a marked fixture copy");
 
+    {   // Revalidation just before open: the worker uses the accepted canonical path.
+        using field_b1_probe::revalidateFixture;
+        const auto gate = evaluateGate(in);
+        EXPECT(gate.fixture == fs::canonical(fix), "worker receives the canonical fixture path");
+        EXPECT(revalidateFixture(gate).empty(), "revalidation passes when nothing changed");
+
+        fs::remove(fix / ".field-b1-disposable");
+        EXPECT(revalidateFixture(gate) == "fixture_not_disposable_copy", "revalidation catches a removed marker");
+        touch(fix / ".field-b1-disposable");
+
+        const fs::path moved = sbx / "moved-fixture";
+        fs::rename(fix, moved);
+        fs::create_directory_symlink(moved, fix);
+        EXPECT(revalidateFixture(gate) == "fixture_path_not_plain", "revalidation catches a fixture swapped for a symlink");
+        fs::remove(fix);
+        fs::rename(moved, fix);
+        EXPECT(revalidateFixture(gate).empty(), "revalidation passes again once restored");
+
+        touch(sbx / ".field-basecamp-sandbox", "gone");
+        EXPECT(revalidateFixture(gate) == "sandbox_marker_gone", "revalidation catches a removed sandbox marker");
+        touch(sbx / ".field-basecamp-sandbox", "field-basecamp-sandbox");
+
+        auto inactive = gate; inactive.active = false;
+        EXPECT(revalidateFixture(inactive) == "gate_not_active", "nothing to revalidate for an inactive gate");
+    }
+
     GateInput off = in; off.enable = nullptr;
     EXPECT(evaluateGate(off).reason == "not_enabled", "inert without FIELD_B1_PROBE=1");
     off.enable = "true";

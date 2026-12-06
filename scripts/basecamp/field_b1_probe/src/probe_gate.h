@@ -14,6 +14,12 @@
 //     config.json and storage.json files;
 //   - FIELD_B1_PROBE_PASSWORD is set.
 //
+// The worker opens only GateResult::fixture (the canonical path checked here)
+// and calls revalidateFixture() on it immediately before opening. A window
+// remains between that check and LEZ Core opening the files by path in its own
+// process: a process able to write inside the sandbox could swap them in
+// between. See README.md.
+//
 // Pure std::filesystem: unit-tested without the Logos SDK.
 
 #include <filesystem>
@@ -86,6 +92,46 @@ inline bool sandboxMarker(const std::filesystem::path& dir)
 
 } // namespace detail
 
+// Checks a fixture folder against the sandbox. On success returns "" and sets
+// `canonical`; otherwise returns the refusal reason.
+inline std::string checkFixture(const std::filesystem::path& sandbox,
+                                const std::filesystem::path& given,
+                                std::filesystem::path& canonical)
+{
+    namespace fs = std::filesystem;
+    if (!given.is_absolute() || !detail::noSymlinkOnPath(given))
+        return "fixture_path_not_plain";
+    std::error_code ec;
+    const fs::path fixture = fs::canonical(given, ec);
+    if (ec || !fs::is_directory(fixture))
+        return "fixture_missing";
+    if (!detail::isWithin(fixture, sandbox) || detail::isWithin(fixture, sandbox / "profile"))
+        return "fixture_outside_sandbox";
+    if (!detail::regularFile(fixture / kFixtureMarker) ||
+        !detail::regularFile(fixture / "config.json") ||
+        !detail::regularFile(fixture / "storage.json"))
+        return "fixture_not_disposable_copy";
+    canonical = fixture;
+    return {};
+}
+
+// Re-checks an accepted gate's fixture just before use: same sandbox marker,
+// same canonical path, still a plain marked copy. "" when still valid.
+inline std::string revalidateFixture(const GateResult& gate)
+{
+    if (!gate.active || gate.sandbox.empty() || gate.fixture.empty())
+        return "gate_not_active";
+    if (!detail::sandboxMarker(gate.sandbox))
+        return "sandbox_marker_gone";
+    std::filesystem::path again;
+    const std::string reason = checkFixture(gate.sandbox, gate.fixture, again);
+    if (!reason.empty())
+        return reason;
+    if (again != gate.fixture)
+        return "fixture_path_changed";
+    return {};
+}
+
 inline GateResult evaluateGate(const GateInput& in)
 {
     namespace fs = std::filesystem;
@@ -124,26 +170,10 @@ inline GateResult evaluateGate(const GateInput& in)
         r.reason = "no_fixture";
         return r;
     }
-    const fs::path given(in.fixture);
-    if (!given.is_absolute() || !detail::noSymlinkOnPath(given)) {
-        r.reason = "fixture_path_not_plain";
+    fs::path fixture;
+    r.reason = checkFixture(r.sandbox, fs::path(in.fixture), fixture);
+    if (!r.reason.empty())
         return r;
-    }
-    const fs::path fixture = fs::canonical(given, ec);
-    if (ec || !fs::is_directory(fixture)) {
-        r.reason = "fixture_missing";
-        return r;
-    }
-    if (!detail::isWithin(fixture, r.sandbox) || detail::isWithin(fixture, r.sandbox / "profile")) {
-        r.reason = "fixture_outside_sandbox";
-        return r;
-    }
-    if (!detail::regularFile(fixture / kFixtureMarker) ||
-        !detail::regularFile(fixture / "config.json") ||
-        !detail::regularFile(fixture / "storage.json")) {
-        r.reason = "fixture_not_disposable_copy";
-        return r;
-    }
     if (in.password == nullptr || std::string(in.password).empty()) {
         r.reason = "no_password";
         return r;
