@@ -24,6 +24,19 @@ class PrefsDiff(unittest.TestCase):
         plist(self.a, "co.logos.LogosBasecamp", self.base)
         self.assertEqual(checks.prefs_diff(self.b, self.a, self.allow)[1], [])
 
+    def test_go_to_sheet_allowed_only_in_basecamp(self):
+        key = "NSWindow Frame GoToSheet"
+        frame = "1 2 3 4 0 0 1440 900 "
+        allow = self.allow | {"co.logos.LogosBasecamp:" + key}
+
+        plist(self.a, "co.logos.LogosBasecamp",
+              dict(self.base, **{key: frame}))
+        self.assertEqual(checks.prefs_diff(self.b, self.a, allow)[1], [])
+
+        plist(self.a, "co.logos.ui-host", {key: frame})
+        bad = checks.prefs_diff(self.b, self.a, allow)[1]
+        self.assertTrue(any("ui-host" in b and key in b for b in bad))
+
     def test_spell_checker_window_frames_allowed_only_by_name(self):
         allow = self.allow | {"co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSpellingPanel",
                               "co.logos.LogosBasecamp:NSWindow Frame NSSpellCheckerSubstitutionsPanel2"}
