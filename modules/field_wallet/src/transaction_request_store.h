@@ -404,6 +404,26 @@ public:
         return true;
     }
 
+    // Returns an Executing request to Pending. Only for a request whose
+    // execution provably sent nothing (the final dry run proved it), so it
+    // keeps its review state and may be reviewed or cancelled again.
+    bool abortUnsentExecution(
+        std::uint64_t id)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() ||
+            it->second.status !=
+                TransactionRequestStatus::Executing) {
+            return false;
+        }
+
+        it->second.status =
+            TransactionRequestStatus::Pending;
+
+        return true;
+    }
+
     bool markSucceeded(
         std::uint64_t id,
         const std::string& result)

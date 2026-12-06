@@ -365,6 +365,43 @@ public:
         return id;
     }
 
+    // ---- Field-local exclusive operation slot ----
+    //
+    // At most one execution, final fee re-check, fee review dry run or wallet
+    // lifecycle change runs at a time in this Field process. Entering never
+    // waits: a second operation, including one dispatched re-entrantly on the
+    // same thread while the first waits on LEZ Core, is refused at once.
+    //
+    // This serializes Field's own calls only. LEZ Core is shared: another
+    // module that the access policy lets call lez_core directly can still
+    // sign and submit from the same wallet concurrently, and Field cannot
+    // see or prevent that (docs/BASECAMP_SECURITY.md).
+    bool tryEnterExclusive()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (exclusive_busy_)
+            return false;
+        exclusive_busy_ = true;
+        return true;
+    }
+
+    void leaveExclusive()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exclusive_busy_ = false;
+    }
+
+    bool exclusiveBusy() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return exclusive_busy_;
+    }
+
+    // The durable safety barrier: the request is journaled as Executing
+    // before any call that could broadcast it (the final dry run and the
+    // submission). A crash or a failure to record the outcome afterwards
+    // leaves it Executing on disk, and initialize() turns that into
+    // Indeterminate, which is never executed again.
     bool beginExecution(std::uint64_t id)
     {
         if (isQuarantined(id) || executionUnsafe())
@@ -428,6 +465,19 @@ public:
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return quarantined_.count(id) != 0;
+    }
+
+    // Executing -> Pending, journaled, only when nothing was sent. If this
+    // cannot be saved the request stays Executing (and is recovered as
+    // Indeterminate): safe, though it then needs manual review.
+    bool abortUnsentExecution(std::uint64_t id)
+    {
+        if (isQuarantined(id))
+            return false;
+        return persistMutation(
+            [id](TransactionRequestStore& store) {
+                return store.abortUnsentExecution(id);
+            });
     }
 
     bool markSucceeded(
@@ -611,10 +661,34 @@ private:
     nlohmann::json quarantine_records_ = nlohmann::json::array();
     std::size_t unmatched_quarantine_ = 0;
     bool unsafe_ = false;
+    bool exclusive_busy_ = false;
 
     std::optional<
         TransactionRequestRepository>
         repository_;
+};
+
+// Holds the exclusive slot for one scope; acquired() is false when another
+// operation already holds it. Never blocks.
+class ExclusiveOperation {
+public:
+    explicit ExclusiveOperation(TransactionState& state)
+        : state_(state), acquired_(state.tryEnterExclusive()) {}
+
+    ~ExclusiveOperation()
+    {
+        if (acquired_)
+            state_.leaveExclusive();
+    }
+
+    ExclusiveOperation(const ExclusiveOperation&) = delete;
+    ExclusiveOperation& operator=(const ExclusiveOperation&) = delete;
+
+    bool acquired() const { return acquired_; }
+
+private:
+    TransactionState& state_;
+    bool acquired_;
 };
 
 } // namespace field

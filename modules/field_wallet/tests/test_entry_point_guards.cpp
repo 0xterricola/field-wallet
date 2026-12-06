@@ -255,3 +255,55 @@ LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
     LOGOS_ASSERT_EQ(countOf(simulate, "\"\", true, &error)"), std::size_t(4));
     LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
 }
+
+LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t first_lez = impl.find("modules().lez_core.");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t first_transfer = impl.find("runEligibleTransfer(");
+    LOGOS_ASSERT_TRUE(slot != std::string::npos);
+    LOGOS_ASSERT_TRUE(barrier != std::string::npos);
+    // Policy, then the exclusive slot, before any LEZ call.
+    LOGOS_ASSERT_TRUE(policy < slot);
+    LOGOS_ASSERT_TRUE(slot < first_lez);
+    LOGOS_ASSERT_TRUE(slot < first_transfer);
+    // The request is durably Executing before the final fee re-check (the
+    // first call that could broadcast), and is begun exactly once.
+    LOGOS_ASSERT_TRUE(barrier < first_transfer);
+    LOGOS_ASSERT_EQ(countOf(impl, "beginExecution("), std::size_t(1));
+    // The re-check outcome uses the conservative classifier; a provably
+    // unsent result is the only way back to Pending.
+    LOGOS_ASSERT_TRUE(impl.find("field::classifyRefreshOutcome(") != std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(1));
+    LOGOS_ASSERT_TRUE(impl.find("abortUnsentExecution(") >
+                      impl.find("field::RefreshOutcome::NotSent"));
+}
+
+LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
+{
+    // No wallet, zone or fee review change can interleave with an execution.
+    for (const char* name : {"wallet_open", "wallet_switch", "wallet_create",
+                             "wallet_create_named", "wallet_restore_named",
+                             "wallet_bind_zone", "wallet_review_transfer"}) {
+        const std::string body = functionBody(
+            std::string("std::string FieldWalletModule::") + name + "(");
+        const std::size_t guard = body.find("refuseIfNotOperational(");
+        const std::size_t caller = body.find("isTrustedApprovalCaller(");
+        const std::size_t slot = body.find("field::ExclusiveOperation exclusive(transaction_state_);");
+        const std::size_t first_lez = body.find("lez_core.");
+        // Taken only by an authorized caller, so others cannot hold it.
+        if (body.empty() || slot == std::string::npos || guard > slot ||
+            caller == std::string::npos || caller > slot ||
+            (first_lez != std::string::npos && slot > first_lez) ||
+            body.find("if (!exclusive.acquired())") == std::string::npos) {
+            std::fprintf(stderr, "entry point without the exclusive slot: %s\n", name);
+            LOGOS_ASSERT_TRUE(false);
+        }
+    }
+}
