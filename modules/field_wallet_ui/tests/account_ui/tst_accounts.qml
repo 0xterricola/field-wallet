@@ -53,6 +53,14 @@ Item {
         property int namedCreates: 0
         property bool namedCreatePasswordForwarded: false
         property int executes: 0
+        property int sharedCreates: 0
+        property bool sharedCreatePasswordForwarded: false
+        property string sharedCreateSequencer: "unset"
+        function createWallet(password, sequencer) {
+            sharedCreates++
+            sharedCreatePasswordForwarded = password === "test-shared-pass"
+            sharedCreateSequencer = sequencer
+        }
         function createNamedWallet(name, password, sequencer) {
             namedCreates++
             namedCreatePasswordForwarded = password === "test-create-pass"
@@ -102,8 +110,42 @@ Item {
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
         function selectAccount(id) { selected = id; accountId = id }
+        // Replica behaviour: the call returns at once; walletState,
+        // walletError and then walletOpenOutcome arrive later, when the test
+        // calls finishOpen().
+        property string walletOpenOutcome: ""
+        property int openAttempts: 0
+        property var pendingOpens: []
+        function openWalletAttempt(attemptId, config, storage, password) {
+            openAttempts++
+            unlockPasswordForwarded = password === "test-unlock-phrase"
+            var list = pendingOpens.slice()
+            list.push({attempt: attemptId, config: config, storage: storage,
+                       password: password})
+            pendingOpens = list
+        }
+        function finishOpen(ok, code) {
+            var list = pendingOpens.slice()
+            var attempt = list.shift()
+            pendingOpens = list
+            if (ok) {
+                walletError = ""
+                walletState = "open"
+                configPath = attempt.config
+                storagePath = attempt.storage
+            } else {
+                walletError = "open: " + code
+            }
+            walletOpenOutcome = JSON.stringify({attempt: attempt.attempt, ok: ok,
+                                                code: ok ? "" : code})
+        }
         function openWallet(config, storage, password) {
+            walletError = ""
             opens++
+            if (password === "test-wrong-phrase") {
+                walletError = "open: wallet_open_failed"
+                return
+            }
             unlockPasswordForwarded =
                 password === "test-unlock-phrase"
             walletState = "open"
@@ -138,6 +180,16 @@ Item {
             fakeBackend.walletPollBusy = false
             fakeBackend.polledRequest = ""
             fakeBackend.syncIncomplete = false
+            fakeBackend.walletError = ""
+            view.createKind = ""
+            view.advancedCreateOptions = false
+            view.showCreateAnother = false
+            view.importMode = ""
+            view.walletHomeVisible = false
+            view.walletHomeNotice = ""
+            view.keycardActionsEnabled = false
+            fakeBackend.pendingOpens = []
+            fakeBackend.openAttempts = 0
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -203,15 +255,18 @@ Item {
             var password = findChild(view, "seedPassword")
             var button = findChild(view, "seedImportButton")
             tryVerify(function() { return button.visible })
+            var confirmField = findChild(view, "seedPasswordConfirm")
             name.text = "restoretest"
             phrase.text = "test seed words only"
             password.text = "test-restore-pass"
+            confirmField.text = "test-restore-pass"
 
             mouseClick(button)
 
             // Cleared synchronously, before the translucent overlay draws.
             compare(phrase.text, "")
             compare(password.text, "")
+            compare(confirmField.text, "")
             compare(name.text, "restoretest")
 
             var label = findChild(view, "operationOverlayLabel")
@@ -527,11 +582,15 @@ Item {
             var password = findChild(view, "newWalletPassword")
             var button = findChild(view, "createNamedWalletButton")
             tryVerify(function() { return button.visible })
+            var confirmField = findChild(view, "newWalletPasswordConfirm")
             name.text = "fresh"
             password.text = "test-create-pass"
+            confirmField.text = "test-create-pass"
             mouseClick(button)
             // Cleared synchronously at the click, before creation runs.
             compare(password.text, "")
+            compare(confirmField.text, "")
+            compare(findChild(view, "operationOverlayLabel").text, "Creating separate wallet fresh…")
             tryCompare(fakeBackend, "namedCreates", 1)
             verify(fakeBackend.namedCreatePasswordForwarded)
             view.showCreateAnother = false
@@ -548,19 +607,25 @@ Item {
             fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
             view.walletHomeVisible = true
             var create = findChild(view, "homeCreateWalletButton")
-            var importButton = findChild(view, "homeImportWalletButton")
+            var importButton = findChild(view, "homeOpenFilesButton")
+            var restoreButton = findChild(view, "homeRestorePhraseButton")
             // Visible is not laid out: the selection screen's layout positions
             // the buttons on the next polish, and a click before that lands on
             // whatever covers a zero-size item.
             function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
-            tryVerify(function() { return laidOut(create) && laidOut(importButton) })
+            tryVerify(function() { return laidOut(create) && laidOut(importButton) && laidOut(restoreButton) })
             verify(create.opacity < 1)
             verify(importButton.opacity < 1)
+            verify(restoreButton.opacity < 1)
             mouseClick(create)
             verify(!view.showCreateAnother)
             compare(view.walletHomeNotice, view.walletRestartNotice)
             view.walletHomeNotice = ""
             mouseClick(importButton)
+            compare(view.importMode, "")
+            compare(view.walletHomeNotice, view.walletRestartNotice)
+            view.walletHomeNotice = ""
+            mouseClick(restoreButton)
             compare(view.importMode, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
             compare(fakeBackend.namedCreates, createsBefore)
@@ -574,10 +639,14 @@ Item {
             compare(create.opacity, 1)
             mouseClick(create)
             verify(view.showCreateAnother)
-            view.showCreateAnother = false
+            view.resetCreateFlow()
             tryVerify(function() { return laidOut(importButton) })
             mouseClick(importButton)
-            compare(view.importMode, "choose")
+            compare(view.importMode, "files")
+            view.importMode = ""
+            tryVerify(function() { return laidOut(restoreButton) })
+            mouseClick(restoreButton)
+            compare(view.importMode, "seed")
             view.importMode = ""
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
@@ -597,19 +666,415 @@ Item {
             fakeBackend.approvalTransactionsJson = "[]"
             tryVerify(function() { return !view.approvalVisible })
         }
-        function test_unlockDialogPassesPasswordAndClearsField() {
+        // ---- Onboarding and usability (discovery first) ----
+        function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
+        function findText(item, wanted) {
+            if (item.text !== undefined && item.text === wanted && item.visible)
+                return item
+            var kids = item.children
+            for (var i = 0; i < kids.length; ++i) {
+                var hit = findText(kids[i], wanted)
+                if (hit)
+                    return hit
+            }
+            return null
+        }
+        function test_firstLaunchExplainsBothTypesBeforeAskingForAPassword() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            var choice = findChild(view, "createChoice")
+            tryVerify(function() { return choice.visible })
+            verify(findChild(view, "chooseSharedWallet").visible)
+            verify(findChild(view, "chooseNamedWallet").visible)
+            // No password is asked for before a type is chosen.
+            verify(!findChild(view, "sharedCreateForm").visible)
+            verify(!findChild(view, "namedCreateForm").visible)
+            verify(!findChild(view, "sharedWalletPassword").visible)
+            verify(!findChild(view, "newWalletPassword").visible)
+            verify(!findChild(view, "createChoiceBack").visible)
+
+            var shared = findChild(view, "chooseSharedWallet")
+            tryVerify(function() { return laidOut(shared) })
+            mouseClick(shared)
+            compare(view.createKind, "shared")
+            tryVerify(function() { return findChild(view, "sharedCreateForm").visible })
+            verify(!choice.visible)
+            verify(!findChild(view, "sharedWalletSequencer").visible)
+            var back = findChild(view, "sharedCreateBack")
+            tryVerify(function() { return laidOut(back) })
+            mouseClick(back)
+            tryVerify(function() { return choice.visible })
+
+            var named = findChild(view, "chooseNamedWallet")
+            tryVerify(function() { return laidOut(named) })
+            mouseClick(named)
+            compare(view.createKind, "named")
+            tryVerify(function() { return findChild(view, "namedCreateForm").visible })
+            verify(!findChild(view, "newWalletSequencer").visible)
+            verify(!choice.visible)
+            fakeBackend.walletState = "open"
+        }
+        function test_sequencerIsAnAdvancedCreationOption() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.sharedCreates = 0
+            view.createKind = "shared"
+            var form = findChild(view, "sharedCreateForm")
+            tryVerify(function() { return form.visible })
+            var sequencer = findChild(view, "sharedWalletSequencer")
+            var toggle = findChild(view, "sharedAdvancedToggle")
+            verify(!sequencer.visible)
+            tryVerify(function() { return laidOut(toggle) })
+            mouseClick(toggle)
+            tryVerify(function() { return sequencer.visible })
+            sequencer.text = "http://127.0.0.1:1"
+            // Collapsing discards the hidden value.
+            mouseClick(toggle)
+            tryVerify(function() { return !sequencer.visible })
+            compare(sequencer.text, "")
+            findChild(view, "sharedWalletPassword").text = "test-shared-pass"
+            findChild(view, "sharedWalletPasswordConfirm").text = "test-shared-pass"
+            var create = findChild(view, "createSharedWalletButton")
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(findChild(view, "sharedWalletPassword").text, "")
+            compare(findChild(view, "sharedWalletPasswordConfirm").text, "")
+            // Operation-specific progress, not a generic busy message.
+            compare(findChild(view, "operationOverlayLabel").text, "Creating the shared LEZ wallet…")
+            verify(findChild(view, "operationOverlayDetail").text.indexOf("recovery phrase") >= 0)
+            tryCompare(fakeBackend, "sharedCreates", 1)
+            verify(fakeBackend.sharedCreatePasswordForwarded)
+            compare(fakeBackend.sharedCreateSequencer, "")
+            fakeBackend.walletState = "open"
+        }
+        function test_discoveredWalletsComeFirstGroupedByStorage() {
             fakeBackend.walletState = "configured"
-            view.promptWalletUnlock("/test/config.json",
-                                    "/test/storage.json", "Test")
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"},
+                {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 configPath: "/w/config.json", storagePath: "/w/storage.json"}])
+            compare(view.sharedWallets.length, 1)
+            compare(view.namedWallets.length, 1)
+            var shared = findChild(view, "sharedWalletsHeading")
+            var named = findChild(view, "namedWalletsHeading")
+            tryVerify(function() { return laidOut(shared) && laidOut(named) })
+            var sharedRow = null, namedRow = null
+            tryVerify(function() {
+                sharedRow = findChild(view, "walletName_default")
+                namedRow = findChild(view, "walletName_trip")
+                return sharedRow !== null && namedRow !== null
+            })
+            // The shared section comes before the separate-storage section,
+            // although the backend listed the named wallet first.
+            function y(item) { return item.mapToItem(view, 0, 0).y }
+            tryVerify(function() {
+                return y(shared) < y(sharedRow) && y(sharedRow) < y(named) && y(named) < y(namedRow)
+            })
+            verify(!findChild(view, "createChoice").visible)
+
+            // Separate wallets only, no shared wallet yet: the list still comes
+            // first, and creating offers both types.
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            var chooser = findChild(view, "walletChooser")
+            tryVerify(function() { return chooser.visible })
+            verify(!shared.visible)
+            verify(!findChild(view, "createChoice").visible)
+            var create = findChild(view, "homeCreateWalletButton")
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(view.createKind, "choose")
+            tryVerify(function() { return findChild(view, "createChoice").visible })
+            verify(!chooser.visible)
+            var back = findChild(view, "createChoiceBack")
+            tryVerify(function() { return laidOut(back) })
+            mouseClick(back)
+            tryVerify(function() { return chooser.visible })
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_openingFilesAndRestoringAPhraseAreSeparate() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            var open = findChild(view, "homeOpenFilesButton")
+            var restore = findChild(view, "homeRestorePhraseButton")
+            tryVerify(function() { return laidOut(open) && laidOut(restore) })
+            mouseClick(open)
+            compare(view.importMode, "files")
+            verify(!findChild(view, "seedPhrase").visible)
+            view.importMode = ""
+            tryVerify(function() { return laidOut(restore) })
+            mouseClick(restore)
+            compare(view.importMode, "seed")
+            tryVerify(function() { return findChild(view, "seedPhrase").visible })
+            verify(!findChild(view, "seedSequencer").visible)
+            view.importMode = ""
+            fakeBackend.walletState = "open"
+        }
+        // ---- Unlock against an asynchronous replica ----
+        function openUnlock() {
+            fakeBackend.walletState = "configured"
+            view.promptWalletUnlock("/test/config.json", "/test/storage.json", "Test")
             var dialog = findChild(view, "unlockWalletDialog")
             tryCompare(dialog, "opened", true)
-            var field = findChild(view, "unlockPassword")
-            field.text = "test-unlock-phrase"
+            return dialog
+        }
+        function submitUnlock(text) {
+            findChild(view, "unlockPassword").text = text
             mouseClick(findChild(view, "unlockWalletButton"))
-            tryCompare(fakeBackend, "opens", 1)
+        }
+        function test_unlockDelayedSuccessClosesOnlyAfterConfirmation() {
+            var dialog = openUnlock()
+            var field = findChild(view, "unlockPassword")
+            submitUnlock("test-unlock-phrase")
+            // Dispatched once; password cleared at once; still pending.
+            compare(fakeBackend.openAttempts, 1)
             verify(fakeBackend.unlockPasswordForwarded)
             compare(field.text, "")
+            verify(dialog.pending)
+            verify(findChild(view, "unlockProgress").visible)
+            verify(!findChild(view, "unlockWalletButton").enabled)
+            wait(150)
+            verify(dialog.opened)
+            fakeBackend.finishOpen(true, "")
             tryCompare(dialog, "opened", false)
+            verify(!dialog.pending)
+            compare(fakeBackend.walletState, "open")
+        }
+        function test_unlockDelayedFailureStaysOpenWithInlineError() {
+            var dialog = openUnlock()
+            var error = findChild(view, "unlockError")
+            submitUnlock("test-wrong-phrase")
+            wait(150)
+            verify(dialog.opened)
+            verify(!error.visible)
+            fakeBackend.finishOpen(false, "wallet_open_failed")
+            tryVerify(function() { return error.visible })
+            verify(error.text.indexOf("did not open") >= 0)
+            verify(dialog.opened)
+            verify(!dialog.pending)
+            compare(findChild(view, "unlockPassword").text, "")
+            verify(findChild(view, "unlockWalletButton").enabled)
+            dialog.close()
+        }
+        function test_unlockRepeatedIdenticalErrorsAreEachReported() {
+            var dialog = openUnlock()
+            var error = findChild(view, "unlockError")
+            submitUnlock("test-wrong-phrase")
+            fakeBackend.finishOpen(false, "wallet_open_failed")
+            tryVerify(function() { return error.visible })
+            // Same failure again: the new attempt shows progress, hides the
+            // old message, and reports its own outcome when it arrives.
+            submitUnlock("test-wrong-phrase")
+            compare(fakeBackend.openAttempts, 2)
+            verify(dialog.pending)
+            verify(!error.visible)
+            fakeBackend.finishOpen(false, "wallet_open_failed")
+            tryVerify(function() { return !dialog.pending && error.visible })
+            verify(error.text.indexOf("did not open") >= 0)
+            dialog.close()
+        }
+        function test_unlockIgnoresStaleErrorsAndOutcomes() {
+            // A wallet error from earlier, and an outcome of another attempt,
+            // are present before this attempt; neither may resolve it.
+            fakeBackend.walletError = "open: wallet_open_failed"
+            fakeBackend.walletOpenOutcome = JSON.stringify(
+                {attempt: "someone-else", ok: false, code: "wallet_open_failed"})
+            var dialog = openUnlock()
+            submitUnlock("test-unlock-phrase")
+            wait(150)
+            verify(dialog.pending)
+            verify(!findChild(view, "unlockError").visible)
+            fakeBackend.walletOpenOutcome = JSON.stringify(
+                {attempt: "unlock-0-stale", ok: true, code: ""})
+            wait(50)
+            verify(dialog.pending)
+            verify(dialog.opened)
+            fakeBackend.finishOpen(true, "")
+            tryCompare(dialog, "opened", false)
+        }
+        function test_unlockPreventsDuplicateRequests() {
+            var dialog = openUnlock()
+            submitUnlock("test-unlock-phrase")
+            // Enter and a second click while pending dispatch nothing.
+            findChild(view, "unlockPassword").accepted()
+            dialog.submit()
+            mouseClick(findChild(view, "unlockWalletButton"))
+            compare(fakeBackend.openAttempts, 1)
+            compare(fakeBackend.pendingOpens.length, 1)
+            fakeBackend.finishOpen(true, "")
+            tryCompare(dialog, "opened", false)
+        }
+        function test_unlockRetryAfterFailureSucceeds() {
+            var dialog = openUnlock()
+            submitUnlock("test-wrong-phrase")
+            fakeBackend.finishOpen(false, "wallet_open_failed")
+            tryVerify(function() { return findChild(view, "unlockError").visible })
+            submitUnlock("test-unlock-phrase")
+            verify(fakeBackend.unlockPasswordForwarded)
+            verify(!findChild(view, "unlockError").visible)
+            fakeBackend.finishOpen(true, "")
+            tryCompare(dialog, "opened", false)
+            compare(dialog.errorText, "")
+        }
+        function test_unlockCannotBeDismissedWhilePendingThenOpensWallet() {
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "Test", shared: true,
+                 configPath: "/test/config.json", storagePath: "/test/storage.json"}])
+            view.walletHomeVisible = true
+            var dialog = openUnlock()
+            var cancel = findChild(view, "unlockCancelButton")
+            verify(cancel.enabled)
+            submitUnlock("test-unlock-phrase")
+            verify(dialog.pending)
+            verify(!cancel.enabled)
+            // Cancel, Escape and a click outside the dialog all leave it open.
+            mouseClick(cancel)
+            keyClick(Qt.Key_Escape)
+            mouseClick(view, 5, 5)
+            wait(150)
+            verify(dialog.opened)
+            verify(dialog.pending)
+            compare(fakeBackend.openAttempts, 1)
+            // Delayed success: closes and shows the opened wallet.
+            fakeBackend.finishOpen(true, "")
+            tryCompare(dialog, "opened", false)
+            verify(!view.walletHomeVisible)
+            compare(view.walletState, "open")
+            compare(view.currentWalletLabel, "Test")
+            // The lifecycle lock now applies to creating or importing another.
+            verify(view.walletLifecycleLocked)
+            fakeBackend.savedWalletsJson = "[]"
+        }
+        function test_unlockCancelReturnsAfterFailure() {
+            var dialog = openUnlock()
+            var cancel = findChild(view, "unlockCancelButton")
+            submitUnlock("test-wrong-phrase")
+            verify(!cancel.enabled)
+            fakeBackend.finishOpen(false, "wallet_open_failed")
+            tryVerify(function() { return cancel.enabled })
+            verify(findChild(view, "unlockWalletButton").enabled)
+            mouseClick(cancel)
+            tryCompare(dialog, "opened", false)
+            // Escape works again too.
+            dialog = openUnlock()
+            keyClick(Qt.Key_Escape)
+            tryCompare(dialog, "opened", false)
+        }
+        function test_activeWalletAndAccountAreIdentified() {
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "Everyday", shared: true,
+                 configPath: "/test/config.json", storagePath: "/test/storage.json"}])
+            tryCompare(view, "currentWalletLabel", "Everyday")
+            compare(findChild(view, "activeWalletLabel").text, "Active wallet · Everyday · shared LEZ wallet")
+            verify(findChild(view, "activeAccountLabel").text.indexOf("Active account · ") === 0)
+            verify(findText(findChild(view, "activeWalletSelector"), "Wallet · Everyday  ▾") !== null)
+            fakeBackend.savedWalletsJson = "[]"
+        }
+        function test_restartIsExplainedBeforeSwitchingWallets() {
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 configPath: "/test/config.json", storagePath: "/test/storage.json"},
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            view.walletHomeVisible = true
+            var explanation = findChild(view, "walletSwitchExplanation")
+            tryVerify(function() { return explanation.visible })
+            verify(explanation.text.indexOf("restart Basecamp") >= 0)
+            var opensBefore = fakeBackend.opens
+            view.requestWalletOpen(view.namedWallets[0])
+            verify(view.walletHomeNotice.indexOf("restart Basecamp") >= 0)
+            verify(!findChild(view, "unlockWalletDialog").opened)
+            compare(fakeBackend.opens, opensBefore)
+            fakeBackend.savedWalletsJson = "[]"
+        }
+        function test_keycardConnectionIsHiddenInEveryHost() {
+            // No host detection: the entry is off by default everywhere, and
+            // the Keycard screens remain for a future integration.
+            compare(view.hostedInBasecamp, undefined)
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
+            var keycard = findChild(view, "keycardConnectButton")
+            tryVerify(function() { return laidOut(findChild(view, "homeOpenFilesButton")) })
+            verify(!keycard.visible)
+            view.keycardActionsEnabled = true
+            tryVerify(function() { return keycard.visible })
+            view.keycardActionsEnabled = false
+            tryVerify(function() { return !keycard.visible })
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_previewTransferAndNoPlaceholderTabs() {
+            verify(!view.submissionEnabled)
+            compare(findChild(view, "sendButtonLabel").text, "↗  Preview transfer")
+            compare(findText(view, "Connections"), null)
+            compare(findText(view, "Settings"), null)
+        }
+
+        function test_passwordConfirmationIsRequiredToCreateOrRestore() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.sharedCreates = 0
+            var creates = fakeBackend.namedCreates
+            var restores = fakeBackend.restores
+            // Shared wallet.
+            view.createKind = "shared"
+            tryVerify(function() { return findChild(view, "sharedCreateForm").visible })
+            findChild(view, "sharedWalletPassword").text = "test-shared-pass"
+            findChild(view, "sharedWalletPasswordConfirm").text = "test-shared-pas"
+            tryVerify(function() { return findChild(view, "sharedWalletPasswordConfirmMismatch").visible })
+            var shared = findChild(view, "createSharedWalletButton")
+            tryVerify(function() { return laidOut(shared) })
+            mouseClick(shared)
+            wait(100)
+            compare(fakeBackend.sharedCreates, 0)
+            compare(findChild(view, "sharedWalletPassword").text, "test-shared-pass")
+            findChild(view, "sharedWalletPassword").text = ""
+            findChild(view, "sharedWalletPasswordConfirm").text = ""
+            view.resetCreateFlow()
+            // Separate wallet.
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
+            view.createKind = "named"
+            view.showCreateAnother = true
+            var button = findChild(view, "createNamedWalletButton")
+            tryVerify(function() { return button.visible })
+            findChild(view, "newWalletName").text = "fresh"
+            findChild(view, "newWalletPassword").text = "test-create-pass"
+            findChild(view, "newWalletPasswordConfirm").text = "different"
+            verify(!button.canCreate)
+            verify(findChild(view, "newWalletPasswordConfirmMismatch").visible)
+            findChild(view, "newWalletPasswordConfirm").text = "test-create-pass"
+            verify(button.canCreate)
+            findChild(view, "newWalletName").text = ""
+            findChild(view, "newWalletPassword").text = ""
+            findChild(view, "newWalletPasswordConfirm").text = ""
+            view.resetCreateFlow()
+            // Restore.
+            view.importMode = "seed"
+            var restore = findChild(view, "seedImportButton")
+            tryVerify(function() { return restore.visible })
+            findChild(view, "seedWalletName").text = "restoretest"
+            findChild(view, "seedPhrase").text = "test seed words only"
+            findChild(view, "seedPassword").text = "test-restore-pass"
+            findChild(view, "seedPasswordConfirm").text = ""
+            verify(!restore.canImport)
+            findChild(view, "seedPasswordConfirm").text = "test-restore-pas"
+            verify(!restore.canImport)
+            verify(findChild(view, "seedPasswordConfirmMismatch").visible)
+            compare(fakeBackend.namedCreates, creates)
+            compare(fakeBackend.restores, restores)
+            findChild(view, "seedWalletName").text = ""
+            findChild(view, "seedPhrase").text = ""
+            findChild(view, "seedPassword").text = ""
+            findChild(view, "seedPasswordConfirm").text = ""
+            view.importMode = ""
+            fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }
     }
