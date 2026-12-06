@@ -485,17 +485,20 @@ Operator-produced native evidence, December 5, 2026:
 - Independent read-back: lez-interop-20261205-141406.
 
 The guided checks passed individually after correcting the policies
-and adapting the procedure to the first-wallet creation flow.
-The consolidated runner has passed syntax validation but has not
-yet completed a fresh end-to-end run.
+and adapting the procedure to the first-wallet creation flow. The
+consolidated runner then passed end to end at `d92b3ac` (run
+20261205-200339; see "B6 consolidated native regression" below).
 
 No transaction submission was tested. Personal wallet files remained
 unchanged. Compatibility was tested using an official-style fixture,
 not a simultaneous official Wallet UI session.
 
-Independent inbound module authorization, cross-module shared-session
-access and default enforce behavior still require native validation.
-Operator CLI rejection does not establish those properties.
+Native inbound module authorization and cross-module shared-session access
+were verified by the B6 run (launch A4, below). Field's caller check was
+exercised there under a policy that lets the probe reach Field and LEZ Core, so
+the refusal came from Field itself, not from the policy. A session with no
+policy file at all was not exercised with a second module caller; operator CLI
+rejection does not stand in for it.
 
 ### UI defects identified
 
@@ -514,14 +517,100 @@ Operator CLI rejection does not establish those properties.
 | B3 | **E5: display metadata outside the profile.** Wallet and account names keyed by storage path go to per-user preferences in normal use | Keep them in Field's instance persistence folder (which follows the profile, `--user-dir` included); keep `FIELD_WALLET_SETTINGS_FILE` for tests | Backend test; `sandbox.sh` preference check without the override |
 | B4 | **E1 disclosure.** Field must not claim to be the only path to an open wallet in default Basecamp | User and provider docs: shared `lez_core` session, the hardened policy (with its trade-off), never expose `field_wallet` or `lez_core` through the bridge | Docs review |
 | B5 | **Package authenticity.** Basecamp pins approved installs by signer, or by the catalog's sha256 when unsigned, and warns on a publisher change. Field's packages are unsigned | Sign them. Observer's release workflow already does this (`lgx sign` with a protected release DID, then a check of the signature's DID); reuse it, and publish the DID for pinning | Signed catalog dry run in a disposable profile |
-| B6 | **Consolidated native regression** | Individual checks passed; corrected runner awaits end-to-end validation | Native regression report |
+| B6 | **Consolidated native regression** | `bc5.sh` covers B1 (with a test-only caller module), module-caller and operator rejection, B2 and B3 (below). **Passed natively 2026-12-05** | Native regression report |
+
+### B6 consolidated native regression (passed 2026-12-05)
+
+**Result: PASS**, macOS, Basecamp 0.4.0, LEZ Core 0.8.0 (root hash pin
+`52c320d772df`), Field at `d92b3ac` from the existing portable packages, the
+test-only probe reused unchanged (sources sha256 `3c9d8d37e5d6…`).
+
+- Run: 20261205-200339. Report: `.basecamp-out/bc5.txt`, archived with the
+  per-launch reports in `.basecamp-out/bc5-runs/20261205-200339-pass/`.
+- Sandboxes: A `~/.field-wallet-basecamp-p1-20261205-200339`, B
+  `~/.field-wallet-basecamp-p1-20261205-203105`; disposable copy
+  `.basecamp-out/b6-20261205-200339/shared-copy`.
+- All seven steps returned 0 (A1–A5, read-back, B); every sandbox checkpoint
+  passed, including the shared-preference check in all six launches.
+- Earlier attempts are kept in `.basecamp-out/bc5-runs/`
+  (20261205-193737-A1-failed, 20261205-194944, 20261205-200002).
+
+| Area | Verified natively |
+|---|---|
+| Operator CLI authorization | Field refused `wallet_status`, `wallet_display_metadata_location` (no path disclosed) and `wallet_create_named` (nothing written) to `logosctl` |
+| **Native module-caller authorization** | A second native module in the same Basecamp runtime (`field_b1_probe`) was refused `wallet_display_metadata_location` (no path disclosed), `wallet_create_named` and `wallet_status` with `approval_not_authorized`; Field logged exactly one `create_named` refusal |
+| **B1** wallet opened elsewhere | With the probe holding a disposable fixture copy open in the shared LEZ Core (fresh session before), Field reported `status=fail:wallet_open_elsewhere`; no create, open, switch, restore or recovery-backup reached the core; fixture hashes unchanged, no Field markers in it, no wallet created, default wallet unchanged |
+| **B2** shared default wallet | The default wallet's row showed "shared with other LEZ apps"; its custom label survived restart; the named wallet `b6-named` was created in a fresh LEZ session and listed without the suffix; the default wallet's files were unchanged |
+| **B3** profile-local metadata | Without `FIELD_WALLET_SETTINGS_FILE`, metadata was created only at `profile/module_data/field_wallet/<instance>/display-metadata.ini`; the wallet label and account name persisted through every later launch of profile A, including the denied-startup launch; the account name stored in A for the disposable copy's path was absent in B, which opened the same path; shared Logos preferences unchanged except the allowlisted file-dialog and spell-checker panel keys |
+| Compatibility and policy | Official-style copy opened in Field with the same account; Field-only policy allowed creation; the denying policy blocked startup with the explicit denial logged; the default wallet read back through LEZ Core alone |
+
+**Outstanding observation (balance validation, not a B6 assertion).** In launch
+A5, after `b6-named` was created, Field logged one `op=get_balance ok=false
+code=lez_error`. The other launches that read a balance logged `get_balance
+ok=true` (A1, A2, B). The run did not determine the cause and the cause was
+not investigated. Plausible explanations include a balance read on a newly
+created, unsynchronized wallet, or the sequencer being unreachable; both are
+unconfirmed. Carry this into balance validation: reproduce on a fresh named
+wallet in a disposable profile and record the LEZ error code before any
+balance or transaction work depends on it.
+
+### B6 runner design
+
+`scripts/basecamp/bc5.sh`, from the worktree with Basecamp quit. It reuses the
+portable packages in `.basecamp-out/` (Field is not rebuilt), `lez-interop.sh`,
+`sandbox.sh` and `checks.py`, builds only the test-only probe (below) when its
+sources change, never launches the official Wallet UI and never sets
+`FIELD_WALLET_SETTINGS_FILE`.
+
+| Step | What it proves | Evidence (fails closed) |
+|---|---|---|
+| `lez-interop.sh` | LEZ Core compatibility, policy controls; **operator CLI** refused for `wallet_status`, `wallet_display_metadata_location` (no path disclosed) and `wallet_create_named` (nothing written) | `approval_not_authorized` in each answer |
+| A1 (no policy) | Install, including the probe (inert); a disposable copy of an official-style wallet opens in Field and its account is named "B6 Copy Account" (imported folders are not in the saved-wallet picker, so the wallet itself cannot be renamed) | `open=ok`, account ID typed back, exactly one `module_data/field_wallet/*/display-metadata.ini` holding that account name, no probe result |
+| A2 (Field-only policy) | Default wallet created in a session that opened nothing; row shows "shared with other LEZ apps"; labelled "B6 Shared Label" | `create=ok`, no `open`/`switch`; label stored; operator confirmation |
+| A3 (Field denied) | Unauthorized startup blocked | Policy denial in log; wallet files and display metadata unchanged |
+| Read-back | Field wallet through LEZ Core alone | Account ID and hashes |
+| A4 (probe policy, probe enabled) | **B1**: another native module holds a disposable fixture copy open in the same LEZ Core; **module-caller rejection** | Probe result: fresh session before, fixture opened, Field refused `wallet_display_metadata_location` (no path), `wallet_create_named` and `wallet_status` with `approval_not_authorized`. Log: `status=fail:wallet_open_elsewhere`, the probe's single `create_named` refusal, no `create`/`open`/`switch`/`restore_named`/`recovery_backup`. Fixture hashes unchanged, no Field markers in it, no new wallet, default wallet unchanged |
+| A5 (Field-only policy) | Labels survive restart; named wallet `b6-named` created in a **fresh LEZ session** and listed without the shared suffix | `create_named=ok` (Field's external-wallet check passes only when LEZ Core holds no wallet), no `open`/`switch`, probe result untouched, exactly one new wallet, **default wallet hashes unchanged (fails otherwise)** |
+| B1 (new sandbox) | A's disposable copy opened at the same path from profile B does not carry A's account name | A's account name absent for that path in B, all of B's metadata under its own `module_data/field_wallet`, A's metadata, the copy and A's wallet unchanged |
+| Every launch | Shared macOS preferences unchanged | `prefs-diff` (allowlisted: the file-dialog key and AppKit's two spell-checker panel frames, `NSWindow Frame NSSpellCheckerSpellingPanel` and `NSWindow Frame NSSpellCheckerSubstitutionsPanel2`) |
+
+**How the isolation check tells profile-local from global storage.** Field keys
+account names by sha256 of the wallet's storage path and of the account ID. A
+store shared by every profile of the macOS user (the host's per-user
+preferences, `co.logos.ui-host`) would therefore show A's name in any profile
+that opens the same path. Profile B opens exactly the path whose account A
+named: a disposable copy outside both profiles, never A's own wallet files. The
+name must be present in A's `module_data/field_wallet/*/display-metadata.ini`,
+absent from B's, and the Logos preference domains must be unchanged in every
+launch, including the ones that wrote names. Together these rule out the path-keyed global store; a
+different path in B would not, because its key would differ either way.
+
+**The test-only probe.** `scripts/basecamp/field_b1_probe/` is a minimal core
+module built with the same pinned module builder, SDK and LEZ Core contract as
+Field (a copy of Field's `flake.lock`). It reads Field's interface from a copy
+of Field's published LIDL contract, so Field is not rebuilt. It does nothing
+unless all of these hold (`src/probe_gate.h`, unit-tested): `FIELD_B1_PROBE=1`
+(set by `sandbox.sh` only with `SANDBOX_B1_PROBE_FIXTURE`); its own instance
+folder is inside a sandbox carrying `sandbox.sh`'s marker; and the fixture is a
+plain folder inside that sandbox, outside its profile, holding the
+`.field-b1-disposable` marker. Then it opens the fixture copy in LEZ Core
+(never saves), calls Field as a module caller and records outcome codes only
+in `b1-probe-result.json` in its instance folder. Its package goes to
+`.basecamp-out/test-only/`; `package.sh`, the release workflow and catalogs
+never name it, and Field does not depend on it (`tests/test_probe_isolation.py`).
+
+The probe needs its own launch: LEZ Core holds one wallet handle per process
+and has no close, so while the probe holds the fixture no other step could open
+or create a wallet.
 
 Status (2026-12-05):
 
-- **B1 is implemented** (`22f9a57`): the core refuses externally opened LEZ
-  wallet sessions. Live verification against a session another app opened is
-  pending.
-- **B2 is implemented; packaging and runtime validation are pending.**
+- **B1 is implemented** (`22f9a57`) **and verified natively** (B6, launch A4):
+  the core refuses externally opened LEZ wallet sessions, and Field reported
+  `wallet_open_elsewhere` while another native module held a wallet open in
+  the same Basecamp LEZ Core.
+- **B2 is implemented, packaged and verified natively** (B6, launches A2 and
+  A5).
   - `wallet_list_saved` marks each wallet `kind: shared_default` or `named`
     (`wallet_display.h`). Paths, ids, storage and markers are unchanged.
   - The UI sets `shared` on each wallet, from the marker, or from the
@@ -529,7 +618,8 @@ Status (2026-12-05):
   - Each row shows "shared with other LEZ apps" for the shared wallet. A
     user's own label is kept; only the internal `default` label is replaced
     by "LEZ Wallet".
-- **B3 is implemented; packaging and runtime validation are pending.**
+- **B3 is implemented, packaged and verified natively** (B6, launches A1–A5
+  and B).
   - **Where it comes from:** the new core entry point
     `wallet_display_metadata_location` returns
     `<instance persistence>/display-metadata.ini`. The runtime derives that

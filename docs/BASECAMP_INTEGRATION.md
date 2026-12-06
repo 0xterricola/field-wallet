@@ -330,18 +330,29 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.1b Existing wallet and ecosystem compatibility — in progress (clearance for P1.3)
 
-- Individual automated and guided compatibility checks passed natively on
-  2026-12-05 without the JSON-RPC Bridge. The corrected consolidated runner
-  (`scripts/basecamp/bc5.sh`) awaits a fresh end-to-end regression:
+- The consolidated native regression (B6, `scripts/basecamp/bc5.sh`) passed
+  end to end on macOS on 2026-12-05 at `d92b3ac` (run 20261205-200339,
+  `.basecamp-out/bc5.txt`, archived in
+  `.basecamp-out/bc5-runs/20261205-200339-pass/`), without the JSON-RPC
+  Bridge, from the existing portable packages:
   - an official-style wallet opens in Field without its phrase;
   - a Field wallet reads through LEZ Core alone;
-  - the externally-opened-wallet signal is present;
-  - the policy controls behave as expected.
-- Blockers B1 (wallet opened elsewhere), B2 (shared default wallet labelled)
-  and B3 (display metadata follows the profile) are implemented with tests:
-  B1 at `22f9a57`, with live verification pending; B2 and B3 with packaging
-  and runtime validation pending. See
-  [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
+  - the policy controls behave as expected;
+  - **B1:** Field reports `wallet_open_elsewhere` while another native module
+    holds a wallet open in the same LEZ Core, and nothing of Field's
+    lifecycle reaches the core;
+  - **native caller authorization:** Field refuses a second native module's
+    metadata-location, named-wallet and status requests
+    (`approval_not_authorized`), as well as the operator CLI's;
+  - **B2:** the default wallet is shown as shared, its label survives restart,
+    and a named wallet is listed separately;
+  - **B3:** display metadata lives in the profile's Field instance folder,
+    persists, stays out of a second profile opening the same wallet path, and
+    leaves shared preferences unchanged.
+- Remaining for P1.1b: B4 review and B5 signed packages. A balance read
+  failed once (`get_balance` `lez_error`, launch A5, after the named wallet
+  was created); it is recorded as an outstanding observation for balance
+  validation. See [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 - Standalone behaviour and LP-0021 scope unchanged; Create and Import remain.
 
 ### P1.2 Module interoperability and authorization
