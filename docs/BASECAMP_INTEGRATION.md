@@ -328,7 +328,7 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
   sandbox, and the lifecycle-lock regression at `46d30b7`.
 - One wallet per session stays; safe closure is deferred upstream (see above).
 
-### P1.1b Existing wallet and ecosystem compatibility — in progress (clearance for P1.3)
+### P1.1b Existing wallet and ecosystem compatibility — accepted (2026-12-06)
 
 - The consolidated native regression (B6, `scripts/basecamp/bc5.sh`) passed
   end to end on macOS on 2026-12-05 at `d92b3ac` (run 20261205-200339,
@@ -349,7 +349,10 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
   - **B3:** display metadata lives in the profile's Field instance folder,
     persists, stays out of a second profile opening the same wallet path, and
     leaves shared preferences unchanged.
-- Remaining for P1.1b: B4 review and B5 signed packages. A balance read
+- B1-B4 and B6 accepted by independent review at `3ee96ef`.
+- B5 signed candidates verified and installed at `5ef3ae1`, with the
+  preference exception resolved by offline replay; see RELEASE_SIGNING.md.
+- A balance read
   failed once (`get_balance` `lez_error`, launch A5, after the named wallet
   was created); it is recorded as an outstanding observation for balance
   validation. See [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
@@ -372,13 +375,11 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.3 Catalog distribution (requires authorization)
 
-- Entry condition: P1.1b and P1.2 accepted, B4 (disclosure,
-  [BASECAMP_SECURITY.md](BASECAMP_SECURITY.md)) reviewed and published, and
-  B5 completed. B5 is decided as signing with Field's own release identity;
-  the infrastructure is prepared ([RELEASE_SIGNING.md](RELEASE_SIGNING.md)),
-  but no package has been signed. The release key and protected environment
-  must be configured, and a signed candidate verified and installed in a
-  disposable profile, before any catalog entry.
+- Entry condition: P1.1b and P1.2 accepted, B4 reviewed and B5 completed.
+  P1.1b, B4 and B5 are accepted within their documented evidence scope.
+  P1.2 clearance remains to be confirmed. Signed candidates exist;
+  catalog validation and publication authorization remain pending.
+
 - `logos-repo.json` and a signed index, following Observer's workflows;
   install from the catalog into a disposable profile, core then UI; user
   installation guide.

@@ -1,9 +1,9 @@
 # Signing Field Wallet's Basecamp packages
 
-Status: **infrastructure prepared, nothing signed yet.** No Field release
-identity exists, no package has been signed with one, and nothing has been
-published. The workflow and the verification script have been checked
-locally with a throwaway test key (see Validation).
+Status: **B5 complete for signed candidate validation (2026-12-06).**
+Field has its own release identity. Both signed macOS arm64 packages
+were produced by protected CI, verified locally and installed in an
+isolated Basecamp profile. Catalog publication remains pending.
 
 ## What signing does and does not give
 
@@ -218,8 +218,37 @@ Run locally:
 - **Lint:** `actionlint` 1.7.12 (with `shellcheck`) on the workflow, and
   `shellcheck` at style level on the script.
 
-Not done:
-- no GitHub run, so the macOS build in CI is untested;
-- no real Field identity;
-- no package signed for release;
-- no Basecamp install of a signed package.
+## Production signing validation (2026-12-05/06)
+
+- Dedicated Field Wallet Release identity generated with pinned lgx.
+- Encrypted backup verified byte-for-byte; offline storage unconfirmed.
+- Protected GitHub signing succeeded at main revision `5ef3ae1`.
+- Both signed packages verified locally against the expected DID.
+- Local catalog hashes exactly matched the CI artifact.
+
+| Package | Version | Signed SHA-256 |
+|---|---|---|
+| field_wallet.lgx | 0.1.0 | caf23f6a0be1837fcbc284cf755868d443e8f468936108095c997796b1439f45 |
+| field_wallet_ui.lgx | 0.1.1 | cba07b06ea9620451a2cdd283a34ac5dc9b93fad11390b4db7cdb6edab587e9b |
+
+Native installation used Basecamp 0.4.0 and LEZ Core 0.8.0.
+
+- First sandbox `20261206-021745`: unsigned warnings and inspector
+  process-visibility failures. Exact installer inputs were not established.
+  Original evidence retained.
+- Retry `20261206-022232`: signed publisher recognized, publisher trust
+  retained, both modules loaded, backend status succeeded, all 164
+  inspector checks passed and personal wallet data remained unchanged.
+- The retry's original overall FAIL is retained. Its sole failed check
+  was an AppKit Go To Folder window geometry preference.
+- Commit `5c22028` narrowly allowlists that preference in the Basecamp
+  domain. The focused regression test and offline replay of the original
+  preference snapshots passed. No runtime rerun was performed.
+- Evidence: `.basecamp-out/b5-signed-5ef3ae1/` and the two B5 sandboxes.
+
+**Acceptance:** B5 signed candidate validation complete on existing
+evidence. This is not a claim that the original sandbox report passed.
+
+Remaining: catalog discovery, dependency resolution, catalog installation,
+publication authorization and any outstanding P1.2 acceptance criteria.
+Transaction submission remains disabled.
