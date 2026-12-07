@@ -52,6 +52,7 @@ logos_test(
         test_public_fee_safety.cpp
         test_fee_preview_safety.cpp
         test_execution_availability.cpp
+        test_equivalent_transfer.cpp
     EXTRA_INCLUDES
         ../src
 )

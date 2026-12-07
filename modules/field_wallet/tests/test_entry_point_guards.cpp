@@ -415,3 +415,25 @@ LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
         "approval_execute_transaction_impl(\n        request_id,\n        nullptr,\n"
         "        field::TransactionOrigin::Wallet);") != std::string::npos);
 }
+
+LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_execution)
+{
+    const std::string prepare = functionBody(
+        "std::string FieldWalletModule::wallet_prepare_public_transfer(");
+    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent);") != std::string::npos);
+    LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
+
+    for (const char* signature : {
+             "std::string FieldWalletModule::wallet_review_transfer(",
+             "std::string FieldWalletModule::approval_execute_transaction_impl("}) {
+        const std::string body = functionBody(signature);
+        LOGOS_ASSERT_FALSE(body.empty());
+        const std::size_t check = body.find("transaction_state_.equivalentUnresolvedTransfer(request_id)");
+        const std::size_t barrier = body.find("transaction_state_.beginExecution(request_id)");
+        LOGOS_ASSERT_TRUE(check != std::string::npos);
+        LOGOS_ASSERT_TRUE(barrier != std::string::npos);
+        // Reported before the barrier; the barrier itself re-checks atomically.
+        LOGOS_ASSERT_TRUE(check < barrier);
+        LOGOS_ASSERT_TRUE(countOf(body, "\"equivalent_transfer_unresolved\"") >= 2);
+    }
+}
