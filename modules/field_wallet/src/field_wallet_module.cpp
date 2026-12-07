@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -723,6 +724,13 @@ field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
     env.config_path = config_path;
     env.storage_path = storage_path;
     env.verified_zone_id = verified_zone_id;
+    // Live isolation checkpoint of this session (testnet_activation.h).
+    const char* nonce = std::getenv(field::kTestnetSessionEnv);
+    env.session_nonce = nonce ? nonce : "";
+    if (env.disposable_root.has_value())
+        env.authorization = field::readTestnetAuthorization(*env.disposable_root);
+    env.now_epoch_seconds = static_cast<long long>(std::time(nullptr));
+    env.process_alive = field::processAlive;
     return env;
 }
 
@@ -4205,12 +4213,18 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     // Testnet-only build: also refused outside its intended environment
-    // (explicit opt-in, disposable wallet, reviewed testnet zone).
-    if (const char* refused = field::testnetSubmissionRefusal(
+    // (explicit opt-in, disposable wallet, reviewed testnet zone, and the
+    // live isolation checkpoint of this session). Re-read on every call: it
+    // is checked here, again right before the durable Executing barrier and
+    // again right before submission.
+    const auto testnetGate = [this]() -> const char* {
+        return field::testnetSubmissionRefusal(
             field::kTransactionSubmissionEnabled,
             testnetSubmissionEnvironment(
                 wallet_open_, current_config_path_, current_storage_path_,
-                verified_zone_id_))) {
+                verified_zone_id_));
+    };
+    if (const char* refused = testnetGate()) {
         out["ok"] = false;
         out["code"] = refused;
         return diagnosticDump("execute_transaction", out);
@@ -4441,6 +4455,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // The live isolation checkpoint may have been revoked while the request
+    // was being checked; nothing has been sent yet.
+    if (const char* refused = testnetGate()) {
+        out["ok"] = false;
+        out["code"] = refused;
+        return diagnosticDump("execute_transaction", out);
+    }
+
     // Durable safety barrier: journal the request as Executing before the
     // first call that could broadcast it. From here on a crash, or a result
     // that cannot be recorded, leaves it Executing on disk, and the next
@@ -4511,6 +4533,11 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             ? "balance_unavailable"
             : field::publicFeeSafetyError(
                   *request, reviewed, *fresh.review, sender_balance, fee_policy);
+        // Immediately before submission: the session must still hold its
+        // live isolation checkpoint. The final dry run sent nothing, so a
+        // revoked or stale authorization returns the request to Pending.
+        if (!fee_error)
+            fee_error = testnetGate();
         if (fee_error) {
             const bool restored =
                 transaction_state_.abortUnsentExecution(request_id);

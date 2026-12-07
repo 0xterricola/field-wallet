@@ -451,11 +451,28 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     LOGOS_ASSERT_TRUE(testnet < zone);
     LOGOS_ASSERT_TRUE(testnet < policy);
     LOGOS_ASSERT_EQ(countOf(impl, "field::testnetSubmissionRefusal("), std::size_t(1));
+    // The same gate, including the live isolation checkpoint, runs at entry,
+    // right before the durable barrier and right before submission (sharing
+    // the post-dry-run return-to-Pending path).
+    LOGOS_ASSERT_EQ(countOf(impl, "testnetGate()"), std::size_t(3));
+    const std::size_t first_gate = impl.find("testnetGate()");
+    const std::size_t second_gate = impl.find("testnetGate()", first_gate + 1);
+    const std::size_t third_gate = impl.find("testnetGate()", second_gate + 1);
+    LOGOS_ASSERT_TRUE(first_gate < zone);
+    LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(second_gate > impl.find("field::reviewedFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(third_gate > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error);"));
+    LOGOS_ASSERT_TRUE(impl.find("if (!fee_error)\n            fee_error = testnetGate();") != std::string::npos);
     // The environment is read afresh, never cached in the module.
     const std::string env = functionBody(
         "field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(");
     LOGOS_ASSERT_TRUE(env.find("std::getenv(field::kTestnetSubmissionEnv)") != std::string::npos);
     LOGOS_ASSERT_TRUE(env.find("configuredDisposableRoot()") != std::string::npos);
+    // The checkpoint is read from this session's environment and file.
+    LOGOS_ASSERT_TRUE(env.find("std::getenv(field::kTestnetSessionEnv)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("field::readTestnetAuthorization(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("field::processAlive") != std::string::npos);
     // Only the build definition can open the master switch.
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "FIELD_WALLET_TESTNET_SUBMISSION_BUILD"), std::size_t(0));
 }
