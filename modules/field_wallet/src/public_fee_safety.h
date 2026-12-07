@@ -130,8 +130,39 @@ inline std::optional<std::string> base58AccountId(const std::string& hex64)
 
 } // namespace detail
 
-// Checks on a stored review alone, before the final dry run: public fee,
-// zero tip, payer is the sender, max_fee within the ceiling.
+// Checks a fee review on its own, independent of the (possibly unapproved)
+// fee policy: public fee, zero tip, the sender as payer in LEZ Core's
+// canonical form, a valid fee-state height, and fee at head <= reserve <=
+// max_fee. Used before a preview is persisted and again at execution.
+inline const char* previewFeeSafetyError(
+    const TransactionRequest& request,
+    const FeeReview& review)
+{
+    if (review.fee.kind != FeeKind::Public)
+        return "fee_kind_unsupported";
+    if (review.fee.tip != "0")
+        return "fee_tip_unsupported";
+
+    const auto sender = detail::base58AccountId(request.account_id);
+    if (!sender.has_value() || review.fee.payer != *sender)
+        return "fee_payer_mismatch";
+
+    if (review.report.fee_state_height.empty() ||
+        !isU64Decimal(review.report.fee_state_height))
+        return "fee_state_height_unavailable";
+
+    const auto max_fee = detail::parseU128Decimal(review.fee.max_fee);
+    const auto reserve = detail::parseU128Decimal(review.report.reserve_at_head);
+    const auto at_head = detail::parseU128Decimal(review.report.fee_at_head);
+    if (!max_fee.has_value() || !reserve.has_value() || !at_head.has_value() ||
+        *reserve > *max_fee || *at_head > *reserve)
+        return "fee_reserve_inconsistent";
+
+    return nullptr;
+}
+
+// Checks on a stored review before the final dry run: an approved fee
+// policy, the review checks above, and max_fee within the ceiling.
 inline const char* reviewedFeeSafetyError(
     const TransactionRequest& request,
     const FeeReview& reviewed,
@@ -139,14 +170,8 @@ inline const char* reviewedFeeSafetyError(
 {
     if (!feeSafetyPolicyApproved(policy))
         return "fee_policy_unapproved";
-    if (reviewed.fee.kind != FeeKind::Public)
-        return "fee_kind_unsupported";
-    if (reviewed.fee.tip != "0")
-        return "fee_tip_unsupported";
-
-    const auto sender = detail::base58AccountId(request.account_id);
-    if (!sender.has_value() || reviewed.fee.payer != *sender)
-        return "fee_payer_mismatch";
+    if (const char* error = previewFeeSafetyError(request, reviewed))
+        return error;
 
     const auto max_fee = detail::parseU128Decimal(reviewed.fee.max_fee);
     const auto ceiling = detail::parseU128Decimal(*policy.absolute_max_fee);
@@ -154,12 +179,6 @@ inline const char* reviewedFeeSafetyError(
         return "fee_invalid";
     if (*max_fee > *ceiling)
         return "fee_exceeds_ceiling";
-
-    const auto reserve = detail::parseU128Decimal(reviewed.report.reserve_at_head);
-    const auto at_head = detail::parseU128Decimal(reviewed.report.fee_at_head);
-    if (!reserve.has_value() || !at_head.has_value() ||
-        *reserve > *max_fee || *at_head > *reserve)
-        return "fee_reserve_inconsistent";
 
     return nullptr;
 }
@@ -187,13 +206,9 @@ inline const char* publicFeeSafetyError(
         return "fee_review_changed";
 
     // Freshness against the final dry run's own fee-state height. A missing
-    // height on either side fails closed (isReviewStale treats an empty
-    // review height as stale; an empty current height is refused here).
+    // height on either side fails closed (the review's was checked above).
     if (fresh.report.fee_state_height.empty() ||
         !isU64Decimal(fresh.report.fee_state_height))
-        return "fee_state_height_unavailable";
-    if (!reviewed.report.fee_state_height.empty() &&
-        !isU64Decimal(reviewed.report.fee_state_height))
         return "fee_state_height_unavailable";
     if (isReviewStale(reviewed, std::stoull(fresh.report.fee_state_height),
                       *policy.max_review_age_blocks))

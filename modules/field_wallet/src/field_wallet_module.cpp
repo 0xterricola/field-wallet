@@ -555,30 +555,32 @@ void removeWalletDirectoryAnchored(
         field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
 }
 
-// Simulates the lez_core transfer for a request's route (dry run, wallet
-// default fee) for the fee review shown before execution. Never submits.
+// Simulates the lez_core transfer for a request's route (always a dry run)
+// for the fee review shown before execution. Never submits. The caller
+// passes explicit fee parameters (a public preview pins a zero tip).
 std::string simulateLezTransfer(
     LogosModules& logos_modules,
     const field::TransactionRequest& request,
+    const std::string& fee_params_json,
     logos::CallError& error)
 {
     switch (request.kind) {
     case field::TransactionRequestKind::PublicNativeTransfer:
         return logos_modules.lez_core.transfer_public(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, "", true, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
         return logos_modules.lez_core.transfer_deshielded(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, "", true, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_shielded_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, "", true, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_private_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, "", true, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     }
     return {};
 }
@@ -3725,6 +3727,14 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    // Previews are public native transfers only, whose fee carries no tip.
+    if (request->kind != field::TransactionRequestKind::PublicNativeTransfer ||
+        request->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "fee_preview_route_unsupported";
+        return diagnosticDump("review_transfer", out);
+    }
+
     logos::CallError ready_error;
 
     if (!lezDependencyReady(modules(), ready_error)) {
@@ -3733,48 +3743,71 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Wallet defaults for the fee; dry_run = true. The pinned parameters
-    // come from this review at execution time.
-    logos::CallError error;
-    const std::string lez_result =
-        simulateLezTransfer(modules(), *request, error);
-
-    if (!error.ok() || lez_result.empty()) {
+    // Durable safety barrier before the simulation: a dry run must never
+    // broadcast, but if one did, or the call is interrupted, the request is
+    // already journaled as Executing and is recovered as Indeterminate; it
+    // is never executed afterwards. A failed save sends nothing.
+    if (!transaction_state_.beginExecution(request_id)) {
         out["ok"] = false;
-        out["code"] = "fee_review_unavailable";
+        out["code"] = transaction_state_.isQuarantined(request_id) ||
+                transaction_state_.executionUnsafe()
+            ? "request_quarantined"
+            : "persistence_failed";
         return diagnosticDump("review_transfer", out);
     }
 
-    const field::FeeReviewResult parsed = field::parseFeeReview(lez_result);
+    // Dry run with an explicit zero tip; gas limit and maximum fee are
+    // measured, then pinned from this review at execution.
+    logos::CallError error;
+    const std::string lez_result = simulateLezTransfer(
+        modules(), *request, field::publicPreviewFeeParamsJson(), error);
 
-    if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
-        // A dry run must never yield a hash. Treat it as a possible
-        // broadcast: record the request as indeterminate, never retry.
-        if ((!transaction_state_.beginExecution(request_id) ||
-             !transaction_state_.markIndeterminate(request_id, lez_result)) &&
+    const field::RefreshClassification preview =
+        field::classifyPreviewOutcome(error.ok(), lez_result);
+
+    if (preview.outcome == field::RefreshOutcome::Indeterminate) {
+        // Transport failure, malformed reply, no proof of a dry run, or a
+        // transaction hash: possibly broadcast. The full reply (with any
+        // hash) is journaled; if that fails, the durable Executing record
+        // and the quarantine sidecar keep it blocked.
+        if (!transaction_state_.markIndeterminate(request_id, lez_result) &&
             !transaction_state_.quarantine(request_id, lez_result))
             out["quarantine"] = "not_durable";
         out["ok"] = false;
-        out["code"] = "dry_run_returned_tx_hash";
+        out["code"] = preview.code;
         out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    if (!parsed.review.has_value()) {
+    // A proven dry run: nothing was sent. Persist the review only if it is
+    // a public, zero-tip fee paid by the sender with a valid height and a
+    // consistent reserve; otherwise just return to Pending.
+    const char* invalid = preview.outcome == field::RefreshOutcome::NotSent
+        ? nullptr
+        : field::previewFeeSafetyError(*request, *preview.review);
+
+    if (preview.outcome == field::RefreshOutcome::NotSent || invalid) {
+        const bool restored = transaction_state_.abortUnsentExecution(request_id);
         out["ok"] = false;
-        out["code"] = parsed.detail_code.empty()
-            ? std::string(field::feeReviewErrorCode(parsed.error))
-            : parsed.detail_code;
+        out["code"] = !restored ? std::string("persistence_failed")
+            : invalid ? std::string(invalid) : preview.code;
+        if (!restored)
+            out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    if (!transaction_state_.attachFeeReview(request_id, wallet_scope, *parsed.review)) {
+    if (!transaction_state_.completeUnsentPreview(request_id, wallet_scope, *preview.review)) {
+        // Still Executing in memory and on disk: blocked, and recovered as
+        // Indeterminate after a restart. Try to return it to Pending.
+        const bool restored = transaction_state_.abortUnsentExecution(request_id);
         out["ok"] = false;
-        out["code"] = "fee_review_not_saved";
+        out["code"] = restored ? "fee_review_not_saved" : "persistence_failed";
+        if (!restored)
+            out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    const field::FeeReview& review = *parsed.review;
+    const field::FeeReview& review = *preview.review;
     nlohmann::json shown = {
         {"kind", review.fee.kind == field::FeeKind::Public ? "public" : "private"},
         {"maxCharge", field::maxCharge(review)},

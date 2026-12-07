@@ -252,7 +252,7 @@ LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_public("), std::size_t(1));
     // The preview simulation is always a dry run.
-    LOGOS_ASSERT_EQ(countOf(simulate, "\"\", true, &error)"), std::size_t(4));
+    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(4));
     LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
 }
 
@@ -358,4 +358,35 @@ LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
             LOGOS_ASSERT_TRUE(false);
         }
     }
+}
+
+LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
+{
+    const std::string review = functionBody(
+        "std::string FieldWalletModule::wallet_review_transfer(");
+    LOGOS_ASSERT_FALSE(review.empty());
+    const std::size_t slot = review.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t route = review.find("fee_preview_route_unsupported");
+    const std::size_t barrier = review.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t simulate = review.find("simulateLezTransfer(");
+    const std::size_t classify = review.find("field::classifyPreviewOutcome(");
+    const std::size_t validate = review.find("field::previewFeeSafetyError(");
+    const std::size_t persist = review.find("completeUnsentPreview(");
+    LOGOS_ASSERT_TRUE(slot < route);
+    LOGOS_ASSERT_TRUE(route < barrier);
+    // The barrier is durable before the simulation, never after it.
+    LOGOS_ASSERT_TRUE(barrier < simulate);
+    LOGOS_ASSERT_EQ(countOf(review, "beginExecution("), std::size_t(1));
+    LOGOS_ASSERT_TRUE(simulate < classify);
+    LOGOS_ASSERT_TRUE(classify < validate);
+    LOGOS_ASSERT_TRUE(validate < persist);
+    // An explicit zero tip, never wallet defaults; the review is persisted
+    // only through the validated, atomic completion.
+    LOGOS_ASSERT_TRUE(review.find("simulateLezTransfer(\n        modules(), *request, field::publicPreviewFeeParamsJson(), error);") !=
+                      std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
+    // The fee policy (unapproved) does not gate previews.
+    LOGOS_ASSERT_EQ(countOf(review, "FeeSafetyPolicy"), std::size_t(0));
+    // simulateLezTransfer has no other caller.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "simulateLezTransfer("), std::size_t(2));
 }

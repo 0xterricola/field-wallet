@@ -138,8 +138,8 @@ LOGOS_TEST(review_freshness_uses_verified_heights_and_fails_closed)
     LOGOS_ASSERT_EQ(check(review("1000"), review("1011")), std::string("fee_review_stale"));
     // A review "from the future" is stale.
     LOGOS_ASSERT_EQ(check(review("1020"), review("1010")), std::string("fee_review_stale"));
-    // No height in the review: stale. No height in the final dry run: refused.
-    LOGOS_ASSERT_EQ(check(review(""), review("1010")), std::string("fee_review_stale"));
+    // No height in the review or in the final dry run: refused.
+    LOGOS_ASSERT_EQ(check(review(""), review("1010")), std::string("fee_state_height_unavailable"));
     LOGOS_ASSERT_EQ(check(review("1000"), review("")), std::string("fee_state_height_unavailable"));
     // Malformed heights never reach std::stoull.
     LOGOS_ASSERT_EQ(check(review("1000"), review("1e3")), std::string("fee_state_height_unavailable"));
