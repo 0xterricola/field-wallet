@@ -390,3 +390,28 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     // simulateLezTransfer has no other caller.
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "simulateLezTransfer("), std::size_t(2));
 }
+
+LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
+{
+    const std::string status = functionBody(
+        "std::string FieldWalletModule::wallet_status(");
+    LOGOS_ASSERT_FALSE(status.empty());
+    const std::size_t caller = status.find("field::isTrustedApprovalCaller(caller)");
+    const std::size_t mirror = status.find("field::productionExecutionAvailability()");
+    LOGOS_ASSERT_TRUE(caller != std::string::npos);
+    LOGOS_ASSERT_TRUE(mirror != std::string::npos);
+    // Published only to the trusted UI caller.
+    LOGOS_ASSERT_TRUE(caller < mirror);
+    // Read-only: status never reaches an execution or transfer path.
+    LOGOS_ASSERT_EQ(countOf(status, "approval_execute_transaction_impl("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(status, "runEligibleTransfer("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(status, "beginExecution("), std::size_t(0));
+
+    // The wallet-owned confirmation enters execution with the Wallet origin
+    // and no PIN; the provider entry stays a separate origin.
+    const std::string wallet = functionBody(
+        "std::string FieldWalletModule::wallet_execute_transaction(");
+    LOGOS_ASSERT_TRUE(wallet.find(
+        "approval_execute_transaction_impl(\n        request_id,\n        nullptr,\n"
+        "        field::TransactionOrigin::Wallet);") != std::string::npos);
+}
