@@ -226,28 +226,60 @@ The script selects an isolated profile (`--user-dir` and `LOGOS_USER_DIR`
 inside the sandbox, confirmed from Basecamp's log before anything is
 installed), points `HOME` and `LEE_WALLET_HOME_DIR` into the sandbox,
 creates the marked disposable wallet root `<sandbox>/disposable`, and sets
-the two variables for Basecamp only. It refuses to start unless the access
-policy is exactly `policies/lez-core-field-only.json` and no operator client
-(`logosctl`) is running. In every other sandbox session both variables, and
-any `LOGOS_ACCESS_POLICY` from the caller, are removed from Basecamp's
-environment.
+the activation variables for Basecamp only. It refuses to start unless the
+access policy is exactly `policies/lez-core-field-only.json` and no operator
+client (`logosctl`) is running. In every other sandbox session these
+variables, and any `LOGOS_ACCESS_POLICY` from the caller, are removed from
+Basecamp's environment.
 
-While Basecamp runs, the script records listeners, processes and operator
-clients every 5 seconds. The activation session fails if:
-- Basecamp did not log `Installing inter-module access policy:`;
-- the log contains any `access policy denies '<caller>' -> '<target>'` line
-  (another module tried to reach LEZ Core or Field);
-- any module installed in the sandbox profile other than Field depends on
-  `lez_core` or `field_wallet`, or the JSON-RPC Bridge is installed;
-- any process in Basecamp's tree holds a TCP listener, or the inspector port
-  3768 answers on loopback or any interface;
-- a `logosctl` process was seen at any check.
+**Live isolation checkpoint.** Submission stays unavailable until a
+checkpoint of the running session passes, and only while it keeps passing
+(condition 5 of `testnet_activation.h`, refusal codes below):
 
-Modules bundled with the Basecamp app that declare LEZ Core are reported;
-the policy refuses them, and any attempt appears as a denial. Operator
-access is not governed by the policy ("Operators and modules are different
-paths"): the process check covers `logosctl`, but an operator token handed
-out for the sandbox profile would still reach LEZ Core, so never issue one.
+- Each launch gets a fresh random session nonce
+  (`FIELD_WALLET_TESTNET_SESSION`), and the script deletes any earlier
+  authorization before Basecamp starts. A checkpoint written for another
+  session is never accepted.
+- About every 5 seconds the script checks, on that check's evidence only:
+  - the policy installation line is in the log and no access-policy denial
+    has been logged;
+  - the profile holds only Field and LEZ Core: no other module depends on
+    `lez_core` or `field_wallet`, and the JSON-RPC Bridge is absent;
+  - every process in Basecamp's tree is visible to `lsof`;
+  - no TCP listener exists in that tree, and port 3768 is refused on
+    loopback and every interface;
+  - no `logosctl` process runs;
+  - no process outside Basecamp and the monitor holds files in the profile
+    or the disposable root.
+- When all pass, it writes the owner-only
+  `<disposable>/.field-wallet-testnet-authorization` (state `authorized`,
+  the nonce, a heartbeat and its own process id) and renews it every check.
+  Before the first pass, only startup visibility and the policy line may
+  delay it. Any other failure, and any failure at all after authorization,
+  revokes it for the rest of the session. It is also revoked when Basecamp
+  ends and when the script exits for any reason.
+- Field's core re-reads it at the start of every execution, immediately
+  before the durable Executing barrier and immediately before submission
+  (after the final dry run, which sent nothing, so a refusal there returns
+  the request to Pending). It refuses unless the file is a regular,
+  owner-only file naming this session's nonce in state `authorized`, with a
+  heartbeat at most 15 seconds old, written by a monitor process that is
+  still running.
+
+| Condition | Refusal |
+|---|---|
+| No valid session nonce in Field's environment | `testnet_session_unbound` |
+| No checkpoint yet, an unreadable or malformed one, one that is not owner-only, or another session's | `testnet_isolation_unverified` |
+| Revoked | `testnet_isolation_revoked` |
+| Heartbeat older than 15 s, or ahead of the clock | `testnet_isolation_stale` |
+| Monitor process not running | `testnet_isolation_monitor_lost` |
+
+**Operator access.** Never issue an operator token for the activation
+profile, and do not run `logosctl` or any other operator client while the
+session runs. The policy does not govern operator access ("Operators and
+modules are different paths"). The monitor revokes on a running `logosctl`
+and on any outside process holding the profile's files, but it cannot detect
+a token that was issued or copied elsewhere.
 
 **Exact steps** (the operator, on macOS; disposable testnet wallets only):
 
@@ -284,13 +316,20 @@ out for the sandbox profile would still reach LEZ Core, so never issue one.
    fresh wallet inside `<dir>/disposable`, bind it to the `lez-testnet` zone,
    and confirm in the Send dialog that the confirm control is offered (no
    blocker notice). Fund it only with testnet funds you can afford to lose.
-4. Every session must end with `SANDBOX CHECKPOINT: PASS`. Read the
-   `testnet:` lines in `<dir>/report.txt`: policy installed, no denial, no
-   competing module, no listener, no operator client. Any FAIL ends the
-   activation; do not send.
-5. Quit Basecamp to end the session. Starting Basecamp any other way runs
-   without the variables, and the testnet build then refuses with
-   `testnet_submission_not_requested`.
+4. Send only while the Send dialog offers the confirm control: it appears
+   after the session's live isolation checkpoint passes (shortly after
+   Basecamp starts) and disappears with a `testnet_isolation_*` notice if it
+   is revoked. `<dir>/testnet-monitor.txt` records when it was authorized
+   and why it was revoked. A revoked session cannot be restored; quit
+   Basecamp and start a new session.
+5. Every session must end with `SANDBOX CHECKPOINT: PASS`. Read the
+   `testnet:` lines in `<dir>/report.txt`: the checkpoint passed, was revoked
+   only when the session ended, the policy was installed, and there was no
+   denial, competing module, listener or operator client. Any FAIL ends the
+   activation; do not send again.
+6. Quit Basecamp to end the session; the authorization is revoked with it.
+   Starting Basecamp any other way runs without the variables, and the
+   testnet build then refuses with `testnet_submission_not_requested`.
 
 ### Execution safeguards, and what they cannot cover
 
