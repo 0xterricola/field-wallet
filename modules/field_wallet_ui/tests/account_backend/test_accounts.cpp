@@ -106,6 +106,14 @@ QJsonObject historyEntry(const char* outcome, const QString& hash, bool pollable
 
 } // namespace history_test
 
+static QJsonObject executeOutcome(FieldWalletBackend& backend) {
+    return QJsonDocument::fromJson(backend.sendExecuteOutcome().toUtf8()).object();
+}
+
+static QJsonObject unresolvedReview(FieldWalletBackend& backend) {
+    return QJsonDocument::fromJson(backend.sendReviewUnresolvedJson().toUtf8()).object();
+}
+
 class AccountTests : public QObject {
     Q_OBJECT
     QTemporaryDir settingsDir;
@@ -405,6 +413,8 @@ private slots:
                 {"kind", "public"}, {"maxCharge", "1"}, {"tip", "5"},
                 {"payer", ""}, {"feeAtHead", "1"}}}},
         };
+        // A malformed or foreign answer does not prove nothing was sent: it
+        // is an unknown outcome, reconciled through the core journal.
         for (const QJsonObject& reply : bad) {
             init();
             FieldWalletBackend backend;
@@ -413,8 +423,16 @@ private slots:
             backend.reviewWalletSend(42);
             account_test::state.pendingReview();
             QVERIFY(backend.sendFeeReviewJson().isEmpty());
-            QCOMPARE(backend.sendReviewError(),
-                     QString("review: fee review verification failed"));
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            QVERIFY(backend.sendReviewError().isEmpty());
+            const auto unresolved = QJsonDocument::fromJson(
+                backend.sendReviewUnresolvedJson().toUtf8()).object();
+            QCOMPARE(unresolved.value("state").toString(), QString("checking"));
+            QCOMPARE(unresolved.value("code").toString(),
+                     reply.value("requestId").toInt() == 43
+                         ? QString("fee_review_response_uncorrelated")
+                         : QString("fee_review_response_malformed"));
+            QCOMPARE(account_test::state.sendStatusQueries, 2);
         }
 
         init();
@@ -441,6 +459,423 @@ private slots:
         QVERIFY(backend.sendFeeReviewJson().isEmpty());
         QVERIFY(backend.sendReviewError().isEmpty());
         QVERIFY(!backend.sendReviewBusy());
+    }
+
+    void prepareReviewedSend(FieldWalletBackend& backend) {
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(42);
+        account_test::state.pendingReview();
+        QVERIFY(!backend.sendFeeReviewJson().isEmpty());
+    }
+
+    void executionAvailabilityMirrorsTheCoreStatus() {
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(), QString("submission_disabled"));
+        }
+        const QList<QJsonValue> unverified = {
+            QJsonValue(QJsonValue::Undefined),
+            QJsonValue(QString("open")),
+            QJsonObject{{"submissionEnabled", "true"}, {"feePolicyApproved", true}},
+            QJsonObject{{"submissionEnabled", true}},
+        };
+        for (const QJsonValue& value : unverified) {
+            account_test::state.executionStatusOverride = value;
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(), QString("execution_status_unavailable"));
+        }
+        account_test::state.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true}, {"feePolicyApproved", false},
+            {"blocker", "fee_policy_unapproved"}};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(), QString("fee_policy_unapproved"));
+        }
+        account_test::state.executionStatusOverride = QJsonValue();
+        account_test::state.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(backend.walletExecutionAvailable());
+        QVERIFY(backend.walletExecutionBlocker().isEmpty());
+    }
+
+    void walletExecutionNeverReachesTheCoreWhileGatesAreClosed() {
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        backend.executeWalletSend("attempt-1", 42);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+        QCOMPARE(account_test::state.approvalExecutes, 0);
+        QVERIFY(!backend.sendExecuteBusy());
+        const auto outcome = executeOutcome(backend);
+        QCOMPARE(outcome.value("attempt").toString(), QString("attempt-1"));
+        QCOMPARE(outcome.value("state").toString(), QString("refused"));
+        QCOMPARE(outcome.value("code").toString(), QString("submission_disabled"));
+    }
+
+    void walletExecutionRequiresThePreparedReviewedRequest() {
+        account_test::state.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_not_prepared"));
+
+        prepareVerifiedSend(backend);
+        backend.executeWalletSend("b", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
+
+        backend.reviewWalletSend(42);
+        account_test::state.pendingReview();
+        backend.executeWalletSend("c", 7);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_not_prepared"));
+
+        backend.executeWalletSend(QString(), 42);  // no attempt id: ignored
+        backend.executeWalletSend(QString(65, 'x'), 42);
+        QCOMPARE(executeOutcome(backend).value("attempt").toString(), QString("c"));
+        QCOMPARE(account_test::state.walletExecutes, 0);
+    }
+
+    void walletExecutionUsesTheWalletEndpointAndCorrelatesAttempts() {
+        account_test::state.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        const int listsBefore = account_test::state.transactionLists;
+
+        backend.executeWalletSend("attempt-1", 42);
+        QVERIFY(backend.sendExecuteBusy());
+        QCOMPARE(account_test::state.walletExecutes, 1);
+        QCOMPARE(account_test::state.lastWalletExecuteId, 42ULL);
+        // Never the provider approval endpoint.
+        QCOMPARE(account_test::state.approvalExecutes, 0);
+        QCOMPARE(account_test::state.approvalKeycardExecutes, 0);
+
+        // A duplicate confirmation is answered under its own attempt and
+        // never reaches the core; stale review and cancel are inert.
+        backend.executeWalletSend("attempt-2", 42);
+        QCOMPARE(executeOutcome(backend).value("attempt").toString(), QString("attempt-2"));
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("execution_in_progress"));
+        backend.reviewWalletSend(42);
+        backend.cancelPendingWalletTransaction(42);
+        QCOMPARE(account_test::state.reviews, 1);
+        QCOMPARE(account_test::state.sendCancellations, 0);
+        QCOMPARE(account_test::state.walletExecutes, 1);
+
+        account_test::state.pendingWalletExecute();
+        QVERIFY(!backend.sendExecuteBusy());
+        const auto outcome = executeOutcome(backend);
+        QCOMPARE(outcome.value("attempt").toString(), QString("attempt-1"));
+        QCOMPARE(outcome.value("requestId").toString(), QString("42"));
+        QCOMPARE(outcome.value("state").toString(), QString("submitted"));
+        QCOMPARE(outcome.value("txHash").toString(), QString(64, 'e'));
+        // The review and the prepared request are consumed.
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(account_test::state.transactionLists > listsBefore);
+
+        // The same request is never executed twice in this session.
+        backend.executeWalletSend("attempt-3", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_already_attempted"));
+        QCOMPARE(account_test::state.walletExecutes, 1);
+    }
+
+    void walletExecutionOutcomesFollowTheCoreContract_data() {
+        QTest::addColumn<QString>("reply");
+        QTest::addColumn<bool>("transportFailure");
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QString>("code");
+        auto enc = [](const QJsonObject& o) { return account_test::encode(o); };
+        QTest::newRow("refusal-not-sent") << enc({{"ok", false}, {"code", "fee_review_stale"}})
+            << false << "refused" << "fee_review_stale";
+        QTest::newRow("rejected") << enc({{"ok", false}, {"code", "execution_failed"},
+            {"status", "failed"}, {"requestId", 42}}) << false << "rejected" << "execution_failed";
+        QTest::newRow("indeterminate") << enc({{"ok", false}, {"code", "execution_indeterminate"},
+            {"status", "indeterminate"}, {"requestId", 42}}) << false << "indeterminate"
+            << "execution_indeterminate";
+        QTest::newRow("refresh-indeterminate") << enc({{"ok", false}, {"code", "fee_refresh_unverified"},
+            {"status", "indeterminate"}}) << false << "indeterminate" << "fee_refresh_unverified";
+        QTest::newRow("submitted-unjournaled") << enc({{"ok", false}, {"code", "persistence_failed"},
+            {"status", "submitted"}, {"txHash", QString(64, 'e')}}) << false << "submitted"
+            << "persistence_failed";
+        QTest::newRow("included-is-not-success") << enc({{"ok", true}, {"status", "included"}})
+            << false << "indeterminate" << "execution_indeterminate";
+        QTest::newRow("foreign-request") << enc({{"ok", true}, {"requestId", 43},
+            {"status", "submitted"}}) << false << "indeterminate" << "execution_response_mismatch";
+        QTest::newRow("malformed") << QString("not json") << false << "indeterminate"
+            << "execution_response_lost";
+        QTest::newRow("transport-lost") << QString() << true << "indeterminate"
+            << "execution_response_lost";
+    }
+
+    void walletExecutionOutcomesFollowTheCoreContract() {
+        QFETCH(QString, reply);
+        QFETCH(bool, transportFailure);
+        QFETCH(QString, state);
+        QFETCH(QString, code);
+        account_test::state.executionGatesOpen = true;
+        account_test::state.walletExecuteReply = reply;
+        account_test::state.walletExecuteTransportFailure = transportFailure;
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        backend.executeWalletSend("attempt", 42);
+        account_test::state.pendingWalletExecute();
+
+        const auto outcome = executeOutcome(backend);
+        QCOMPARE(outcome.value("state").toString(), state);
+        QCOMPARE(outcome.value("code").toString(), code);
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+
+        backend.executeWalletSend("again", 42);
+        if (state == "refused") {
+            // Provably not sent: still prepared, but a new review is needed.
+            QVERIFY(!backend.sendPreparedJson().isEmpty());
+            QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
+        } else {
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            QCOMPARE(executeOutcome(backend).value("code").toString(),
+                     QString("request_already_attempted"));
+        }
+        QCOMPARE(account_test::state.walletExecutes, 1);
+    }
+
+    void walletExecutionOutcomeIsNeverDroppedAfterAContextChange() {
+        account_test::state.executionGatesOpen = true;
+        account_test::state.inventories[account_test::state.storage]
+            .append(account_test::account(otherId, "public"));
+        account_test::state.walletExecuteReply = account_test::encode({{"ok", false},
+            {"code", "execution_indeterminate"}, {"status", "indeterminate"}});
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        backend.executeWalletSend("attempt", 42);
+        backend.selectAccount(otherId);
+        QVERIFY(backend.sendExecuteBusy());
+        account_test::state.pendingWalletExecute();
+        QCOMPARE(executeOutcome(backend).value("attempt").toString(), QString("attempt"));
+        QCOMPARE(executeOutcome(backend).value("state").toString(), QString("indeterminate"));
+        QVERIFY(!backend.sendExecuteBusy());
+    }
+
+    void indeterminateFeePreviewIsNeverOfferedAgain() {
+        account_test::state.executionGatesOpen = true;
+        account_test::state.reviewReply = account_test::encode({{"ok", false},
+            {"code", "fee_review_unverified"}, {"status", "indeterminate"}});
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        const int listsBefore = account_test::state.transactionLists;
+        backend.reviewWalletSend(42);
+        account_test::state.pendingReview();
+        QCOMPARE(backend.sendReviewError(),
+                 QString("review: indeterminate: fee_review_unverified"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(account_test::state.transactionLists > listsBefore);
+
+        backend.reviewWalletSend(42);
+        QCOMPARE(account_test::state.reviews, 1);
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_unresolved"));
+        backend.cancelPendingWalletTransaction(42);
+        QCOMPARE(account_test::state.sendCancellations, 0);
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        QCOMPARE(account_test::state.sendPrepares, 1);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+    }
+
+    void lostFeePreviewStaysUnknownUntilTheJournalShowsPending() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        const int queriesBefore = st.sendStatusQueries;
+        st.reviewTransportFailure = true;
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+
+        // Not an ordinary failure: confirmation state is withdrawn and the
+        // journal is read at once.
+        QVERIFY(backend.sendReviewError().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("checking"));
+        QCOMPARE(unresolvedReview(backend).value("code").toString(),
+                 QString("fee_review_response_lost"));
+        QCOMPARE(st.sendStatusQueries, queriesBefore + 1);
+
+        // While unresolved: no retry, confirmation, cancellation or new
+        // preparation.
+        st.reviewTransportFailure = false;
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 1);
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_unresolved"));
+        backend.cancelPendingWalletTransaction(42);
+        QCOMPARE(st.sendCancellations, 0);
+        QVERIFY(!backend.sendCancelError().isEmpty());
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        QCOMPARE(st.sendPrepares, 1);
+        backend.reconcileWalletReview(42);  // already reading: no second read
+        QCOMPARE(st.sendStatusQueries, queriesBefore + 1);
+
+        // The journal shows Pending for the same eligible request.
+        account_test::finishSendStatus();
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("restored"));
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("requestId").toString(), QString("42"));
+        QCOMPARE(prepared.value("destinationAccountId").toString(), QString(64, 'd'));
+
+        // Review controls are back; confirmation still needs a new review.
+        backend.executeWalletSend("b", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 2);
+        st.pendingReview();
+        QVERIFY(!backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(backend.sendReviewUnresolvedJson().isEmpty());
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
+    void unresolvedFeePreviewFollowsTheJournalStatus() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        st.reviewTransportFailure = true;
+        auto status = [&st](const QString& value) {
+            st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
+                {"accountId", st.sendSender}, {"destinationAccountId", st.sendRecipient},
+                {"amountLe16Hex", st.sendAmount}, {"signingSource", "software"},
+                {"status", value}});
+        };
+
+        status("executing");
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        account_test::finishSendStatus();
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("executing"));
+
+        // A failed status read stays unresolved, never restored.
+        st.sendStatusTransportFailure = true;
+        backend.reconcileWalletReview(42);
+        account_test::finishSendStatus();
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("unresolved"));
+        st.sendStatusTransportFailure = false;
+
+        status("indeterminate");
+        backend.reconcileWalletReview(42);
+        account_test::finishSendStatus();
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("indeterminate"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+
+        backend.reviewWalletSend(42);
+        backend.cancelPendingWalletTransaction(42);
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(st.reviews, 1);
+        QCOMPARE(st.sendCancellations, 0);
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
+    void unresolvedFeePreviewRestoresOnlyTheSameEligibleRequest() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        st.reviewTransportFailure = true;
+        st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"accountId", st.sendSender}, {"destinationAccountId", QString(64, 'e')},
+            {"amountLe16Hex", st.sendAmount}, {"signingSource", "software"},
+            {"status", "pending"}});
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        account_test::finishSendStatus();
+        QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("ineligible"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 1);
+        // Pending means nothing was sent, so it may now be cancelled.
+        backend.cancelPendingWalletTransaction(42);
+        QVERIFY(backend.sendCancelError().indexOf("unknown outcome") < 0);
+    }
+
+    void supersededFeePreviewWithALostAnswerKeepsTheRequestBlocked() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(otherId, "public"));
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        st.reviewTransportFailure = true;
+        backend.reviewWalletSend(42);
+        backend.selectAccount(otherId);
+        backend.selectAccount(publicId);
+        st.pendingReview();
+        QVERIFY(backend.sendReviewUnresolvedJson().isEmpty());
+        backend.cancelPendingWalletTransaction(42);
+        QCOMPARE(st.sendCancellations, 0);
+        QVERIFY(backend.sendCancelError().indexOf("unknown outcome") >= 0);
+
+        // Resuming re-reads the journal; Pending lifts the block.
+        backend.resumePendingWalletSend(42);
+        account_test::finishSendStatus();
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 2);
+    }
+
+    void resumedPendingRequestIsVerifiedFromTheCore() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        st.sendSender = publicId;
+        st.sendRecipient = QString(64, 'd');
+        st.sendAmount = "00010000000000000000000000000000";
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.resumePendingWalletSend(42);
+        QVERIFY(backend.sendBusy());
+        account_test::finishSendStatus();
+        QVERIFY(!backend.sendBusy());
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("requestId").toString(), QString("42"));
+        QCOMPARE(prepared.value("destinationAccountId").toString(), QString(64, 'd'));
+        QVERIFY(prepared.value("resumed").toBool());
+
+        // A resumed request still needs a fresh review before execution.
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        backend.executeWalletSend("b", 42);
+        QCOMPARE(st.walletExecutes, 1);
+    }
+
+    void resumeRefusesRequestsThatAreNotPendingSoftwareTransfers() {
+        const QList<QJsonObject> bad = {
+            {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'a')},
+             {"destinationAccountId", QString(64, 'd')},
+             {"amountLe16Hex", "00010000000000000000000000000000"},
+             {"signingSource", "keycard"}, {"status", "pending"}},
+            {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'a')},
+             {"destinationAccountId", QString(64, 'd')},
+             {"amountLe16Hex", "00010000000000000000000000000000"},
+             {"signingSource", "software"}, {"status", "indeterminate"}},
+            {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'c')},
+             {"destinationAccountId", QString(64, 'd')},
+             {"amountLe16Hex", "00010000000000000000000000000000"},
+             {"signingSource", "software"}, {"status", "pending"}},
+            {{"ok", true}, {"requestId", 41}, {"accountId", QString(64, 'a')},
+             {"destinationAccountId", QString(64, 'd')},
+             {"amountLe16Hex", "00010000000000000000000000000000"},
+             {"signingSource", "software"}, {"status", "pending"}},
+        };
+        for (const QJsonObject& reply : bad) {
+            init();
+            account_test::state.sendStatusReply = account_test::encode(reply);
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.resumePendingWalletSend(42);
+            account_test::finishSendStatus();
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            QCOMPARE(backend.sendError(), QString("The saved request cannot be resumed."));
+        }
     }
 
     void walletHistorySurfacesSafetySignals() {

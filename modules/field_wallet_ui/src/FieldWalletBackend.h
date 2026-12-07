@@ -1,6 +1,10 @@
 #ifndef FIELD_WALLET_BACKEND_H
 #define FIELD_WALLET_BACKEND_H
 
+#include <QHash>
+#include <QJsonObject>
+#include <QSet>
+
 #include <QObject>
 #include <QJsonObject>
 #include <QString>
@@ -83,6 +87,13 @@ public slots:
 
     void reviewWalletSend(
         qulonglong requestId) override;
+    void executeWalletSend(
+        QString attemptId,
+        qulonglong requestId) override;
+    void resumePendingWalletSend(
+        qulonglong requestId) override;
+    void reconcileWalletReview(
+        qulonglong requestId) override;
 
     void refreshWalletTransactions() override;
     void pollWalletTransaction(qulonglong requestId) override;
@@ -125,6 +136,35 @@ private:
     bool m_sendPreparedForContext = false;
 
     void invalidateSendPreparation();
+    void refreshExecutionAvailability();
+    void publishExecuteOutcome(
+        const QString& attemptId,
+        qulonglong requestId,
+        const QString& state,
+        const QString& code,
+        const QString& reason = QString(),
+        const QString& txHash = QString());
+
+    // Requests (storage path + id) that reached the core's execution with an
+    // outcome other than a provable not-sent refusal. They are never
+    // offered for execution again in this session, whatever the UI asks.
+    QSet<QString> m_sendAttemptedRequests;
+
+    // Requests (storage path + id) whose dispatched fee preview has no
+    // verified answer, with the prepared request they were dispatched for.
+    // Blocked for review, confirmation and cancellation until the core
+    // journal shows them Pending.
+    QHash<QString, QJsonObject> m_unresolvedReviews;
+    QSet<QString> m_reconcilingReviews;
+    void markReviewUnresolved(
+        qulonglong requestId,
+        const QString& key,
+        const QJsonObject& prepared,
+        const QString& code);
+    void publishReviewUnresolved(
+        qulonglong requestId,
+        const QString& state,
+        const QString& code);
 };
 
 #endif // FIELD_WALLET_BACKEND_H
