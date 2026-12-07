@@ -209,6 +209,46 @@ wallet at the same time, and Field can neither see nor prevent it. Only the
 hardened policy above, which lets nothing but Field call LEZ Core, removes
 that path.
 
+### Public transfer fees
+
+Field's execution path enforces these fee rules for public transfers
+(`modules/field_wallet/src/public_fee_safety.h`):
+
+- the final dry run uses exactly the pinned fee parameters the submission
+  uses (gas limit, maximum fee, tip);
+- only a public fee with a zero tip is accepted, and its payer must be the
+  sender, compared in LEZ Core's canonical Base58 form;
+- the review is fresh: its fee-state height may be at most a set number of
+  blocks behind the final dry run's height; a missing or invalid height on
+  either side refuses;
+- the final dry run must declare the reviewed fee unchanged, and the reserve
+  it reports must fit under the reviewed maximum, with the fee at head no
+  higher than the reserve;
+- the sender's public balance must cover the amount plus the maximum fee,
+  computed in 128-bit integers with overflow refused;
+- the maximum fee must not exceed an absolute ceiling.
+
+The review age limit and the absolute ceiling are policy values that have not
+been decided. Both are unset in this build, which blocks execution (in
+addition to the closed submission switch) until they are approved.
+
+Upstream contract this relies on, at LEZ Core
+`bffb7082b15a942055e7f0e0f4f847baa3d37396` and LEZ
+`347821138182b9daf09b5a8472ef003d959f51b2`:
+
+| Property | Source |
+|---|---|
+| A public `max_fee` includes the tip | LEZ `lez/wallet/src/fees.rs` (`FeeParams::max_fee`; `DryRunReport::Public::fee_at_head` "Includes the tip"); `lez/programs/fee/core/src/assess.rs` `fee_for` (`… + tip`) |
+| Admission reserves the fee before the transfer runs | LEZ `lez/sequencer/core/src/fees.rs` (payer balance screened against `fee_reserve`, `PayerCannotFund`); `lez/wallet/src/lib.rs` `send_public` ("Settlement holds the reserve from the `payer` before the action runs") |
+| The unspent reserve is refunded to the payer | LEZ `lez/programs/fee/core/src/lib.rs` (`Refund { amount, payer }`: "the unspent part of the reserve … to `payer`"); `lee/state_machine/src/validated_state_diff/mod.rs` (fee-settlement reserve or refund) |
+| A dry run returns before broadcasting | LEZ `lez/wallet/src/lib.rs` `send_public`: the dry-run branch returns `ExecutionFailureKind::DryRun` before `sequencer_client.send_transaction` |
+| Pinning gas limit and maximum fee skips simulation on submission | LEZ `lez/wallet/src/lib.rs` `send_public` ("pinning both fields skips the simulation and its revert check"); a dry run is always measured |
+| The public payer is implicit | LEZ `lez/wallet/src/lib.rs` `send_public` (no payer: `fee_payer_account_id`, the first funded signer, else the first signer, `lez/wallet/src/account_manager.rs`); LEZ Core `src/lez_core_module.cpp` `transfer_public` passes no payer, and Field pins none for public sends |
+| Fee JSON: payer as Base58, fee-state height as a decimal string | LEZ Core `src/lez_core_ffi_marshalling.cpp` (`bytes32ToBase58`, `feeStateToJson`) |
+
+For a public transfer the sender is the only signer, so the implicit payer is
+the sender; Field still checks the declared payer against it.
+
 ## Wallet names from earlier versions
 
 Wallet names, account names and the last selected account are now stored per
