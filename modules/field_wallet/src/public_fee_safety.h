@@ -13,9 +13,10 @@
 //   - pinning gas_limit and max_fee skips upstream simulation on submission;
 //   - the public payer is implicit (the sender, as the only signer).
 //
-// Policy values that need an explicit decision (the review age limit and
-// the absolute fee ceiling) are not invented here: the production policy
-// leaves them unset, and an unset value blocks execution.
+// The review age limit and the absolute fee ceiling are explicit policy
+// decisions, not upstream protocol limits. An unset value blocks execution;
+// the production values below are the approved experimental testnet limits
+// (docs/BASECAMP_SECURITY.md, "Approved fee policy").
 
 #include <optional>
 #include <string>
@@ -35,11 +36,22 @@ struct FeeSafetyPolicy {
     std::optional<std::string> absolute_max_fee;
 };
 
-// Not yet approved: both values unset, so execution stays blocked (in
-// addition to the closed submission switch) until they are decided.
+// Approved experimental testnet limits, not upstream protocol limits:
+//   - a review is usable while its fee-state height is at most 2 blocks
+//     behind the final dry run's verified height (0, 1 or 2 behind);
+//   - no public transfer may declare a max_fee above 20000 base units,
+//     whatever a review proposes.
+// Execution additionally stays behind the closed submission switch
+// (submission_gate.h).
+inline constexpr unsigned long long kApprovedMaxReviewAgeBlocks = 2;
+inline constexpr const char* kApprovedAbsoluteMaxFee = "20000";
+
 inline FeeSafetyPolicy productionFeeSafetyPolicy()
 {
-    return {};
+    FeeSafetyPolicy policy;
+    policy.max_review_age_blocks = kApprovedMaxReviewAgeBlocks;
+    policy.absolute_max_fee = std::string(kApprovedAbsoluteMaxFee);
+    return policy;
 }
 
 inline bool feeSafetyPolicyApproved(const FeeSafetyPolicy& policy)
