@@ -245,5 +245,51 @@ class Banner(unittest.TestCase):
         self.assertTrue(checks.banner("127.0.0.1", p, 1).startswith("unreachable"))
 
 
+class TestnetIsolation(unittest.TestCase):
+    def manifest(self, d, name, deps):
+        import json
+        path = os.path.join(d, name + ".json")
+        with open(path, "w") as f:
+            json.dump({"name": name, "dependencies": deps}, f)
+        return path
+
+    def test_only_field_may_reach_lez_core_or_field(self):
+        d = tempfile.mkdtemp()
+        ok = [self.manifest(d, "lez_core", []),
+              self.manifest(d, "field_wallet", ["lez_core"]),
+              self.manifest(d, "field_wallet_ui", ["field_wallet"]),
+              self.manifest(d, "package_manager", ["capability_module"])]
+        self.assertEqual(checks.lez_competitors(ok), [])
+        bad = [self.manifest(d, "lez_wallet_ui", ["lez_core"]),
+               self.manifest(d, "accounts_ui", ["lez_core", "accounts"]),
+               self.manifest(d, "other_app", ["field_wallet"]),
+               self.manifest(d, "json_rpc_bridge", []),
+               # Field's UI may not reach LEZ Core directly either.
+               self.manifest(d, "field_wallet_ui2", ["lez_core"])]
+        found = checks.lez_competitors(ok + bad)
+        self.assertEqual(len(found), 5, found)
+        self.assertTrue(any("JSON-RPC Bridge" in f for f in found))
+        broken = os.path.join(d, "broken.json")
+        with open(broken, "w") as f:
+            f.write("{")
+        self.assertEqual(len(checks.lez_competitors([broken])), 1)
+
+    def test_policy_must_be_the_field_only_policy(self):
+        d = tempfile.mkdtemp()
+        repo = os.path.join(os.path.dirname(__file__), "..", "policies")
+        field_only = os.path.join(repo, "lez-core-field-only.json")
+        same = os.path.join(d, "same.json")
+        with open(same, "w") as f:
+            f.write('{"mode":"enforce","version":1,"restrictions":{"field_wallet":{"allowedCallers":["field_wallet_ui"]},"lez_core":{"allowedCallers":["field_wallet"]}}}')
+        self.assertTrue(checks.same_policy(same, field_only))
+        self.assertFalse(checks.same_policy(os.path.join(repo, "b1-probe.json"), field_only))
+        self.assertFalse(checks.same_policy(os.path.join(repo, "lez-core-lez-wallet-only.json"), field_only))
+
+    def test_policy_denials_are_reported(self):
+        log = "x\nWARN access policy denies 'lez_wallet_ui' -> 'lez_core'\ny\n"
+        self.assertEqual(checks.policy_denials(log), ["access policy denies 'lez_wallet_ui' -> 'lez_core'"])
+        self.assertEqual(checks.policy_denials("Installing inter-module access policy: {}\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

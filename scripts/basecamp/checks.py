@@ -29,6 +29,15 @@
   checks.py banner HOST PORT
       Connect and print the protocol the listener announces first
       (libp2p multistream, http, none, or unknown).
+  checks.py same-policy POLICY EXPECTED
+      Exit 0 only if both files hold the same access policy (as JSON).
+  checks.py lez-competitors MANIFEST...
+      Exit 1 if any installed module other than Field could reach the shared
+      LEZ Core session or Field: it declares lez_core or field_wallet as a
+      dependency, or it is the JSON-RPC Bridge. Prints one line per module.
+  checks.py policy-denials LOG
+      Print every "access policy denies 'A' -> 'B'" line of a Basecamp log;
+      exit 1 if there is any (another module tried a call the policy refuses).
 """
 import os, plistlib, re, socket, sys
 
@@ -211,6 +220,49 @@ def banner(host, port, timeout=3.0):
     return "none" if not data else "unknown"
 
 
+# Field's own two calls into the shared session; nothing else may be installed
+# with a path to LEZ Core or to Field during a testnet activation session.
+ALLOWED_DEPENDENCIES = {"field_wallet": {"lez_core"}, "field_wallet_ui": {"field_wallet"}}
+GUARDED_TARGETS = {"lez_core", "field_wallet"}
+BRIDGE = re.compile(r"json[_-]?rpc", re.IGNORECASE)
+
+
+def same_policy(path, expected):
+    import json
+    with open(path) as a, open(expected) as b:
+        return json.load(a) == json.load(b)
+
+
+def lez_competitors(manifests):
+    """Installed modules, other than Field's own, that could reach LEZ Core or Field."""
+    import json
+    found = []
+    for path in manifests:
+        try:
+            with open(path) as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            found.append("%s: unreadable manifest" % path)
+            continue
+        name = str(m.get("name", ""))
+        deps = m.get("dependencies") or []
+        deps = {str(d) for d in deps} if isinstance(deps, list) else {"<unparsed>"}
+        if BRIDGE.search(name):
+            found.append("%s: JSON-RPC Bridge installed" % name)
+            continue
+        reach = (deps & GUARDED_TARGETS) - ALLOWED_DEPENDENCIES.get(name, set())
+        if reach or "<unparsed>" in deps:
+            found.append("%s: depends on %s" % (name or path, ", ".join(sorted(reach or deps))))
+    return found
+
+
+POLICY_DENIAL = re.compile(r"access policy denies '([^']*)' -> '([^']*)'")
+
+
+def policy_denials(log_text):
+    return [m.group(0) for m in POLICY_DENIAL.finditer(log_text)]
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__); return 2
@@ -267,6 +319,24 @@ def main(argv):
         print(label); return 0
     if cmd == "banner":
         print(banner(argv[2], argv[3])); return 0
+    if cmd == "same-policy":
+        try:
+            return 0 if same_policy(argv[2], argv[3]) else 1
+        except (OSError, ValueError):
+            return 2
+    if cmd == "lez-competitors":
+        found = lez_competitors(argv[2:])
+        for f in found:
+            print("COMPETITOR  " + f)
+        return 1 if found else 0
+    if cmd == "policy-denials":
+        try:
+            lines = policy_denials(open(argv[2], errors="replace").read())
+        except OSError:
+            return 2
+        for l in lines:
+            print("DENIED  " + l)
+        return 1 if lines else 0
     print(__doc__); return 2
 
 
