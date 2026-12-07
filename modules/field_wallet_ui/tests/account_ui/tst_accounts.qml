@@ -834,6 +834,18 @@ Item {
             tryVerify(function() {
                 return findChild(view, "sendConfirmBlocker").text.indexOf("fee limits") >= 0 })
             verify(!confirm.enabled)
+
+            // Testnet-only build outside its environment: explained, disabled.
+            fakeBackend.walletExecutionBlocker = "testnet_wallet_outside_disposable_root"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("disposable test environment") >= 0 })
+            verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_submission_not_requested"
+            tryVerify(function() {
+                return findChild(view, "sendSubmissionNotice").text.indexOf("explicitly enables it") >= 0 })
+            verify(!confirm.enabled)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
         }
         function test_confirmationRequiresAWalletOwnedPublicSoftwareRoute() {
             fakeBackend.walletExecutionAvailable = true

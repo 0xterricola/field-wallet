@@ -2648,7 +2648,10 @@ void FieldWalletBackend::refreshExecutionAvailability()
     if (available)
         setWalletExecutionBlocker(QString());
     else if (!submission.toBool())
-        setWalletExecutionBlocker(QStringLiteral("submission_disabled"));
+        // The testnet-only build reports which environment condition is
+        // unmet; any other closed switch is submission_disabled.
+        setWalletExecutionBlocker(blocker.startsWith(QStringLiteral("testnet_"))
+            ? blocker.left(64) : QStringLiteral("submission_disabled"));
     else if (!policy.toBool())
         setWalletExecutionBlocker(QStringLiteral("fee_policy_unapproved"));
     else
