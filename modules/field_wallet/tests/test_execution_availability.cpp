@@ -21,12 +21,18 @@ bool blockerIs(const field::ExecutionAvailability& a, const char* code)
 
 } // namespace
 
-LOGOS_TEST(execution_availability_production_reports_both_gates_closed)
+LOGOS_TEST(execution_availability_production_has_the_policy_but_submission_closed)
 {
+    // The approved fee policy does not open execution: the master
+    // submission switch stays closed and is reported as the blocker.
     const auto a = field::productionExecutionAvailability();
     LOGOS_ASSERT_FALSE(a.submission_enabled);
-    LOGOS_ASSERT_FALSE(a.fee_policy_approved);
+    LOGOS_ASSERT_TRUE(a.fee_policy_approved);
     LOGOS_ASSERT_TRUE(blockerIs(a, "submission_disabled"));
+    LOGOS_ASSERT_FALSE(field::kTransactionSubmissionEnabled);
+    // Were the switch open, the production policy would leave no blocker.
+    LOGOS_ASSERT_TRUE(field::executionAvailability(
+        true, field::productionFeeSafetyPolicy()).blocker == nullptr);
 }
 
 LOGOS_TEST(execution_availability_reports_the_first_closed_gate)

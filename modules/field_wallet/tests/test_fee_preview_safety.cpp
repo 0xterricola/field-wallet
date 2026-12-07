@@ -151,8 +151,10 @@ LOGOS_TEST(preview_is_validated_before_it_is_persisted)
     json head_over = report();
     head_over["fee_at_head"] = "1001";
     LOGOS_ASSERT_EQ(validate(dryRun(fee(), head_over)), std::string("fee_reserve_inconsistent"));
-    // Independent of the unapproved fee policy: a valid preview passes.
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(field::productionFeeSafetyPolicy()));
+    // Independent of the fee policy: a valid preview passes whether or not
+    // a policy is approved, and the preview checks never read the policy.
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(field::FeeSafetyPolicy{}));
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(field::productionFeeSafetyPolicy()));
     LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(request(), review()) == nullptr);
 }
 

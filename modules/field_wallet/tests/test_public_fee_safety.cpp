@@ -68,19 +68,72 @@ std::string check(const FeeReview& reviewed, const FeeReview& fresh,
 
 } // namespace
 
-LOGOS_TEST(fee_policy_is_unapproved_in_production_and_blocks)
+LOGOS_TEST(production_fee_policy_has_the_approved_testnet_limits)
 {
     const auto production = field::productionFeeSafetyPolicy();
-    LOGOS_ASSERT_FALSE(production.max_review_age_blocks.has_value());
-    LOGOS_ASSERT_FALSE(production.absolute_max_fee.has_value());
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(production));
-    LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", production),
+    LOGOS_ASSERT_TRUE(production.max_review_age_blocks.has_value());
+    LOGOS_ASSERT_TRUE(production.absolute_max_fee.has_value());
+    LOGOS_ASSERT_TRUE(*production.max_review_age_blocks == 2ULL);
+    LOGOS_ASSERT_EQ(*production.absolute_max_fee, std::string("20000"));
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(production));
+}
+
+LOGOS_TEST(unset_or_malformed_fee_policy_still_blocks)
+{
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(FeeSafetyPolicy{}));
+    LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", FeeSafetyPolicy{}),
                     std::string("fee_policy_unapproved"));
     // Half a policy is still unapproved; so is a malformed ceiling.
     FeeSafetyPolicy half;
     half.max_review_age_blocks = 10;
     LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(half));
+    FeeSafetyPolicy ceiling_only;
+    ceiling_only.absolute_max_fee = "20000";
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(ceiling_only));
     LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "12x")));
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "")));
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "-1")));
+}
+
+LOGOS_TEST(production_review_age_boundary_is_two_blocks)
+{
+    const auto production = field::productionFeeSafetyPolicy();
+    // Review at height 1000; the final dry run's verified height varies.
+    LOGOS_ASSERT_EQ(check(review(), review("1000"), "999999", production), std::string(""));
+    LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", production), std::string(""));
+    LOGOS_ASSERT_EQ(check(review(), review("1002"), "999999", production), std::string(""));
+    LOGOS_ASSERT_EQ(check(review(), review("1003"), "999999", production),
+                    std::string("fee_review_stale"));
+    // A fresh height behind the review is never accepted.
+    LOGOS_ASSERT_EQ(check(review(), review("999"), "999999", production),
+                    std::string("fee_review_stale"));
+}
+
+LOGOS_TEST(production_fee_ceiling_boundary_is_20000)
+{
+    const auto production = field::productionFeeSafetyPolicy();
+    auto at = [](const std::string& max_fee) {
+        FeeReview v = review("1000", max_fee);
+        v.report.fee_at_head = "900";
+        v.report.reserve_at_head = "1000";
+        return v;
+    };
+    // Balance covers amount (1000) + max_fee for every case below.
+    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "21000", production), std::string(""));
+    LOGOS_ASSERT_EQ(check(at("19999"), at("19999"), "21000", production), std::string(""));
+    LOGOS_ASSERT_EQ(check(at("20001"), at("20001"), "999999", production),
+                    std::string("fee_exceeds_ceiling"));
+    LOGOS_ASSERT_EQ(check(at("340282366920938463463374607431768211455"),
+                          at("340282366920938463463374607431768211455"),
+                          "340282366920938463463374607431768211455", production),
+                    std::string("fee_exceeds_ceiling"));
+    // The ceiling is checked on the stored review before any dry run.
+    const char* stored = field::reviewedFeeSafetyError(request(), at("20001"), production);
+    LOGOS_ASSERT_TRUE(stored != nullptr && std::string(stored) == "fee_exceeds_ceiling");
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at("20000"), production) == nullptr);
+    // At the ceiling the balance check still applies: amount + max_fee.
+    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "20999", production),
+                    std::string("insufficient_balance_for_fee"));
 }
 
 LOGOS_TEST(fee_payer_uses_lez_core_canonical_base58)
