@@ -201,6 +201,20 @@ For when submission is eventually enabled, Field's execution path already:
   "outcome unknown" after a restart and is never sent again;
 - returns a request to pending only when the final dry run proves nothing was
   sent, and treats every unverified failure as "outcome unknown".
+- refuses to prepare, preview or execute a transfer equivalent to one that is
+  executing, was submitted, or has an unknown outcome
+  (`equivalent_transfer_unresolved`). Equivalent means the same wallet
+  (storage path), sender, recipient, asset, route and exact amount, from
+  existing journal fields (`transfer_identity.h`); the verified zone is not
+  stored per request, but Field binds a wallet to one zone and compares only
+  within a wallet, so the check fails closed. The check runs atomically with
+  request creation and with the durable Executing step, covers quarantined
+  requests and quarantine records missing from the journal, and survives
+  restarts because it reads the persisted journal. There is no override: a
+  repeat payment is allowed again only when the earlier request is pending,
+  rejected or failed before execution, or a status poll has recorded it as
+  included. A request with an unknown outcome and no transaction hash cannot
+  be polled, so its equivalent transfer stays blocked in that wallet.
 
 These safeguards are local to Field. They serialize Field's own calls in one
 Field process; they do not lock LEZ Core. Any other module that the access
