@@ -50,6 +50,20 @@
 #                  (FIELD_B1_PROBE=1); DIR must be a disposable wallet copy
 #                  inside this sandbox. Otherwise the FIELD_B1_PROBE* variables
 #                  are always removed and the probe, if installed, stays inert.
+#   SANDBOX_TESTNET_SUBMISSION=1  TESTNET ONLY: an activation session for the
+#                  testnet-only submission build (testnet-submission-lgx-portable).
+#                  Requires SANDBOX_ACCESS_POLICY to be exactly
+#                  policies/lez-core-field-only.json and no operator client
+#                  (logosctl) running. Creates the marked disposable wallet root
+#                  <SANDBOX_DIR>/disposable and sets, for Basecamp only,
+#                  FIELD_WALLET_V04_DISPOSABLE_ROOT to it and
+#                  FIELD_WALLET_TESTNET_SUBMISSION_ZONE to the reviewed lez-testnet
+#                  zone. Fails the session on: a missing policy installation line,
+#                  any access-policy denial, any installed module other than Field
+#                  that depends on lez_core or field_wallet, the JSON-RPC Bridge,
+#                  any TCP listener in Basecamp's process tree, or an operator
+#                  client seen while Basecamp runs. In every other session both
+#                  variables are removed from Basecamp's environment.
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -224,6 +238,22 @@ if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
   BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
   note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
 fi
+# Testnet activation session (see the header). Fails closed before launch.
+TESTNET_ZONE=52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb
+FIELD_ONLY_POLICY="$WT/scripts/basecamp/policies/lez-core-field-only.json"
+TESTNET_ENV=()
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  [ -n "${SANDBOX_ACCESS_POLICY:-}" ] && python3 "$CHECKS" same-policy "$SANDBOX_ACCESS_POLICY" "$FIELD_ONLY_POLICY" ||
+    die "SANDBOX_TESTNET_SUBMISSION needs SANDBOX_ACCESS_POLICY=$FIELD_ONLY_POLICY"
+  pgrep -fl logosctl > "$SBX/operators-before.txt" 2>/dev/null &&
+    die "an operator client (logosctl) is running; stop it first: $(tr '\n' ' ' < "$SBX/operators-before.txt")"
+  DROOT="$SBX/disposable"
+  if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
+  [ -L "$DROOT" ] && die "disposable root is a symlink: $DROOT"
+  printf 'field-wallet-v04-disposable\n' > "$DROOT/.field-wallet-v04-disposable"
+  TESTNET_ENV=(FIELD_WALLET_V04_DISPOSABLE_ROOT="$DROOT" FIELD_WALLET_TESTNET_SUBMISSION_ZONE="$TESTNET_ZONE")
+  note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…)"
+fi
 DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
 DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
 case "$DISPLAY_MODE" in
@@ -243,8 +273,10 @@ if [ -n "${SANDBOX_B1_PROBE_FIXTURE:-}" ]; then
   PROBE_ENV=(FIELD_B1_PROBE=1 FIELD_B1_PROBE_FIXTURE="$SANDBOX_B1_PROBE_FIXTURE" FIELD_B1_PROBE_PASSWORD="$SANDBOX_B1_PROBE_PASSWORD")
   note "TEST ONLY: field_b1_probe enabled for this session (fixture ${SANDBOX_B1_PROBE_FIXTURE#$SBX/})"
 fi
-env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
-    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} \
+env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD \
+    -u FIELD_WALLET_TESTNET_SUBMISSION_ZONE -u FIELD_WALLET_V04_DISPOSABLE_ROOT -u LOGOS_ACCESS_POLICY \
+    HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
+    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} ${TESTNET_ENV[@]+"${TESTNET_ENV[@]}"} \
     "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
 BC=$!
 
@@ -301,6 +333,7 @@ while kill -0 $BC 2>/dev/null; do
   done
   lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 >> "$SBX/listeners-seen.txt"
   ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
+  pgrep -fl logosctl >> "$SBX/operators-seen.txt" 2>/dev/null
   lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
     awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
   checks=$((checks + 1)); sleep 5
@@ -441,6 +474,33 @@ for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; 
 done 2>/dev/null | sort > "$SBX/modules.txt"
 note "modules in the profile: $(tr '\n' ';' < "$SBX/modules.txt")"
 grep -q '^accounts_ui ' "$SBX/modules.txt" && fail "Accounts is installed in the sandbox (it can sign and relay; not part of this plan)"
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  grep -q 'Installing inter-module access policy:' "$LOG" &&
+    pass "testnet: Basecamp installed the access policy" || fail "testnet: no access policy installation line in the log"
+  python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials.txt" &&
+    pass "testnet: no access-policy denial (no other module tried to reach LEZ Core or Field)" ||
+    fail "testnet: access-policy denials: $(tr '\n' ' ' < "$SBX/policy-denials.txt")"
+  # Installed in the sandbox profile: must be Field and LEZ Core only.
+  python3 "$CHECKS" lez-competitors "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json \
+      > "$SBX/lez-competitors.txt" &&
+    pass "testnet: no module installed in the profile other than Field can reach LEZ Core or Field" ||
+    fail "testnet: $(tr '\n' ' ' < "$SBX/lez-competitors.txt")"
+  # Bundled with the Basecamp app (cannot be removed): the policy must refuse
+  # them, and any attempt shows up as a denial above.
+  python3 "$CHECKS" lez-competitors $(find "$APP/Contents" -name manifest.json 2>/dev/null) \
+      > "$SBX/lez-competitors-bundled.txt" &&
+    pass "testnet: no module bundled with Basecamp declares LEZ Core or Field" ||
+    note "testnet: bundled modules refused by the policy: $(tr '\n' ' ' < "$SBX/lez-competitors-bundled.txt")"
+  [ -s "$SBX/listeners-seen.txt" ] &&
+    fail "testnet: TCP listeners in Basecamp's process tree: $(awk '{print $1, $9}' "$SBX/listeners-seen.txt" | sort -u | tr '\n' ';')" ||
+    pass "testnet: no TCP listener in Basecamp's process tree ($checks checks)"
+  [ -s "$SBX/operators-seen.txt" ] &&
+    fail "testnet: operator client seen while Basecamp ran: $(sort -u "$SBX/operators-seen.txt" | tr '\n' ';')" ||
+    pass "testnet: no operator client (logosctl) seen while Basecamp ran ($checks checks)"
+  wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$SBX/disposable/*" 2>/dev/null | sed "s#^$SBX/##")"
+  [ -z "$wallets_outside" ] && pass "testnet: every wallet in the sandbox is inside the disposable root" ||
+    note "testnet: wallets outside the disposable root (Field refuses to send from them): $(echo $wallets_outside)"
+fi
 if [ -n "${REPORT_LOG:-}" ]; then
   while IFS= read -r pat; do
     [ -n "$pat" ] || continue
