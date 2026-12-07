@@ -533,7 +533,7 @@ inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const
 // decides whether the request can return to Pending (provably nothing was
 // sent), may proceed to submission, or must stay blocked as indeterminate.
 enum class RefreshOutcome {
-    Proceed,        // a well-formed dry run with an unchanged-or-lower fee
+    Proceed,        // a well-formed dry run (for a re-check: unchanged-or-lower fee)
     NotSent,        // provably not broadcast; the request may return to Pending
     Indeterminate,  // unverified: may have been broadcast; never retried
 };
@@ -545,13 +545,16 @@ struct RefreshClassification {
     std::string reason;               // which fee field changed, if any
 };
 
-inline RefreshClassification classifyRefreshOutcome(
+// Classifies one dry run made while the request is durably Executing:
+// Proceed (a well-formed dry run review), NotSent (provably not broadcast)
+// or Indeterminate (unverified). `unverified_code` names the latter.
+inline RefreshClassification classifyDryRunOutcome(
     bool transport_ok,
     const std::string& payload,
-    const FeeReview& reviewed)
+    const char* unverified_code)
 {
     if (!transport_ok || payload.empty())
-        return {RefreshOutcome::Indeterminate, "fee_review_refresh_unverified", std::nullopt};
+        return {RefreshOutcome::Indeterminate, unverified_code, std::nullopt, {}};
 
     const FeeReviewResult fresh = parseFeeReview(payload);
 
@@ -565,8 +568,8 @@ inline RefreshClassification classifyRefreshOutcome(
         return {RefreshOutcome::Indeterminate,
                 fresh.error == FeeReviewError::CarriesTransactionHash
                     ? "dry_run_returned_tx_hash"
-                    : "fee_review_refresh_unverified",
-                std::nullopt};
+                    : unverified_code,
+                std::nullopt, {}};
     // A failed dry run is not sent only for errors lez_core raises locally
     // before contacting the network; anything else is unverified.
     case FeeReviewError::DryRunFailed: {
@@ -576,9 +579,9 @@ inline RefreshClassification classifyRefreshOutcome(
                 ? doc["error"].get<std::string>() : std::string();
         switch (lezFfiErrorNumber(error).value_or(-1)) {
         case 10: case 11: case 12: case 25: case 26:
-            return {RefreshOutcome::NotSent, fresh.detail_code, std::nullopt};
+            return {RefreshOutcome::NotSent, fresh.detail_code, std::nullopt, {}};
         default:
-            return {RefreshOutcome::Indeterminate, "fee_review_refresh_unverified", std::nullopt};
+            return {RefreshOutcome::Indeterminate, unverified_code, std::nullopt, {}};
         }
     }
     // The response is a dry run (is_dry_run true, no hash) that Field could
@@ -591,17 +594,48 @@ inline RefreshClassification classifyRefreshOutcome(
         return {RefreshOutcome::NotSent,
                 fresh.detail_code.empty() ? std::string(feeReviewErrorCode(fresh.error))
                                           : fresh.detail_code,
-                std::nullopt};
+                std::nullopt, {}};
     }
 
     if (!fresh.review.has_value())
-        return {RefreshOutcome::Indeterminate, "fee_review_refresh_unverified", std::nullopt};
+        return {RefreshOutcome::Indeterminate, unverified_code, std::nullopt, {}};
+
+    return {RefreshOutcome::Proceed, "", fresh.review, {}};
+}
+
+// The initial fee preview (wallet_review_transfer).
+inline RefreshClassification classifyPreviewOutcome(
+    bool transport_ok,
+    const std::string& payload)
+{
+    return classifyDryRunOutcome(transport_ok, payload, "fee_review_unverified");
+}
+
+// The final fee re-check before submission, against the stored review.
+inline RefreshClassification classifyRefreshOutcome(
+    bool transport_ok,
+    const std::string& payload,
+    const FeeReview& reviewed)
+{
+    RefreshClassification fresh =
+        classifyDryRunOutcome(transport_ok, payload, "fee_review_refresh_unverified");
+    if (fresh.outcome != RefreshOutcome::Proceed)
+        return fresh;
 
     const FeeCheck changed = checkFreshReview(reviewed, *fresh.review);
     if (changed != FeeCheck::Match)
         return {RefreshOutcome::NotSent, "fee_review_changed", std::nullopt, feeCheckCode(changed)};
 
-    return {RefreshOutcome::Proceed, "", fresh.review};
+    return fresh;
+}
+
+// fee_params_json for the initial preview of a public native transfer: the
+// tip is pinned to zero (public fees must carry none); gas limit and maximum
+// fee are left for the dry run to measure and are pinned from the review at
+// execution.
+inline std::string publicPreviewFeeParamsJson()
+{
+    return nlohmann::json{{"tip", "0"}}.dump();
 }
 
 } // namespace field

@@ -480,6 +480,23 @@ public:
             });
     }
 
+    // A fee preview made behind the barrier that provably sent nothing:
+    // back to Pending with its validated review, journaled atomically. If
+    // this cannot be saved the request stays Executing (recovered as
+    // Indeterminate after a restart).
+    bool completeUnsentPreview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const FeeReview& review)
+    {
+        if (isQuarantined(id))
+            return false;
+        return persistMutation(
+            [&](TransactionRequestStore& store) {
+                return store.completeUnsentPreview(id, wallet_storage_path, review);
+            });
+    }
+
     bool markSucceeded(
         std::uint64_t id,
         const std::string& result)

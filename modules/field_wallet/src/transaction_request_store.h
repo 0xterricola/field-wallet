@@ -424,6 +424,27 @@ public:
         return true;
     }
 
+    // Ends a fee preview that provably sent nothing: Executing -> Pending
+    // with the validated review attached, in one step.
+    bool completeUnsentPreview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const FeeReview& review)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() ||
+            it->second.status != TransactionRequestStatus::Executing ||
+            wallet_storage_path.empty() ||
+            it->second.wallet_storage_path != wallet_storage_path) {
+            return false;
+        }
+
+        it->second.status = TransactionRequestStatus::Pending;
+        it->second.fee_review = review;
+        return true;
+    }
+
     bool markSucceeded(
         std::uint64_t id,
         const std::string& result)
