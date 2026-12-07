@@ -17,6 +17,7 @@
 #include "diagnostic_log.h"
 #include "submission_gate.h"
 #include "execution_eligibility.h"
+#include "public_fee_safety.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
 #include "recovery_backup.h"
@@ -2459,6 +2460,12 @@ std::string FieldWalletModule::wallet_create_public_account()
         return diagnosticDump("create_public_account", out);
     }
 
+    // Account creation writes the LEZ wallet: never alongside an execution,
+    // review or wallet change. The wallet checks below run under the slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_public_account");
+
     if (!wallet_open_) {
         out["ok"] = false;
         out["code"] = "wallet_not_open";
@@ -2505,6 +2512,12 @@ std::string FieldWalletModule::wallet_create_private_account()
         out["code"] = "approval_not_authorized";
         return diagnosticDump("create_private_account", out);
     }
+
+    // Account creation writes the LEZ wallet: never alongside an execution,
+    // review or wallet change. The wallet checks below run under the slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_private_account");
 
     if (!wallet_open_) {
         out["ok"] = false;
@@ -4163,6 +4176,21 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // Revalidate after acquiring the slot: the request and the wallet may
+    // have changed between the first read and here.
+    {
+        const auto current = transaction_state_.find(request_id);
+        if (!current.has_value() ||
+            !field::executionRequestUnchanged(*request, *current) ||
+            current->status != field::TransactionRequestStatus::Pending ||
+            transaction_state_.isQuarantined(request_id) ||
+            !wallet_open_) {
+            out["ok"] = false;
+            out["code"] = "request_changed";
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
     if ((required_origin == field::TransactionOrigin::Wallet &&
          !field::isWalletRequestForStorage(
              *request, activeWalletScope())) ||
@@ -4289,6 +4317,19 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
     const field::FeeReview& reviewed = *request->fee_review;
     const field::TransferRoute route = field::transferRouteFor(request->kind);
+    // The final dry run and the submission use these identical parameters.
+    const std::string pinned_fee_params =
+        field::pinnedFeeParamsJson(reviewed, route);
+
+    // Fee safety on the stored review, before the barrier: an approved fee
+    // policy, public fee, zero tip, the sender as payer, within the ceiling.
+    const field::FeeSafetyPolicy fee_policy = field::productionFeeSafetyPolicy();
+    if (const char* fee_error =
+            field::reviewedFeeSafetyError(*request, reviewed, fee_policy)) {
+        out["ok"] = false;
+        out["code"] = fee_error;
+        return diagnosticDump("execute_transaction", out);
+    }
 
     // Durable safety barrier: journal the request as Executing before the
     // first call that could broadcast it. From here on a crash, or a result
@@ -4313,7 +4354,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     {
         logos::CallError refresh_error;
         const std::string refreshed =
-            runEligibleTransfer(modules(), *eligible, "", true, refresh_error);
+            runEligibleTransfer(modules(), *eligible, pinned_fee_params, true, refresh_error);
 
         const field::RefreshClassification fresh =
             field::classifyRefreshOutcome(refresh_error.ok(), refreshed, reviewed);
@@ -4344,12 +4385,33 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
                 out["status"] = "indeterminate";
             return diagnosticDump("execute_transaction", out);
         }
+
+        // A proven dry run at the pinned fee: check freshness, reserve
+        // consistency, the ceiling and that the sender can pay amount plus
+        // maximum fee. A balance read sends nothing, so any refusal here
+        // returns the request to Pending.
+        logos::CallError balance_error;
+        const std::string sender_balance =
+            modules().lez_core.get_balance(request->account_id, true, &balance_error);
+        const char* fee_error = !balance_error.ok() || sender_balance.empty()
+            ? "balance_unavailable"
+            : field::publicFeeSafetyError(
+                  *request, reviewed, *fresh.review, sender_balance, fee_policy);
+        if (fee_error) {
+            const bool restored =
+                transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? fee_error : "persistence_failed";
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
     }
 
     logos::CallError error;
     const std::string lez_result = runEligibleTransfer(
         modules(), *eligible,
-        field::pinnedFeeParamsJson(reviewed, route),
+        pinned_fee_params,
         false, error);
 
     const field::ExecutionClassification outcome =

@@ -298,8 +298,8 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
     return {FeeReview{*declared, parsed}, FeeReviewError::None, {}};
 }
 
-// The most the payer can be charged: public max_fee, private reserve.
-// Whether a public max_fee includes the tip is to be confirmed end to end.
+// The most the payer can be charged: public max_fee (which includes the tip,
+// LEZ 3478211 lez/wallet/src/fees.rs FeeParams::max_fee), private reserve.
 inline const std::string& maxCharge(const FeeReview& review)
 {
     return review.fee.kind == FeeKind::Public ? review.fee.max_fee : review.fee.reserve;

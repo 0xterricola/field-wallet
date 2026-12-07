@@ -280,9 +280,15 @@ LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
     // The re-check outcome uses the conservative classifier; a provably
     // unsent result is the only way back to Pending.
     LOGOS_ASSERT_TRUE(impl.find("field::classifyRefreshOutcome(") != std::string::npos);
-    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(1));
-    LOGOS_ASSERT_TRUE(impl.find("abortUnsentExecution(") >
-                      impl.find("field::RefreshOutcome::NotSent"));
+    // Back to Pending only after a proven dry run: on its NotSent outcome,
+    // or when a check after it (balance, fee safety) refuses before submit.
+    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(2));
+    const std::size_t not_sent = impl.find("field::RefreshOutcome::NotSent");
+    const std::size_t first_abort = impl.find("abortUnsentExecution(");
+    const std::size_t second_abort = impl.find("abortUnsentExecution(", first_abort + 1);
+    LOGOS_ASSERT_TRUE(first_abort > not_sent);
+    LOGOS_ASSERT_TRUE(second_abort > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(second_abort < impl.find("pinned_fee_params,\n        false, error);"));
 }
 
 LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
@@ -303,6 +309,52 @@ LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
             (first_lez != std::string::npos && slot > first_lez) ||
             body.find("if (!exclusive.acquired())") == std::string::npos) {
             std::fprintf(stderr, "entry point without the exclusive slot: %s\n", name);
+            LOGOS_ASSERT_TRUE(false);
+        }
+    }
+}
+
+LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    // The final dry run and the submission pass the same pinned parameters.
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,"),
+                    std::size_t(1));
+    LOGOS_ASSERT_TRUE(impl.find("modules(), *eligible,\n        pinned_fee_params,\n        false, error);") !=
+                      std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(impl, "pinnedFeeParamsJson("), std::size_t(1));
+
+    const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t revalidate = impl.find("field::executionRequestUnchanged(");
+    const std::size_t reviewed_check = impl.find("field::reviewedFeeSafetyError(");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,");
+    const std::size_t full_check = impl.find("field::publicFeeSafetyError(");
+    const std::size_t submit = impl.find("pinned_fee_params,\n        false, error);");
+    LOGOS_ASSERT_TRUE(slot < revalidate);
+    LOGOS_ASSERT_TRUE(revalidate < reviewed_check);
+    LOGOS_ASSERT_TRUE(reviewed_check < barrier);
+    LOGOS_ASSERT_TRUE(barrier < dry_run);
+    LOGOS_ASSERT_TRUE(dry_run < full_check);
+    LOGOS_ASSERT_TRUE(full_check < submit);
+    // The production policy is the only one used.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::productionFeeSafetyPolicy()"), std::size_t(1));
+}
+
+LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
+{
+    for (const char* name : {"wallet_create_public_account", "wallet_create_private_account"}) {
+        const std::string body = functionBody(
+            std::string("std::string FieldWalletModule::") + name + "(");
+        const std::size_t caller = body.find("isTrustedApprovalCaller(");
+        const std::size_t slot = body.find("field::ExclusiveOperation exclusive(transaction_state_);");
+        const std::size_t wallet_check = body.find("if (!wallet_open_)");
+        const std::size_t first_lez = body.find("lez_core.");
+        if (body.empty() || slot == std::string::npos || caller > slot ||
+            wallet_check == std::string::npos || slot > wallet_check ||
+            first_lez == std::string::npos || slot > first_lez) {
+            std::fprintf(stderr, "account creation without the exclusive slot: %s\n", name);
             LOGOS_ASSERT_TRUE(false);
         }
     }
