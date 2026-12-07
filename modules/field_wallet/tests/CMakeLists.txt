@@ -49,6 +49,7 @@ logos_test(
         test_transaction_state.cpp
         test_execution_eligibility.cpp
         test_execution_serialization.cpp
+        test_public_fee_safety.cpp
     EXTRA_INCLUDES
         ../src
 )

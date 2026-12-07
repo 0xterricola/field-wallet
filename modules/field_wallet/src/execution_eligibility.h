@@ -67,6 +67,33 @@ inline const char* executionEligibilityError(
     return nullptr;
 }
 
+// Whether `now` (re-read after the exclusive slot was acquired) is still the
+// request that was checked: same identity, route, amounts, signer, wallet
+// scope, status and fee review. Anything else is refused as changed.
+inline bool executionRequestUnchanged(
+    const TransactionRequest& checked,
+    const TransactionRequest& now)
+{
+    const auto review = [](const TransactionRequest& r) {
+        return r.fee_review.has_value() ? feeReviewToJson(*r.fee_review).dump()
+                                        : std::string();
+    };
+    return now.id == checked.id &&
+           now.origin == checked.origin &&
+           now.kind == checked.kind &&
+           now.status == checked.status &&
+           now.account_id == checked.account_id &&
+           now.account_kind == checked.account_kind &&
+           now.destination_account_id == checked.destination_account_id &&
+           now.amount_le16_hex == checked.amount_le16_hex &&
+           now.signing_source == checked.signing_source &&
+           now.wallet_storage_path == checked.wallet_storage_path &&
+           now.caller_key == checked.caller_key &&
+           now.module_name == checked.module_name &&
+           now.module_instance == checked.module_instance &&
+           review(now) == review(checked);
+}
+
 // A request that passed executionEligibilityError(). Only
 // checkExecutionEligibility() can make one.
 class EligibleExecution {
