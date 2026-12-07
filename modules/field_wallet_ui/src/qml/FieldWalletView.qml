@@ -692,9 +692,138 @@ Rectangle {
         }
     }
 
-    // Mirrors the core's submission master switch (submission_gate.h): the
-    // preview never offers a control that would try to send.
-    readonly property bool submissionEnabled: false
+    // Mirrors the core's execution gates (the submission master switch in
+    // submission_gate.h and the approved fee policy) as wallet_status reports
+    // them. Both are closed in this build, so the preview never offers a
+    // control that would try to send; the core re-checks both gates on every
+    // execution whatever the UI shows.
+    readonly property bool submissionEnabled:
+        !!(backend && backend.walletExecutionAvailable === true)
+    readonly property string executionBlocker:
+        backend && backend.walletExecutionBlocker
+            ? backend.walletExecutionBlocker : "submission_disabled"
+
+    // Plain explanation for a core refusal, fee-preview refusal or
+    // execution blocker code. The code is kept for support.
+    function executionCodeText(code) {
+        var text = ""
+        switch (code) {
+        case "submission_disabled":
+            text = "Sending is turned off in this build of Field Wallet. Nothing can be submitted."; break
+        case "fee_policy_unapproved":
+            text = "Sending stays off until the wallet's fee limits (a maximum fee and a maximum review age) are approved."; break
+        case "execution_status_unavailable":
+            text = "Field Wallet could not confirm that sending is allowed, so it stays off."; break
+        case "wallet_not_open":
+            text = "Open a wallet to send."; break
+        case "execution_in_progress":
+        case "operation_in_progress":
+            text = "Another wallet operation is in progress. Wait for it to finish."; break
+        case "request_already_attempted":
+            text = "This request was already submitted once and is never sent again."; break
+        case "request_not_prepared":
+            text = "Prepare the transaction again before confirming."; break
+        case "fee_review_required":
+            text = "Review the fee before confirming."; break
+        case "fee_review_stale":
+            text = "The fee review is too old. Review the fee again."; break
+        case "fee_review_changed":
+        case "fee_exceeds_review":
+        case "fee_kind_changed":
+        case "fee_tip_changed":
+        case "fee_payer_changed":
+        case "fee_refund_changed":
+        case "fee_gas_limit_changed":
+            text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
+        case "fee_exceeds_ceiling":
+            text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "insufficient_balance_for_fee":
+        case "fee_review_insufficient_funds":
+        case "fee_review_payer_cannot_fund":
+        case "fee_review_cap_below_reserve":
+            text = "Your balance does not cover the amount plus the maximum fee. Nothing was sent."; break
+        case "balance_unavailable":
+            text = "Your balance could not be read, so nothing was sent."; break
+        case "amount_overflow":
+            text = "The amount plus the maximum fee is too large. Nothing was sent."; break
+        case "fee_preview_route_unsupported":
+            text = "Fee previews are only available for public transfers from a public account."; break
+        case "fee_kind_unsupported":
+        case "fee_tip_unsupported":
+        case "fee_payer_mismatch":
+            text = "LEZ proposed a fee this wallet does not accept: only a public, zero-tip fee paid by your account. Nothing was sent."; break
+        case "fee_state_height_unavailable":
+        case "fee_reserve_inconsistent":
+        case "fee_invalid":
+        case "fee_missing":
+        case "fee_review_invalid_fee":
+        case "fee_review_missing_fee":
+        case "fee_review_invalid_payload":
+        case "fee_review_missing_report":
+            text = "LEZ returned an incomplete or inconsistent fee. Nothing was sent."; break
+        case "fee_review_would_revert":
+            text = "The simulation shows this transfer would fail. Nothing was sent."; break
+        case "fee_review_account_not_found":
+        case "fee_review_key_not_found":
+            text = "LEZ could not find this account or its signing key. Nothing was sent."; break
+        case "fee_review_network_error":
+        case "fee_review_dry_run_failed":
+            text = "The sequencer could not simulate this transfer. Nothing was sent. Try reviewing again later."; break
+        case "fee_review_not_saved":
+            text = "The fee review could not be saved. Review the fee again."; break
+        case "request_not_pending":
+            text = "This request is no longer pending."; break
+        case "request_not_found":
+            text = "This request no longer exists."; break
+        case "request_quarantined":
+            text = "Sending is blocked while a transaction with an unknown outcome is unresolved. Do not resend."; break
+        case "zone_identity_unavailable":
+            text = "This wallet is not bound to a verified zone, so it cannot send."; break
+        case "wallet_sync_incomplete":
+            text = "Chain sync is incomplete for this wallet. Restart Field Wallet and reopen it before sending."; break
+        case "wallet_not_ready":
+        case "wallet_context_mismatch":
+        case "request_identity_mismatch":
+            text = "The wallet or account changed. Reopen the send dialog."; break
+        case "keycard_execution_unsupported":
+        case "keycard_runtime_migration_required":
+        case "keycard_pin_required":
+            text = "Keycard signing is not supported for sending yet."; break
+        case "provider_execution_unsupported":
+            text = "Requests from apps cannot be executed by Field Wallet."; break
+        case "signing_source_unsupported":
+        case "execution_route_unsupported":
+        case "account_kind_mismatch":
+        case "transaction_origin_mismatch":
+            text = "Only public transfers prepared and signed by this wallet can be sent."; break
+        case "persistence_failed":
+            text = "The wallet could not save this request's state. Do not resend. Restart Field Wallet and check Activity."; break
+        case "execution_failed":
+            text = "LEZ rejected the transaction. It was not executed."; break
+        case "submitted_fee_mismatch":
+            text = "LEZ accepted the transaction with a fee that differs from your review. Check Activity. Do not resend."; break
+        case "execution_indeterminate":
+        case "execution_response_lost":
+        case "execution_response_mismatch":
+        case "fee_review_unverified":
+        case "fee_review_refresh_unverified":
+        case "fee_review_has_tx_hash":
+        case "fee_review_not_dry_run":
+            text = "The outcome could not be verified. The transaction may or may not have been sent. Do not resend."; break
+        default:
+            text = "The request was refused."
+        }
+        return code ? text + " (" + code + ")" : text
+    }
+
+    // Network the confirmation applies to: the verified zone this wallet is
+    // bound to, or a plain statement that it is not bound.
+    readonly property string sendNetworkLabel: {
+        if (zoneBinding.code === "zone_already_bound" && !zoneBinding.pendingReopen
+                && zoneBinding.network)
+            return zoneBinding.network + " · zone " + shortAccount(zoneBinding.zoneId || "")
+        return "Not bound to a verified zone"
+    }
 
     // Mirrors the core's execution eligibility policy
     // (execution_eligibility.h): only wallet-originated, software-signed
@@ -4377,13 +4506,109 @@ Text {
 
     Popup {
         id: sendDialog
+        objectName: "sendDialog"
 
         modal: true
         focus: true
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         padding: 24
-        closePolicy: Popup.CloseOnEscape
+        // Never dismissed while a confirmation is waiting for its outcome.
+        closePolicy: executePending ? Popup.NoAutoClose : Popup.CloseOnEscape
+
+        // Correlates this dialog's confirmation with its asynchronous
+        // outcome; outcomes for any other attempt are ignored.
+        property string executeAttempt: ""
+        property int executeCounter: 0
+
+        readonly property var executeOutcome: {
+            if (!executeAttempt.length || !root.backend || !root.backend.sendExecuteOutcome)
+                return null
+            try {
+                var outcome = JSON.parse(root.backend.sendExecuteOutcome)
+                return outcome && outcome.attempt === executeAttempt ? outcome : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool executePending:
+            executeAttempt.length > 0 && executeOutcome === null
+
+        // Submitted, rejected or unknown: the request is finished here and
+        // can never be confirmed again from this dialog.
+        readonly property bool executeFinished:
+            executeOutcome !== null && executeOutcome.state !== "refused"
+
+        // An indeterminate fee preview: possibly broadcast, never retried.
+        readonly property string reviewIndeterminateCode: {
+            var error = root.backend ? root.backend.sendReviewError || "" : ""
+            var prefix = "review: indeterminate: "
+            return preparationRequested && error.indexOf(prefix) === 0
+                ? error.substring(prefix.length) : ""
+        }
+
+        // A dispatched fee preview without a verified answer. Until the core
+        // journal shows the request Pending it is an unknown outcome: no
+        // review, confirmation, retry or cancellation is offered.
+        readonly property var reviewUnresolved: {
+            if (!root.backend || !root.backend.sendReviewUnresolvedJson)
+                return null
+            try {
+                var value = JSON.parse(root.backend.sendReviewUnresolvedJson)
+                return value && typeof value.state === "string" ? value : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool reviewBlocked:
+            reviewUnresolved !== null
+            && reviewUnresolved.state !== "restored"
+            && reviewUnresolved.state !== "ineligible"
+
+        function requestReviewBlocked(requestId) {
+            return reviewBlocked && String(reviewUnresolved.requestId) === String(requestId)
+        }
+
+        readonly property string reviewUnresolvedText: {
+            if (!reviewUnresolved)
+                return ""
+            var id = reviewUnresolved.requestId
+            switch (reviewUnresolved.state) {
+            case "checking":
+                return "Unknown outcome · The fee preview for request " + id
+                    + " returned no verifiable answer. Checking the wallet's records…"
+            case "unresolved":
+                return "Unknown outcome · The fee preview for request " + id
+                    + " returned no verifiable answer, and the wallet's records could not be read."
+                    + " It cannot be reviewed, confirmed or cancelled until they show nothing was sent."
+            case "executing":
+                return "Unknown outcome · Request " + id + " is still being processed by the wallet."
+                    + " It cannot be reviewed, confirmed or cancelled yet."
+            case "indeterminate":
+                return "Unknown outcome · The wallet recorded request " + id
+                    + " as possibly sent. Do not resend. It cannot be retried or cancelled; check Activity."
+            case "closed":
+                return "Request " + id + " is no longer pending. Check Activity. Do not resend."
+            case "ineligible":
+                return "The wallet's records show request " + id
+                    + " was not sent, but it no longer matches this transfer. Prepare it again."
+            case "restored":
+                return "The wallet's records show the fee preview for request " + id
+                    + " sent nothing. Review the fee again before confirming."
+            }
+            return ""
+        }
+
+        readonly property string reviewRefusalText: {
+            var error = root.backend ? root.backend.sendReviewError || "" : ""
+            if (!error.length || reviewIndeterminateCode.length)
+                return ""
+            var prefix = "review: "
+            var code = error.indexOf(prefix) === 0 ? error.substring(prefix.length) : ""
+            return /^[a-z_]+$/.test(code) ? root.executionCodeText(code) : error
+        }
 
         property string accountId: ""
         property string accountKind: ""
@@ -4443,6 +4668,75 @@ Text {
                                   feeReview.maxCharge)
                 : ""
 
+        // Every value shown before confirmation; empty until a valid review
+        // for the prepared request exists.
+        readonly property string confirmationSummary: {
+            if (!feeReview || !preparedTransaction || !maximumDebit.length)
+                return ""
+            return "Recipient · " + preparedTransaction.destinationAccountId
+                + "\nAmount · " + root.formatBaseUnits(
+                    root.le16ToDecimal(preparedTransaction.amountLe16Hex))
+                + "\nNetwork · " + root.sendNetworkLabel
+                + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
+                + "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge)
+                + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit)
+        }
+
+        // Explicit confirmation is offered only for a wallet-owned,
+        // software-signed public transfer with a valid review of this exact
+        // request, while the core reports both execution gates open.
+        readonly property bool canConfirm:
+            !!root.backend
+            && root.executionRouteSupported(
+                "wallet", accountKind,
+                preparedTransaction ? preparedTransaction.signingSource : "")
+            && preparedTransaction !== null
+            && feeReview !== null
+            && feeReview.kind === "public"
+            && confirmationSummary.length > 0
+            && !executePending
+            && !executeFinished
+            && !reviewBlocked
+            && !feeReviewBusy
+            && !root.backend.sendExecuteBusy
+            && !root.executionUnsafe
+            && !root.syncIncomplete
+            && root.walletState === "open"
+            && accountId.toLowerCase() === root.liveAccountId.toLowerCase()
+
+        function confirmExecution() {
+            if (!canConfirm)
+                return
+            var id = Number(preparedTransaction.requestId)
+            if (!Number.isSafeInteger(id) || id <= 0)
+                return
+            executeCounter += 1
+            executeAttempt = "send-" + Date.now() + "-" + executeCounter
+            root.backend.executeWalletSend(executeAttempt, id)
+        }
+
+        readonly property string executeOutcomeText: {
+            if (executePending)
+                return "Sending… Keep Field Wallet open until the outcome is known."
+            if (!executeOutcome)
+                return ""
+            var o = executeOutcome
+            switch (o.state) {
+            case "submitted":
+                return "Submitted to the sequencer · Request " + o.requestId
+                    + ". Not yet confirmed on chain; track it in Activity."
+                    + (o.code === "persistence_failed"
+                        ? " The wallet could not save this result. Do not resend." : "")
+            case "rejected":
+                return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
+            case "indeterminate":
+                return "Unknown outcome · Request " + o.requestId + ". "
+                    + root.executionCodeText(o.code)
+                    + " It cannot be retried or cancelled; check its status in Activity."
+            }
+            return "Not sent. " + root.executionCodeText(o.code)
+        }
+
         readonly property var recoveredPending: {
             if (!root.backend ||
                 !root.backend.sendPendingTransactionsJson)
@@ -4490,6 +4784,7 @@ Text {
         onClosed: {
             reviewing = false
             preparationRequested = false
+            executeAttempt = ""
             accountId = ""
             accountKind = ""
             sendRecipient.text = ""
@@ -4514,8 +4809,11 @@ Text {
             }
 
             Text {
+                objectName: "sendSubmissionNotice"
                 Layout.fillWidth: true
-                text: "Transaction preview only — submission is not enabled."
+                visible: !root.submissionEnabled
+                text: "Transaction preview only — submission is not enabled. "
+                    + root.executionCodeText(root.executionBlocker)
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -4590,6 +4888,7 @@ Text {
                 }
 
                 Repeater {
+                    objectName: "recoveredPendingRepeater"
                     model: sendDialog.recoveredPending
 
                     delegate: ColumnLayout {
@@ -4610,7 +4909,40 @@ Text {
                         }
 
                         Button {
+                            objectName: "resumePendingButton"
+                            text: "Review and confirm"
+                            visible: modelData.signingSource === "software"
+                                && !sendDialog.requestReviewBlocked(modelData.requestId)
+                            enabled: !!root.backend
+                                && !!root.backend.resumePendingWalletSend
+                                && !root.backend.sendBusy
+                                && !root.backend.sendCancelBusy
+                                && !root.backend.sendRecoveryBusy
+                                && !root.backend.sendExecuteBusy
+                                && root.walletState === "open"
+                                && sendDialog.accountKind === "public"
+                                && sendDialog.accountId.toLowerCase()
+                                    === root.liveAccountId.toLowerCase()
+
+                            onClicked: {
+                                var id = Number(modelData.requestId)
+                                if (!Number.isSafeInteger(id) || id <= 0)
+                                    return
+                                // The core re-reads and verifies the saved
+                                // request; a fresh fee review is required.
+                                sendRecipient.text = modelData.destinationAccountId
+                                sendAmount.text = root.le16ToDecimal(modelData.amountLe16Hex)
+                                sendDialog.executeAttempt = ""
+                                sendDialog.preparationRequested = true
+                                sendDialog.reviewing = true
+                                root.backend.resumePendingWalletSend(id)
+                            }
+                        }
+
+                        Button {
+                            objectName: "cancelPendingButton"
                             text: "Cancel pending request"
+                            visible: !sendDialog.requestReviewBlocked(modelData.requestId)
                             enabled: !!root.backend
                                 && !root.backend.sendCancelBusy
                                 && !root.backend.sendRecoveryBusy
@@ -4631,6 +4963,7 @@ Text {
 
                 TextField {
                     id: sendRecipient
+                    objectName: "sendRecipientField"
                     Layout.fillWidth: true
                     placeholderText: "Recipient account identifier (64 hex)"
                     selectByMouse: true
@@ -4647,6 +4980,7 @@ Text {
 
                 TextField {
                     id: sendAmount
+                    objectName: "sendAmountField"
                     Layout.fillWidth: true
                     placeholderText: "Native amount (integer base units)"
                     selectByMouse: true
@@ -4739,10 +5073,11 @@ Text {
                     text: "Back to editing"
                 palette.button: "#252b32"
                 palette.buttonText: "#e5f7f1"
-                    enabled: !sendDialog.preparing
+                    enabled: !sendDialog.preparing && !sendDialog.executePending
                     onClicked: {
                         sendDialog.preparationRequested = false
                         sendDialog.reviewing = false
+                        sendDialog.executeAttempt = ""
                     }
                 }
 
@@ -4812,6 +5147,7 @@ Text {
                     objectName: "sendReviewFeeButton"
                     Layout.fillWidth: true
                     visible: sendDialog.preparedTransaction !== null
+                        && !sendDialog.reviewBlocked
                     text: sendDialog.feeReviewBusy
                         ? "Reviewing fee…"
                         : sendDialog.feeReview ? "Review fee again" : "Review fee"
@@ -4820,8 +5156,16 @@ Text {
                     enabled: !!root.backend
                         && sendDialog.preparedTransaction !== null
                         && !sendDialog.feeReviewBusy
-                    onClicked: root.backend.reviewWalletSend(
-                        Number(sendDialog.preparedTransaction.requestId))
+                        && !sendDialog.executePending
+                        && !(root.backend.sendExecuteBusy)
+                    onClicked: {
+                        // A new review replaces any earlier refusal.
+                        if (sendDialog.executeOutcome
+                                && sendDialog.executeOutcome.state === "refused")
+                            sendDialog.executeAttempt = ""
+                        root.backend.reviewWalletSend(
+                            Number(sendDialog.preparedTransaction.requestId))
+                    }
                 }
 
                 Text {
@@ -4834,12 +5178,52 @@ Text {
                 }
 
                 Text {
+                    objectName: "sendReviewRefusal"
                     Layout.fillWidth: true
-                    visible: !!root.backend
-                        && sendDialog.preparedTransaction !== null
-                        && (root.backend.sendReviewError || "").length > 0
-                    text: root.backend ? root.backend.sendReviewError || "" : ""
+                    visible: sendDialog.preparedTransaction !== null
+                        && sendDialog.reviewRefusalText.length > 0
+                    text: sendDialog.reviewRefusalText
                     color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    objectName: "sendReviewUnresolved"
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparationRequested
+                        && sendDialog.reviewUnresolvedText.length > 0
+                    text: sendDialog.reviewUnresolvedText
+                    color: sendDialog.reviewBlocked ? "#e0a458" : root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    // Reads the wallet's records again; never re-runs the
+                    // preview.
+                    objectName: "sendReviewReconcileButton"
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparationRequested
+                        && !!sendDialog.reviewUnresolved
+                        && (sendDialog.reviewUnresolved.state === "unresolved"
+                            || sendDialog.reviewUnresolved.state === "executing")
+                    text: "Check status again"
+                palette.button: "#252b32"
+                palette.buttonText: "#e5f7f1"
+                    enabled: !!root.backend && !!root.backend.reconcileWalletReview
+                    onClicked: root.backend.reconcileWalletReview(
+                        Number(sendDialog.reviewUnresolved.requestId))
+                }
+
+                Text {
+                    objectName: "sendReviewIndeterminate"
+                    Layout.fillWidth: true
+                    visible: sendDialog.reviewIndeterminateCode.length > 0
+                    text: "Unknown outcome · The fee simulation could not be verified as not sent. "
+                        + root.executionCodeText(sendDialog.reviewIndeterminateCode)
+                        + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
+                    color: "#e0a458"
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -4911,18 +5295,67 @@ Text {
                     }
                 }
 
-                Button {
+                Text {
+                    objectName: "sendConfirmSummary"
                     Layout.fillWidth: true
-                    text: "Submission not enabled"
-                palette.button: "#252b32"
+                    visible: text.length > 0
+                    text: sendDialog.confirmationSummary
+                    color: root.primary
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    objectName: "sendConfirmButton"
+                    Layout.fillWidth: true
+                    visible: !sendDialog.executeFinished
+                    text: !root.submissionEnabled
+                        ? "Submission not enabled"
+                        : sendDialog.executePending
+                            ? "Sending…"
+                            : "Confirm and send"
+                palette.button: sendDialog.canConfirm ? "#1f5f54" : "#252b32"
                 palette.buttonText: "#e5f7f1"
-                    enabled: false
+                    enabled: sendDialog.canConfirm
+                    onClicked: sendDialog.confirmExecution()
+                }
+
+                Text {
+                    objectName: "sendConfirmBlocker"
+                    Layout.fillWidth: true
+                    visible: sendDialog.feeReview !== null && !sendDialog.canConfirm
+                        && !sendDialog.executePending && !sendDialog.executeFinished
+                    text: !root.submissionEnabled
+                        ? root.executionCodeText(root.executionBlocker)
+                        : root.executionUnsafe
+                            ? root.executionCodeText("request_quarantined")
+                            : root.syncIncomplete
+                                ? root.executionCodeText("wallet_sync_incomplete")
+                                : "Confirmation is unavailable for this request."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
                 }
             }
 
-            Button {
+            Text {
+                objectName: "sendExecuteOutcomeText"
                 Layout.fillWidth: true
-                text: "Cancel"
+                visible: text.length > 0
+                text: sendDialog.executeOutcomeText
+                color: !sendDialog.executeOutcome ? root.secondary
+                    : sendDialog.executeOutcome.state === "indeterminate" ? "#e0a458"
+                    : sendDialog.executeOutcome.state === "submitted" ? root.primary
+                    : "#ff8b8b"
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            Button {
+                objectName: "sendCloseButton"
+                Layout.fillWidth: true
+                text: sendDialog.executeFinished ? "Close" : "Cancel"
+                enabled: !sendDialog.executePending
             palette.button: "#252b32"
             palette.buttonText: "#e5f7f1"
                 onClicked: sendDialog.close()

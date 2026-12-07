@@ -53,6 +53,40 @@ Item {
         property int namedCreates: 0
         property bool namedCreatePasswordForwarded: false
         property int executes: 0
+        // Wallet-owned execution (executeWalletSend), separate from the
+        // provider approval path counted by executes.
+        property bool walletExecutionAvailable: false
+        property string walletExecutionBlocker: "submission_disabled"
+        property bool sendExecuteBusy: false
+        property string sendExecuteOutcome: ""
+        property bool sendReviewBusy: false
+        property string sendReviewError: ""
+        property string sendFeeReviewJson: ""
+        property int walletExecutes: 0
+        property string lastExecuteAttempt: ""
+        property string lastExecuteRequest: ""
+        property int reviews: 0
+        property string resumedRequest: ""
+        property string sendReviewUnresolvedJson: ""
+        property int reconciles: 0
+        property string reconciledRequest: ""
+        function reconcileWalletReview(id) { reconciles++; reconciledRequest = String(id) }
+        function executeWalletSend(attempt, id) {
+            walletExecutes++
+            lastExecuteAttempt = attempt
+            lastExecuteRequest = String(id)
+            sendExecuteBusy = true
+        }
+        function reviewWalletSend(id) { reviews++ }
+        function resumePendingWalletSend(id) { resumedRequest = String(id) }
+        function finishExecute(attempt, state, code) {
+            sendExecuteBusy = false
+            sendFeeReviewJson = ""
+            if (state !== "refused")
+                sendPreparedJson = ""
+            sendExecuteOutcome = JSON.stringify({attempt: attempt, requestId: "42",
+                state: state, code: code || "", reason: "", txHash: ""})
+        }
         property int sharedCreates: 0
         property bool sharedCreatePasswordForwarded: false
         property string sharedCreateSequencer: "unset"
@@ -191,6 +225,22 @@ Item {
             view.keycardActionsEnabled = false
             fakeBackend.pendingOpens = []
             fakeBackend.openAttempts = 0
+            fakeBackend.walletExecutionAvailable = false
+            fakeBackend.walletExecutionBlocker = "submission_disabled"
+            fakeBackend.sendExecuteBusy = false
+            fakeBackend.sendExecuteOutcome = ""
+            fakeBackend.sendReviewBusy = false
+            fakeBackend.sendReviewError = ""
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            fakeBackend.walletExecutes = 0
+            fakeBackend.reviews = 0
+            fakeBackend.resumedRequest = ""
+            fakeBackend.sendReviewUnresolvedJson = ""
+            fakeBackend.reconciles = 0
+            fakeBackend.reconciledRequest = ""
+            fakeBackend.executes = 0
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -200,6 +250,11 @@ Item {
             findChild(view, "pendingBackupDialog").close()
             findChild(view, "restoreRecoveryDialog").close()
             findChild(view, "unlockWalletDialog").close()
+            var send = findChild(view, "sendDialog")
+            fakeBackend.sendExecuteBusy = false
+            fakeBackend.sendExecuteOutcome = ""
+            send.executeAttempt = ""
+            send.close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
@@ -702,6 +757,344 @@ Item {
             fakeBackend.approvalTransactionsJson = "[]"
             fakeBackend.keycardAccountId = ""
             tryVerify(function() { return !view.approvalVisible })
+        }
+        // ---- Wallet-owned execution confirmation ----
+        readonly property string sendRecipientId: "dd".repeat(32)
+        function openReviewedSend(kind) {
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
+                genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = kind || "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = sendRecipientId
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            return send
+        }
+        function test_confirmationShowsEveryAmountBeforeConfirming() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            var summary = findChild(view, "sendConfirmSummary")
+            verify(summary.visible)
+            verify(summary.text.indexOf("Recipient · " + sendRecipientId) >= 0)
+            verify(summary.text.indexOf("Amount · 256 base units") >= 0)
+            verify(summary.text.indexOf("Network · devnet") >= 0)
+            verify(summary.text.indexOf("Estimated fee · 900 base units") >= 0)
+            verify(summary.text.indexOf("Maximum fee · 1,200 base units") >= 0)
+            verify(summary.text.indexOf("Total maximum debit · 1,456 base units") >= 0)
+            verify(!findChild(view, "sendSubmissionNotice").visible)
+
+            var confirm = findChild(view, "sendConfirmButton")
+            compare(confirm.text, "Confirm and send")
+            verify(confirm.enabled)
+            mouseClick(confirm)
+            compare(fakeBackend.walletExecutes, 1)
+            compare(fakeBackend.lastExecuteRequest, "42")
+            compare(fakeBackend.lastExecuteAttempt, send.executeAttempt)
+            // Never the provider approval endpoint.
+            compare(fakeBackend.executes, 0)
+
+            // No duplicate submission while waiting, by click or by call.
+            verify(send.executePending)
+            verify(!confirm.enabled)
+            compare(confirm.text, "Sending…")
+            send.confirmExecution()
+            mouseClick(confirm)
+            compare(fakeBackend.walletExecutes, 1)
+            verify(!findChild(view, "sendCloseButton").enabled)
+            verify(!findChild(view, "sendReviewFeeButton").enabled)
+            compare(send.closePolicy, 0)  // Popup.NoAutoClose
+        }
+        function test_confirmationStaysDisabledWhileCoreGatesAreClosed() {
+            var send = openReviewedSend()
+            verify(findChild(view, "sendConfirmSummary").visible)
+            var confirm = findChild(view, "sendConfirmButton")
+            compare(confirm.text, "Submission not enabled")
+            verify(!confirm.enabled)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            var notice = findChild(view, "sendSubmissionNotice")
+            verify(notice.visible)
+            verify(notice.text.indexOf("submission_disabled") >= 0)
+            verify(findChild(view, "sendConfirmBlocker").text.indexOf("turned off") >= 0)
+
+            fakeBackend.walletExecutionBlocker = "fee_policy_unapproved"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("fee limits") >= 0 })
+            verify(!confirm.enabled)
+        }
+        function test_confirmationRequiresAWalletOwnedPublicSoftwareRoute() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend("private")
+            verify(!send.canConfirm)
+            send.close()
+            send = openReviewedSend()
+            verify(send.canConfirm)
+            // A review of another request is not a valid review.
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "41", kind: "public",
+                maxCharge: "1", tip: "0", feeAtHead: "1", payer: "P", height: "5"})
+            tryVerify(function() { return !send.canConfirm })
+            compare(findChild(view, "sendConfirmSummary").text, "")
+            fakeBackend.sendFeeReviewJson = ""
+            tryVerify(function() { return !send.canConfirm })
+            fakeBackend.walletExecutionUnsafe = true
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            verify(!send.canConfirm)
+            compare(fakeBackend.walletExecutes, 0)
+        }
+        function test_outcomesAreCorrelatedAndInclusionIsNotSuccess() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            var attempt = send.executeAttempt
+            // Another attempt's outcome is ignored.
+            fakeBackend.finishExecute("other-attempt", "submitted")
+            wait(20)
+            verify(send.executePending)
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            verify(outcome.text.indexOf("Sending") === 0)
+
+            fakeBackend.finishExecute(attempt, "submitted")
+            tryVerify(function() { return !send.executePending })
+            verify(outcome.text.indexOf("Submitted to the sequencer") === 0)
+            verify(outcome.text.indexOf("Not yet confirmed on chain") >= 0)
+            verify(!/success|succeeded|completed/i.test(outcome.text))
+            verify(!findChild(view, "sendConfirmButton").visible)
+            compare(findChild(view, "sendCloseButton").text, "Close")
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 1)
+        }
+        function test_indeterminateOutcomeOffersNoRetryOrCancel() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "execution_response_lost")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
+            verify(outcome.text.indexOf("Do not resend") >= 0)
+            verify(outcome.text.indexOf("cannot be retried or cancelled") >= 0)
+            verify(!findChild(view, "sendConfirmButton").visible)
+            verify(!send.canConfirm)
+            // The prepared request is gone, so no review or cancel control.
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            // Only pending requests are listed for review; this one is not.
+            compare(send.recoveredPending.length, 0)
+        }
+        function test_refusedAndRejectedOutcomesAreExplained() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_review_stale")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+            verify(outcome.text.indexOf("too old") >= 0)
+            // Refused: still pending, but a new review is needed first.
+            var confirm = findChild(view, "sendConfirmButton")
+            verify(confirm.visible)
+            verify(!confirm.enabled)
+            mouseClick(findChild(view, "sendReviewFeeButton"))
+            compare(fakeBackend.reviews, 1)
+            compare(send.executeAttempt, "")
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            tryVerify(function() { return confirm.enabled })
+
+            mouseClick(confirm)
+            fakeBackend.finishExecute(send.executeAttempt, "rejected", "execution_failed")
+            tryVerify(function() { return outcome.text.indexOf("Rejected") === 0 })
+            verify(outcome.text.indexOf("not executed") >= 0)
+            verify(!findChild(view, "sendConfirmButton").visible)
+        }
+        function test_staleOutcomeIsNotShownAfterReopening() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            var attempt = send.executeAttempt
+            fakeBackend.finishExecute(attempt, "submitted")
+            tryVerify(function() { return !send.executePending })
+            send.close()
+            compare(send.executeAttempt, "")
+            send = openReviewedSend()
+            compare(findChild(view, "sendExecuteOutcomeText").text, "")
+            verify(send.canConfirm)
+        }
+        function test_feePreviewRefusalsAreExplained() {
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendReviewError = "review: fee_review_would_revert"
+            var refusal = findChild(view, "sendReviewRefusal")
+            tryVerify(function() { return refusal.visible })
+            verify(refusal.text.indexOf("would fail") >= 0)
+            verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
+            fakeBackend.sendReviewError = "review: fee_payer_mismatch"
+            tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
+        }
+        function test_indeterminateFeePreviewOffersNoRetry() {
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
+            var notice = findChild(view, "sendReviewIndeterminate")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("cannot be reviewed, confirmed, retried or cancelled") >= 0)
+            verify(!findChild(view, "sendReviewRefusal").visible)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        function test_recoveredPendingRequestResumesWithAFreshReview() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            // Repeater delegates are reached through the repeater.
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var resume = findChild(repeater.itemAt(0), "resumePendingButton")
+            verify(resume !== null)
+            verify(resume.visible)
+            verify(resume.enabled)
+            mouseClick(resume)
+            compare(fakeBackend.resumedRequest, "42")
+            verify(send.reviewing)
+            compare(findChild(view, "sendRecipientField").text, sendRecipientId)
+            compare(findChild(view, "sendAmountField").text, "256")
+            // Nothing can be confirmed until the resumed request is reviewed.
+            verify(!send.canConfirm)
+            compare(fakeBackend.walletExecutes, 0)
+        }
+        function unresolved(state, code) {
+            fakeBackend.sendReviewUnresolvedJson = JSON.stringify({requestId: "42",
+                state: state, code: code || "fee_review_response_lost"})
+        }
+        function test_lostFeePreviewIsAnUnknownOutcomeWithoutRetry() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            verify(send.canConfirm)
+            // The backend withdraws the confirmation state and reports it.
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("checking")
+            var notice = findChild(view, "sendReviewUnresolved")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("Unknown outcome") === 0)
+            verify(send.reviewBlocked)
+            verify(!send.canConfirm)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!findChild(view, "sendReviewRefusal").visible)
+            var check = findChild(view, "sendReviewReconcileButton")
+            verify(!check.visible)
+            // Even if a stale review value arrived, nothing can be confirmed.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            verify(!send.canConfirm)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+
+            // Unreadable records or a request still processing: only a
+            // status check is offered, never a new preview.
+            unresolved("unresolved")
+            tryVerify(function() { return check.visible })
+            verify(notice.text.indexOf("cannot be reviewed, confirmed or cancelled") >= 0)
+            mouseClick(check)
+            compare(fakeBackend.reconciles, 1)
+            compare(fakeBackend.reconciledRequest, "42")
+            compare(fakeBackend.reviews, 0)
+            unresolved("executing")
+            tryVerify(function() { return notice.text.indexOf("still being processed") >= 0 })
+            verify(check.visible)
+
+            unresolved("indeterminate")
+            tryVerify(function() { return notice.text.indexOf("Do not resend") >= 0 })
+            verify(!check.visible)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        function test_reviewControlsReturnOnlyAfterTheJournalShowsNotSent() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("checking")
+            tryVerify(function() { return send.reviewBlocked })
+
+            // Pending in the journal: the backend restores the prepared
+            // request; confirmation still needs a fresh review.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            unresolved("restored")
+            var review = findChild(view, "sendReviewFeeButton")
+            tryVerify(function() { return review.visible })
+            verify(review.enabled)
+            verify(findChild(view, "sendReviewUnresolved").text.indexOf("sent nothing") >= 0)
+            verify(!send.canConfirm)
+            mouseClick(review)
+            compare(fakeBackend.reviews, 1)
+            fakeBackend.sendReviewUnresolvedJson = ""
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            tryVerify(function() { return send.canConfirm })
+
+            // Not sent but no longer the same request: nothing to review.
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("ineligible")
+            tryVerify(function() {
+                return findChild(view, "sendReviewUnresolved").text.indexOf("Prepare it again") >= 0 })
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        function test_unresolvedRequestOffersNoCancelOrResume() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            unresolved("unresolved")
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var item = repeater.itemAt(0)
+            verify(!findChild(item, "resumePendingButton").visible)
+            verify(!findChild(item, "cancelPendingButton").visible)
+            unresolved("restored")
+            tryVerify(function() { return findChild(item, "cancelPendingButton").visible })
+            verify(findChild(item, "resumePendingButton").visible)
         }
         // ---- Onboarding and usability (discovery first) ----
         function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
