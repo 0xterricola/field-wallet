@@ -249,6 +249,33 @@ Upstream contract this relies on, at LEZ Core
 For a public transfer the sender is the only signer, so the implicit payer is
 the sender; Field still checks the declared payer against it.
 
+**The fee preview.** The first fee review of a public transfer is a dry run
+with an explicit zero tip (`{"tip":"0"}`), not the wallet's default fee
+settings; gas limit and maximum fee are measured by the dry run and pinned
+from the review at execution. Before the dry run the request is journaled as
+executing, the same durable barrier the submission uses: if the dry run is
+interrupted, returns a transaction hash, fails in a way Field cannot verify
+as local, or replies with anything malformed, the request is recorded as
+"outcome unknown" with the full reply (including any hash), or quarantined,
+and is never executed. Only a verified dry run returns it to pending, and its
+review is stored only if it is a public, zero-tip fee paid by the sender with
+a valid fee-state height and a consistent reserve. Previews do not depend on
+the fee policy values, so they work while submission and that policy are
+still disabled.
+
+**The balance check is sequencer-backed and not atomic.** Field reads the
+sender's public balance through LEZ Core's `get_balance`, which calls
+`wallet_ffi_get_balance` (LEZ `lez/core_ffi/src/wallet/account.rs`); for a
+public account that is `WalletCore::get_account_balance`
+(`lez/wallet/src/lib.rs`), which asks the sequencer through its RPC client
+(`SequencerClient::get_account_balance` → `RpcClient::get_account_balance`),
+with no local cache. The value is current when read, but nothing holds it:
+another transaction from the same account, sent by any module or another
+wallet, can spend it before the submission is admitted. The check is a
+pre-flight refusal, not a reservation. What protects the payer at admission
+is the sequencer's own screening of the fee reserve (`PayerCannotFund`,
+`lez/sequencer/core/src/fees.rs`).
+
 ## Wallet names from earlier versions
 
 Wallet names, account names and the last selected account are now stored per
