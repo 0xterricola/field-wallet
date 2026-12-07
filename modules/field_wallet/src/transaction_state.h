@@ -2,6 +2,7 @@
 #define FIELD_TRANSACTION_STATE_H
 
 #include "transaction_request_repository.h"
+#include "transfer_identity.h"
 
 #include <nlohmann/json.hpp>
 
@@ -164,12 +165,31 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         SigningSource signing_source,
-        const std::string& wallet_storage_path = {})
+        const std::string& wallet_storage_path = {},
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
         if (!writable())
             return std::nullopt;
+
+        // Refuse a transfer equivalent to one whose outcome is unresolved or
+        // already submitted, under the same lock as the creation itself.
+        {
+            TransactionRequest candidate;
+            candidate.origin = TransactionOrigin::Wallet;
+            candidate.wallet_storage_path = wallet_storage_path;
+            candidate.kind = TransactionRequestKind::PublicNativeTransfer;
+            candidate.account_kind = AccountKind::Public;
+            candidate.account_id = account_id;
+            candidate.destination_account_id = destination_account_id;
+            candidate.amount_le16_hex = amount_le16_hex;
+            if (const auto blocking = equivalentUnresolvedLocked(store_, candidate, 0)) {
+                if (equivalent_unresolved)
+                    *equivalent_unresolved = blocking;
+                return std::nullopt;
+            }
+        }
 
         // Reuse an identical pending wallet-owned request atomically.
         // Provider requests and nonpending requests are never reused.
@@ -402,14 +422,34 @@ public:
     // submission). A crash or a failure to record the outcome afterwards
     // leaves it Executing on disk, and initialize() turns that into
     // Indeterminate, which is never executed again.
+    //
+    // It also refuses, in the same locked step, a request equivalent to
+    // another whose outcome is unresolved or already submitted
+    // (transfer_identity.h), so two equivalent requests can never both
+    // reach a call that could broadcast.
     bool beginExecution(std::uint64_t id)
     {
         if (isQuarantined(id) || executionUnsafe())
             return false;
         return persistMutation(
-            [id](TransactionRequestStore& store) {
+            [this, id](TransactionRequestStore& store) {
+                const auto request = store.find(id);
+                if (request.has_value() &&
+                    equivalentUnresolvedLocked(store, *request, id).has_value())
+                    return false;
                 return store.beginExecution(id);
             });
+    }
+
+    // The request (other than `id` itself) whose transfer is equivalent to
+    // request `id` and whose outcome is unresolved or submitted, if any.
+    std::optional<std::uint64_t> equivalentUnresolvedTransfer(std::uint64_t id) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto request = store_.find(id);
+        if (!request.has_value())
+            return std::nullopt;
+        return equivalentUnresolvedLocked(store_, *request, id);
     }
 
     // A request that may have been broadcast (a dry run returned a hash)
@@ -642,6 +682,58 @@ private:
         return status_ ==
                    TransactionStateStatus::Ready &&
                repository_.has_value();
+    }
+
+    // Caller holds mutex_. Every request of the candidate's wallet scope is
+    // compared; within one scope the verified zone is common (see
+    // transfer_identity.h), so the same scope zone is used on both sides.
+    // Blocking: a journaled Executing, Succeeded or Indeterminate request, a
+    // quarantined request whatever its journal says, and a quarantine record
+    // whose request is missing from the journal (its own fields are used).
+    std::optional<std::uint64_t> equivalentUnresolvedLocked(
+        const TransactionRequestStore& store,
+        const TransactionRequest& candidate,
+        std::uint64_t exclude_id) const
+    {
+        const auto wanted = transferIdentity(candidate, std::string());
+        if (!wanted.has_value())
+            return std::nullopt;
+
+        for (const auto& request : store.all()) {
+            if (request.id == exclude_id)
+                continue;
+            if (!blocksEquivalentTransfer(request.status) &&
+                quarantined_.count(request.id) == 0)
+                continue;
+            const auto identity = transferIdentity(request, std::string());
+            if (identity.has_value() && *identity == *wanted)
+                return request.id;
+        }
+
+        for (const auto& record : quarantine_records_) {
+            if (!record.is_object() || !record.contains("id") ||
+                !record["id"].is_number_unsigned())
+                continue;
+            const std::uint64_t id = record["id"].get<std::uint64_t>();
+            if (id == exclude_id || quarantined_.count(id) != 0)
+                continue;   // matched records are covered above
+            const auto field = [&record](const char* key) {
+                return record.contains(key) && record[key].is_string()
+                    ? record[key].get<std::string>() : std::string();
+            };
+            // Quarantine is only ever recorded for wallet public transfers.
+            TransactionRequest recorded;
+            recorded.id = id;
+            recorded.kind = TransactionRequestKind::PublicNativeTransfer;
+            recorded.wallet_storage_path = field("walletStoragePath");
+            recorded.account_id = field("accountId");
+            recorded.destination_account_id = field("destinationAccountId");
+            recorded.amount_le16_hex = field("amountLe16Hex");
+            const auto identity = transferIdentity(recorded, std::string());
+            if (identity.has_value() && *identity == *wanted)
+                return id;
+        }
+        return std::nullopt;
     }
 
     template <typename Mutation>

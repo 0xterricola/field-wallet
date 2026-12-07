@@ -2787,17 +2787,28 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return diagnosticDump("prepare_public_transfer", out);
     }
 
+    // Refused, atomically with the creation, when an equivalent transfer
+    // (same wallet, sender, recipient, asset, route and amount) is
+    // executing, submitted or has an unknown outcome: a new request ID must
+    // not bypass the protection on the earlier one.
+    std::optional<std::uint64_t> equivalent;
     const auto request_id =
         transaction_state_.createWalletPublicTransfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
             *signing_source,
-            wallet_scope);
+            wallet_scope,
+            &equivalent);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
-        out["code"] = "request_failed";
+        if (equivalent.has_value()) {
+            out["code"] = "equivalent_transfer_unresolved";
+            out["equivalentRequestId"] = *equivalent;
+        } else {
+            out["code"] = "request_failed";
+        }
         return diagnosticDump("prepare_public_transfer", out);
     }
 
@@ -3739,6 +3750,14 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    if (const auto equivalent =
+            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+        out["ok"] = false;
+        out["code"] = "equivalent_transfer_unresolved";
+        out["equivalentRequestId"] = *equivalent;
+        return diagnosticDump("review_transfer", out);
+    }
+
     // Previews are public native transfers only, whose fee carries no tip.
     if (request->kind != field::TransactionRequestKind::PublicNativeTransfer ||
         request->account_kind != field::AccountKind::Public) {
@@ -3761,10 +3780,14 @@ std::string FieldWalletModule::wallet_review_transfer(
     // is never executed afterwards. A failed save sends nothing.
     if (!transaction_state_.beginExecution(request_id)) {
         out["ok"] = false;
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
         out["code"] = transaction_state_.isQuarantined(request_id) ||
                 transaction_state_.executionUnsafe()
             ? "request_quarantined"
+            : equivalent.has_value() ? "equivalent_transfer_unresolved"
             : "persistence_failed";
+        if (equivalent.has_value())
+            out["equivalentRequestId"] = *equivalent;
         return diagnosticDump("review_transfer", out);
     }
 
@@ -4189,6 +4212,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    if (const auto equivalent =
+            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+        out["ok"] = false;
+        out["code"] = "equivalent_transfer_unresolved";
+        out["equivalentRequestId"] = *equivalent;
+        return diagnosticDump("execute_transaction", out);
+    }
+
     if (request->origin != required_origin) {
         out["ok"] = false;
         out["code"] = "transaction_origin_mismatch";
@@ -4386,13 +4417,17 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // or the Executing record could not be made durable. Nothing was
         // sent in any case.
         const auto now = transaction_state_.find(request_id);
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
         out["ok"] = false;
         out["code"] = transaction_state_.isQuarantined(request_id) ||
                 transaction_state_.executionUnsafe()
             ? "request_quarantined"
+            : equivalent.has_value() ? "equivalent_transfer_unresolved"
             : now.has_value() && now->status == field::TransactionRequestStatus::Pending
                 ? "persistence_failed"
                 : "request_not_pending";
+        if (equivalent.has_value())
+            out["equivalentRequestId"] = *equivalent;
         return diagnosticDump("execute_transaction", out);
     }
 
