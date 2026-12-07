@@ -190,6 +190,8 @@ FieldWalletBackend::FieldWalletBackend(
       m_logos(new LogosModules(m_logosAPI))
 {
     setReady(true);
+    setWalletExecutionAvailable(false);
+    setWalletExecutionBlocker(QStringLiteral("wallet_not_open"));
     setBuildLabel(
         QStringLiteral("live-core"));
 
@@ -240,6 +242,8 @@ QString FieldWalletBackend::ping()
 void FieldWalletBackend::clearAccountData()
 {
     invalidateSendPreparation();
+    setWalletExecutionAvailable(false);
+    setWalletExecutionBlocker(QStringLiteral("wallet_not_open"));
     setAccountsLoaded(false);
     setAccountsJson(QStringLiteral("[]"));
     setAccountId(QString());
@@ -572,6 +576,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
     const QString& preferredAccountId)
 {
     clearAccountData();
+    refreshExecutionAvailability();
 
     const QString accountsRaw =
         m_logos
@@ -1726,8 +1731,17 @@ void FieldWalletBackend::rejectTransaction(
 void FieldWalletBackend::cancelPendingWalletTransaction(
     qulonglong requestId)
 {
-    if (sendCancelBusy())
+    if (sendCancelBusy() || sendExecuteBusy())
         return;
+
+    if (m_unresolvedReviews.contains(
+            storagePath() + QLatin1Char('#') + QString::number(requestId))) {
+        setSendCancelResult(QString());
+        setSendCancelError(QStringLiteral(
+            "This request's fee preview has an unknown outcome. It cannot be "
+            "cancelled until Field Wallet confirms that nothing was sent."));
+        return;
+    }
 
     setSendCancelError(QString());
     setSendCancelResult(QString());
@@ -2039,6 +2053,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendReviewBusy(false);
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
+    setSendReviewUnresolvedJson(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
     setWalletExecutionUnsafe(false);
@@ -2054,7 +2069,7 @@ void FieldWalletBackend::prepareWalletSend(
     QString recipient,
     QString amountBaseUnits)
 {
-    if (sendBusy())
+    if (sendBusy() || sendExecuteBusy())
         return;
 
     if (syncIncomplete()) {
@@ -2314,7 +2329,13 @@ bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
 void FieldWalletBackend::reviewWalletSend(
     qulonglong requestId)
 {
-    if (sendReviewBusy() || !m_sendPreparedForContext)
+    if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
+        return;
+
+    // A request whose earlier preview has no verified answer is never
+    // previewed again until the core journal shows it was not sent.
+    const QString key = storagePath() + QLatin1Char('#') + QString::number(requestId);
+    if (m_unresolvedReviews.contains(key))
         return;
 
     QJsonObject prepared;
@@ -2329,6 +2350,7 @@ void FieldWalletBackend::reviewWalletSend(
     setSendReviewBusy(true);
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
+    setSendReviewUnresolvedJson(QString());
 
     const quint64 generation = m_sendContextGeneration;
 
@@ -2336,45 +2358,85 @@ void FieldWalletBackend::reviewWalletSend(
         ->field_wallet
         .wallet_review_transferAsyncResult(
             requestId,
-            [this, generation, requestId](
+            [this, generation, requestId, key, prepared](
                 logos::AsyncResult<QString> outcome) {
-                // A newer preparation or wallet change supersedes this one.
-                if (generation != m_sendContextGeneration)
+                QJsonObject result;
+                const bool answered = outcome.ok() &&
+                    parseLogged("review_transfer", outcome.value, result);
+                const QJsonValue id = result.value(QStringLiteral("requestId"));
+                const QString status = result.value(QStringLiteral("status")).toString();
+                // A reply that names another request is not this preview's.
+                const bool foreign = id.isDouble() &&
+                    id.toDouble() != static_cast<double>(requestId);
+
+                // Only two answers prove nothing was sent: a plain refusal
+                // (ok false, no status) and a verified review of this exact
+                // request. Everything else is an unknown outcome.
+                if (generation != m_sendContextGeneration) {
+                    // Superseded, but the dispatched dry run may still have
+                    // broadcast: keep the request blocked until reconciled.
+                    const bool refusal = answered && !foreign &&
+                        !result.value(QStringLiteral("ok")).toBool() && status.isEmpty();
+                    const bool reviewed = answered && !foreign &&
+                        result.value(QStringLiteral("ok")).toBool() && id.isDouble();
+                    if (!refusal && !reviewed)
+                        m_unresolvedReviews.insert(key, prepared);
                     return;
+                }
 
                 setSendReviewBusy(false);
 
-                QJsonObject result;
-                if (!outcome.ok() ||
-                    !parseLogged("review_transfer", outcome.value, result)) {
-                    setSendReviewError(QStringLiteral(
-                        "review: fee review unavailable"));
+                if (!answered) {
+                    markReviewUnresolved(requestId, key, prepared,
+                        QStringLiteral("fee_review_response_lost"));
+                    return;
+                }
+
+                if (foreign) {
+                    markReviewUnresolved(requestId, key, prepared,
+                        QStringLiteral("fee_review_response_uncorrelated"));
                     return;
                 }
 
                 if (!result.value(QStringLiteral("ok")).toBool()) {
-                    setSendReviewError(
-                        QStringLiteral("review: ") +
-                        resultCode(result, QStringLiteral("unknown error")));
+                    const QString code =
+                        resultCode(result, QStringLiteral("unknown error"));
+                    if (status == QStringLiteral("indeterminate")) {
+                        // The simulation may have been broadcast. The request
+                        // is blocked in the core and is never offered for
+                        // review or confirmation again; the preparation stays
+                        // in use so nothing new is prepared until a refresh.
+                        m_unresolvedReviews.insert(key, prepared);
+                        setSendPreparedJson(QString());
+                        setSendReviewError(
+                            QStringLiteral("review: indeterminate: ") + code);
+                        refreshWalletTransactions();
+                        refreshPendingWalletTransactions();
+                        return;
+                    }
+                    if (!status.isEmpty()) {
+                        markReviewUnresolved(requestId, key, prepared,
+                            QStringLiteral("fee_review_response_malformed"));
+                        return;
+                    }
+                    setSendReviewError(QStringLiteral("review: ") + code);
                     return;
                 }
 
-                const QJsonValue id = result.value(QStringLiteral("requestId"));
                 const QJsonObject review =
                     result.value(QStringLiteral("feeReview")).toObject();
                 const QString kind = review.value(QStringLiteral("kind")).toString();
                 const QString payer = review.value(QStringLiteral("payer")).toString();
 
                 if (!id.isDouble() ||
-                    id.toDouble() != static_cast<double>(requestId) ||
                     (kind != QStringLiteral("public") &&
                      kind != QStringLiteral("private")) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("maxCharge")), 39) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("tip")), 20) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("feeAtHead")), 39) ||
                     payer.isEmpty() || payer.size() > 64) {
-                    setSendReviewError(QStringLiteral(
-                        "review: fee review verification failed"));
+                    markReviewUnresolved(requestId, key, prepared,
+                        QStringLiteral("fee_review_response_malformed"));
                     return;
                 }
 
@@ -2391,6 +2453,482 @@ void FieldWalletBackend::reviewWalletSend(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
             Timeout(120000));
+}
+
+void FieldWalletBackend::publishReviewUnresolved(
+    qulonglong requestId,
+    const QString& state,
+    const QString& code)
+{
+    QJsonObject shown;
+    shown.insert(QStringLiteral("requestId"), QString::number(requestId));
+    shown.insert(QStringLiteral("state"), state);
+    shown.insert(QStringLiteral("code"), code);
+    setSendReviewUnresolvedJson(QString::fromUtf8(
+        QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+}
+
+void FieldWalletBackend::markReviewUnresolved(
+    qulonglong requestId,
+    const QString& key,
+    const QJsonObject& prepared,
+    const QString& code)
+{
+    // The dispatched dry run may have been broadcast. Its confirmation state
+    // is withdrawn and the request is blocked for review, confirmation and
+    // cancellation; the preparation stays in use so nothing new is prepared.
+    m_unresolvedReviews.insert(key, prepared);
+    setSendPreparedJson(QString());
+    setSendFeeReviewJson(QString());
+    setSendReviewError(QString());
+    publishReviewUnresolved(requestId, QStringLiteral("checking"), code);
+    reconcileWalletReview(requestId);
+}
+
+void FieldWalletBackend::reconcileWalletReview(
+    qulonglong requestId)
+{
+    const QString key = storagePath() + QLatin1Char('#') + QString::number(requestId);
+    if (!m_unresolvedReviews.contains(key))
+        return;
+
+    // At most one status read per request at a time.
+    if (m_reconcilingReviews.contains(key))
+        return;
+
+    const QJsonObject expected = m_unresolvedReviews.value(key);
+    QJsonObject shown;
+    parseObject(sendReviewUnresolvedJson(), shown);
+    const QString code = shown.value(QStringLiteral("code")).toString();
+
+    if (walletState() != QStringLiteral("open") || walletSwitchBusy() ||
+        accountId().compare(expected.value(QStringLiteral("accountId")).toString(),
+                            Qt::CaseInsensitive) != 0) {
+        publishReviewUnresolved(requestId, QStringLiteral("unresolved"), code);
+        return;
+    }
+
+    m_reconcilingReviews.insert(key);
+    publishReviewUnresolved(requestId, QStringLiteral("checking"), code);
+
+    const quint64 generation = m_sendContextGeneration;
+
+    // The core's journal is the authority: a request returns to Pending only
+    // when the core proved its dry run sent nothing.
+    m_logos->field_wallet
+        .wallet_get_transaction_statusAsyncResult(
+            requestId,
+            [this, requestId, key, expected, code, generation](
+                logos::AsyncResult<QString> response) {
+                m_reconcilingReviews.remove(key);
+                if (generation != m_sendContextGeneration ||
+                    !m_unresolvedReviews.contains(key))
+                    return;
+
+                QJsonObject status;
+                if (!response.ok() || !parseObject(response.value, status) ||
+                    !status.value(QStringLiteral("ok")).toBool()) {
+                    publishReviewUnresolved(requestId, QStringLiteral("unresolved"), code);
+                    return;
+                }
+
+                const QJsonValue id = status.value(QStringLiteral("requestId"));
+                const QString state = status.value(QStringLiteral("status")).toString();
+                if (!id.isDouble() || id.toDouble() != static_cast<double>(requestId)) {
+                    publishReviewUnresolved(requestId, QStringLiteral("unresolved"), code);
+                    return;
+                }
+
+                if (state == QStringLiteral("executing")) {
+                    // The core may still be running the dry run.
+                    publishReviewUnresolved(requestId, QStringLiteral("executing"), code);
+                    return;
+                }
+
+                if (state != QStringLiteral("pending")) {
+                    // Indeterminate, or any recorded outcome: final here.
+                    publishReviewUnresolved(requestId,
+                        state == QStringLiteral("indeterminate")
+                            ? QStringLiteral("indeterminate")
+                            : QStringLiteral("closed"),
+                        code);
+                    refreshWalletTransactions();
+                    refreshPendingWalletTransactions();
+                    return;
+                }
+
+                // Pending: nothing was sent. Review controls come back only
+                // for the same eligible request in the same context.
+                const bool eligible =
+                    status.value(QStringLiteral("signingSource")).toString() ==
+                        QStringLiteral("software") &&
+                    status.value(QStringLiteral("accountId")).toString().toLower() ==
+                        expected.value(QStringLiteral("accountId")).toString() &&
+                    status.value(QStringLiteral("destinationAccountId")).toString().toLower() ==
+                        expected.value(QStringLiteral("destinationAccountId")).toString() &&
+                    status.value(QStringLiteral("amountLe16Hex")).toString().toLower() ==
+                        expected.value(QStringLiteral("amountLe16Hex")).toString() &&
+                    accountId().compare(expected.value(QStringLiteral("accountId")).toString(),
+                                        Qt::CaseInsensitive) == 0 &&
+                    accountKind() == QStringLiteral("public") &&
+                    walletState() == QStringLiteral("open");
+
+                // Not sent either way, so it may be cancelled from the list.
+                m_unresolvedReviews.remove(key);
+
+                if (!eligible) {
+                    publishReviewUnresolved(requestId, QStringLiteral("ineligible"), code);
+                    refreshPendingWalletTransactions();
+                    return;
+                }
+
+                m_sendPreparedForContext = true;
+                setSendPreparedJson(QString::fromUtf8(
+                    QJsonDocument(expected).toJson(QJsonDocument::Compact)));
+                publishReviewUnresolved(requestId, QStringLiteral("restored"), code);
+            },
+            Timeout(30000));
+}
+
+void FieldWalletBackend::refreshExecutionAvailability()
+{
+    // Constant for the life of the core process, but read from the core
+    // rather than assumed: only explicit booleans true with no blocker count.
+    QJsonObject status;
+    if (!parseObject(m_logos->field_wallet.wallet_status(), status)) {
+        setWalletExecutionAvailable(false);
+        setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
+        return;
+    }
+
+    const QJsonValue value = status.value(QStringLiteral("execution"));
+    const QJsonObject execution = value.toObject();
+    const QJsonValue submission = execution.value(QStringLiteral("submissionEnabled"));
+    const QJsonValue policy = execution.value(QStringLiteral("feePolicyApproved"));
+    const QString blocker = execution.value(QStringLiteral("blocker")).toString();
+
+    if (!value.isObject() || !submission.isBool() || !policy.isBool()) {
+        setWalletExecutionAvailable(false);
+        setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
+        return;
+    }
+
+    const bool available = submission.toBool() && policy.toBool() && blocker.isEmpty();
+    setWalletExecutionAvailable(available);
+    if (available)
+        setWalletExecutionBlocker(QString());
+    else if (!submission.toBool())
+        setWalletExecutionBlocker(QStringLiteral("submission_disabled"));
+    else if (!policy.toBool())
+        setWalletExecutionBlocker(QStringLiteral("fee_policy_unapproved"));
+    else
+        setWalletExecutionBlocker(blocker.left(64));
+}
+
+void FieldWalletBackend::publishExecuteOutcome(
+    const QString& attemptId,
+    qulonglong requestId,
+    const QString& state,
+    const QString& code,
+    const QString& reason,
+    const QString& txHash)
+{
+    QJsonObject outcome;
+    outcome.insert(QStringLiteral("attempt"), attemptId);
+    outcome.insert(QStringLiteral("requestId"), QString::number(requestId));
+    outcome.insert(QStringLiteral("state"), state);
+    outcome.insert(QStringLiteral("code"), code);
+    outcome.insert(QStringLiteral("reason"), reason);
+    outcome.insert(QStringLiteral("txHash"), txHash);
+    setSendExecuteOutcome(QString::fromUtf8(
+        QJsonDocument(outcome).toJson(QJsonDocument::Compact)));
+}
+
+void FieldWalletBackend::executeWalletSend(
+    QString attemptId,
+    qulonglong requestId)
+{
+    if (attemptId.isEmpty() || attemptId.size() > 64)
+        return;
+
+    auto refuse = [this, &attemptId, requestId](const QString& code) {
+        publishExecuteOutcome(attemptId, requestId, QStringLiteral("refused"), code);
+    };
+
+    // One execution at a time; a second confirmation is answered under its
+    // own attempt id and never reaches the core.
+    if (sendExecuteBusy()) {
+        refuse(QStringLiteral("execution_in_progress"));
+        return;
+    }
+
+    const QString attemptKey =
+        storagePath() + QLatin1Char('#') + QString::number(requestId);
+    if (m_sendAttemptedRequests.contains(attemptKey)) {
+        refuse(QStringLiteral("request_already_attempted"));
+        return;
+    }
+
+    if (m_unresolvedReviews.contains(attemptKey)) {
+        refuse(QStringLiteral("request_unresolved"));
+        return;
+    }
+
+    if (!walletExecutionAvailable()) {
+        refuse(walletExecutionBlocker().isEmpty()
+            ? QStringLiteral("submission_disabled")
+            : walletExecutionBlocker());
+        return;
+    }
+
+    if (walletExecutionUnsafe()) {
+        refuse(QStringLiteral("request_quarantined"));
+        return;
+    }
+
+    if (syncIncomplete()) {
+        refuse(QStringLiteral("wallet_sync_incomplete"));
+        return;
+    }
+
+    if (walletState() != QStringLiteral("open") || walletBusy() ||
+        walletSwitchBusy() || accountBusy() || !accountsLoaded() ||
+        accountKind() != QStringLiteral("public")) {
+        refuse(QStringLiteral("wallet_not_ready"));
+        return;
+    }
+
+    if (sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy()) {
+        refuse(QStringLiteral("operation_in_progress"));
+        return;
+    }
+
+    QJsonObject prepared;
+    if (!m_sendPreparedForContext ||
+        !parseObject(sendPreparedJson(), prepared) ||
+        prepared.value(QStringLiteral("requestId")).toString() !=
+            QString::number(requestId) ||
+        prepared.value(QStringLiteral("status")).toString() != QStringLiteral("pending") ||
+        prepared.value(QStringLiteral("signingSource")).toString() !=
+            QStringLiteral("software") ||
+        prepared.value(QStringLiteral("accountId")).toString().compare(
+            accountId(), Qt::CaseInsensitive) != 0) {
+        refuse(QStringLiteral("request_not_prepared"));
+        return;
+    }
+
+    QJsonObject review;
+    if (!parseObject(sendFeeReviewJson(), review) ||
+        review.value(QStringLiteral("requestId")).toString() !=
+            QString::number(requestId) ||
+        review.value(QStringLiteral("kind")).toString() != QStringLiteral("public")) {
+        refuse(QStringLiteral("fee_review_required"));
+        return;
+    }
+
+    setSendExecuteBusy(true);
+    setSendExecuteOutcome(QString());
+
+    const quint64 generation = m_sendContextGeneration;
+    const QString expectedStorage = storagePath();
+
+    m_logos
+        ->field_wallet
+        .wallet_execute_transactionAsyncResult(
+            requestId,
+            [this, attemptId, requestId, attemptKey, generation, expectedStorage](
+                logos::AsyncResult<QString> outcome) {
+                // Never dropped, even after a wallet or account change: the
+                // core may have broadcast, so the result is always shown.
+                setSendExecuteBusy(false);
+
+                // A fee review is consumed by any execution attempt; a new
+                // confirmation always needs a new review.
+                setSendFeeReviewJson(QString());
+
+                QString state;
+                QString code;
+                QString reason;
+                QString txHash;
+
+                QJsonObject result;
+                if (!outcome.ok() ||
+                    !parseLogged("execute_transaction", outcome.value, result)) {
+                    // No answer is not a refusal: the core may have sent it.
+                    state = QStringLiteral("indeterminate");
+                    code = QStringLiteral("execution_response_lost");
+                } else {
+                    const QJsonValue id = result.value(QStringLiteral("requestId"));
+                    const QString status = result.value(QStringLiteral("status")).toString();
+                    const bool ok = result.value(QStringLiteral("ok")).toBool();
+                    code = resultCode(result, QString());
+                    reason = result.value(QStringLiteral("reason")).toString().left(120);
+                    const QString hash = result.value(QStringLiteral("txHash")).toString();
+                    if (hash.size() <= 128)
+                        txHash = hash;
+
+                    if (id.isDouble() && id.toDouble() != static_cast<double>(requestId)) {
+                        state = QStringLiteral("indeterminate");
+                        code = QStringLiteral("execution_response_mismatch");
+                    } else if (status == QStringLiteral("submitted")) {
+                        state = QStringLiteral("submitted");
+                    } else if (status == QStringLiteral("failed") && !ok) {
+                        state = QStringLiteral("rejected");
+                    } else if (status == QStringLiteral("indeterminate") ||
+                               !status.isEmpty() || ok) {
+                        // Anything else that is not a plain refusal is unknown.
+                        state = QStringLiteral("indeterminate");
+                        if (code.isEmpty())
+                            code = QStringLiteral("execution_indeterminate");
+                    } else {
+                        // A refusal without a status: nothing was sent and the
+                        // request is still Pending in the core.
+                        state = QStringLiteral("refused");
+                        if (code.isEmpty())
+                            code = QStringLiteral("unknown_error");
+                    }
+                }
+
+                if (state != QStringLiteral("refused")) {
+                    m_sendAttemptedRequests.insert(attemptKey);
+                    // The prepared request is no longer Pending; it cannot be
+                    // confirmed again from this dialog.
+                    if (generation == m_sendContextGeneration) {
+                        m_sendPreparedForContext = false;
+                        setSendPreparedJson(QString());
+                    }
+                }
+
+                publishExecuteOutcome(attemptId, requestId, state, code, reason, txHash);
+
+                if (generation == m_sendContextGeneration &&
+                    storagePath() == expectedStorage &&
+                    walletState() == QStringLiteral("open")) {
+                    refreshWalletTransactions();
+                    refreshPendingWalletTransactions();
+                }
+            },
+            Timeout(180000));
+}
+
+void FieldWalletBackend::resumePendingWalletSend(
+    qulonglong requestId)
+{
+    if (sendBusy() || sendExecuteBusy() || sendReviewBusy() || sendCancelBusy())
+        return;
+
+    if (syncIncomplete()) {
+        setSendError(QStringLiteral(
+            "Chain sync is incomplete for this wallet, so balances may be out of date. "
+            "Restart Field Wallet and reopen the wallet to retry before sending."));
+        return;
+    }
+
+    if (m_sendPreparedForContext) {
+        setSendError(QStringLiteral(
+            "A transaction is already prepared for this account. "
+            "Switch or refresh the account before preparing another."));
+        return;
+    }
+
+    if (walletState() != QStringLiteral("open") || walletBusy() ||
+        walletSwitchBusy() || accountBusy() || !accountsLoaded() ||
+        accountKind() != QStringLiteral("public") || accountId().isEmpty()) {
+        setSendError(QStringLiteral("Select an available public software account."));
+        return;
+    }
+
+    setSendError(QString());
+    setSendPreparedJson(QString());
+    setSendReviewError(QString());
+    setSendFeeReviewJson(QString());
+    setSendBusy(true);
+
+    const quint64 generation = m_sendContextGeneration;
+    const QString expectedStorage = storagePath();
+    const QString expectedSender = accountId().toLower();
+
+    // The saved request is re-read from the core and verified, never taken
+    // from the list the UI shows.
+    m_logos->field_wallet
+        .wallet_get_transaction_statusAsyncResult(
+            requestId,
+            [this, requestId, generation, expectedStorage, expectedSender](
+                logos::AsyncResult<QString> response) {
+                if (generation != m_sendContextGeneration)
+                    return;
+
+                auto fail = [this](const QString& message) {
+                    setSendPreparedJson(QString());
+                    setSendError(message);
+                    setSendBusy(false);
+                };
+
+                if (storagePath() != expectedStorage ||
+                    accountId().toLower() != expectedSender ||
+                    walletSwitchBusy()) {
+                    fail(QStringLiteral("Wallet context changed."));
+                    return;
+                }
+
+                QJsonObject status;
+                if (!response.ok() || !parseObject(response.value, status) ||
+                    !status.value(QStringLiteral("ok")).toBool()) {
+                    fail(QStringLiteral("Could not verify the saved request."));
+                    return;
+                }
+
+                const QJsonValue id = status.value(QStringLiteral("requestId"));
+                const QString sender =
+                    status.value(QStringLiteral("accountId")).toString().toLower();
+                const QString recipient =
+                    status.value(QStringLiteral("destinationAccountId")).toString().toLower();
+                const QString amount =
+                    status.value(QStringLiteral("amountLe16Hex")).toString().toLower();
+
+                auto isLowerHex = [](const QString& text, int length) {
+                    if (text.size() != length)
+                        return false;
+                    for (const QChar c : text) {
+                        const ushort u = c.unicode();
+                        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f')))
+                            return false;
+                    }
+                    return true;
+                };
+
+                if (!id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
+                    sender != expectedSender || !isLowerHex(recipient, 64) ||
+                    !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
+                    status.value(QStringLiteral("signingSource")).toString() !=
+                        QStringLiteral("software") ||
+                    status.value(QStringLiteral("status")).toString() !=
+                        QStringLiteral("pending")) {
+                    fail(QStringLiteral("The saved request cannot be resumed."));
+                    return;
+                }
+
+                QJsonObject verified;
+                verified.insert(QStringLiteral("requestId"), QString::number(requestId));
+                verified.insert(QStringLiteral("accountId"), sender);
+                verified.insert(QStringLiteral("destinationAccountId"), recipient);
+                verified.insert(QStringLiteral("amountLe16Hex"), amount);
+                verified.insert(QStringLiteral("signingSource"), QStringLiteral("software"));
+                verified.insert(QStringLiteral("status"), QStringLiteral("pending"));
+                verified.insert(QStringLiteral("resumed"), true);
+
+                // The journal shows it Pending: any earlier unanswered
+                // preview of it provably sent nothing.
+                m_unresolvedReviews.remove(
+                    expectedStorage + QLatin1Char('#') + QString::number(requestId));
+
+                m_sendPreparedForContext = true;
+                setSendPreparedJson(QString::fromUtf8(
+                    QJsonDocument(verified).toJson(QJsonDocument::Compact)));
+                setSendError(QString());
+                setSendBusy(false);
+            },
+            Timeout(30000));
 }
 
 namespace {

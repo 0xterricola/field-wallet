@@ -55,6 +55,25 @@ class FieldWalletBackend
     PROP(bool sendRecoveryBusy READONLY)
     PROP(QString sendRecoveryError READONLY)
     PROP(QString sendPendingTransactionsJson READONLY)
+    // Read-only mirror of the core execution gates from wallet_status
+    // (submission master switch, approved fee policy). Execution re-checks
+    // every gate in the core; this only explains why confirmation is off.
+    PROP(bool walletExecutionAvailable READONLY)
+    PROP(QString walletExecutionBlocker READONLY)
+    // Wallet-owned execution of the prepared, fee-reviewed request through
+    // wallet_execute_transaction (never the provider approval endpoint).
+    // Outcome of the latest executeWalletSend, as compact JSON
+    // {"attempt", "requestId", "state", "code", "reason", "txHash"} where
+    // state is refused | submitted | rejected | indeterminate. Set once per
+    // attempt so the caller can match its own confirmation.
+    PROP(bool sendExecuteBusy READONLY)
+    // A dispatched fee preview without a verified answer (lost, malformed or
+    // naming another request), as compact JSON {"requestId", "state", "code"}
+    // where state is checking | unresolved | executing | indeterminate |
+    // closed | ineligible | restored. Until the core journal shows the
+    // request Pending, it is blocked for review, confirmation and cancel.
+    PROP(QString sendReviewUnresolvedJson READONLY)
+    PROP(QString sendExecuteOutcome READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
@@ -88,6 +107,9 @@ class FieldWalletBackend
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))
+    SLOT(void resumePendingWalletSend(qulonglong requestId))
+    SLOT(void reconcileWalletReview(qulonglong requestId))
     SLOT(void refreshWalletTransactions())
     SLOT(void pollWalletTransaction(qulonglong requestId))
     SLOT(void refreshZoneBinding())

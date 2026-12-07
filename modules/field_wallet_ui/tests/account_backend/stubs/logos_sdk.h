@@ -63,8 +63,21 @@ struct State {
     qulonglong lastPollId = 0;
     std::function<void()> pendingPoll;
     int reviews = 0;
+    bool reviewTransportFailure = false;
     qulonglong lastReviewId = 0;
     std::function<void()> pendingReview;
+    // Wallet-owned execution (wallet_execute_transaction).
+    QString walletExecuteReply;
+    bool walletExecuteTransportFailure = false;
+    int walletExecutes = 0;
+    qulonglong lastWalletExecuteId = 0;
+    std::function<void()> pendingWalletExecute;
+    // Test-only: report the core execution gates as open in wallet_status.
+    // The real gates stay closed; this exercises the UI path only.
+    bool executionGatesOpen = false;
+    // Replaces the wallet_status "execution" object; Null = core default.
+    QJsonValue executionStatusOverride;
+
     QString approvalListReply;
     QString approvalRejectReply;
     QString approvalExecuteReply;
@@ -190,7 +203,12 @@ struct TestFieldWallet {
                     {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
                     {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"}}}})
             : st.reviewReply;
-        st.pendingReview = [cb, reply]() {
+        const bool fail = st.reviewTransportFailure;
+        st.pendingReview = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
             cb(logos::AsyncResult<QString>{reply, {}});
         };
     }
@@ -296,11 +314,48 @@ struct TestFieldWallet {
     }
 
     QString wallet_status() {
-        if (!account_test::state.statusReply.isEmpty())
-            return account_test::state.statusReply;
-        return account_test::encode({{"ok", true}, {"state", "open"},
-            {"configPath", account_test::state.storage + ".config"},
-            {"storagePath", account_test::state.storage}, {"syncComplete", true}});
+        const auto& st = account_test::state;
+        if (!st.statusReply.isEmpty())
+            return st.statusReply;
+        QJsonObject status{{"ok", true}, {"state", "open"},
+            {"configPath", st.storage + ".config"},
+            {"storagePath", st.storage}, {"syncComplete", true}};
+        // Mirrors the core: both gates closed unless a test opens them.
+        if (st.executionStatusOverride.isUndefined()) {
+            // Field omitted entirely.
+        } else if (!st.executionStatusOverride.isNull()) {
+            status.insert("execution", st.executionStatusOverride);
+        } else if (st.executionGatesOpen) {
+            status.insert("execution", QJsonObject{
+                {"submissionEnabled", true}, {"feePolicyApproved", true}, {"blocker", ""}});
+        } else {
+            status.insert("execution", QJsonObject{
+                {"submissionEnabled", false}, {"feePolicyApproved", false},
+                {"blocker", "submission_disabled"}});
+        }
+        return account_test::encode(status);
+    }
+
+    template<class Callback>
+    void wallet_execute_transactionAsyncResult(
+        qulonglong requestId, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.walletExecutes;
+        st.lastWalletExecuteId = requestId;
+        const QString reply = st.walletExecuteReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"status", "submitted"}, {"txHash", QString(64, 'e')}})
+            : st.walletExecuteReply;
+        const bool fail = st.walletExecuteTransportFailure;
+        st.pendingWalletExecute = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
     }
     QString wallet_list_saved() {
         if (!account_test::state.savedWalletsReply.isEmpty())
