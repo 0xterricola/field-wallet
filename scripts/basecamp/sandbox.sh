@@ -64,6 +64,19 @@
 #                  any TCP listener in Basecamp's process tree, or an operator
 #                  client seen while Basecamp runs. In every other session both
 #                  variables are removed from Basecamp's environment.
+#                  Live isolation checkpoint: each launch gets a fresh session
+#                  nonce (FIELD_WALLET_TESTNET_SESSION) and any earlier
+#                  authorization is deleted. Field's core refuses submission
+#                  until this script, while Basecamp runs, writes an owner-only
+#                  <disposable>/.field-wallet-testnet-authorization for that
+#                  nonce after a check in which the policy is installed, no
+#                  denial is logged, the profile holds only Field and LEZ Core,
+#                  Basecamp is fully visible to lsof, no TCP listener or
+#                  inspector port exists, no logosctl runs and no process
+#                  outside Basecamp holds profile or wallet files. It renews it
+#                  every check (about 5 s; the core treats it as stale after
+#                  15 s) and revokes it for the rest of the session on any
+#                  violation, when Basecamp ends and when this script exits.
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -251,9 +264,36 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
   [ -L "$DROOT" ] && die "disposable root is a symlink: $DROOT"
   printf 'field-wallet-v04-disposable\n' > "$DROOT/.field-wallet-v04-disposable"
-  TESTNET_ENV=(FIELD_WALLET_V04_DISPOSABLE_ROOT="$DROOT" FIELD_WALLET_TESTNET_SUBMISSION_ZONE="$TESTNET_ZONE")
-  note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…)"
+  # Live isolation checkpoint (src/testnet_activation.h): a fresh nonce binds
+  # authorization to this Basecamp launch; any earlier checkpoint is removed,
+  # and nothing authorizes submission until this session's live checks pass.
+  TESTNET_SESSION="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  [ ${#TESTNET_SESSION} = 32 ] || die "could not generate a session nonce"
+  AUTH="$DROOT/.field-wallet-testnet-authorization"
+  rm -f "$AUTH" "$DROOT"/.field-wallet-testnet-authorization.* || die "cannot remove a previous checkpoint"
+  [ -e "$AUTH" ] && die "a previous checkpoint could not be removed: $AUTH"
+  : > "$SBX/testnet-monitor.txt"
+  TESTNET_ENV=(FIELD_WALLET_V04_DISPOSABLE_ROOT="$DROOT" FIELD_WALLET_TESTNET_SUBMISSION_ZONE="$TESTNET_ZONE"
+               FIELD_WALLET_TESTNET_SESSION="$TESTNET_SESSION")
+  note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…, session ${TESTNET_SESSION:0:8}…)"
 fi
+# Authorization state for the testnet monitor: never issued before the first
+# live checkpoint passes; revoked for the rest of the session on a violation,
+# when Basecamp ends, and when this script exits for any reason.
+AUTH_ISSUED=0; AUTH_REVOKED=0; AUTH_FIRST=""; AUTH_LAST=""
+auth_write() {  # STATE CHECK
+  [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
+  python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" ||
+    echo "$(date +%T) could not write authorization state $1" >> "$SBX/testnet-monitor.txt"
+}
+auth_revoke() {  # REASON
+  [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
+  auth_write revoked "${checks:-0}"
+  if [ $AUTH_REVOKED = 0 ]; then
+    AUTH_REVOKED=1; echo "$(date +%T) REVOKED: $1" >> "$SBX/testnet-monitor.txt"
+  fi
+}
+[ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] && trap 'auth_revoke "monitor exited"' EXIT
 DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
 DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
 case "$DISPLAY_MODE" in
@@ -274,7 +314,7 @@ if [ -n "${SANDBOX_B1_PROBE_FIXTURE:-}" ]; then
   note "TEST ONLY: field_b1_probe enabled for this session (fixture ${SANDBOX_B1_PROBE_FIXTURE#$SBX/})"
 fi
 env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD \
-    -u FIELD_WALLET_TESTNET_SUBMISSION_ZONE -u FIELD_WALLET_V04_DISPOSABLE_ROOT -u LOGOS_ACCESS_POLICY \
+    -u FIELD_WALLET_TESTNET_SUBMISSION_ZONE -u FIELD_WALLET_V04_DISPOSABLE_ROOT -u FIELD_WALLET_TESTNET_SESSION -u LOGOS_ACCESS_POLICY \
     HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
     FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} ${TESTNET_ENV[@]+"${TESTNET_ENV[@]}"} \
     "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
@@ -320,24 +360,56 @@ PY
 checks=0; insp_fail=0; visible=0
 while kill -0 $BC 2>/dev/null; do
   pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
+  it_visible=0; it_insp=0
   if "$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
-    visible=1
+    visible=1; it_visible=1
   else
     insp_fail=1; echo "$(date +%T) lsof cannot see Basecamp: $(cat "$SBX/lsof.err")" >> "$SBX/inspector.txt"
   fi
   out="$(lsof -nP -w -a -p "$pids" -iTCP:3768 -sTCP:LISTEN 2>&1)"; rc=$?
-  if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
-  elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
+  if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
+  elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
   for a in 127.0.0.1 ::1 $(ifaddrs); do
-    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
+    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; it_insp=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
   done
-  lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 >> "$SBX/listeners-seen.txt"
+  it_listeners="$(lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2)"
+  [ -n "$it_listeners" ] && printf '%s\n' "$it_listeners" >> "$SBX/listeners-seen.txt"
   ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
-  pgrep -fl logosctl >> "$SBX/operators-seen.txt" 2>/dev/null
+  it_operators="$(pgrep -fl logosctl 2>/dev/null)"
+  [ -n "$it_operators" ] && printf '%s\n' "$it_operators" >> "$SBX/operators-seen.txt"
   lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
     awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
-  checks=$((checks + 1)); sleep 5
+  checks=$((checks + 1))
+  if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] && [ $AUTH_REVOKED = 0 ]; then
+    # Live isolation checkpoint over this check's evidence only.
+    hard=""; soft=""
+    [ -n "$it_operators" ] && hard="$hard; operator client: $(echo $it_operators)"
+    [ -n "$it_listeners" ] && hard="$hard; TCP listener: $(printf '%s' "$it_listeners" | awk '{print $1, $9}' | tr '\n' ' ')"
+    [ $it_insp = 1 ] && hard="$hard; inspector port check failed"
+    python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials-live.txt" ||
+      hard="$hard; access-policy denial: $(head -1 "$SBX/policy-denials-live.txt")"
+    python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
+      > "$SBX/lez-competitors-live.txt" || hard="$hard; $(head -1 "$SBX/lez-competitors-live.txt")"
+    lsof -nP -w -F p +D "$PROFILE" +D "$DROOT" 2>/dev/null > "$SBX/holders-live.txt"
+    python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $(tree $BC) $(tree $$) > "$SBX/foreign-live.txt" ||
+      hard="$hard; process outside Basecamp holds profile or wallet files: $(tr '\n' ' ' < "$SBX/foreign-live.txt")"
+    [ $it_visible = 1 ] || soft="$soft; Basecamp not fully visible to lsof"
+    grep -q 'Installing inter-module access policy:' "$LOG" || soft="$soft; access policy installation not logged"
+    # Before the first authorization, only visibility and startup may delay
+    # it; anything else, and anything at all afterwards, revokes for good.
+    if [ -n "$hard" ] || { [ -n "$soft" ] && [ $AUTH_ISSUED = 1 ]; }; then
+      auth_revoke "check $checks:${hard}${soft}"
+    elif [ -z "$soft" ]; then
+      auth_write authorized "$checks"
+      [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
+      AUTH_LAST=$checks
+    else
+      echo "$(date +%T) waiting at check $checks:$soft" >> "$SBX/testnet-monitor.txt"
+    fi
+  fi
+  sleep 5
 done
+auth_revoke "Basecamp ended"
 wait $BC 2>/dev/null
 
 echo; echo "=== results" | tee -a "$REP"
@@ -497,6 +569,16 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   [ -s "$SBX/operators-seen.txt" ] &&
     fail "testnet: operator client seen while Basecamp ran: $(sort -u "$SBX/operators-seen.txt" | tr '\n' ';')" ||
     pass "testnet: no operator client (logosctl) seen while Basecamp ran ($checks checks)"
+  if [ $AUTH_ISSUED = 1 ]; then
+    pass "testnet: live isolation checkpoint passed at check $AUTH_FIRST (last renewed at check ${AUTH_LAST:-$AUTH_FIRST})"
+  else
+    fail "testnet: the live isolation checkpoint never passed; submission was never authorized"
+  fi
+  if grep -q 'REVOKED: check' "$SBX/testnet-monitor.txt" 2>/dev/null; then
+    fail "testnet: authorization revoked during the session: $(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt")"
+  else
+    pass "testnet: authorization revoked only at the end of the session ($(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt" | cut -d' ' -f3-))"
+  fi
   wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$SBX/disposable/*" 2>/dev/null | sed "s#^$SBX/##")"
   [ -z "$wallets_outside" ] && pass "testnet: every wallet in the sandbox is inside the disposable root" ||
     note "testnet: wallets outside the disposable root (Field refuses to send from them): $(echo $wallets_outside)"

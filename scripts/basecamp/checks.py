@@ -38,6 +38,13 @@
   checks.py policy-denials LOG
       Print every "access policy denies 'A' -> 'B'" line of a Basecamp log;
       exit 1 if there is any (another module tried a call the policy refuses).
+  checks.py authorization-write FILE SESSION STATE MONITOR_PID BASECAMP_PID CHECK
+      Atomically write the testnet live-isolation authorization that Field's
+      core reads (src/testnet_activation.h): owner-only, heartbeat = now.
+      STATE is authorized or revoked.
+  checks.py foreign-holders LSOF_F_OUTPUT ALLOWED_PID...
+      LSOF_F_OUTPUT is `lsof -F p` output for the profile and wallet folders.
+      Print every holding PID not in ALLOWED_PID; exit 1 if there is any.
 """
 import os, plistlib, re, socket, sys
 
@@ -263,6 +270,44 @@ def policy_denials(log_text):
     return [m.group(0) for m in POLICY_DENIAL.finditer(log_text)]
 
 
+AUTHORIZATION_STATES = ("authorized", "revoked")
+
+
+def write_authorization(path, session, state, monitor_pid, basecamp_pid, check, now=None):
+    """Atomic, owner-only write of the testnet authorization (schema v1)."""
+    import json, tempfile, time
+    if state not in AUTHORIZATION_STATES:
+        raise ValueError("state must be authorized or revoked")
+    if not re.fullmatch(r"[0-9a-f]{32}", session):
+        raise ValueError("session must be 32 lowercase hex characters")
+    doc = {"version": 1, "session": session, "state": state,
+           "heartbeat": int(time.time() if now is None else now),
+           "monitorPid": int(monitor_pid), "basecampPid": int(basecamp_pid),
+           "checks": int(check)}
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", dir=folder)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return doc
+
+
+def foreign_holders(lsof_output, allowed):
+    allowed = {str(p) for p in allowed}
+    holders = {line[1:] for line in lsof_output.splitlines() if line.startswith("p") and line[1:].isdigit()}
+    return sorted(holders - allowed, key=int)
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__); return 2
@@ -328,6 +373,22 @@ def main(argv):
         found = lez_competitors(argv[2:])
         for f in found:
             print("COMPETITOR  " + f)
+        return 1 if found else 0
+    if cmd == "authorization-write":
+        try:
+            write_authorization(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
+        except (OSError, ValueError, IndexError) as e:
+            print("authorization-write: %s" % e, file=sys.stderr)
+            return 2
+        return 0
+    if cmd == "foreign-holders":
+        try:
+            found = foreign_holders(open(argv[2]).read(), argv[3:])
+        except OSError:
+            return 2
+        for pid in found:
+            ps = os.popen("ps -o command= -p %s 2>/dev/null" % pid).read().strip()[:120]
+            print("FOREIGN  pid %s %s" % (pid, ps))
         return 1 if found else 0
     if cmd == "policy-denials":
         try:
