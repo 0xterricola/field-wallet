@@ -231,6 +231,7 @@ Item {
             fakeBackend.sendExecuteOutcome = ""
             fakeBackend.sendReviewBusy = false
             fakeBackend.sendReviewError = ""
+            fakeBackend.sendError = ""
             fakeBackend.sendFeeReviewJson = ""
             fakeBackend.sendPreparedJson = ""
             fakeBackend.sendPendingTransactionsJson = "[]"
@@ -1095,6 +1096,45 @@ Item {
             unresolved("restored")
             tryVerify(function() { return findChild(item, "cancelPendingButton").visible })
             verify(findChild(item, "resumePendingButton").visible)
+        }
+        function test_equivalentTransferRefusalIsExplained() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = sendRecipientId
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendError = "An identical transfer from this wallet (same sender, recipient and amount) (request 7) was already submitted or has an unknown outcome. Sending it again could pay twice."
+            var error = findChild(view, "sendPreparationError")
+            tryVerify(function() { return error.visible })
+            verify(error.text.indexOf("could pay twice") >= 0)
+            verify(send.preparedTransaction === null)
+            verify(!send.canConfirm)
+            fakeBackend.sendError = ""
+
+            // At review or execution the code is explained, with no override.
+            verify(view.executionCodeText("equivalent_transfer_unresolved")
+                       .indexOf("could pay twice") >= 0)
+            verify(view.executionCodeText("equivalent_transfer_unresolved")
+                       .indexOf("stays blocked") >= 0)
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            send.close()
+            send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "equivalent_transfer_unresolved")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+            verify(outcome.text.indexOf("could pay twice") >= 0)
+            verify(outcome.text.indexOf("equivalent_transfer_unresolved") >= 0)
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendReviewError = "review: equivalent_transfer_unresolved"
+            var refusal = findChild(view, "sendReviewRefusal")
+            tryVerify(function() { return refusal.visible })
+            verify(refusal.text.indexOf("could pay twice") >= 0)
+            verify(!send.canConfirm)
         }
         // ---- Onboarding and usability (discovery first) ----
         function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }

@@ -719,6 +719,8 @@ Rectangle {
         case "execution_in_progress":
         case "operation_in_progress":
             text = "Another wallet operation is in progress. Wait for it to finish."; break
+        case "equivalent_transfer_unresolved":
+            text = "An identical transfer from this wallet (same sender, recipient and amount) was already submitted or has an unknown outcome. Sending it again could pay twice. Check that transfer's status in Activity; once the wallet confirms its outcome you can send again. If its outcome cannot be confirmed, this transfer stays blocked."; break
         case "request_already_attempted":
             text = "This request was already submitted once and is never sent again."; break
         case "request_not_prepared":
@@ -5122,6 +5124,7 @@ Text {
                 }
 
                 Text {
+                    objectName: "sendPreparationError"
                     Layout.fillWidth: true
                     visible: sendDialog.preparationError.length > 0
                     text: sendDialog.preparationError

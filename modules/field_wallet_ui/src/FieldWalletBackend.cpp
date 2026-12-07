@@ -2064,6 +2064,26 @@ void FieldWalletBackend::invalidateSendPreparation()
     setZoneBindingBusy(false);
 }
 
+namespace {
+
+// The core refused a transfer equivalent to one that is executing, was
+// submitted, or has an unknown outcome. There is no override.
+QString equivalentTransferMessage(const QJsonValue& blockingId)
+{
+    const QString request = blockingId.isDouble() && blockingId.toDouble() >= 1
+        ? QStringLiteral(" (request %1)").arg(
+              static_cast<qulonglong>(blockingId.toDouble()))
+        : QString();
+    return QStringLiteral(
+        "An identical transfer from this wallet (same sender, recipient and amount)%1 "
+        "was already submitted or has an unknown outcome. Sending it again could pay "
+        "twice, so Field Wallet will not prepare it. Check that transfer's status in "
+        "Activity. Once the wallet confirms its outcome, you can send again; if its "
+        "outcome cannot be confirmed, this transfer stays blocked.").arg(request);
+}
+
+} // namespace
+
 void FieldWalletBackend::prepareWalletSend(
     QString sender,
     QString recipient,
@@ -2176,6 +2196,16 @@ void FieldWalletBackend::prepareWalletSend(
                 }
 
                 QJsonObject prepared;
+
+                if (outcome.ok() &&
+                    parseObject(outcome.value, prepared) &&
+                    !prepared.value(QStringLiteral("ok")).toBool() &&
+                    prepared.value(QStringLiteral("code")).toString() ==
+                        QStringLiteral("equivalent_transfer_unresolved")) {
+                    fail(equivalentTransferMessage(
+                        prepared.value(QStringLiteral("equivalentRequestId"))));
+                    return;
+                }
 
                 if (!outcome.ok() ||
                     !parseObject(outcome.value, prepared) ||
