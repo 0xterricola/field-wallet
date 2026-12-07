@@ -821,6 +821,83 @@ private slots:
         QCOMPARE(st.reviews, 2);
     }
 
+    void equivalentTransferRefusalIsExplainedAtPreparation() {
+        auto& st = account_test::state;
+        st.sendPrepareReply = account_test::encode({{"ok", false},
+            {"code", "equivalent_transfer_unresolved"}, {"equivalentRequestId", 7}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        account_test::finishSendPrepare();
+        QVERIFY(!backend.sendBusy());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QCOMPARE(st.sendStatusQueries, 0);
+        QVERIFY(backend.sendError().contains("(request 7)"));
+        QVERIFY(backend.sendError().contains("could pay twice"));
+        QVERIFY(backend.sendError().contains("stays blocked"));
+        // Nothing to confirm or override.
+        backend.executeWalletSend("a", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("submission_disabled"));
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
+    void lostSubmissionThenRestartRefusesTheEquivalentTransfer() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        st.walletExecuteTransportFailure = true;
+        {
+            FieldWalletBackend backend;
+            prepareReviewedSend(backend);
+            backend.executeWalletSend("attempt", 42);
+            st.pendingWalletExecute();
+            QCOMPARE(executeOutcome(backend).value("state").toString(), QString("indeterminate"));
+            QCOMPARE(executeOutcome(backend).value("code").toString(),
+                     QString("execution_response_lost"));
+        }
+        // A new UI process: the in-memory attempt list is gone; the core's
+        // persisted journal refuses the equivalent transfer under a new ID.
+        st.sendPrepares = 0;
+        st.pendingSendPrepares.clear();
+        st.sendPrepareReply = account_test::encode({{"ok", false},
+            {"code", "equivalent_transfer_unresolved"}, {"equivalentRequestId", 42}});
+        FieldWalletBackend restarted;
+        restarted.refreshWallet();
+        restarted.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        account_test::finishSendPrepare();
+        QCOMPARE(st.sendPrepares, 1);
+        QVERIFY(restarted.sendPreparedJson().isEmpty());
+        QVERIFY(restarted.sendError().contains("(request 42)"));
+        QCOMPARE(st.walletExecutes, 1);
+    }
+
+    void equivalentTransferRefusalAtReviewAndExecutionIsReported() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        // A preview refused by the core: nothing was simulated or sent.
+        st.reviewReply = account_test::encode({{"ok", false},
+            {"code", "equivalent_transfer_unresolved"}, {"equivalentRequestId", 7}});
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        QCOMPARE(backend.sendReviewError(), QString("review: equivalent_transfer_unresolved"));
+        QVERIFY(backend.sendReviewUnresolvedJson().isEmpty());
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+
+        // Refused at execution (an equivalent became unresolved after review).
+        init();
+        st.executionGatesOpen = true;
+        st.walletExecuteReply = account_test::encode({{"ok", false},
+            {"code", "equivalent_transfer_unresolved"}, {"equivalentRequestId", 7}});
+        FieldWalletBackend second;
+        prepareReviewedSend(second);
+        second.executeWalletSend("attempt", 42);
+        st.pendingWalletExecute();
+        QCOMPARE(executeOutcome(second).value("state").toString(), QString("refused"));
+        QCOMPARE(executeOutcome(second).value("code").toString(),
+                 QString("equivalent_transfer_unresolved"));
+    }
+
     void resumedPendingRequestIsVerifiedFromTheCore() {
         auto& st = account_test::state;
         st.executionGatesOpen = true;
