@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The testnet activation session and package stay narrowly scoped (static checks)."""
-import os, re, unittest
+import json, os, re, signal, subprocess, tempfile, time, unittest
 
 WT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -75,9 +75,220 @@ class TestnetLiveCheckpoint(unittest.TestCase):
         self.assertIn('auth_revoke "Basecamp ended"', loop)
         self.assertIn("trap 'auth_revoke \"monitor exited\"' EXIT", self.sandbox)
         # The heartbeat interval stays well inside the core's freshness limit.
-        self.assertIn("sleep 5", loop)
+        self.assertIn("sleep 5 >/dev/null 2>&1 & wait $!", loop)
         core = read("modules/field_wallet/src/testnet_activation.h")
         self.assertIn("kTestnetAuthorizationMaxAgeSeconds = 15", core)
+
+
+SESSION = "0123456789abcdef0123456789abcdef"
+AUTH_NAME = ".field-wallet-testnet-authorization"
+
+
+def pid_alive(pid):
+    """Field's core check (testnet_activation.h processAlive): kill(pid, 0) == 0."""
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+
+
+def wait_dead(pid, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                return True
+        except ChildProcessError:
+            pass
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not pid_alive(pid)
+
+
+@unittest.skipIf(os.geteuid() == 0, "needs a non-root user: root ignores the read-only folder that injects the write failure")
+class TestnetRevocationFailure(unittest.TestCase):
+    """The monitor's real authorization code from sandbox.sh, sourced into a harness."""
+
+    def setUp(self):
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        begin = sandbox.index("# --- testnet authorization (begin")
+        end = sandbox.index("# --- testnet authorization (end) ---")
+        self.block = sandbox[begin:end]
+        self.dir = tempfile.mkdtemp()
+        self.droot = os.path.join(self.dir, "disposable")
+        os.mkdir(self.droot, 0o700)
+        self.auth = os.path.join(self.droot, AUTH_NAME)
+        with open(os.path.join(self.dir, "auth-block.sh"), "w") as f:
+            f.write(self.block)
+
+    def tearDown(self):
+        os.chmod(self.droot, 0o700)
+
+    def harness(self, steps):
+        """Run the monitor's authorization code with a stand-in Basecamp."""
+        script = """set -uo pipefail
+SANDBOX_TESTNET_SUBMISSION=1
+CHECKS={checks}
+SBX={sbx}
+AUTH={auth}
+TESTNET_SESSION={session}
+checks=0
+sleep 300 >/dev/null 2>&1 &
+BC=$!
+echo "$BC" > "$SBX/basecamp.pid"
+. "$SBX/auth-block.sh"
+{steps}
+echo MONITOR_CONTINUES
+""".format(checks=os.path.join(WT, "scripts", "basecamp", "checks.py"), sbx=self.dir,
+           auth=self.auth, session=SESSION, steps=steps)
+        path = os.path.join(self.dir, "harness.sh")
+        with open(path, "w") as f:
+            f.write(script)
+        return subprocess.Popen(["bash", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+
+    def authorization(self):
+        with open(self.auth) as f:
+            return json.load(f)
+
+    def basecamp_pid(self):
+        with open(os.path.join(self.dir, "basecamp.pid")) as f:
+            return int(f.read())
+
+    def monitor_log(self):
+        with open(os.path.join(self.dir, "testnet-monitor.txt")) as f:
+            return f.read()
+
+    def test_failed_revocation_after_authorization_ends_monitor_and_basecamp_at_once(self):
+        # An authorized checkpoint exists; a violation then triggers a
+        # revocation whose write fails (the folder became read-only).
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+checks=2
+chmod 500 "$SBX/disposable"
+date +%s.%N > "$SBX/failure-start"
+auth_revoke "check 2: injected violation"
+""")
+        out, err = proc.communicate(timeout=20)
+        exited = time.time()
+        with open(os.path.join(self.dir, "failure-start")) as f:
+            started = float(f.read())
+        # No grace period: from the failed revocation (including the write
+        # attempt itself) to the monitor's exit takes well under a second,
+        # not the old two-second TERM wait.
+        self.assertLess(exited - started, 1.0)
+        self.assertEqual(proc.returncode, 3, out + err)
+        self.assertNotIn("MONITOR_CONTINUES", out)
+        self.assertIn("revocation could not be written", err)
+        # The write really failed: the file still says authorized, with a
+        # heartbeat that would not yet be stale ...
+        doc = self.authorization()
+        self.assertEqual(doc["state"], "authorized")
+        self.assertEqual(doc["session"], SESSION)
+        self.assertLessEqual(time.time() - doc["heartbeat"], 15)
+        # ... but the monitor it names is gone, so the core's liveness check
+        # refuses it now (testnet_isolation_monitor_lost), and Basecamp is down.
+        self.assertTrue(wait_dead(doc["monitorPid"], 1.0), "monitor still alive")
+        self.assertFalse(pid_alive(doc["monitorPid"]))
+        # SIGKILLed before the monitor exited: gone without a grace period.
+        self.assertTrue(wait_dead(self.basecamp_pid(), 0.5), "Basecamp stand-in still running")
+        print("\n    failed revocation to monitor exit: %.3f s" % (exited - started))
+        log = self.monitor_log()
+        self.assertIn("could not write authorization state revoked", log)
+        self.assertIn("FAIL-CLOSED: revocation not persisted (check 2: injected violation); Basecamp killed", log)
+        self.assertNotIn("REVOKED: check 2", log)
+
+    def test_failed_renewal_and_revocation_fail_closed(self):
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+checks=2
+chmod 500 "$SBX/disposable"
+if auth_write authorized "$checks"; then exit 8; else auth_revoke "check 2: authorization renewal not written"; fi
+""")
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 3, out + err)
+        doc = self.authorization()
+        self.assertEqual(doc["checks"], 1)
+        self.assertFalse(pid_alive(doc["monitorPid"]))
+        self.assertTrue(wait_dead(self.basecamp_pid(), 3.0))
+
+    def test_failed_revocation_on_exit_cleanup_is_not_swallowed(self):
+        # The EXIT handler's own revocation fails: the monitor still ends with
+        # a failure status and ends Basecamp.
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+chmod 500 "$SBX/disposable"
+exit 0
+""")
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 3, out + err)
+        self.assertIn("FAIL-CLOSED: revocation not persisted (monitor exited)", self.monitor_log())
+        self.assertTrue(wait_dead(self.basecamp_pid(), 3.0))
+        self.assertFalse(pid_alive(self.authorization()["monitorPid"]))
+
+    def test_terminating_the_monitor_revokes(self):
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+echo READY
+sleep 30 >/dev/null 2>&1 & wait $!
+""")
+        line = proc.stdout.readline()
+        self.assertEqual(line.strip(), "READY")
+        os.kill(proc.pid, signal.SIGTERM)
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143, out + err)
+        doc = self.authorization()
+        self.assertEqual(doc["state"], "revoked")
+        self.assertFalse(pid_alive(doc["monitorPid"]))
+        try:
+            os.kill(self.basecamp_pid(), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def test_successful_revocation_keeps_the_monitor_and_session(self):
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+checks=2
+auth_revoke "check 2: injected violation"
+auth_revoke "later"
+kill "$BC"
+""")
+        out, err = proc.communicate(timeout=20)
+        self.assertIn("MONITOR_CONTINUES", out)
+        doc = self.authorization()
+        self.assertEqual(doc["state"], "revoked")
+        self.assertEqual(doc["checks"], 2)
+        log = self.monitor_log()
+        self.assertEqual(log.count("REVOKED:"), 1)
+        self.assertNotIn("FAIL-CLOSED", log)
+
+    def test_fail_closed_path_has_no_grace_period(self):
+        fail_closed = self.block[self.block.index("auth_fail_closed() {"):]
+        fail_closed = fail_closed[:fail_closed.index("\n}\n")]
+        kill = self.block[self.block.index("session_kill_now() {"):]
+        kill = kill[:kill.index("\n}\n")]
+        # Basecamp is killed before anything else is done, with SIGKILL and
+        # no wait, and the monitor then exits with status 3.
+        self.assertLess(fail_closed.index("session_kill_now"), fail_closed.index("echo"))
+        self.assertLess(fail_closed.index("session_kill_now"), fail_closed.index("exit 3"))
+        self.assertIn("kill -KILL", kill)
+        for slow in ("-TERM", "sleep", "wait"):
+            self.assertNotIn(slow, kill)
+
+    def test_monitor_code_propagates_write_failures(self):
+        block = self.block
+        self.assertIn("return $rc", block)
+        self.assertIn('auth_write revoked "${checks:-0}" || auth_fail_closed "$1"', block)
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        self.assertIn('if auth_write authorized "$checks"; then', sandbox)
+        self.assertIn('auth_revoke "check $checks: authorization renewal not written"', sandbox)
 
 
 class TestnetPackage(unittest.TestCase):
