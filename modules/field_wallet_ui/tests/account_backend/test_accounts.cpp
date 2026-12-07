@@ -497,6 +497,25 @@ private slots:
             QVERIFY(!backend.walletExecutionAvailable());
             QCOMPARE(backend.walletExecutionBlocker(), QString("fee_policy_unapproved"));
         }
+        // The testnet-only build names its unmet environment condition.
+        account_test::state.executionStatusOverride = QJsonObject{
+            {"testnetBuild", true}, {"submissionEnabled", false}, {"feePolicyApproved", true},
+            {"blocker", "testnet_wallet_outside_disposable_root"}};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(),
+                     QString("testnet_wallet_outside_disposable_root"));
+        }
+        // Any other blocker for a closed switch stays submission_disabled.
+        account_test::state.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", false}, {"feePolicyApproved", true}, {"blocker", "other"}};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QCOMPARE(backend.walletExecutionBlocker(), QString("submission_disabled"));
+        }
         account_test::state.executionStatusOverride = QJsonValue();
         account_test::state.executionGatesOpen = true;
         FieldWalletBackend backend;

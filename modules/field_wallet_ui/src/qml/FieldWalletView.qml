@@ -710,6 +710,16 @@ Rectangle {
         switch (code) {
         case "submission_disabled":
             text = "Sending is turned off in this build of Field Wallet. Nothing can be submitted."; break
+        case "testnet_submission_not_requested":
+            text = "This testnet build sends only when the operator explicitly enables it for this run with the reviewed testnet zone."; break
+        case "testnet_disposable_root_required":
+        case "testnet_wallet_outside_disposable_root":
+            text = "This testnet build sends only from a wallet inside the configured disposable test environment."; break
+        case "testnet_wallet_not_open":
+            text = "Open a wallet in the disposable test environment to send."; break
+        case "testnet_zone_unverified":
+        case "testnet_pin_unavailable":
+            text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
         case "fee_policy_unapproved":
             text = "Sending stays off until the wallet's fee limits (a maximum fee and a maximum review age) are approved."; break
         case "execution_status_unavailable":
