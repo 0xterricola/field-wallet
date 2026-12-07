@@ -8,6 +8,7 @@
 
 #include "public_fee_safety.h"
 #include "submission_gate.h"
+#include "testnet_activation.h"
 
 namespace field {
 
@@ -19,15 +20,20 @@ struct ExecutionAvailability {
     const char* blocker = "submission_disabled";
 };
 
+// `environment_refusal` is the testnet environment gate's answer
+// (testnet_activation.h) for an open master switch; it closes submission.
 inline ExecutionAvailability executionAvailability(
     bool submission_enabled,
-    const FeeSafetyPolicy& fee_policy)
+    const FeeSafetyPolicy& fee_policy,
+    const char* environment_refusal = nullptr)
 {
     ExecutionAvailability out;
-    out.submission_enabled = submission_enabled;
+    out.submission_enabled = submission_enabled && environment_refusal == nullptr;
     out.fee_policy_approved = feeSafetyPolicyApproved(fee_policy);
-    if (!out.submission_enabled)
+    if (!submission_enabled)
         out.blocker = "submission_disabled";
+    else if (environment_refusal != nullptr)
+        out.blocker = environment_refusal;
     else if (!out.fee_policy_approved)
         out.blocker = "fee_policy_unapproved";
     else
@@ -35,10 +41,14 @@ inline ExecutionAvailability executionAvailability(
     return out;
 }
 
-inline ExecutionAvailability productionExecutionAvailability()
+inline ExecutionAvailability productionExecutionAvailability(
+    const TestnetSubmissionEnvironment& environment)
 {
     return executionAvailability(
-        kTransactionSubmissionEnabled, productionFeeSafetyPolicy());
+        kTransactionSubmissionEnabled, productionFeeSafetyPolicy(),
+        kTransactionSubmissionEnabled
+            ? testnetSubmissionRefusal(kTransactionSubmissionEnabled, environment)
+            : nullptr);
 }
 
 } // namespace field

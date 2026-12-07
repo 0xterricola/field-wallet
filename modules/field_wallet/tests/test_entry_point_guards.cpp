@@ -397,7 +397,7 @@ LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
         "std::string FieldWalletModule::wallet_status(");
     LOGOS_ASSERT_FALSE(status.empty());
     const std::size_t caller = status.find("field::isTrustedApprovalCaller(caller)");
-    const std::size_t mirror = status.find("field::productionExecutionAvailability()");
+    const std::size_t mirror = status.find("field::productionExecutionAvailability(testnetSubmissionEnvironment(");
     LOGOS_ASSERT_TRUE(caller != std::string::npos);
     LOGOS_ASSERT_TRUE(mirror != std::string::npos);
     // Published only to the trusted UI caller.
@@ -436,4 +436,26 @@ LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_executi
         LOGOS_ASSERT_TRUE(check < barrier);
         LOGOS_ASSERT_TRUE(countOf(body, "\"equivalent_transfer_unresolved\"") >= 2);
     }
+}
+
+LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    const std::size_t master = impl.find("if (!field::kTransactionSubmissionEnabled)");
+    const std::size_t testnet = impl.find("field::testnetSubmissionRefusal(");
+    const std::size_t zone = impl.find("if (verified_zone_id_.empty())");
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    LOGOS_ASSERT_TRUE(master != std::string::npos && testnet != std::string::npos);
+    LOGOS_ASSERT_TRUE(master < testnet);
+    LOGOS_ASSERT_TRUE(testnet < zone);
+    LOGOS_ASSERT_TRUE(testnet < policy);
+    LOGOS_ASSERT_EQ(countOf(impl, "field::testnetSubmissionRefusal("), std::size_t(1));
+    // The environment is read afresh, never cached in the module.
+    const std::string env = functionBody(
+        "field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(");
+    LOGOS_ASSERT_TRUE(env.find("std::getenv(field::kTestnetSubmissionEnv)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("configuredDisposableRoot()") != std::string::npos);
+    // Only the build definition can open the master switch.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "FIELD_WALLET_TESTNET_SUBMISSION_BUILD"), std::size_t(0));
 }

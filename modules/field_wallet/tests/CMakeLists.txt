@@ -53,6 +53,7 @@ logos_test(
         test_fee_preview_safety.cpp
         test_execution_availability.cpp
         test_equivalent_transfer.cpp
+        test_testnet_activation.cpp
     EXTRA_INCLUDES
         ../src
 )
@@ -62,5 +63,25 @@ target_include_directories(
 
 set_target_properties(
     field_wallet_tests
+    PROPERTIES CXX_STANDARD 20
+)
+
+# The testnet-only build configuration, compiled as the module is with
+# -DFIELD_WALLET_TESTNET_SUBMISSION=ON: the master switch is open, and the
+# environment gate still refuses outside the intended environment.
+logos_test(
+    NAME field_wallet_testnet_build_tests
+    TEST_SOURCES
+        main.cpp
+        test_testnet_build.cpp
+    EXTRA_INCLUDES
+        ../src
+)
+
+target_compile_definitions(
+    field_wallet_testnet_build_tests PRIVATE FIELD_WALLET_TESTNET_SUBMISSION_BUILD=1)
+
+set_target_properties(
+    field_wallet_testnet_build_tests
     PROPERTIES CXX_STANDARD 20
 )

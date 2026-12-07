@@ -25,7 +25,7 @@ LOGOS_TEST(execution_availability_production_has_the_policy_but_submission_close
 {
     // The approved fee policy does not open execution: the master
     // submission switch stays closed and is reported as the blocker.
-    const auto a = field::productionExecutionAvailability();
+    const auto a = field::productionExecutionAvailability(field::TestnetSubmissionEnvironment{});
     LOGOS_ASSERT_FALSE(a.submission_enabled);
     LOGOS_ASSERT_TRUE(a.fee_policy_approved);
     LOGOS_ASSERT_TRUE(blockerIs(a, "submission_disabled"));
