@@ -186,6 +186,112 @@ bridge.
 tests assert it. This limits Field only: as explained above, a module that
 calls LEZ Core directly is not affected by Field's switch.
 
+### Testnet-only activation build
+
+Every ordinary build keeps the switch closed. A separate, explicitly enabled
+build configuration exists for testnet validation only:
+`-DFIELD_WALLET_TESTNET_SUBMISSION=ON` on the `field_wallet` CMake build
+(default `OFF`). It opens the master switch, and nothing else. On every
+execution, that build still refuses unless all of the following hold
+(`modules/field_wallet/src/testnet_activation.h`), and `wallet_status` reports
+the first unmet one as the blocker:
+
+| Condition | Refusal |
+|---|---|
+| `FIELD_WALLET_TESTNET_SUBMISSION_ZONE` is set, for this run, to the reviewed `lez-testnet` zone id (`52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`); any other value, including `1` or a different case, refuses | `testnet_submission_not_requested` |
+| `FIELD_WALLET_V04_DISPOSABLE_ROOT` names a valid disposable root with its marker file | `testnet_disposable_root_required` |
+| A wallet is open | `testnet_wallet_not_open` |
+| Its config and storage both resolve inside that root (symlinks followed) | `testnet_wallet_outside_disposable_root` |
+| It is bound to the reviewed `lez-testnet` zone pin | `testnet_zone_unverified` |
+
+The gate only adds conditions: the eligibility policy, the approved fee
+policy, the journal and durable barrier, and equivalent-transfer protection
+all still apply. `wallet_status` reports `execution.testnetBuild` so an
+operator can see which build is loaded.
+
+**Packages.** The core module flake has two explicitly named testnet
+outputs, `testnet-submission-lib` and `testnet-submission-lgx-portable`.
+They are the ordinary portable plugin with this one CMake flag added, bundled
+by the same LGX bundler. Every other output (`lib`, `lgx`, `lgx-portable`,
+`install*`) and the UI flake's `release` are built without it, and evaluating
+the flake fails if an ordinary plugin build ever carries the flag. Never
+release, sign, catalog or share the testnet package. `nix build .#unit-tests`
+builds and runs both test binaries: `field_wallet_tests` (ordinary build,
+switch closed) and `field_wallet_testnet_build_tests` (compiled with the
+testnet definition, which still refuses without its environment).
+
+**Activation session.** Only through `scripts/basecamp/sandbox.sh` with
+`SANDBOX_TESTNET_SUBMISSION=1`, never against the default Basecamp profile.
+The script selects an isolated profile (`--user-dir` and `LOGOS_USER_DIR`
+inside the sandbox, confirmed from Basecamp's log before anything is
+installed), points `HOME` and `LEE_WALLET_HOME_DIR` into the sandbox,
+creates the marked disposable wallet root `<sandbox>/disposable`, and sets
+the two variables for Basecamp only. It refuses to start unless the access
+policy is exactly `policies/lez-core-field-only.json` and no operator client
+(`logosctl`) is running. In every other sandbox session both variables, and
+any `LOGOS_ACCESS_POLICY` from the caller, are removed from Basecamp's
+environment.
+
+While Basecamp runs, the script records listeners, processes and operator
+clients every 5 seconds. The activation session fails if:
+- Basecamp did not log `Installing inter-module access policy:`;
+- the log contains any `access policy denies '<caller>' -> '<target>'` line
+  (another module tried to reach LEZ Core or Field);
+- any module installed in the sandbox profile other than Field depends on
+  `lez_core` or `field_wallet`, or the JSON-RPC Bridge is installed;
+- any process in Basecamp's tree holds a TCP listener, or the inspector port
+  3768 answers on loopback or any interface;
+- a `logosctl` process was seen at any check.
+
+Modules bundled with the Basecamp app that declare LEZ Core are reported;
+the policy refuses them, and any attempt appears as a denial. Operator
+access is not governed by the policy ("Operators and modules are different
+paths"): the process check covers `logosctl`, but an operator token handed
+out for the sandbox profile would still reach LEZ Core, so never issue one.
+
+**Exact steps** (the operator, on macOS; disposable testnet wallets only):
+
+1. Validate the change and build the testnet package:
+
+   ```sh
+   cd ~/Developer/field-wallet/modules/field_wallet
+   nix build '.#unit-tests' -L --accept-flake-config -o result-tests
+   ls result-tests/bin    # field_wallet_tests and field_wallet_testnet_build_tests
+   nix build '.#testnet-submission-lgx-portable' -L --accept-flake-config \
+     -o ../../.basecamp-out/testnet-only/result-field_wallet
+   cd ../field_wallet_ui && bash tests/run-native-tests.sh
+   nix build '.#lgx-portable' -L --accept-flake-config \
+     -o ../../.basecamp-out/testnet-only/result-field_wallet_ui
+   cd ../.. && for t in scripts/basecamp/tests/test_*.py; do python3 "$t" || break; done
+   ```
+
+2. Quit Basecamp and stop any `logosctl` session. Start the activation
+   session in a new sandbox directory:
+
+   ```sh
+   cd ~/Developer/field-wallet
+   SANDBOX_TESTNET_SUBMISSION=1 \
+   SANDBOX_ACCESS_POLICY="$PWD/scripts/basecamp/policies/lez-core-field-only.json" \
+   SANDBOX_DISPLAY_SETTINGS=runtime \
+   SANDBOX_STEPS="Install from local files, core first:
+     $(find -L .basecamp-out/testnet-only/result-field_wallet -name '*.lgx' | head -1)
+     $(find -L .basecamp-out/testnet-only/result-field_wallet_ui -name '*.lgx' | head -1)
+   Open Field Wallet and quit Basecamp." \
+   bash scripts/basecamp/sandbox.sh "$HOME/.field-wallet-testnet-activation-$(date +%Y%m%d-%H%M%S)"
+   ```
+
+3. Resume the same sandbox (`--resume <dir>`, same variables) to create a
+   fresh wallet inside `<dir>/disposable`, bind it to the `lez-testnet` zone,
+   and confirm in the Send dialog that the confirm control is offered (no
+   blocker notice). Fund it only with testnet funds you can afford to lose.
+4. Every session must end with `SANDBOX CHECKPOINT: PASS`. Read the
+   `testnet:` lines in `<dir>/report.txt`: policy installed, no denial, no
+   competing module, no listener, no operator client. Any FAIL ends the
+   activation; do not send.
+5. Quit Basecamp to end the session. Starting Basecamp any other way runs
+   without the variables, and the testnet build then refuses with
+   `testnet_submission_not_requested`.
+
 ### Execution safeguards, and what they cannot cover
 
 For when submission is eventually enabled, Field's execution path already:
