@@ -717,6 +717,13 @@ Rectangle {
             text = "This testnet build sends only from a wallet inside the configured disposable test environment."; break
         case "testnet_wallet_not_open":
             text = "Open a wallet in the disposable test environment to send."; break
+        case "testnet_session_unbound":
+        case "testnet_isolation_unverified":
+            text = "This testnet build sends only after the activation monitor has verified this session's isolation. Wait for its checkpoint, or start a new activation session."; break
+        case "testnet_isolation_revoked":
+        case "testnet_isolation_stale":
+        case "testnet_isolation_monitor_lost":
+            text = "Sending stopped: the activation monitor no longer confirms this session's isolation. Quit Basecamp and start a new activation session."; break
         case "testnet_zone_unverified":
         case "testnet_pin_unavailable":
             text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
