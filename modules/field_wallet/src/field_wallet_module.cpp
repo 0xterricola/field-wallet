@@ -18,6 +18,7 @@
 #include "submission_gate.h"
 #include "execution_eligibility.h"
 #include "execution_availability.h"
+#include "testnet_activation.h"
 #include "public_fee_safety.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
@@ -707,6 +708,24 @@ std::optional<std::filesystem::path> configuredDisposableRoot()
         std::getenv(field::kDisposableRootEnv));
 }
 
+// Re-read on every call, like the disposable root: the testnet opt-in and
+// the disposable environment cannot outlive the operator's environment.
+field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
+    bool wallet_open,
+    const std::string& config_path,
+    const std::string& storage_path,
+    const std::string& verified_zone_id)
+{
+    field::TestnetSubmissionEnvironment env;
+    env.opt_in = std::getenv(field::kTestnetSubmissionEnv);
+    env.disposable_root = configuredDisposableRoot();
+    env.wallet_open = wallet_open;
+    env.config_path = config_path;
+    env.storage_path = storage_path;
+    env.verified_zone_id = verified_zone_id;
+    return env;
+}
+
 } // namespace
 
 void FieldWalletModule::refreshZoneBinding()
@@ -881,8 +900,11 @@ std::string FieldWalletModule::wallet_status()
     // confirmation is unavailable. Execution re-checks every gate itself.
     {
         const field::ExecutionAvailability availability =
-            field::productionExecutionAvailability();
+            field::productionExecutionAvailability(testnetSubmissionEnvironment(
+                wallet_open_, current_config_path_, current_storage_path_,
+                verified_zone_id_));
         out["execution"] = {
+            {"testnetBuild", field::kTransactionSubmissionEnabled},
             {"submissionEnabled", availability.submission_enabled},
             {"feePolicyApproved", availability.fee_policy_approved},
             {"blocker", availability.blocker ? availability.blocker : ""}};
@@ -4179,6 +4201,18 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (!field::kTransactionSubmissionEnabled) {
         out["ok"] = false;
         out["code"] = "submission_disabled";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Testnet-only build: also refused outside its intended environment
+    // (explicit opt-in, disposable wallet, reviewed testnet zone).
+    if (const char* refused = field::testnetSubmissionRefusal(
+            field::kTransactionSubmissionEnabled,
+            testnetSubmissionEnvironment(
+                wallet_open_, current_config_path_, current_storage_path_,
+                verified_zone_id_))) {
+        out["ok"] = false;
+        out["code"] = refused;
         return diagnosticDump("execute_transaction", out);
     }
 

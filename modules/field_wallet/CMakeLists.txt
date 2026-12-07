@@ -11,6 +11,19 @@ else()
     message(FATAL_ERROR "LogosModule.cmake not found. Set LOGOS_MODULE_BUILDER_ROOT.")
 endif()
 
+# Testnet-only submission build. OFF in every ordinary build, which keeps the
+# submission master switch closed. ON opens it only for a run that also
+# meets the testnet environment gate (src/testnet_activation.h): explicit
+# opt-in, disposable wallet environment, reviewed testnet zone. Never use it
+# for a release or catalog package.
+option(FIELD_WALLET_TESTNET_SUBMISSION
+       "Testnet-only build: allow submission in the disposable testnet environment" OFF)
+if(FIELD_WALLET_TESTNET_SUBMISSION)
+    message(WARNING
+        "Field Wallet: TESTNET-ONLY submission build. Not for release or distribution.")
+    add_compile_definitions(FIELD_WALLET_TESTNET_SUBMISSION_BUILD=1)
+endif()
+
 logos_module(
     NAME field_wallet
     SOURCES
