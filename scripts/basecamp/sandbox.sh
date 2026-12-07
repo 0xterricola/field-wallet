@@ -277,23 +277,59 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
                FIELD_WALLET_TESTNET_SESSION="$TESTNET_SESSION")
   note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…, session ${TESTNET_SESSION:0:8}…)"
 fi
+# --- testnet authorization (begin; sourced by tests/test_testnet_session.py) ---
 # Authorization state for the testnet monitor: never issued before the first
 # live checkpoint passes; revoked for the rest of the session on a violation,
 # when Basecamp ends, and when this script exits for any reason.
-AUTH_ISSUED=0; AUTH_REVOKED=0; AUTH_FIRST=""; AUTH_LAST=""
-auth_write() {  # STATE CHECK
+# If a revocation cannot be written, the monitor ends the Basecamp session and
+# exits at once: the authorization names this script's process id, so Field's
+# core refuses it as soon as this process is gone (testnet_isolation_monitor_
+# lost), without waiting for the heartbeat to expire.
+AUTH_ISSUED=0; AUTH_REVOKED=0; AUTH_FIRST=""; AUTH_LAST=""; AUTH_FAILED=0
+tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
+auth_write() {  # STATE CHECK; returns nonzero if the state was not written
   [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
-  python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" ||
-    echo "$(date +%T) could not write authorization state $1" >> "$SBX/testnet-monitor.txt"
+  local rc=0
+  python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" || rc=$?
+  [ $rc = 0 ] || echo "$(date +%T) could not write authorization state $1 (status $rc)" >> "$SBX/testnet-monitor.txt"
+  return $rc
+}
+session_kill_now() {  # end Basecamp and every process it started, at once
+  [ -n "${BC:-}" ] || return 0
+  local all p
+  # Capture the whole tree first (children re-parent once Basecamp dies),
+  # then SIGKILL it with no grace period: this path runs only when a
+  # revocation could not be written, and nothing may keep running then.
+  all="$(tree "$BC")"
+  for p in $all; do kill -KILL "$p" 2>/dev/null; done
+  return 0
+}
+auth_fail_closed() {  # REASON: a revocation could not be persisted
+  AUTH_FAILED=1; AUTH_REVOKED=1
+  trap - EXIT INT TERM HUP
+  # Kill first, report afterwards: the monitor must not outlive this point by
+  # more than the time it takes to log and exit.
+  session_kill_now
+  echo "$(date +%T) FAIL-CLOSED: revocation not persisted ($1); Basecamp killed, monitor exiting" >> "$SBX/testnet-monitor.txt" 2>/dev/null
+  echo "FAIL  testnet: revocation could not be written ($1); Basecamp killed and the monitor exits so Field's core refuses at once" >&2
+  exit 3
 }
 auth_revoke() {  # REASON
   [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
-  auth_write revoked "${checks:-0}"
+  [ $AUTH_FAILED = 0 ] || return 0
+  auth_write revoked "${checks:-0}" || auth_fail_closed "$1"
   if [ $AUTH_REVOKED = 0 ]; then
     AUTH_REVOKED=1; echo "$(date +%T) REVOKED: $1" >> "$SBX/testnet-monitor.txt"
   fi
 }
-[ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] && trap 'auth_revoke "monitor exited"' EXIT
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  trap 'auth_revoke "monitor exited"' EXIT
+  # Signals reach the EXIT handler instead of ending the monitor silently.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+fi
+# --- testnet authorization (end) ---
 DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
 DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
 case "$DISPLAY_MODE" in
@@ -346,7 +382,6 @@ else
 fi
 
 # --- fail-closed inspector check while Basecamp runs ---
-tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
 ifaddrs() { ifconfig 2>/dev/null | awk '/^[a-z0-9]+:/{u=($0~/UP/&&$0!~/LOOPBACK/)} u&&$1=="inet"{print $2} u&&$1=="inet6"&&$2!~/^fe80/{sub(/%.*/,"",$2);print $2}'; }
 probe() { python3 - "$1" 3768 <<'PY'
 import socket, sys
@@ -400,14 +435,21 @@ while kill -0 $BC 2>/dev/null; do
     if [ -n "$hard" ] || { [ -n "$soft" ] && [ $AUTH_ISSUED = 1 ]; }; then
       auth_revoke "check $checks:${hard}${soft}"
     elif [ -z "$soft" ]; then
-      auth_write authorized "$checks"
-      [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
-      AUTH_LAST=$checks
+      # A renewal that cannot be written leaves an older heartbeat in place:
+      # treat it as a violation and revoke (fail closed if that fails too).
+      if auth_write authorized "$checks"; then
+        [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
+        AUTH_LAST=$checks
+      else
+        auth_revoke "check $checks: authorization renewal not written"
+      fi
     else
       echo "$(date +%T) waiting at check $checks:$soft" >> "$SBX/testnet-monitor.txt"
     fi
   fi
-  sleep 5
+  # Interruptible wait: a signal reaches the EXIT handler (revocation) at
+  # once instead of after the sleep.
+  sleep 5 >/dev/null 2>&1 & wait $!
 done
 auth_revoke "Basecamp ended"
 wait $BC 2>/dev/null
