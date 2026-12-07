@@ -291,5 +291,54 @@ class TestnetIsolation(unittest.TestCase):
         self.assertEqual(checks.policy_denials("Installing inter-module access policy: {}\n"), [])
 
 
+class TestnetAuthorization(unittest.TestCase):
+    SESSION = "0123456789abcdef0123456789abcdef"
+
+    def test_written_owner_only_with_the_core_schema(self):
+        import json, stat
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, ".field-wallet-testnet-authorization")
+        doc = checks.write_authorization(path, self.SESSION, "authorized", 111, 222, 3, now=1800000000)
+        st = os.lstat(path)
+        self.assertTrue(stat.S_ISREG(st.st_mode))
+        self.assertEqual(st.st_mode & 0o777, 0o600)
+        with open(path) as f:
+            on_disk = json.load(f)
+        self.assertEqual(on_disk, doc)
+        self.assertEqual(on_disk["version"], 1)
+        self.assertEqual(on_disk["heartbeat"], 1800000000)
+        self.assertEqual(sorted(os.listdir(d)), [".field-wallet-testnet-authorization"])
+        # Field's core reads exactly these keys and this file name.
+        with open(os.path.join(os.path.dirname(__file__), "..", "..", "..",
+                               "modules", "field_wallet", "src", "testnet_activation.h")) as f:
+            core = f.read()
+        for key in ("version", "session", "state", "heartbeat", "monitorPid"):
+            self.assertIn('"%s"' % key, core)
+        self.assertIn('".field-wallet-testnet-authorization"', core)
+        self.assertIn('"FIELD_WALLET_TESTNET_SESSION"', core)
+
+    def test_revocation_replaces_and_bad_input_writes_nothing(self):
+        import json
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "auth")
+        checks.write_authorization(path, self.SESSION, "authorized", 1, 2, 1)
+        checks.write_authorization(path, self.SESSION, "revoked", 1, 2, 2)
+        with open(path) as f:
+            self.assertEqual(json.load(f)["state"], "revoked")
+        for state, session in (("pending", self.SESSION), ("authorized", "ABC"),
+                               ("authorized", self.SESSION.upper())):
+            with self.assertRaises(ValueError):
+                checks.write_authorization(path, session, state, 1, 2, 3)
+        with open(path) as f:
+            self.assertEqual(json.load(f)["state"], "revoked")
+        self.assertEqual(os.listdir(d), ["auth"])
+
+    def test_foreign_holders(self):
+        out = "p100\nfcwd\np200\np300\n"
+        self.assertEqual(checks.foreign_holders(out, ["100", "200", "300"]), [])
+        self.assertEqual(checks.foreign_holders(out, ["100"]), ["200", "300"])
+        self.assertEqual(checks.foreign_holders("", ["1"]), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

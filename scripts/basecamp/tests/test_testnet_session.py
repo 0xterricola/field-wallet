@@ -48,6 +48,38 @@ class TestnetSession(unittest.TestCase):
             self.assertIn(needle, self.sandbox)
 
 
+class TestnetLiveCheckpoint(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = read("scripts/basecamp/sandbox.sh")
+
+    def test_each_launch_gets_a_new_session_and_drops_old_checkpoints(self):
+        block = self.sandbox[self.sandbox.index('if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then'):]
+        block = block[:block.index("\nfi\n")]
+        self.assertIn("secrets.token_hex(16)", block)
+        self.assertIn('rm -f "$AUTH"', block)
+        self.assertLess(block.index('rm -f "$AUTH"'), block.index("TESTNET_ENV=("))
+        self.assertIn('FIELD_WALLET_TESTNET_SESSION="$TESTNET_SESSION"', block)
+        launch = self.sandbox[self.sandbox.index('env -u LOGOS_ACCOUNTS_LEZ_PAYER'):]
+        self.assertIn("-u FIELD_WALLET_TESTNET_SESSION", launch[:launch.index('"$EXE"')])
+
+    def test_authorization_follows_live_evidence_and_is_revoked_for_good(self):
+        loop = self.sandbox[self.sandbox.index("while kill -0 $BC 2>/dev/null; do"):]
+        loop = loop[:loop.index("wait $BC 2>/dev/null")]
+        for needle in ("it_operators", "it_listeners", "it_insp", "policy-denials",
+                       "lez-competitors", "foreign-holders", "+D \"$PROFILE\"",
+                       "Installing inter-module access policy:"):
+            self.assertIn(needle, loop)
+        self.assertIn('auth_write authorized "$checks"', loop)
+        self.assertIn("[ $AUTH_REVOKED = 0 ]", loop)
+        # Revoked when Basecamp ends, and when the monitor exits for any reason.
+        self.assertIn('auth_revoke "Basecamp ended"', loop)
+        self.assertIn("trap 'auth_revoke \"monitor exited\"' EXIT", self.sandbox)
+        # The heartbeat interval stays well inside the core's freshness limit.
+        self.assertIn("sleep 5", loop)
+        core = read("modules/field_wallet/src/testnet_activation.h")
+        self.assertIn("kTestnetAuthorizationMaxAgeSeconds = 15", core)
+
+
 class TestnetPackage(unittest.TestCase):
     def test_only_the_named_testnet_outputs_carry_the_flag(self):
         flake = read("modules/field_wallet/flake.nix")
