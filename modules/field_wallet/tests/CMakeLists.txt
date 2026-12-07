@@ -51,6 +51,7 @@ logos_test(
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
         test_fee_preview_safety.cpp
+        test_execution_availability.cpp
     EXTRA_INCLUDES
         ../src
 )

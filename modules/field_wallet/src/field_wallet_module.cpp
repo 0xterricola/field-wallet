@@ -17,6 +17,7 @@
 #include "diagnostic_log.h"
 #include "submission_gate.h"
 #include "execution_eligibility.h"
+#include "execution_availability.h"
 #include "public_fee_safety.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
@@ -874,6 +875,17 @@ std::string FieldWalletModule::wallet_status()
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
         return diagnosticDump("status", out);
+    }
+
+    // Read-only mirror of the execution gates so the UI can explain why
+    // confirmation is unavailable. Execution re-checks every gate itself.
+    {
+        const field::ExecutionAvailability availability =
+            field::productionExecutionAvailability();
+        out["execution"] = {
+            {"submissionEnabled", availability.submission_enabled},
+            {"feePolicyApproved", availability.fee_policy_approved},
+            {"blocker", availability.blocker ? availability.blocker : ""}};
     }
 
     out["zoneBinding"] =
