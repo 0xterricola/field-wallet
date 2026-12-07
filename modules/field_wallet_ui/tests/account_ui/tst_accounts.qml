@@ -840,6 +840,14 @@ Item {
             tryVerify(function() {
                 return findChild(view, "sendConfirmBlocker").text.indexOf("disposable test environment") >= 0 })
             verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_isolation_unverified"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("verified this session's isolation") >= 0 })
+            verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_isolation_revoked"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("no longer confirms") >= 0 })
+            verify(!confirm.enabled)
             fakeBackend.walletExecutionBlocker = "testnet_submission_not_requested"
             tryVerify(function() {
                 return findChild(view, "sendSubmissionNotice").text.indexOf("explicitly enables it") >= 0 })

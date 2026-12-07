@@ -508,6 +508,16 @@ private slots:
             QCOMPARE(backend.walletExecutionBlocker(),
                      QString("testnet_wallet_outside_disposable_root"));
         }
+        // ...including a missing or revoked live isolation checkpoint.
+        account_test::state.executionStatusOverride = QJsonObject{
+            {"testnetBuild", true}, {"submissionEnabled", false}, {"feePolicyApproved", true},
+            {"blocker", "testnet_isolation_revoked"}};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(), QString("testnet_isolation_revoked"));
+        }
         // Any other blocker for a closed switch stays submission_disabled.
         account_test::state.executionStatusOverride = QJsonObject{
             {"submissionEnabled", false}, {"feePolicyApproved", true}, {"blocker", "other"}};
