@@ -228,9 +228,36 @@ Field's execution path enforces these fee rules for public transfers
   computed in 128-bit integers with overflow refused;
 - the maximum fee must not exceed an absolute ceiling.
 
-The review age limit and the absolute ceiling are policy values that have not
-been decided. Both are unset in this build, which blocks execution (in
-addition to the closed submission switch) until they are approved.
+#### Approved fee policy
+
+The review age limit and the absolute ceiling are Field policy values, not
+upstream protocol limits. The approved values are experimental limits for
+testnet use (`productionFeeSafetyPolicy()` in `public_fee_safety.h`):
+
+| Value | Approved | Boundary |
+|---|---|---|
+| Maximum review age (`max_review_age_blocks`) | 2 blocks | accepted when the review's fee-state height is 0, 1 or 2 blocks behind the final dry run's verified height; 3 or more behind, or a final height below the review's, refuses with `fee_review_stale` |
+| Absolute maximum fee (`absolute_max_fee`) | 20000 base units | a reviewed `max_fee` of 20000 is accepted; 20001 or more refuses with `fee_exceeds_ceiling`, checked on the stored review before the final dry run |
+
+Rationale:
+
+- **Two blocks** keeps the fee the user confirmed close to the fee state the
+  submission actually meets, while allowing for the blocks that normally
+  pass between reviewing a fee and confirming it. An older review must be
+  reviewed again; it is never silently refreshed.
+- **20000 base units** caps the most any single transfer can be charged in
+  fees, whatever a review or the network proposes, so a faulty or
+  manipulated fee estimate cannot drain an account. It is a fixed backstop,
+  not an estimate of typical fees, and it is applied on top of the
+  per-transfer checks above (exact pinned fee, reserve under the reviewed
+  maximum, balance covering amount plus maximum fee).
+
+Both values are for experimental testnet use and are expected to be
+revisited before any wider release. An unset or malformed value still blocks
+execution (`fee_policy_unapproved`). The approved policy does not open
+execution on its own: the master submission switch
+(`kTransactionSubmissionEnabled`) stays closed, and `wallet_status` reports
+it as the remaining blocker (`submission_disabled`).
 
 Upstream contract this relies on, at LEZ Core
 `bffb7082b15a942055e7f0e0f4f847baa3d37396` and LEZ
@@ -260,8 +287,7 @@ as local, or replies with anything malformed, the request is recorded as
 and is never executed. Only a verified dry run returns it to pending, and its
 review is stored only if it is a public, zero-tip fee paid by the sender with
 a valid fee-state height and a consistent reserve. Previews do not depend on
-the fee policy values, so they work while submission and that policy are
-still disabled.
+the fee policy values, so they work while submission is still disabled.
 
 **The balance check is sequencer-backed and not atomic.** Field reads the
 sender's public balance through LEZ Core's `get_balance`, which calls
@@ -287,8 +313,9 @@ to), the estimated fee, the maximum fee and the total maximum debit (amount
 plus maximum fee), all from the prepared request and its persisted fee
 review. The control stays disabled unless `wallet_status` reports both
 execution gates open — the submission switch and an approved fee policy —
-and it explains which gate is closed. Both are closed in this build, so the
-dialog remains a preview; the core re-checks every gate on execution
+and it explains which gate is closed. The fee policy is approved (see
+"Approved fee policy"), but the submission switch is closed in this build, so
+the dialog remains a preview; the core re-checks every gate on execution
 regardless of what the UI shows.
 
 Each confirmation carries its own attempt id, and only the outcome for that
