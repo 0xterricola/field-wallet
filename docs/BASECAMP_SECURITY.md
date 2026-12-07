@@ -276,6 +276,39 @@ pre-flight refusal, not a reservation. What protects the payer at admission
 is the sequencer's own screening of the fee reserve (`PayerCannotFund`,
 `lez/sequencer/core/src/fees.rs`).
 
+### Confirming a transfer in Field Wallet
+
+The Send dialog confirms only wallet-owned transfers, through the core's
+`wallet_execute_transaction`; it never calls the provider approval endpoint,
+and app (provider) requests, Keycard signing and private transfers are never
+offered for execution. Before the confirm control can be used it shows the
+recipient, the amount, the network (the verified zone the wallet is bound
+to), the estimated fee, the maximum fee and the total maximum debit (amount
+plus maximum fee), all from the prepared request and its persisted fee
+review. The control stays disabled unless `wallet_status` reports both
+execution gates open — the submission switch and an approved fee policy —
+and it explains which gate is closed. Both are closed in this build, so the
+dialog remains a preview; the core re-checks every gate on execution
+regardless of what the UI shows.
+
+Each confirmation carries its own attempt id, and only the outcome for that
+attempt is shown. A confirmation is refused while another is in flight, and a
+request that reached execution with any result other than a proven
+"not sent" refusal is never offered again in that session. A lost or
+malformed response is shown as "outcome unknown", never as a refusal.
+"Submitted" means the sequencer accepted it, not that it executed; inclusion
+is reported as such, not as success. An unknown outcome, from execution or
+from a fee preview, offers no retry and no cancellation. A fee preview whose
+response is lost, malformed or names another request is treated the same
+way: its confirmation state is withdrawn and the request is blocked for
+review, confirmation and cancellation while Field reads the core's journal.
+Review controls return only if the journal shows the same eligible request
+Pending, which the core records only when the dry run provably sent nothing. After a restart,
+pending requests are listed for the account and can be resumed: the request
+is re-read and verified from the core, and it needs a fresh fee review before
+it can be confirmed; requests that were executing are shown in Activity with
+an unknown outcome.
+
 ## Wallet names from earlier versions
 
 Wallet names, account names and the last selected account are now stored per
