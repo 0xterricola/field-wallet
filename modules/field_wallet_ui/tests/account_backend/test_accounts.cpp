@@ -1207,6 +1207,69 @@ private slots:
         QCOMPARE(verified.value("signingSource").toString(), QString("software"));
     }
 
+    // A Base58 recipient reaches the core as the internal lowercase hex, so
+    // the request and its transfer identity match a hex-entered recipient.
+    void nativeSendNormalizesBase58Recipient() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        backend.prepareWalletSend(
+            publicId,
+            QStringLiteral(" Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE "),
+            "256");
+
+        QCOMPARE(account_test::state.sendPrepares, 1);
+        QCOMPARE(account_test::state.sendRecipient, QString(64, 'd'));
+
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+
+        QVERIFY(backend.sendError().isEmpty());
+        const auto verified = QJsonDocument::fromJson(
+            backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(verified.value("destinationAccountId").toString(),
+                 QString(64, 'd'));
+    }
+
+    void nativeSendHexAndBase58IdentifySameRecipient() {
+        QStringList seen;
+        for (const QString& entered : {
+                 QString(64, 'D'),
+                 QString(64, 'd'),
+                 QStringLiteral("Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"),
+                 QStringLiteral(" Public/Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE ")}) {
+            account_test::state.sendPrepares = 0;
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.prepareWalletSend(publicId, entered, "1");
+            QCOMPARE(account_test::state.sendPrepares, 1);
+            seen << account_test::state.sendRecipient;
+            account_test::state.pendingSendPrepares.clear();
+        }
+        QCOMPARE(seen, QStringList({QString(64, 'd'), QString(64, 'd'),
+                                    QString(64, 'd'), QString(64, 'd')}));
+    }
+
+    void nativeSendRejectsMalformedRecipient() {
+        for (const QString& entered : {
+                 QStringLiteral("Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dH0"),   // '0'
+                 QStringLiteral("4PDm6ZcB8EHZ8hqyWEPSfr4kwd8p6DrSV8mduLTpqB2"),    // 31 bytes
+                 QStringLiteral("1Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"),  // 33 bytes
+                 QStringLiteral("Private/Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"),
+                 QStringLiteral("public/Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"),
+                 QStringLiteral("Public/") + QString(64, 'd'),
+                 QString(63, 'd'),
+                 QString(65, 'd'),
+                 QString()}) {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.prepareWalletSend(publicId, entered, "1");
+            QCOMPARE(account_test::state.sendPrepares, 0);
+            QCOMPARE(backend.sendError(),
+                     QString("Invalid sender, recipient, or amount."));
+        }
+    }
+
     void nativeSendRejectsDuplicatePreparation() {
         FieldWalletBackend backend;
         backend.refreshWallet();

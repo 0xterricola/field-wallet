@@ -454,6 +454,104 @@ Rectangle {
                 accountId.length - 6)
     }
 
+    // LEZ account address text (LEZ v0.4.1 AccountId Display/FromStr, as in
+    // the official wallet and CLI): Base58, Bitcoin alphabet, one '1' per
+    // leading zero byte, exactly 32 bytes. Field keeps 64 lowercase hex
+    // internally; these convert only for display, copying and input. The
+    // backend decodes input independently (AccountAddressCodec.h) and the
+    // prepared request must match both.
+    readonly property string base58Alphabet:
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    function base58FromAccountHex(hex) {
+        if (typeof hex !== "string" || !/^[0-9a-fA-F]{64}$/.test(hex))
+            return ""
+        var bytes = []
+        for (var i = 0; i < 64; i += 2)
+            bytes.push(parseInt(hex.substring(i, i + 2), 16))
+        var zeros = 0
+        while (zeros < bytes.length && bytes[zeros] === 0)
+            ++zeros
+        var digits = []   // base 58, least significant first
+        for (var b = 0; b < bytes.length; ++b) {
+            var carry = bytes[b]
+            for (var j = 0; j < digits.length; ++j) {
+                carry += digits[j] * 256
+                digits[j] = carry % 58
+                carry = Math.floor(carry / 58)
+            }
+            while (carry > 0) {
+                digits.push(carry % 58)
+                carry = Math.floor(carry / 58)
+            }
+        }
+        var out = ""
+        for (var z = 0; z < zeros; ++z)
+            out += "1"
+        for (var k = digits.length - 1; k >= 0; --k)
+            out += base58Alphabet.charAt(digits[k])
+        return out
+    }
+
+    function accountHexFromBase58(text) {
+        if (typeof text !== "string" || text.length === 0 || text.length > 44)
+            return ""
+        var number = []   // base 256, least significant first
+        var zeros = 0
+        var leading = true
+        for (var i = 0; i < text.length; ++i) {
+            var value = base58Alphabet.indexOf(text.charAt(i))
+            if (value < 0)
+                return ""
+            if (leading && value === 0) {
+                ++zeros
+                continue
+            }
+            leading = false
+            var carry = value
+            for (var j = 0; j < number.length; ++j) {
+                carry += number[j] * 58
+                number[j] = carry & 0xff
+                carry = carry >> 8
+            }
+            while (carry > 0) {
+                number.push(carry & 0xff)
+                carry = carry >> 8
+            }
+        }
+        if (zeros + number.length !== 32)
+            return ""
+        var hex = ""
+        for (var z = 0; z < zeros; ++z)
+            hex += "00"
+        for (var k = number.length - 1; k >= 0; --k)
+            hex += (number[k] < 16 ? "0" : "") + number[k].toString(16)
+        return hex
+    }
+
+    // Typed or pasted public recipient (64 hex either case, Base58, or the
+    // upstream CLI's "Public/<base58>") as the internal lowercase hex, or ""
+    // when it is not a valid address. "Private/..." is refused.
+    function accountIdFromAddress(text) {
+        var value = typeof text === "string" ? text.trim() : ""
+        if (value.indexOf("Public/") === 0)
+            return accountHexFromBase58(value.substring(7))
+        if (value.length === 64)
+            return /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : ""
+        return accountHexFromBase58(value)
+    }
+
+    // Canonical Base58 address of a public account identifier.
+    function publicAddress(accountId) {
+        return base58FromAccountHex(accountId) || (accountId || "")
+    }
+
+    // Account identifiers of either kind show and copy as canonical Base58,
+    // as upstream does for public and private AccountIds (display only).
+    function accountAddress(accountId, accountKind) {
+        return publicAddress(accountId)
+    }
+
     function accountKindLabel() {
         if (!liveAccountKind ||
             liveAccountKind.length === 0)
@@ -1242,7 +1340,7 @@ Rectangle {
                                         required property var modelData
                                         text: (modelData.name || "Account")
                                             + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
-                                            + " · " + root.shortAccount(modelData.accountId)
+                                            + " · " + root.shortAccount(root.accountAddress(modelData.accountId, modelData.accountKind))
                                         checkable: true
                                         checked: modelData.accountId === root.liveAccountId
                                         onTriggered: {
@@ -1339,7 +1437,9 @@ Rectangle {
                         font.pixelSize: 12
                     }
                     Text {
-                        text: root.shortAccount(root.displayedAccountId)
+                        text: root.shortAccount(root.showKeycardDetails
+                            ? root.publicAddress(root.displayedAccountId)
+                            : root.accountAddress(root.displayedAccountId, root.liveAccountKind))
                         color: root.secondary
                         font.family: "Monospace"
                         font.pixelSize: 13
@@ -1441,6 +1541,7 @@ Rectangle {
                             return
 
                         receiveDialog.accountId = root.liveAccountId
+                        receiveDialog.addressKind = root.liveAccountKind
                         receiveDialog.accountKind = root.accountKindLabel()
                         receiveDialog.open()
                     }
@@ -1739,7 +1840,7 @@ Rectangle {
                                     elide: Text.ElideRight
                                     text: "#" + modelData.requestId + " · "
                                         + root.groupDigits(root.le16ToDecimal(modelData.amountLe16Hex))
-                                        + " → " + root.shortAccount(modelData.destinationAccountId)
+                                        + " → " + root.shortAccount(root.publicAddress(modelData.destinationAccountId))
                                         + (modelData.txHash.length
                                             ? " · tx " + modelData.txHash.substring(0, 10) + "…"
                                             : "")
@@ -1794,7 +1895,7 @@ Rectangle {
                 Text { text: "Advanced"; color: root.violet; font.pixelSize: 12 }
                 Text { text: "core: field_wallet"; color: root.primary; font.family: "Monospace"; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
-                Text { text: "account: " + root.shortAccount(root.liveAccountId); color: root.secondary; font.family: "Monospace"; font.pixelSize: 11 }
+                Text { text: "account: " + root.shortAccount(root.accountAddress(root.liveAccountId, root.liveAccountKind)); color: root.secondary; font.family: "Monospace"; font.pixelSize: 11 }
             }
         }
 
@@ -2300,8 +2401,9 @@ Text {
                                                     return modelData.storagePath || ""
 
                                                 if (modelData.accountId) {
-                                                    var id =
-                                                        modelData.accountId
+                                                    var id = root.accountAddress(
+                                                        modelData.accountId,
+                                                        modelData.accountKind)
 
                                                     var shortId =
                                                         id.length > 16
@@ -2406,7 +2508,9 @@ Text {
                                                         return
 
                                                     root.copyToClipboard(
-                                                        modelData.accountId)
+                                                        root.accountAddress(
+                                                            modelData.accountId,
+                                                            modelData.accountKind))
 
                                                     walletCard.addressCopied = true
                                                     copyFeedbackTimer.restart()
@@ -3176,7 +3280,7 @@ Text {
                             text: "Hardware account · "
                                 + root.shortAccount(
                                     root.backend
-                                        ? root.backend.keycardAccountId
+                                        ? root.publicAddress(root.backend.keycardAccountId)
                                         : "")
                             color: root.secondary
                             font.family: "Monospace"
@@ -3460,7 +3564,7 @@ Text {
                     text:
                         backend
                             ? "Connected hardware account · "
-                              + root.shortAccount(backend.keycardAccountId)
+                              + root.shortAccount(root.publicAddress(backend.keycardAccountId))
                             : ""
 
                     color: root.cyan
@@ -4453,7 +4557,7 @@ Text {
                 Layout.fillWidth: true
                 text: cancelPendingDialog.request
                     ? "Recipient:\n"
-                        + cancelPendingDialog.request.destinationAccountId
+                        + root.publicAddress(cancelPendingDialog.request.destinationAccountId)
                         + "\n\nAmount (raw LE16):\n"
                         + cancelPendingDialog.request.amountLe16Hex
                     : ""
@@ -4654,7 +4758,8 @@ Text {
                 return result.status === "pending"
                     && result.signingSource === "software"
                     && result.accountId === accountId.toLowerCase()
-                    && result.destinationAccountId === sendRecipient.text.trim().toLowerCase()
+                    && recipientAccountId.length === 64
+                    && result.destinationAccountId === recipientAccountId
                     ? result : null
             } catch (error) {
                 return null
@@ -4692,7 +4797,7 @@ Text {
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
-            return "Recipient · " + preparedTransaction.destinationAccountId
+            return "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
                 + "\nAmount · " + root.formatBaseUnits(
                     root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
@@ -4775,8 +4880,12 @@ Text {
             }
         }
 
+        // Internal lowercase hex of the typed recipient (hex or Base58).
+        readonly property string recipientAccountId:
+            root.accountIdFromAddress(sendRecipient.text)
+
         readonly property bool recipientValid:
-            /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())
+            recipientAccountId.length === 64
 
         readonly property bool amountValid: {
             var value = sendAmount.text.trim()
@@ -4846,7 +4955,7 @@ Text {
 
             Text {
                 Layout.fillWidth: true
-                text: sendDialog.accountId
+                text: root.accountAddress(sendDialog.accountId, sendDialog.accountKind)
                 color: root.primary
                 font.pixelSize: 11
                 wrapMode: Text.WrapAnywhere
@@ -4922,7 +5031,7 @@ Text {
                             wrapMode: Text.WrapAnywhere
                             text: "Request " + modelData.requestId
                                 + " · Pending · " + modelData.signingSource
-                                + "\nTo: " + modelData.destinationAccountId
+                                + "\nTo: " + root.publicAddress(modelData.destinationAccountId)
                                 + "\nAmount (raw LE16): "
                                 + modelData.amountLe16Hex
                         }
@@ -4949,7 +5058,7 @@ Text {
                                     return
                                 // The core re-reads and verifies the saved
                                 // request; a fresh fee review is required.
-                                sendRecipient.text = modelData.destinationAccountId
+                                sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
                                 sendAmount.text = root.le16ToDecimal(modelData.amountLe16Hex)
                                 sendDialog.executeAttempt = ""
                                 sendDialog.preparationRequested = true
@@ -4984,7 +5093,7 @@ Text {
                     id: sendRecipient
                     objectName: "sendRecipientField"
                     Layout.fillWidth: true
-                    placeholderText: "Recipient account identifier (64 hex)"
+                    placeholderText: "Recipient address (Base58 or 64-character hex)"
                     selectByMouse: true
                     maximumLength: 64
                     color: root.primary
@@ -5026,7 +5135,7 @@ Text {
                     Layout.fillWidth: true
                     visible: sendRecipient.text.length > 0
                         && !sendDialog.recipientValid
-                    text: "Enter a valid 64-character hexadecimal account identifier."
+                    text: "Enter a valid public account address (Base58, Public/<Base58>, or 64 hexadecimal characters)."
                     color: "#ff8b8b"
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
@@ -5066,7 +5175,7 @@ Text {
 
                 Text {
                     Layout.fillWidth: true
-                    text: sendRecipient.text.trim()
+                    text: root.publicAddress(sendDialog.recipientAccountId)
                     color: root.primary
                     font.pixelSize: 11
                     wrapMode: Text.WrapAnywhere
@@ -5502,6 +5611,7 @@ Text {
 
     Popup {
         id: receiveDialog
+        objectName: "receiveDialog"
         modal: true
         focus: true
         anchors.centerIn: parent
@@ -5512,7 +5622,11 @@ Text {
 
         property string accountId: ""
         property string accountKind: ""
+        property string addressKind: ""
         property bool expanded: false
+        // Shown and copied: canonical Base58 for a public account.
+        readonly property string address:
+            root.accountAddress(accountId, addressKind)
 
         background: Rectangle {
             color: "#151B22"
@@ -5558,11 +5672,11 @@ Text {
                             Layout.fillWidth: true
                             text: root.privacyMode
                                 ? "Hidden in Privacy Mode"
-                                : receiveDialog.accountId.length > 30
-                                    ? receiveDialog.accountId.slice(0, 18)
+                                : receiveDialog.address.length > 30
+                                    ? receiveDialog.address.slice(0, 18)
                                       + "…"
-                                      + receiveDialog.accountId.slice(-12)
-                                    : receiveDialog.accountId
+                                      + receiveDialog.address.slice(-12)
+                                    : receiveDialog.address
                             color: root.primary
                             font.family: "Monospace"
                             font.pixelSize: 13
@@ -5640,7 +5754,8 @@ Text {
 
                             Text {
                                 id: receiveAddressText
-                                text: receiveDialog.accountId
+                                objectName: "receiveAddressText"
+                                text: receiveDialog.address
                                 color: root.primary
                                 font.family: "Monospace"
                                 font.pixelSize: 13
@@ -5695,12 +5810,13 @@ Text {
 
                 Button {
                     id: receiveCopyButton
+                    objectName: "receiveCopyButton"
                     text: "Copy"
                     implicitWidth: 110
                     implicitHeight: 38
 
                     enabled: !root.privacyMode
-                        && receiveDialog.accountId.length > 0
+                        && receiveDialog.address.length > 0
 
                     background: Rectangle {
                         radius: 10
@@ -5721,7 +5837,7 @@ Text {
                     }
 
                     onClicked: {
-                        root.copyToClipboard(receiveDialog.accountId)
+                        root.copyToClipboard(receiveDialog.address)
                         text = "Copied"
                     }
                 }
@@ -5838,7 +5954,7 @@ Text {
                                 Layout.fillWidth: true
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.accountId
+                                    text: root.accountAddress(modelData.accountId, modelData.accountKind)
                                     elide: Text.ElideMiddle
                                     color: root.secondary
                                     font.family: "Monospace"
@@ -5846,7 +5962,7 @@ Text {
                                 }
                                 Button {
                                     text: "Copy"
-                                    onClicked: root.copyToClipboard(modelData.accountId)
+                                    onClicked: root.copyToClipboard(root.accountAddress(modelData.accountId, modelData.accountKind))
                                 }
                                 Button {
                                     text: modelData.accountId === root.liveAccountId ? "Selected" : "Use"
@@ -6496,7 +6612,9 @@ Text {
                 Text {
                     text: root.activeApproval
                         ? "From     "
-                            + root.shortAccount(root.activeApproval.accountId)
+                            + root.shortAccount(root.accountAddress(
+                                root.activeApproval.accountId,
+                                root.activeApproval.accountKind))
                             + "  (" + root.activeApproval.accountKind + ")"
                         : ""
                     color: root.primary
@@ -6507,8 +6625,11 @@ Text {
                 Text {
                     text: root.activeApproval
                         ? "To       "
-                            + root.shortAccount(
-                                root.activeApproval.destinationAccountId)
+                            + root.shortAccount(root.accountAddress(
+                                root.activeApproval.destinationAccountId,
+                                /_to_public_|^public_native/.test(
+                                    String(root.activeApproval.type))
+                                    ? "public" : "private"))
                         : ""
                     color: root.primary
                     font.family: "Monospace"

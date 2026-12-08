@@ -1,5 +1,6 @@
 #include "FieldWalletBackend.h"
 
+#include "AccountAddressCodec.h"
 #include "SendAmountCodec.h"
 
 #include "logos_api.h"
@@ -2128,14 +2129,17 @@ void FieldWalletBackend::prepareWalletSend(
     };
 
     const QString senderId = sender.trimmed();
-    const QString recipientId = recipient.trimmed();
+    // Hex or canonical Base58, normalized to the internal lowercase hex form
+    // before it reaches the core; the transfer identity is unchanged.
+    const auto recipientId =
+        field_wallet_ui::accountIdHexFromAddress(recipient);
 
     const auto amount =
         field_wallet_ui::decimalToLe16Hex(
             amountBaseUnits.trimmed());
 
     if (!validId(senderId) ||
-        !validId(recipientId) ||
+        !recipientId.has_value() ||
         !amount.has_value()) {
         setSendError(QStringLiteral(
             "Invalid sender, recipient, or amount."));
@@ -2157,7 +2161,7 @@ void FieldWalletBackend::prepareWalletSend(
     }
 
     const QString expectedSender = senderId.toLower();
-    const QString expectedRecipient = recipientId.toLower();
+    const QString expectedRecipient = *recipientId;
     const QString expectedAmount = *amount;
 
     const QString expectedStorage = storagePath();

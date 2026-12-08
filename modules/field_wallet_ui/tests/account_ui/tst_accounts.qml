@@ -189,6 +189,8 @@ Item {
         }
     }
     Wallet.FieldWalletView { id: view; anchors.fill: parent }
+    // Reads back what the view put on the clipboard.
+    TextEdit { id: pasteTarget; visible: false }
     TestCase {
         name: "AccountControls"
         when: windowShown
@@ -761,6 +763,8 @@ Item {
         }
         // ---- Wallet-owned execution confirmation ----
         readonly property string sendRecipientId: "dd".repeat(32)
+        // Canonical Base58 of sendRecipientId (Bitcoin alphabet).
+        readonly property string sendRecipientAddress: "Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"
         function openReviewedSend(kind) {
             fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
                 pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
@@ -788,7 +792,7 @@ Item {
             var send = openReviewedSend()
             var summary = findChild(view, "sendConfirmSummary")
             verify(summary.visible)
-            verify(summary.text.indexOf("Recipient · " + sendRecipientId) >= 0)
+            verify(summary.text.indexOf("Recipient · " + sendRecipientAddress) >= 0)
             verify(summary.text.indexOf("Amount · 256 base units") >= 0)
             verify(summary.text.indexOf("Network · devnet") >= 0)
             verify(summary.text.indexOf("Estimated fee · 900 base units") >= 0)
@@ -980,6 +984,127 @@ Item {
             verify(!findChild(view, "sendReviewFeeButton").visible)
             verify(!send.canConfirm)
         }
+        // ---- Base58 account addresses (LEZ v0.4.1 AccountId text) ----
+        function test_addressCodecMatchesUpstreamVectors() {
+            var pairs = [
+                ["00".repeat(32), "1".repeat(32)],
+                ["01".repeat(32), "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"],
+                ["05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809",
+                 "N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE"],
+                ["6060d0087b51759e8a0c646ad897664728f32dbc1acde8f339e64c81d085890b",
+                 "7VDm7YRPvimbZgCzuFqCGf6RwPsTV3XY5W9DzT71oain"],
+                ["aa".repeat(32), "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB"],
+                ["ff".repeat(32), "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG"],
+                ["00" + "ab".repeat(31), "13cpvoZKJ28f1CDBboEmfEXMVVMcSQzBhTEMtecGWQ6v"],
+                [sendRecipientId, sendRecipientAddress]]
+            for (var i = 0; i < pairs.length; ++i) {
+                compare(view.base58FromAccountHex(pairs[i][0]), pairs[i][1])
+                compare(view.accountIdFromAddress(pairs[i][1]), pairs[i][0])
+                compare(view.accountIdFromAddress(pairs[i][0].toUpperCase()), pairs[i][0])
+            }
+            var rejected = ["", "   ", "d".repeat(63), "d".repeat(65), "g" + "d".repeat(63),
+                "1".repeat(31), "1".repeat(33),
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK",
+                "14vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFH",
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK0",
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKl",
+                "Private/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "Public/", "Public/" + "01".repeat(32),
+                "Public/Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK"]
+            for (var j = 0; j < rejected.length; ++j)
+                compare(view.accountIdFromAddress(rejected[j]), "", rejected[j])
+            // Upstream CLI public form.
+            compare(view.accountIdFromAddress("Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"),
+                    "01".repeat(32))
+            compare(view.accountIdFromAddress(" Public/" + sendRecipientAddress + " "), sendRecipientId)
+            // Both account kinds display as canonical Base58.
+            compare(view.accountAddress(sendRecipientId, "private"), sendRecipientAddress)
+            compare(view.accountAddress(sendRecipientId, "public"), sendRecipientAddress)
+        }
+        function test_sendAcceptsBase58AndHexForTheSameRecipient() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            field.text = " " + sendRecipientAddress + " "
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = sendRecipientId.toUpperCase()
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = "4PDm6ZcB8EHZ8hqyWEPSfr4kwd8p6DrSV8mduLTpqB2"   // 31 bytes
+            verify(!send.recipientValid)
+            field.text = sendRecipientAddress.replace("F", "0")
+            verify(!send.recipientValid)
+            field.text = "Public/" + sendRecipientAddress
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = "Private/" + sendRecipientAddress
+            verify(!send.recipientValid)
+
+            // A request prepared from a Base58 entry is matched by its
+            // internal hex recipient and reviewed as canonical Base58.
+            field.text = sendRecipientAddress
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            tryVerify(function() { return send.preparedTransaction !== null })
+            // A different recipient never matches the prepared request.
+            field.text = "ee".repeat(32)
+            verify(send.preparedTransaction === null)
+        }
+        function test_receiveShowsAndCopiesCanonicalBase58() {
+            fakeBackend.accountId = sendRecipientId
+            fakeBackend.accountKind = "public"
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = sendRecipientId
+            dialog.addressKind = "public"
+            dialog.expanded = true
+            dialog.open()
+            compare(dialog.address, sendRecipientAddress)
+            compare(findChild(view, "receiveAddressText").text, sendRecipientAddress)
+            var copy = findChild(view, "receiveCopyButton")
+            tryVerify(function() { return copy.visible && copy.enabled })
+            mouseClick(copy)
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            compare(pasteTarget.text, sendRecipientAddress)
+            dialog.close()
+        }
+        function test_accountManagerShowsBase58ForPublicAndPrivateAccounts() {
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: sendRecipientId, accountKind: "public"},
+                {accountId: "ee".repeat(32), accountKind: "private"}])
+            compare(view.accountAddress(view.accounts[0].accountId, view.accounts[0].accountKind),
+                    sendRecipientAddress)
+            // Canonical Base58 of 0xee * 32.
+            compare(view.accountAddress(view.accounts[1].accountId, view.accounts[1].accountKind),
+                    "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+        }
+        function test_receiveShowsAndCopiesPrivateIdAsBase58() {
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = "ee".repeat(32)
+            dialog.addressKind = "private"
+            dialog.expanded = true
+            dialog.open()
+            compare(dialog.address, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+            compare(findChild(view, "receiveAddressText").text, dialog.address)
+            var copy = findChild(view, "receiveCopyButton")
+            tryVerify(function() { return copy.visible && copy.enabled })
+            mouseClick(copy)
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            compare(pasteTarget.text, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+            dialog.close()
+        }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
             fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
@@ -999,7 +1124,7 @@ Item {
             mouseClick(resume)
             compare(fakeBackend.resumedRequest, "42")
             verify(send.reviewing)
-            compare(findChild(view, "sendRecipientField").text, sendRecipientId)
+            compare(findChild(view, "sendRecipientField").text, sendRecipientAddress)
             compare(findChild(view, "sendAmountField").text, "256")
             // Nothing can be confirmed until the resumed request is reviewed.
             verify(!send.canConfirm)
