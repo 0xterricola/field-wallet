@@ -428,6 +428,46 @@ except Exception as e: print("error:" + type(e).__name__)
 finally: s.close()
 PY
 }
+# --- inspector visibility handling (begin) ---
+inspector_visibility_lost() {
+  local rc="$1" output="$2" prior pid
+
+  if ! kill -0 "$BC" 2>/dev/null; then
+    # Revoke before classifying the shutdown.
+    auth_revoke "Basecamp ended during visibility check"
+
+    # Only a clean, interrupted check may be discarded.
+    [ "$rc" = 1 ] && [ -z "$output" ] || return 1
+    [ -f "$SBX/lsof.err" ] && [ ! -s "$SBX/lsof.err" ] || return 1
+    [ "$checks" -gt 0 ] && [ "$visible" = 1 ] && [ "$insp_fail" = 0 ] || return 1
+
+    # Refuse if previously observed processes remain alive.
+    prior="$(awk '{print $1}' "$SBX/processes-seen.txt")" || return 1
+    [ -n "$prior" ] || return 1
+
+    for pid in $(printf '%s\n' "$pids" | tr ',' '\n') $prior; do
+      case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+      esac
+      if kill -0 "$pid" 2>/dev/null; then
+        return 1
+      fi
+    done
+
+    wait "$BC" 2>/dev/null || return 1
+    echo "$(date +%T) NOTE: clean shutdown interrupted visibility check; check not counted" >> "$SBX/inspector.txt"
+    return 0
+  fi
+
+  # Visibility loss while authorized must revoke immediately.
+  if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] &&
+     [ "$AUTH_ISSUED" = 1 ] && [ "$AUTH_REVOKED" = 0 ]; then
+    auth_revoke "check $((checks + 1)): Basecamp not fully visible to lsof"
+  fi
+  return 1
+}
+# --- inspector visibility handling (end) ---
+
 checks=0; insp_fail=0; visible=0
 # Evidence of this session only (later steps read these files even when no
 # listener or operator client was ever seen).
@@ -435,9 +475,14 @@ checks=0; insp_fail=0; visible=0
 while kill -0 $BC 2>/dev/null; do
   pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
   it_visible=0; it_insp=0
-  if "$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
+  lsof_rc=0
+  visibility_output="$("$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err")" || lsof_rc=$?
+  if [ "$lsof_rc" = 0 ] && printf '%s\n' "$visibility_output" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
     visible=1; it_visible=1
   else
+    if inspector_visibility_lost "$lsof_rc" "$visibility_output"; then
+      break
+    fi
     insp_fail=1; echo "$(date +%T) lsof cannot see Basecamp: $(cat "$SBX/lsof.err")" >> "$SBX/inspector.txt"
   fi
   out="$(lsof -nP -w -a -p "$pids" -iTCP:3768 -sTCP:LISTEN 2>&1)"; rc=$?
@@ -476,7 +521,9 @@ while kill -0 $BC 2>/dev/null; do
     elif [ -z "$soft" ]; then
       # A renewal that cannot be written leaves an older heartbeat in place:
       # treat it as a violation and revoke (fail closed if that fails too).
-      if auth_write authorized "$checks"; then
+      if ! kill -0 "$BC" 2>/dev/null; then
+        auth_revoke "check $checks: Basecamp ended before authorization renewal"
+      elif auth_write authorized "$checks"; then
         [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
         AUTH_LAST=$checks
       else
