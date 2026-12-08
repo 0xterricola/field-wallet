@@ -299,9 +299,13 @@ std::string sharedWalletState(const WalletPaths& paths)
 {
     const auto config = walletEntryState(paths.config);
     const auto storage = walletEntryState(paths.storage);
+    auto nullifier_path = std::filesystem::path(paths.storage);
+    nullifier_path.replace_extension("nullifiers");
+    const auto nullifiers = walletEntryState(nullifier_path);
 
     if (config == WalletEntryState::Unsafe ||
-        storage == WalletEntryState::Unsafe)
+        storage == WalletEntryState::Unsafe ||
+        nullifiers == WalletEntryState::Unsafe)
         return "error";
 
     if (config == WalletEntryState::Regular &&
@@ -310,6 +314,7 @@ std::string sharedWalletState(const WalletPaths& paths)
 
     if (config == WalletEntryState::Absent &&
         storage == WalletEntryState::Absent &&
+        nullifiers == WalletEntryState::Absent &&
         !field::recoveryBackupPendingAt(paths.storage))
         return "absent";
 
@@ -1383,12 +1388,23 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
-    if (std::filesystem::exists(paths.config) ||
-        std::filesystem::exists(paths.storage)) {
+    if (walletEntryState(
+            std::filesystem::path(paths.storage).parent_path())
+            != WalletEntryState::Absent) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
+        return diagnosticDump("create_named", out);
+    }
+
+    const auto folder = anchoredWalletFolder(paths, *default_paths);
+
+    if (!folder.has_value() ||
+        !field::createDirectoryExclusivelyUnder(
+            folder->anchor, folder->target)) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_reservation_failed";
         return diagnosticDump("create_named", out);
     }
 
@@ -1809,27 +1825,16 @@ std::string FieldWalletModule::wallet_create(
         return diagnosticDump("create", out);
     }
 
-    if (std::filesystem::exists(
-            paths->storage)) {
+    const auto shared_state = sharedWalletState(*paths);
+    if (shared_state != "absent") {
         out["ok"] = false;
-        out["code"] = "wallet_already_exists";
-        out["storagePath"] =
-            paths->storage;
-        return diagnosticDump("create", out);
-    }
-
-    const bool config_existed =
-        std::filesystem::exists(
-            paths->config);
-
-    // Never write over an existing config: a leftover legacy v0.3 config is
-    // refused as such, any other existing config as an existing wallet.
-    if (config_existed) {
-        out["ok"] = false;
-        out["code"] = walletConfigIsLegacyV03(paths->config)
-            ? "legacy_wallet_unsupported"
-            : "wallet_already_exists";
-        out["configPath"] = paths->config;
+        out["code"] =
+            shared_state == "error"
+                ? "wallet_storage_unsafe"
+                : walletEntryState(paths->config) == WalletEntryState::Regular &&
+                  walletConfigIsLegacyV03(paths->config)
+                    ? "legacy_wallet_unsupported"
+                    : "wallet_already_exists";
         return diagnosticDump("create", out);
     }
 

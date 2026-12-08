@@ -194,6 +194,66 @@ LOGOS_TEST(account_storage_sync_refuses_a_symlinked_wallet_directory)
 }
 
 
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_reuse)
+{
+    Sandbox s;
+    const auto folder = s.anchor / "wallets" / "new";
+
+    LOGOS_ASSERT_TRUE(
+        field::createDirectoryExclusivelyUnder(s.anchor, folder));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_directory(folder));
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, folder));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_directory(folder));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_preserves_existing_file)
+{
+    Sandbox s;
+    const auto target = s.anchor / "existing";
+    std::ofstream(target) << "preserve";
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, target));
+
+    LOGOS_ASSERT_EQ(readAll(target), std::string("preserve"));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_dangling_symlink)
+{
+    Sandbox s;
+    const auto target = s.anchor / "existing";
+    const auto missing = s.anchor / "missing";
+
+    std::filesystem::create_symlink(missing, target);
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, target));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_symlink(target));
+    LOGOS_ASSERT_FALSE(std::filesystem::exists(missing));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_symlinked_parent)
+{
+    Sandbox s;
+    const auto real = s.anchor / "real";
+    const auto alias = s.anchor / "alias";
+
+    std::filesystem::create_directory(real);
+    std::filesystem::create_directory_symlink(real, alias);
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(
+            s.anchor, alias / "new"));
+
+    LOGOS_ASSERT_FALSE(std::filesystem::exists(real / "new"));
+}
+
 LOGOS_TEST(exclusive_creation_preserves_existing_file)
 {
     Sandbox box;

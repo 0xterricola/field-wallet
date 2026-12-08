@@ -173,6 +173,35 @@ inline bool splitUnder(const std::filesystem::path& anchor,
 
 } // namespace durable_detail
 
+// Reserve a new directory without reusing any existing destination.
+// A failed flush leaves the directory intact and refuses creation.
+inline bool createDirectoryExclusivelyUnder(
+    const std::filesystem::path& anchor,
+    const std::filesystem::path& target)
+{
+    using namespace durable_detail;
+
+    std::filesystem::path directory;
+    std::filesystem::path name;
+
+    if (!splitUnder(anchor, target, directory, name))
+        return false;
+
+    const auto root = openAnchor(anchor);
+    if (!root.ok())
+        return false;
+
+    const auto parent = walkNoFollow(root, directory, true);
+    if (!parent.ok())
+        return false;
+
+    // EEXIST is deliberately not accepted.
+    if (::mkdirat(parent.get(), name.c_str(), 0700) != 0)
+        return false;
+
+    return flushFd(parent.get());
+}
+
 // Flushes a file's (or directory's) contents to stable storage. On macOS,
 // fsync only reaches the drive cache, so F_FULLFSYNC is tried first.
 inline bool syncPathToDisk(const std::filesystem::path& path, bool directory)
