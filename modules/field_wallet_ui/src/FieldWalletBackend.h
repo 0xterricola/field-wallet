@@ -107,6 +107,7 @@ public slots:
     void rejectTransaction(qulonglong requestId) override;
     void executeTransaction(qulonglong requestId) override;
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
+    void refreshReceiveInitialKey(QString accountId) override;
 
 private:
     void clearAccountData();
@@ -133,6 +134,10 @@ private:
     LogosModules* m_logos;
 
     quint64 m_sendContextGeneration = 0;
+    quint64 m_receiveKeyGeneration = 0;
+    void invalidateReceiveInitialKey();
+    void publishReceiveInitialKey(const QString& accountId, const QString& state,
+                                  const QString& initialKey, const QString& code);
     bool m_sendPreparedForContext = false;
 
     void invalidateSendPreparation();

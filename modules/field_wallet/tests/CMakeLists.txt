@@ -54,6 +54,7 @@ logos_test(
         test_execution_availability.cpp
         test_equivalent_transfer.cpp
         test_testnet_activation.cpp
+        test_public_initial_key.cpp
     EXTRA_INCLUDES
         ../src
 )

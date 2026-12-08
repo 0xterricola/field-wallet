@@ -1,4 +1,5 @@
 #include "AccountAddressCodec.h"
+#include "InitialKeyCodec.h"
 
 #include <QCoreApplication>
 #include <QString>
@@ -125,6 +126,43 @@ int main(int argc, char** argv)
     expectRejected(QStringLiteral("2") + QString(44, QLatin1Char('z')));           // too long
     if (base58FromAccountIdHex(QString(62, QLatin1Char('0'))).has_value())
         fail("encoded a 31-byte identifier");
+
+    // Initial public key (signing_key.rs Display; account.rs for_initial_key).
+    using field_wallet_ui::initialKeyDerivesAccount;
+    const QString sevensId =
+        QStringLiteral("05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809");
+    const QString zerosId =
+        QStringLiteral("e666cd3bcd05908ab5672ea9bfb3a9d9a8c6d9ddcee1df08911e85f97741a25d");
+    const QString sevensKey = QStringLiteral("00") + repeat("07", 32);
+    // The upstream account id N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE.
+    if (accountIdHexFromBase58(QStringLiteral("N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE")) !=
+        std::optional<QString>(sevensId))
+        fail("upstream initial-key account vector");
+    if (!initialKeyDerivesAccount(sevensKey, sevensId))
+        fail("[7;32] Schnorr key does not derive its upstream account id");
+    if (!initialKeyDerivesAccount(sevensKey, sevensId.toUpper()))
+        fail("account id case");
+    if (!initialKeyDerivesAccount(QString(66, QLatin1Char('0')), zerosId))
+        fail("[0;32] Schnorr key");
+    for (const QString& key : {
+             QString(66, QLatin1Char('0')),                 // another account's key
+             QStringLiteral("01") + repeat("07", 32),       // unknown key type
+             repeat("07", 32),                              // untyped commitment
+             sevensKey + QStringLiteral("00"),
+             sevensKey.left(65) + QLatin1Char('g'),
+             QString()}) {
+        if (initialKeyDerivesAccount(key, sevensId))
+            fail("accepted initial key " + key);
+    }
+    // Canonical text is lowercase: [0xab; 32] derives a3198bc9... only as "00abab...".
+    const QString abId =
+        QStringLiteral("a3198bc9f3e6056445f0585bae8136da7c49911b28193783e6666759c8792853");
+    if (!initialKeyDerivesAccount(QStringLiteral("00") + repeat("ab", 32), abId))
+        fail("[0xab;32] Schnorr key");
+    if (initialKeyDerivesAccount(QStringLiteral("00") + repeat("AB", 32), abId))
+        fail("accepted uppercase initial key");
+    if (initialKeyDerivesAccount(sevensKey, sevensId.left(63) + QLatin1Char('g')))
+        fail("accepted malformed account id");
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

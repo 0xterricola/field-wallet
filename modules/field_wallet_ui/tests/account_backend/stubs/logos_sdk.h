@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QStringList>
 #include <functional>
 #include <vector>
 #include <string>
@@ -114,8 +115,24 @@ struct State {
     std::function<void()> pendingSendStatus;
 
     std::function<void()> pending;
+
+    // wallet_get_public_account_initial_key: replies keyed by account id
+    // (default: initial_key_unavailable), delivered when the test chooses.
+    QMap<QString, QString> initialKeyReplies;
+    bool initialKeyTransportFailure = false;
+    QStringList initialKeyRequests;
+    std::vector<std::function<void()>> pendingInitialKeys;
 };
 inline State state;
+
+inline void finishInitialKeyAt(std::size_t index) {
+    if (index >= state.pendingInitialKeys.size())
+        return;
+    auto callback = std::move(state.pendingInitialKeys[index]);
+    state.pendingInitialKeys.erase(state.pendingInitialKeys.begin() + index);
+    if (callback)
+        callback();
+}
 
 inline void finishSendPrepareAt(std::size_t index) {
     if (index >= state.pendingSendPrepares.size())
@@ -375,6 +392,23 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         if (!s.inventoryReply.isEmpty()) return s.inventoryReply;
         return account_test::encode({{"ok", true}, {"accounts", s.inventories.value(s.storage)}});
+    }
+    template<class Callback>
+    void wallet_get_public_account_initial_keyAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.initialKeyRequests << id;
+        const QString reply = s.initialKeyReplies.value(
+            id, QStringLiteral("{\"ok\":false,\"code\":\"initial_key_unavailable\"}"));
+        const bool fail = s.initialKeyTransportFailure;
+        s.pendingInitialKeys.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
     }
     QString wallet_get_balance(const QString& id) {
         auto& s = account_test::state;

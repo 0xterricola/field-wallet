@@ -1,11 +1,13 @@
 #include "FieldWalletBackend.h"
 
 #include "AccountAddressCodec.h"
+#include "InitialKeyCodec.h"
 #include "SendAmountCodec.h"
 
 #include "logos_api.h"
 #include "logos_sdk.h"
 
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -681,6 +683,10 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     const QString accountId = account.value(QStringLiteral("accountId")).toString();
     const QString accountKind = account.value(QStringLiteral("accountKind")).toString();
+
+    if (accountId.compare(this->accountId(), Qt::CaseInsensitive) != 0 ||
+        accountKind != this->accountKind())
+        invalidateReceiveInitialKey();
 
     setAccountId(accountId);
     setAccountKind(accountKind);
@@ -2040,6 +2046,8 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
 void FieldWalletBackend::invalidateSendPreparation()
 {
+    // Every account or wallet context change also drops the Receive key.
+    invalidateReceiveInitialKey();
     ++m_sendContextGeneration;
     m_sendPreparedForContext = false;
     setSendCancelBusy(false);
@@ -2063,6 +2071,98 @@ void FieldWalletBackend::invalidateSendPreparation()
     setZoneBindingError(QString());
     setZoneBindingResult(QString());
     setZoneBindingBusy(false);
+}
+
+void FieldWalletBackend::invalidateReceiveInitialKey()
+{
+    ++m_receiveKeyGeneration;
+    setReceiveInitialKeyJson(QString());
+}
+
+void FieldWalletBackend::publishReceiveInitialKey(
+    const QString& accountId, const QString& state,
+    const QString& initialKey, const QString& code)
+{
+    QJsonObject value{
+        {QStringLiteral("accountId"), accountId},
+        {QStringLiteral("state"), state},
+    };
+    if (!initialKey.isEmpty())
+        value.insert(QStringLiteral("initialKey"), initialKey);
+    if (!code.isEmpty())
+        value.insert(QStringLiteral("code"), code);
+    setReceiveInitialKeyJson(QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact)));
+}
+
+// Read-only lookup for the Receive dialog. The answer is published only for
+// the request that is still current (same generation), for the account that
+// is still selected and public, naming that account, and with a key that
+// derives it; anything else is unavailable, never a guessed key.
+void FieldWalletBackend::refreshReceiveInitialKey(QString requestedAccountId)
+{
+    ++m_receiveKeyGeneration;
+    const quint64 generation = m_receiveKeyGeneration;
+    const QString id = requestedAccountId.trimmed().toLower();
+
+    const bool lowerHex64 = id.size() == 64 &&
+        std::all_of(id.cbegin(), id.cend(), [](QChar c) {
+            const ushort u = c.unicode();
+            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        });
+
+    if (!lowerHex64 || walletState() != QStringLiteral("open") ||
+        id != accountId().toLower()) {
+        publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                 QStringLiteral("account_not_selected"));
+        return;
+    }
+    if (accountKind() != QStringLiteral("public")) {
+        publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                 QStringLiteral("account_not_public"));
+        return;
+    }
+
+    publishReceiveInitialKey(id, QStringLiteral("loading"), QString(), QString());
+
+    m_logos->field_wallet.wallet_get_public_account_initial_keyAsyncResult(
+        id,
+        [this, id, generation](logos::AsyncResult<QString> outcome) {
+            if (generation != m_receiveKeyGeneration)
+                return;
+            if (id != accountId().toLower() ||
+                accountKind() != QStringLiteral("public") ||
+                walletState() != QStringLiteral("open")) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("account_changed"));
+                return;
+            }
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result)) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("initial_key_unavailable"));
+                return;
+            }
+            if (!result.value(QStringLiteral("ok")).toBool()) {
+                const QString code = result.value(QStringLiteral("code")).toString();
+                const bool known = !code.isEmpty() && code.size() <= 64 &&
+                    std::all_of(code.cbegin(), code.cend(), [](QChar c) {
+                        return (c >= 'a' && c <= 'z') || c == '_';
+                    });
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         known ? code : QStringLiteral("initial_key_unavailable"));
+                return;
+            }
+            const QString key = result.value(QStringLiteral("initialKey")).toString();
+            if (result.value(QStringLiteral("accountId")).toString() != id ||
+                !field_wallet_ui::initialKeyDerivesAccount(key, id)) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("initial_key_unverified"));
+                return;
+            }
+            publishReceiveInitialKey(id, QStringLiteral("ready"), key, QString());
+        },
+        Timeout(30000));
 }
 
 namespace {

@@ -43,6 +43,12 @@ Item {
         property string approvalResult: ""
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
+        property string receiveInitialKeyJson: ""
+        property var initialKeyRequests: []
+        function refreshReceiveInitialKey(id) {
+            initialKeyRequests = initialKeyRequests.concat([id])
+            receiveInitialKeyJson = JSON.stringify({accountId: id.toLowerCase(), state: "loading"})
+        }
         property string balanceRaw: "0"
         property string walletError: ""
         property string walletFolderSelection: ""
@@ -244,6 +250,9 @@ Item {
             fakeBackend.reconciles = 0
             fakeBackend.reconciledRequest = ""
             fakeBackend.executes = 0
+            fakeBackend.accountKind = "public"
+            fakeBackend.receiveInitialKeyJson = ""
+            fakeBackend.initialKeyRequests = []
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -253,6 +262,7 @@ Item {
             findChild(view, "pendingBackupDialog").close()
             findChild(view, "restoreRecoveryDialog").close()
             findChild(view, "unlockWalletDialog").close()
+            findChild(view, "receiveDialog").close()
             var send = findChild(view, "sendDialog")
             fakeBackend.sendExecuteBusy = false
             fakeBackend.sendExecuteOutcome = ""
@@ -1104,6 +1114,114 @@ Item {
             pasteTarget.paste()
             compare(pasteTarget.text, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
             dialog.close()
+        }
+        // ---- Receive: initial public key ----
+        // Upstream vector (account.rs): Schnorr commitment [7; 32] derives
+        // N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE.
+        readonly property string sevensId: "05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809"
+        readonly property string sevensKey: "00" + "07".repeat(32)
+        readonly property string zerosId: "e666cd3bcd05908ab5672ea9bfb3a9d9a8c6d9ddcee1df08911e85f97741a25d"
+        function openReceive(id, kind) {
+            fakeBackend.accountId = id
+            fakeBackend.accountKind = kind
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = id
+            dialog.addressKind = kind
+            dialog.open()
+            tryVerify(function() { return dialog.opened })
+            return dialog
+        }
+        function readClipboard() {
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            return pasteTarget.text
+        }
+        function test_receiveShowsAndCopiesTheVerifiedInitialKey() {
+            var dialog = openReceive(sevensId, "public")
+            compare(fakeBackend.initialKeyRequests, [sevensId])
+            var copyKey = findChild(view, "receiveInitialKeyCopyButton")
+            verify(copyKey.visible)
+            verify(!copyKey.enabled)
+            verify(findChild(view, "receiveInitialKeyStatus").text.indexOf("Loading") === 0)
+
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            compare(dialog.initialKey, sevensKey)
+            compare(findChild(view, "receiveInitialKeyText").text, sevensKey)
+            verify(!findChild(view, "receiveInitialKeyStatus").visible)
+            verify(findChild(view, "receiveInitialKeyExplanation").visible)
+            tryVerify(function() { return copyKey.enabled })
+            // The key's appearance re-lays out the dialog; click after it settles.
+            waitForRendering(dialog.contentItem)
+            mouseClick(copyKey)
+            compare(readClipboard(), sevensKey)
+            // The address Copy is separate and still copies the Base58 address.
+            waitForRendering(dialog.contentItem)
+            mouseClick(findChild(view, "receiveCopyButton"))
+            compare(readClipboard(), "N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE")
+        }
+        function test_receiveNeverShowsAKeyForAnotherAccount() {
+            var dialog = openReceive(sevensId, "public")
+            // An answer naming another account is ignored.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: zerosId, state: "ready", initialKey: "0".repeat(66)})
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeyText").visible)
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            // A key for this account is dropped once another account is selected.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            compare(dialog.initialKey, sevensKey)
+            fakeBackend.accountId = zerosId
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            fakeBackend.accountId = sevensId
+            fakeBackend.accountKind = "private"
+            compare(dialog.initialKey, "")
+        }
+        function test_receiveUnavailableOrMalformedKeyIsNotShown() {
+            var dialog = openReceive(sevensId, "public")
+            var bad = [
+                {accountId: sevensId, state: "unavailable", code: "initial_key_unavailable"},
+                {accountId: sevensId, state: "ready", initialKey: sevensKey.substring(2)},
+                {accountId: sevensId, state: "ready", initialKey: "00" + "AB".repeat(32)},
+                {accountId: sevensId, state: "ready"},
+                {accountId: sevensId, state: "loading", initialKey: sevensKey}]
+            for (var i = 0; i < bad.length; ++i) {
+                fakeBackend.receiveInitialKeyJson = JSON.stringify(bad[i])
+                compare(dialog.initialKey, "", JSON.stringify(bad[i]))
+                verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+                verify(findChild(view, "receiveInitialKeyStatus").visible)
+            }
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(bad[0])
+            verify(findChild(view, "receiveInitialKeyStatus").text.indexOf("unavailable") > 0)
+            fakeBackend.receiveInitialKeyJson = "not json"
+            compare(dialog.initialKey, "")
+        }
+        function test_receivePrivateAccountHasNoInitialKey() {
+            var dialog = openReceive(zerosId, "private")
+            compare(fakeBackend.initialKeyRequests, [])
+            // Even a matching answer is not shown for a private account.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: zerosId, state: "ready", initialKey: "0".repeat(66)})
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeySection").visible)
+            verify(!findChild(view, "receiveInitialKeyCopyButton").visible)
+        }
+        function test_receiveInitialKeyIsHiddenInPrivacyMode() {
+            var dialog = openReceive(sevensId, "public")
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            view.privacyMode = true
+            compare(findChild(view, "receiveInitialKeyText").text, "Hidden in Privacy Mode")
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            view.privacyMode = false
+        }
+        function test_receiveRequestsAFreshKeyOnEveryOpening() {
+            var dialog = openReceive(sevensId, "public")
+            dialog.close()
+            openReceive(sevensId, "public")
+            compare(fakeBackend.initialKeyRequests, [sevensId, sevensId])
         }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
             fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",

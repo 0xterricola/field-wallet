@@ -120,6 +120,34 @@ class AccountTests : public QObject {
     const QString publicId = QString(64, 'a');
     const QString privateId = QString(64, 'b');
     const QString otherId = QString(64, 'd');
+    // ---- Receive: initial public key (LEZ v0.4.1 SigningKeyState text) ----
+    // Upstream vector: Schnorr commitment [7; 32] derives AccountId
+    // N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE (account.rs).
+    const QString sevensId = QStringLiteral(
+        "05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809");
+    const QString sevensKey = QStringLiteral("00") + QString("07").repeated(32);
+    // Commitment [0; 32] (independently computed).
+    const QString zerosId = QStringLiteral(
+        "e666cd3bcd05908ab5672ea9bfb3a9d9a8c6d9ddcee1df08911e85f97741a25d");
+    const QString zerosKey = QString(66, '0');
+
+    QJsonObject receiveKey(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.receiveInitialKeyJson().toUtf8()).object();
+    }
+
+    void keyReply(const QString& id, const QString& key) {
+        account_test::state.initialKeyReplies[id] = account_test::encode(
+            {{"ok", true}, {"accountId", id}, {"initialKey", key}, {"keyType", "schnorr"}});
+    }
+
+    void useKeyAccounts() {
+        auto& s = account_test::state;
+        s.inventories[s.storage] = {
+            account_test::account(sevensId, "public"),
+            account_test::account(zerosId, "public"),
+            account_test::account(privateId, "private")};
+    }
+
 private slots:
     void initTestCase() {
         QVERIFY(settingsDir.isValid());
@@ -1268,6 +1296,149 @@ private slots:
             QCOMPARE(backend.sendError(),
                      QString("Invalid sender, recipient, or amount."));
         }
+    }
+
+    void receiveKeyIsShownOnlyAfterVerification() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), sevensId);
+
+        backend.refreshReceiveInitialKey(sevensId.toUpper());
+        QCOMPARE(account_test::state.initialKeyRequests, QStringList{sevensId});
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+
+        account_test::finishInitialKeyAt(0);
+        const auto key = receiveKey(backend);
+        QCOMPARE(key.value("state").toString(), QString("ready"));
+        QCOMPARE(key.value("accountId").toString(), sevensId);
+        QCOMPARE(key.value("initialKey").toString(), sevensKey);
+    }
+
+    void receiveKeyThatDoesNotDeriveTheAccountIsRefused() {
+        useKeyAccounts();
+        const QStringList bad = {
+            zerosKey,                                        // another account's key
+            QStringLiteral("01") + QString("07").repeated(32),  // unknown key type
+            QString("07").repeated(32),                      // untyped commitment
+            sevensKey + QStringLiteral("00"),
+            QString()};
+        for (const QString& key : bad) {
+            keyReply(sevensId, key);
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.refreshReceiveInitialKey(sevensId);
+            account_test::finishInitialKeyAt(account_test::state.pendingInitialKeys.size() - 1);
+            const auto shown = receiveKey(backend);
+            QCOMPARE(shown.value("state").toString(), QString("unavailable"));
+            QCOMPARE(shown.value("code").toString(), QString("initial_key_unverified"));
+            QVERIFY(!shown.contains("initialKey"));
+        }
+        // Canonical text is lowercase hex.
+        {
+            const QString abId = QStringLiteral(
+                "a3198bc9f3e6056445f0585bae8136da7c49911b28193783e6666759c8792853");
+            account_test::state.inventories[account_test::state.storage] = {
+                account_test::account(abId, "public")};
+            keyReply(abId, QStringLiteral("00") + QString("AB").repeated(32));
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.refreshReceiveInitialKey(abId);
+            account_test::finishInitialKeyAt(account_test::state.pendingInitialKeys.size() - 1);
+            QCOMPARE(receiveKey(backend).value("code").toString(), QString("initial_key_unverified"));
+            keyReply(abId, QStringLiteral("00") + QString("ab").repeated(32));
+            backend.refreshReceiveInitialKey(abId);
+            account_test::finishInitialKeyAt(account_test::state.pendingInitialKeys.size() - 1);
+            QCOMPARE(receiveKey(backend).value("state").toString(), QString("ready"));
+            useKeyAccounts();
+        }
+        // An answer naming another account is refused even with a valid key.
+        account_test::state.initialKeyReplies[sevensId] = account_test::encode(
+            {{"ok", true}, {"accountId", zerosId}, {"initialKey", zerosKey}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshReceiveInitialKey(sevensId);
+        account_test::finishInitialKeyAt(account_test::state.pendingInitialKeys.size() - 1);
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("initial_key_unverified"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+    }
+
+    void receiveKeyUnavailableAnswersShowNoKey() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        // Core refusal: its code is passed through.
+        backend.refreshReceiveInitialKey(sevensId);
+        account_test::finishInitialKeyAt(0);
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("unavailable"));
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("initial_key_unavailable"));
+        // Malformed reply and transport failure.
+        account_test::state.initialKeyReplies[sevensId] = QStringLiteral("not json");
+        backend.refreshReceiveInitialKey(sevensId);
+        account_test::finishInitialKeyAt(0);
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("initial_key_unavailable"));
+        keyReply(sevensId, sevensKey);
+        account_test::state.initialKeyTransportFailure = true;
+        backend.refreshReceiveInitialKey(sevensId);
+        account_test::finishInitialKeyAt(0);
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("unavailable"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+    }
+
+    void receiveKeyIsNeverStaleAfterSwitchingAccounts() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        keyReply(zerosId, zerosKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        backend.refreshReceiveInitialKey(sevensId);
+        QCOMPARE(account_test::state.pendingInitialKeys.size(), std::size_t(1));
+
+        // Switching clears the key; the late answer for the old account is dropped.
+        backend.selectAccount(zerosId);
+        QCOMPARE(backend.accountId(), zerosId);
+        QVERIFY(backend.receiveInitialKeyJson().isEmpty());
+        account_test::finishInitialKeyAt(0);
+        QVERIFY(backend.receiveInitialKeyJson().isEmpty());
+
+        // A key shown for one account is cleared by the switch away from it.
+        backend.refreshReceiveInitialKey(zerosId);
+        account_test::finishInitialKeyAt(0);
+        QCOMPARE(receiveKey(backend).value("initialKey").toString(), zerosKey);
+        backend.selectAccount(sevensId);
+        QVERIFY(backend.receiveInitialKeyJson().isEmpty());
+
+        // A newer request supersedes an older one for the same account.
+        backend.refreshReceiveInitialKey(sevensId);
+        backend.refreshReceiveInitialKey(sevensId);
+        account_test::finishInitialKeyAt(0);   // superseded
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        account_test::finishInitialKeyAt(0);
+        QCOMPARE(receiveKey(backend).value("initialKey").toString(), sevensKey);
+    }
+
+    void receiveKeyIsNotRequestedForPrivateOrUnselectedAccounts() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        // Not the selected account.
+        backend.refreshReceiveInitialKey(zerosId);
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("account_not_selected"));
+        backend.refreshReceiveInitialKey(QStringLiteral("not-an-id"));
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("account_not_selected"));
+
+        // Private accounts have no initial public key.
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountKind(), QString("private"));
+        backend.refreshReceiveInitialKey(privateId);
+        QCOMPARE(receiveKey(backend).value("code").toString(), QString("account_not_public"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+        QVERIFY(account_test::state.initialKeyRequests.isEmpty());
     }
 
     void nativeSendRejectsDuplicatePreparation() {

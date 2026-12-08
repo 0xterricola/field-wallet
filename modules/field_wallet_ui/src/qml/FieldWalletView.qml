@@ -5619,6 +5619,13 @@ Text {
         padding: 24
         closePolicy: Popup.CloseOnEscape
         onClosed: expanded = false
+        // Fresh lookup each time: the key is never carried over from an
+        // earlier opening or another account.
+        onOpened: {
+            if (addressKind === "public" && root.backend
+                    && root.backend.refreshReceiveInitialKey)
+                root.backend.refreshReceiveInitialKey(accountId)
+        }
 
         property string accountId: ""
         property string accountKind: ""
@@ -5627,6 +5634,30 @@ Text {
         // Shown and copied: canonical Base58 for a public account.
         readonly property string address:
             root.accountAddress(accountId, addressKind)
+
+        // The backend's answer, used only when it names this dialog's account,
+        // which is still the selected public account.
+        readonly property var initialKeyState: {
+            if (addressKind !== "public" || !root.backend
+                    || !root.backend.receiveInitialKeyJson)
+                return null
+            try {
+                var value = JSON.parse(root.backend.receiveInitialKeyJson)
+                var id = accountId.toLowerCase()
+                return value.accountId === id
+                    && root.liveAccountId.toLowerCase() === id
+                    && root.liveAccountKind === "public"
+                    ? value : null
+            } catch (error) {
+                return null
+            }
+        }
+        // Canonical upstream text (type byte + commitment, 66 lowercase hex),
+        // or "" when not verified for this account.
+        readonly property string initialKey:
+            initialKeyState && initialKeyState.state === "ready"
+                && /^[0-9a-f]{66}$/.test(initialKeyState.initialKey || "")
+                ? initialKeyState.initialKey : ""
 
         background: Rectangle {
             color: "#151B22"
@@ -5804,15 +5835,105 @@ Text {
                 wrapMode: Text.WordWrap
             }
 
+            // Public accounts only: private accounts have no initial public key.
+            ColumnLayout {
+                objectName: "receiveInitialKeySection"
+                visible: receiveDialog.addressKind === "public"
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    text: "Initial public key"
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+
+                Text {
+                    objectName: "receiveInitialKeyExplanation"
+                    Layout.fillWidth: true
+                    text: "The address identifies this account. A new account that has "
+                        + "never received funds also needs this key for its first "
+                        + "deposit: the sender's wallet or a bridge deposit names the key, "
+                        + "and the network derives this address from it. It is public "
+                        + "and cannot spend funds."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    objectName: "receiveInitialKeyText"
+                    Layout.fillWidth: true
+                    visible: receiveDialog.initialKey.length > 0
+                    text: root.privacyMode ? "Hidden in Privacy Mode"
+                                           : receiveDialog.initialKey
+                    color: root.primary
+                    font.family: "Monospace"
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    objectName: "receiveInitialKeyStatus"
+                    Layout.fillWidth: true
+                    visible: receiveDialog.initialKey.length === 0
+                    text: receiveDialog.initialKeyState
+                            && receiveDialog.initialKeyState.state === "loading"
+                        ? "Loading the initial public key…"
+                        : "The initial public key is unavailable for this account. "
+                          + "Share only the address."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+            }
+
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 12
 
                 Button {
+                    id: receiveInitialKeyCopyButton
+                    objectName: "receiveInitialKeyCopyButton"
+                    visible: receiveDialog.addressKind === "public"
+                    text: "Copy key"
+                    implicitWidth: 110
+                    implicitHeight: 38
+
+                    enabled: !root.privacyMode
+                        && receiveDialog.initialKey.length > 0
+
+                    background: Rectangle {
+                        radius: 10
+                        color: receiveInitialKeyCopyButton.enabled
+                            ? "#164039" : "#252B31"
+                        border.color: receiveInitialKeyCopyButton.enabled
+                            ? "#329A88" : root.line
+                    }
+
+                    contentItem: Text {
+                        text: receiveInitialKeyCopyButton.text
+                        color: receiveInitialKeyCopyButton.enabled
+                            ? root.primary : root.secondary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: {
+                        if (!receiveDialog.initialKey.length)
+                            return
+                        root.copyToClipboard(receiveDialog.initialKey)
+                        text = "Key copied"
+                    }
+                }
+
+                Button {
                     id: receiveCopyButton
                     objectName: "receiveCopyButton"
-                    text: "Copy"
-                    implicitWidth: 110
+                    text: "Copy address"
+                    implicitWidth: 120
                     implicitHeight: 38
 
                     enabled: !root.privacyMode

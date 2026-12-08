@@ -68,6 +68,11 @@ public:
     std::string wallet_get_balance(
         const std::string& account_id);
 
+    /// Canonical initial public key (upstream SigningKeyState text) of one
+    /// public account owned by this wallet, for Field Wallet UI's Receive.
+    std::string wallet_get_public_account_initial_key(
+        const std::string& account_id);
+
     /// Create one public account in the underlying LEZ wallet.
     std::string wallet_create_public_account();
 

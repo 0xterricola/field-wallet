@@ -74,6 +74,12 @@ class FieldWalletBackend
     // request Pending, it is blocked for review, confirmation and cancel.
     PROP(QString sendReviewUnresolvedJson READONLY)
     PROP(QString sendExecuteOutcome READONLY)
+    // Receive: initial public key of the selected public account, as compact
+    // JSON {"accountId", "state", "initialKey", "code"} where state is
+    // loading | ready | unavailable. "initialKey" is set only when ready and
+    // verified to derive "accountId". Cleared whenever the account or wallet
+    // changes, so it is never shown for another account.
+    PROP(QString receiveInitialKeyJson READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
@@ -96,6 +102,7 @@ class FieldWalletBackend
     SLOT(void renameAccount(QString accountId, QString displayName))
     SLOT(void createPublicAccount())
     SLOT(void createPrivateAccount())
+    SLOT(void refreshReceiveInitialKey(QString accountId))
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

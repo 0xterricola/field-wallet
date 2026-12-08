@@ -11,6 +11,7 @@
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
+#include "public_initial_key.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
@@ -2486,6 +2487,101 @@ std::string FieldWalletModule::wallet_get_balance(
 
     out["syncComplete"] = !sync_incomplete_;
     return diagnosticDump("get_balance", out);
+}
+
+// The initial public key another wallet or a bridge deposit names to make
+// the first credit to this account (LEZ v0.4.1 admission evidence). Read
+// only: nothing is signed, stored or sent. LEZ Core returns the 32-byte
+// commitment; the key type is recovered by deriving this account's id from
+// it (public_initial_key.h), and anything that does not derive the id is
+// refused rather than shown.
+std::string FieldWalletModule::wallet_get_public_account_initial_key(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_public_account_initial_key"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_public_account_initial_key", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (!account.has_value()) {
+        out["ok"] = false;
+        out["code"] = "account_not_owned";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    // Private accounts have no initial public key.
+    if (account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    const std::string commitment =
+        modules().lez_core.get_public_account_initial_key(lower_id, &error);
+
+    if (!error.ok() || commitment.empty()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unavailable";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto key = field::canonicalInitialKey(commitment, lower_id);
+    if (!key.has_value()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unverified";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    out["ok"] = true;
+    out["accountId"] = lower_id;
+    out["initialKey"] = key->text;
+    out["keyType"] = key->key_type;
+    return diagnosticDump("get_public_account_initial_key", out);
 }
 
 std::string FieldWalletModule::wallet_create_public_account()
