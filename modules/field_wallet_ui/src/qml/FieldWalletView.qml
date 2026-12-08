@@ -151,6 +151,15 @@ Rectangle {
         return password.length > 0 && password === confirmation
     }
 
+    function returnToWalletSetup() {
+        resetCreateFlow()
+        importMode = ""
+        showKeycardConnect = false
+        walletHomeNotice = ""
+        onboardingAdvancedVisible = false
+        walletHomeVisible = true
+    }
+
     function resetCreateFlow() {
         createKind = ""
         advancedCreateOptions = false
@@ -1345,9 +1354,7 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
 
                     onClicked: {
-                        root.importMode = ""
-                        root.showKeycardConnect = false
-                        root.walletHomeVisible = true
+                        root.returnToWalletSetup()
                     }
                 }
             }
@@ -4804,11 +4811,13 @@ Text {
             Button {
                 objectName: "unlockCancelButton"
                 Layout.fillWidth: true
-                text: "Cancel"
+                text: "Back to wallet setup"
                 enabled: !unlockWalletDialog.pending
                 onClicked: {
-                    if (!unlockWalletDialog.pending)
+                    if (!unlockWalletDialog.pending) {
                         unlockWalletDialog.close()
+                        root.returnToWalletSetup()
+                    }
                 }
             }
         }
