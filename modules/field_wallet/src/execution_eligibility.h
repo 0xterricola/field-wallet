@@ -64,6 +64,11 @@ inline const char* executionEligibilityError(
         request.account_kind != AccountKind::Public)
         return "execution_route_unsupported";
 
+    // A first-credit key must still be canonical and derive the destination.
+    if (!destinationInitialKeyValid(request.destination_initial_key,
+                                    request.destination_account_id))
+        return "initial_key_unverified";
+
     return nullptr;
 }
 
@@ -85,6 +90,7 @@ inline bool executionRequestUnchanged(
            now.account_id == checked.account_id &&
            now.account_kind == checked.account_kind &&
            now.destination_account_id == checked.destination_account_id &&
+           now.destination_initial_key == checked.destination_initial_key &&
            now.amount_le16_hex == checked.amount_le16_hex &&
            now.signing_source == checked.signing_source &&
            now.wallet_storage_path == checked.wallet_storage_path &&

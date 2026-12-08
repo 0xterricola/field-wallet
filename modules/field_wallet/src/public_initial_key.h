@@ -100,4 +100,30 @@ inline std::optional<CanonicalInitialKey> canonicalInitialKey(
     return std::nullopt;
 }
 
+// The 64-hex commitment of `initial_key` when it is the canonical 66-hex
+// text of a key that derives `destination_account_id` (type byte and case
+// included), else nullopt. This is what LEZ Core's
+// transfer_public_with_initial_key takes (it sets the Schnorr type itself).
+inline std::optional<std::string> verifiedInitialKeyCommitment(
+    std::string_view initial_key,
+    std::string_view destination_account_id)
+{
+    if (initial_key.size() != 66)
+        return std::nullopt;
+    const auto key = canonicalInitialKey(initial_key.substr(2), destination_account_id);
+    if (!key.has_value() || key->text != initial_key)
+        return std::nullopt;
+    return std::string(initial_key.substr(2));
+}
+
+// A request's optional first-credit initial key: absent, or verified for
+// its destination.
+inline bool destinationInitialKeyValid(
+    std::string_view initial_key,
+    std::string_view destination_account_id)
+{
+    return initial_key.empty() ||
+           verifiedInitialKeyCommitment(initial_key, destination_account_id).has_value();
+}
+
 } // namespace field

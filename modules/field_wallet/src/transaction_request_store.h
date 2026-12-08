@@ -2,6 +2,7 @@
 #define FIELD_TRANSACTION_REQUEST_STORE_H
 
 #include "fee_review.h"
+#include "public_initial_key.h"
 #include "provider_validation.h"
 
 #include "provider_permissions.h"
@@ -76,6 +77,10 @@ struct TransactionRequest {
     SigningSource signing_source = SigningSource::Unknown;
 
     std::string destination_account_id;
+    // First-credit evidence for a wallet public transfer: empty, or the
+    // canonical 66-hex initial key that derives destination_account_id
+    // (journal v6). Not part of the transfer identity.
+    std::string destination_initial_key;
     std::string amount_le16_hex;
 
     TransactionRequestStatus status =
@@ -151,6 +156,8 @@ inline bool isValidWalletExecutionRequest(
            request.module_instance.empty() &&
            isAccountIdHex(request.account_id) &&
            isAccountIdHex(request.destination_account_id) &&
+           destinationInitialKeyValid(request.destination_initial_key,
+                                      request.destination_account_id) &&
            isAmountLe16Hex(request.amount_le16_hex) &&
            request.amount_le16_hex.find_first_not_of('0') !=
                std::string::npos &&
@@ -166,10 +173,12 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         SigningSource signing_source,
-        const std::string& wallet_storage_path = {})
+        const std::string& wallet_storage_path = {},
+        const std::string& destination_initial_key = {})
     {
         if (!isAccountIdHex(account_id) ||
             !isAccountIdHex(destination_account_id) ||
+            !destinationInitialKeyValid(destination_initial_key, destination_account_id) ||
             !isAmountLe16Hex(amount_le16_hex) ||
             amount_le16_hex.find_first_not_of('0') ==
                 std::string::npos ||
@@ -188,6 +197,7 @@ public:
         request.account_kind = AccountKind::Public;
         request.signing_source = signing_source;
         request.destination_account_id = destination_account_id;
+        request.destination_initial_key = destination_initial_key;
         request.amount_le16_hex = amount_le16_hex;
 
         requests_.emplace(id, std::move(request));
@@ -580,7 +590,11 @@ public:
                 std::numeric_limits<std::uint64_t>::max() ||
             (request.origin == TransactionOrigin::Provider &&
              (request.caller_key.empty() ||
-              request.module_name.empty())) ||
+              request.module_name.empty() ||
+              !request.destination_initial_key.empty())) ||
+            // A persisted key must be canonical and derive the destination.
+            !destinationInitialKeyValid(request.destination_initial_key,
+                                        request.destination_account_id) ||
             (request.origin == TransactionOrigin::Wallet &&
              (!request.caller_key.empty() ||
               !request.module_name.empty() ||

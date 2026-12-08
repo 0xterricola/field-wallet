@@ -238,21 +238,32 @@ LOGOS_TEST(execution_reaches_lez_only_through_the_eligibility_policy)
 LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
 {
     // Every LEZ transfer call in the module is in one of the two helpers.
+    // (Wallet public transfers go through publicTransferCall, which picks
+    // transfer_public or, for a verified first-credit key,
+    // transfer_public_with_initial_key.)
     const std::string eligible = functionBody("std::string runEligibleTransfer(");
     const std::string simulate = functionBody("std::string simulateLezTransfer(");
+    const std::string publicCall = functionBody("std::string publicTransferCall(");
     LOGOS_ASSERT_FALSE(eligible.empty());
     LOGOS_ASSERT_FALSE(simulate.empty());
+    LOGOS_ASSERT_FALSE(publicCall.empty());
     const std::size_t total = countOf(kModuleSource, "lez_core.transfer_");
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_") +
-                        countOf(simulate, "lez_core.transfer_"),
+                        countOf(simulate, "lez_core.transfer_") +
+                        countOf(publicCall, "lez_core.transfer_"),
                     total);
-    // The eligible path takes the policy's token and calls transfer_public only.
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_"), std::size_t(2));
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public_with_initial_key("), std::size_t(1));
+    // The eligible path takes the policy's token and only reaches public transfers.
     LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
                       kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
-    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(1));
-    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_public("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(eligible, "publicTransferCall("), std::size_t(1));
     // The preview simulation is always a dry run.
-    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(4));
+    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(3));
+    LOGOS_ASSERT_EQ(countOf(simulate, "publicTransferCall(logos_modules, request, fee_params_json, true, error)"),
+                    std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
 }
 
@@ -419,8 +430,9 @@ LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
 LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_execution)
 {
     const std::string prepare = functionBody(
-        "std::string FieldWalletModule::wallet_prepare_public_transfer(");
-    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent);") != std::string::npos);
+        "std::string FieldWalletModule::preparePublicTransferRequest(");
+    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent,\n            destination_initial_key);") !=
+                      std::string::npos);
     LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
 
     for (const char* signature : {

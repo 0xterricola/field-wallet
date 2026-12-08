@@ -560,6 +560,31 @@ void removeWalletDirectoryAnchored(
         field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
 }
 
+// The one place a wallet public transfer reaches LEZ Core. With a verified
+// first-credit initial key it goes through transfer_public_with_initial_key
+// with the 64-hex commitment (LEZ Core sets the Schnorr type), so the
+// recipient is admitted by that evidence; otherwise transfer_public by
+// address. A persisted key that no longer verifies is never sent.
+std::string publicTransferCall(
+    LogosModules& logos_modules,
+    const field::TransactionRequest& request,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    if (request.destination_initial_key.empty())
+        return logos_modules.lez_core.transfer_public(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error);
+    const auto commitment = field::verifiedInitialKeyCommitment(
+        request.destination_initial_key, request.destination_account_id);
+    if (!commitment.has_value())
+        return {};
+    return logos_modules.lez_core.transfer_public_with_initial_key(
+        request.account_id, *commitment,
+        request.amount_le16_hex, fee_params_json, dry_run, &error);
+}
+
 // Simulates the lez_core transfer for a request's route (always a dry run)
 // for the fee review shown before execution. Never submits. The caller
 // passes explicit fee parameters (a public preview pins a zero tip).
@@ -571,9 +596,7 @@ std::string simulateLezTransfer(
 {
     switch (request.kind) {
     case field::TransactionRequestKind::PublicNativeTransfer:
-        return logos_modules.lez_core.transfer_public(
-            request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, true, &error);
+        return publicTransferCall(logos_modules, request, fee_params_json, true, error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
         return logos_modules.lez_core.transfer_deshielded(
             request.account_id, request.destination_account_id,
@@ -605,9 +628,7 @@ std::string runEligibleTransfer(
     const field::TransactionRequest& request = eligible.request();
     if (request.kind != field::TransactionRequestKind::PublicNativeTransfer)
         return {};
-    return logos_modules.lez_core.transfer_public(
-        request.account_id, request.destination_account_id,
-        request.amount_le16_hex, fee_params_json, dry_run, &error);
+    return publicTransferCall(logos_modules, request, fee_params_json, dry_run, error);
 }
 
 // True only when the config parses and has the LEZ 0.3 shape. An unreadable
@@ -2965,7 +2986,42 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("wallet_prepare_public_transfer");
+    return preparePublicTransferRequest(
+        account_id, destination_account_id, std::string(), amount_le16_hex);
+}
 
+// First-credit variant: the destination is also named by its canonical
+// initial key (66 hex: type byte and commitment), which must derive
+// destination_account_id. Preview, final dry run and submission then carry
+// it as admission evidence. Duplicate protection is unchanged: the key is
+// not part of the transfer identity.
+std::string FieldWalletModule::wallet_prepare_public_transfer_with_initial_key(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& destination_initial_key,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_public_transfer_with_initial_key"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_public_transfer_with_initial_key");
+    if (!field::verifiedInitialKeyCommitment(destination_initial_key,
+                                             destination_account_id)) {
+        nlohmann::json out;
+        out["ok"] = false;
+        out["code"] = "initial_key_mismatch";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+    return preparePublicTransferRequest(
+        account_id, destination_account_id, destination_initial_key, amount_le16_hex);
+}
+
+std::string FieldWalletModule::preparePublicTransferRequest(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& destination_initial_key,
+    const std::string& amount_le16_hex)
+{
     nlohmann::json out;
 
     const logos::LogosCaller caller = logos::currentCaller();
@@ -2989,7 +3045,14 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
             caller,
             account_id,
             destination_account_id,
-            amount_le16_hex)) {
+            amount_le16_hex) ||
+        (!destination_initial_key.empty() &&
+         !field::mayPrepareWalletPublicTransferWithInitialKey(
+            caller,
+            account_id,
+            destination_account_id,
+            destination_initial_key,
+            amount_le16_hex))) {
         out["ok"] = false;
         out["code"] = "invalid_request";
         return diagnosticDump("prepare_public_transfer", out);
@@ -3019,7 +3082,8 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
             amount_le16_hex,
             *signing_source,
             wallet_scope,
-            &equivalent);
+            &equivalent,
+            destination_initial_key);
 
     if (!request_id.has_value()) {
         out["ok"] = false;

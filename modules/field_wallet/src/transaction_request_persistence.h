@@ -152,7 +152,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 5;
+    root["version"] = 6;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -174,6 +174,8 @@ inline std::string transactionStoreToJsonString(
                  request.signing_source)},
             {"destinationAccountId",
              request.destination_account_id},
+            {"destinationInitialKey",
+             request.destination_initial_key},
             {"amountLe16Hex",
              request.amount_le16_hex},
             {"status",
@@ -207,7 +209,8 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 2 &&
          root["version"].get<int>() != 3 &&
          root["version"].get<int>() != 4 &&
-         root["version"].get<int>() != 5) ||
+         root["version"].get<int>() != 5 &&
+         root["version"].get<int>() != 6) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -330,6 +333,14 @@ transactionStoreFromJsonString(
             }
             request.wallet_storage_path =
                 value["walletStoragePath"].get<std::string>();
+        }
+        // v6: first-credit initial key (empty when absent); v1-v5 have none.
+        if (version >= 6) {
+            if (!value.contains("destinationInitialKey") ||
+                !value["destinationInitialKey"].is_string())
+                return std::nullopt;
+            request.destination_initial_key =
+                value["destinationInitialKey"].get<std::string>();
         }
         if (version >= 5) {
             if (!value.contains("feeReview"))

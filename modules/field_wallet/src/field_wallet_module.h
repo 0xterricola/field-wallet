@@ -68,6 +68,14 @@ public:
     std::string wallet_get_balance(
         const std::string& account_id);
 
+    /// Prepare a wallet public transfer whose destination is also named by
+    /// its canonical initial public key (first-credit admission evidence).
+    std::string wallet_prepare_public_transfer_with_initial_key(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& destination_initial_key,
+        const std::string& amount_le16_hex);
+
     /// Canonical initial public key (upstream SigningKeyState text) of one
     /// public account owned by this wallet, for Field Wallet UI's Receive.
     std::string wallet_get_public_account_initial_key(
@@ -203,6 +211,13 @@ protected:
     void onContextReady() override;
 
 private:
+    // Shared body of the two wallet public-transfer preparation entry points;
+    // destination_initial_key is empty for an address-only transfer.
+    std::string preparePublicTransferRequest(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& destination_initial_key,
+        const std::string& amount_le16_hex);
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
     std::string activeWalletScope() const;
     // Gate 2: re-evaluate zone binding for the open wallet's config.

@@ -12,7 +12,7 @@
 
     # Software-only LEZ v0.4.1 runtime. Keycard signing stays disabled until
     # its old wallet_ffi integration has been ported to core_ffi.
-    lez_core.url = "github:logos-blockchain/logos-execution-zone-module?rev=bffb7082b15a942055e7f0e0f4f847baa3d37396";
+    lez_core.url = "github:0xterricola/logos-execution-zone-module?rev=691c504d2d148b5759030aaf6c4b225725a64f8f";
   };
 
   outputs = inputs@{ logos-module-builder, ... }:
