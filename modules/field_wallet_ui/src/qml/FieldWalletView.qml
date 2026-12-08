@@ -2621,7 +2621,6 @@ Text {
                     Rectangle {
                         id: walletCard
                         required property var modelData
-                        property bool addressCopied: false
                         readonly property bool isCurrent:
                             root.walletState === "open"
                             && root.walletMatches(modelData)
@@ -2647,6 +2646,7 @@ Text {
 
                             Item {
                                 id: walletInfoArea
+                                objectName: "walletInfo_" + (modelData.walletId || "")
 
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -2829,153 +2829,8 @@ Text {
                                         }
                                     }
 
-                                    Item {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 22
-
-                                        Text {
-                                            id: walletAddressText
-
-                                            anchors.left: parent.left
-                                            anchors.verticalCenter:
-                                                parent.verticalCenter
-
-                                            width: Math.min(
-                                                implicitWidth,
-                                                walletInfoArea.width - 100)
-
-                                            text: {
-                                                if (root.advancedMode)
-                                                    return modelData.storagePath || ""
-
-                                                if (modelData.accountId) {
-                                                    var id = root.accountAddress(
-                                                        modelData.accountId,
-                                                        modelData.accountKind)
-
-                                                    var shortId =
-                                                        id.length > 16
-                                                            ? id.substring(0, 8)
-                                                              + "…"
-                                                              + id.substring(
-                                                                  id.length - 6)
-                                                            : id
-
-                                                    var kind =
-                                                        modelData.accountKind
-                                                            ? modelData.accountKind
-                                                                  .charAt(0)
-                                                                  .toUpperCase()
-                                                              + modelData.accountKind
-                                                                  .substring(1)
-                                                            : "Account"
-
-                                                    return kind
-                                                        + " account · "
-                                                        + shortId
-                                                }
-
-                                                return "Field-managed wallet"
-                                            }
-
-                                            color: root.secondary
-                                            font.family: "Monospace"
-                                            font.pixelSize: 12
-                                            elide: Text.ElideMiddle
-                                        }
-
-                                        Rectangle {
-                                            id: copyButton
-
-                                            anchors.left:
-                                                walletAddressText.right
-                                            anchors.leftMargin: 8
-                                            anchors.verticalCenter:
-                                                parent.verticalCenter
-
-                                            width:
-                                                walletCard.addressCopied
-                                                    ? 78
-                                                    : 56
-
-                                            height: 22
-                                            radius: 7
-
-                                            opacity:
-                                                walletInfoHover.hovered
-                                                && !!modelData.accountId
-                                                    ? 1
-                                                    : 0
-
-                                            enabled:
-                                                walletInfoHover.hovered
-                                                && !!modelData.accountId
-
-                                            color: copyMouse.containsMouse
-                                                ? "#203A3B"
-                                                : "#1C3032"
-
-                                            border.width: 1
-                                            border.color:
-                                                copyMouse.containsMouse
-                                                    ? "#4A8C91"
-                                                    : "#34585B"
-
-                                            Behavior on opacity {
-                                                NumberAnimation {
-                                                    duration: 100
-                                                }
-                                            }
-
-                                            Text {
-                                                anchors.centerIn: parent
-
-                                                text:
-                                                    walletCard.addressCopied
-                                                        ? "Copied ✓"
-                                                        : "Copy"
-
-                                                color:
-                                                    walletCard.addressCopied
-                                                        ? root.cyan
-                                                        : root.secondary
-
-                                                font.pixelSize: 11
-                                                font.weight: Font.Medium
-                                            }
-
-                                            MouseArea {
-                                                id: copyMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape:
-                                                    Qt.PointingHandCursor
-
-                                                onClicked: {
-                                                    if (!modelData.accountId)
-                                                        return
-
-                                                    root.copyToClipboard(
-                                                        root.accountAddress(
-                                                            modelData.accountId,
-                                                            modelData.accountKind))
-
-                                                    walletCard.addressCopied = true
-                                                    copyFeedbackTimer.restart()
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
 
-                                Timer {
-                                    id: copyFeedbackTimer
-                                    interval: 1200
-                                    repeat: false
-
-                                    onTriggered:
-                                        walletCard.addressCopied = false
-                                }
                             }
 
                             Rectangle {

@@ -1914,8 +1914,10 @@ Item {
             fakeBackend.walletState = "configured"
             fakeBackend.savedWalletsJson = JSON.stringify([
                 {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 accountId: "a1".repeat(32), accountKind: "private",
                  configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"},
                 {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 accountId: "b2".repeat(32), accountKind: "public",
                  configPath: "/w/config.json", storagePath: "/w/storage.json"}])
             fakeBackend.sharedWalletState = "available"
             enterAdvancedWalletOptions()
@@ -1936,6 +1938,27 @@ Item {
             tryVerify(function() {
                 return y(shared) < y(sharedRow) && y(sharedRow) < y(named) && y(named) < y(namedRow)
             })
+            function verifyWalletPrivacy(item) {
+                if (typeof item.text === "string") {
+                    verify(item.text.indexOf("a1a1a1a1") === -1)
+                    verify(item.text.indexOf("b2b2b2b2") === -1)
+                    verify(item.text.indexOf(" account · ") === -1)
+                    verify(item.text.indexOf("Copy") === -1)
+                }
+                var children = item.children || []
+                for (var i = 0; i < children.length; ++i)
+                    verifyWalletPrivacy(children[i])
+            }
+
+            var sharedInfo = findChild(view, "walletInfo_default")
+            var namedInfo = findChild(view, "walletInfo_trip")
+            verify(sharedInfo !== null)
+            verify(namedInfo !== null)
+            compare(view.sharedWallets[0].accountId, "b2".repeat(32))
+            compare(view.namedWallets[0].accountId, "a1".repeat(32))
+            verifyWalletPrivacy(sharedInfo)
+            verifyWalletPrivacy(namedInfo)
+
             verify(!findChild(view, "createChoice").visible)
 
             // Separate wallets only, no shared wallet yet: the list still comes
