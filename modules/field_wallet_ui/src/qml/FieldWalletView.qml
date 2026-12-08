@@ -1800,8 +1800,8 @@ Rectangle {
                     Repeater {
                         model: [
                             {
-                                symbol: root.tokenSymbol,
-                                name: "LEZ native token",
+                                symbol: "LEZ",
+                                name: root.tokenSymbol,
                                 amount: root.formatTokenPlain(root.displayedBalanceRaw)
                             }
                         ]
