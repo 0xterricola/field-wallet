@@ -227,7 +227,8 @@ inline bool syncFileAndParentUnder(const std::filesystem::path& anchor,
 inline bool writeFileDurablyUnder(const std::filesystem::path& anchor,
                                   const std::filesystem::path& target,
                                   const std::string& contents,
-                                  bool create_directories = true)
+                                  bool create_directories = true,
+                                  bool exclusive_create = false)
 {
     using namespace durable_detail;
     std::filesystem::path directory, name;
@@ -259,11 +260,37 @@ inline bool writeFileDurablyUnder(const std::filesystem::path& anchor,
         return false;
     }
 
+    if (exclusive_create) {
+        // Publish without replacing an existing directory entry.
+        if (::linkat(dir.get(), temporary.c_str(),
+                     dir.get(), name.c_str(), 0) != 0) {
+            ::unlinkat(dir.get(), temporary.c_str(), 0);
+            return false;
+        }
+        // Never remove the published destination on failure.
+        const bool cleaned =
+            ::unlinkat(dir.get(), temporary.c_str(), 0) == 0;
+        const bool synced = flushFd(dir.get());
+        return cleaned && synced;
+    }
+
     if (::renameat(dir.get(), temporary.c_str(), dir.get(), name.c_str()) != 0) {
         ::unlinkat(dir.get(), temporary.c_str(), 0);
         return false;
     }
     return flushFd(dir.get());
+}
+
+// Creates a file without replacing an existing entry.
+// Failure may leave the newly published file present.
+inline bool createFileDurablyUnder(
+    const std::filesystem::path& anchor,
+    const std::filesystem::path& target,
+    const std::string& contents,
+    bool create_directories = true)
+{
+    return writeFileDurablyUnder(
+        anchor, target, contents, create_directories, true);
 }
 
 // Removes a regular file strictly inside `anchor` (absent is fine), never

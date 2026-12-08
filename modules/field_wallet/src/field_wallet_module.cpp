@@ -271,6 +271,51 @@ WalletPaths namedWalletPaths(
     );
 }
 
+// Discovery only: never follow a symlink at a wallet file.
+enum class WalletEntryState {
+    Absent,
+    Regular,
+    Unsafe
+};
+
+WalletEntryState walletEntryState(const std::filesystem::path& file)
+{
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(file, ec);
+
+    if (ec == std::errc::no_such_file_or_directory)
+        return WalletEntryState::Absent;
+    if (ec)
+        return WalletEntryState::Unsafe;
+    if (status.type() == std::filesystem::file_type::not_found)
+        return WalletEntryState::Absent;
+    if (std::filesystem::is_regular_file(status))
+        return WalletEntryState::Regular;
+
+    return WalletEntryState::Unsafe;
+}
+
+std::string sharedWalletState(const WalletPaths& paths)
+{
+    const auto config = walletEntryState(paths.config);
+    const auto storage = walletEntryState(paths.storage);
+
+    if (config == WalletEntryState::Unsafe ||
+        storage == WalletEntryState::Unsafe)
+        return "error";
+
+    if (config == WalletEntryState::Regular &&
+        storage == WalletEntryState::Regular)
+        return "available";
+
+    if (config == WalletEntryState::Absent &&
+        storage == WalletEntryState::Absent &&
+        !field::recoveryBackupPendingAt(paths.storage))
+        return "absent";
+
+    return "incomplete";
+}
+
 struct ManagedWallet {
     std::string id;
     std::string name;
@@ -284,14 +329,24 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
 {
     std::vector<ManagedWallet> wallets;
 
-    if (std::filesystem::exists(default_paths.config) &&
-        std::filesystem::exists(default_paths.storage))
+    const auto shared_state = sharedWalletState(default_paths);
+    if (shared_state == "error")
+        return std::nullopt;
+    if (shared_state == "available")
         wallets.push_back({field::kSharedDefaultWalletId, "LEZ Wallet", default_paths});
 
     const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
     std::error_code ec;
-    if (!std::filesystem::exists(wallets_root, ec) || ec)
+    const auto root_status =
+        std::filesystem::symlink_status(wallets_root, ec);
+    if (ec == std::errc::no_such_file_or_directory)
         return wallets;
+    if (ec)
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return wallets;
+    if (!std::filesystem::is_directory(root_status))
+        return std::nullopt;
 
     std::vector<std::filesystem::path> directories;
     std::filesystem::directory_iterator iterator(wallets_root, ec);
@@ -300,7 +355,9 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
         const std::filesystem::directory_entry entry = *iterator;
         std::error_code status_error;
         const std::filesystem::file_status status = entry.symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(entry.path());
         iterator.increment(ec);
@@ -440,8 +497,12 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     const std::filesystem::path root = managedWalletsRoot(defaults);
     std::error_code ec;
     const std::filesystem::file_status root_status = std::filesystem::symlink_status(root, ec);
+    if (ec == std::errc::no_such_file_or_directory)
+        return found;
     if (ec)
-        return found;  // no named wallets yet
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return found;
     if (!std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status))
         return std::nullopt;
     std::vector<std::filesystem::path> directories;
@@ -450,7 +511,9 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     while (!ec && iterator != end) {
         std::error_code status_error;
         const std::filesystem::file_status status = iterator->symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(iterator->path());
         iterator.increment(ec);
@@ -489,21 +552,6 @@ bool writeWalletConfig(
     nlohmann::json config =
         nlohmann::json::object();
 
-    {
-        std::ifstream input(config_path);
-
-        if (input) {
-            const nlohmann::json parsed =
-                nlohmann::json::parse(
-                    input,
-                    nullptr,
-                    false);
-
-            if (parsed.is_object())
-                config = parsed;
-        }
-    }
-
     const std::string effective_sequencer =
         sequencer_addr.empty()
             ? std::string(kDefaultSequencer)
@@ -524,7 +572,7 @@ bool writeWalletConfig(
     const auto anchored = anchoredWalletPath(config_path, defaults);
     if (!anchored.has_value())
         return false;
-    return field::writeFileDurablyUnder(
+    return field::createFileDurablyUnder(
         anchored->anchor, anchored->target, config.dump(2) + "\n");
 }
 
@@ -1181,6 +1229,7 @@ std::string FieldWalletModule::wallet_list_saved()
     }
 
     out["ok"] = true;
+    out["sharedWalletState"] = sharedWalletState(*paths);
     out["wallets"] = wallets;
 
     return out.dump();
@@ -1355,9 +1404,6 @@ std::string FieldWalletModule::wallet_create_named(
     if (!writeRecoveryMarkerFor(
             paths.storage,
             *default_paths)) {
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
 
         out["ok"] = false;
         out["code"] =
@@ -1378,23 +1424,7 @@ std::string FieldWalletModule::wallet_create_named(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths.storage),
-                *default_paths);
-        }
-
-
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-
-        removeWalletFileAnchored(
-                paths.storage,
-                *default_paths);
-
-
+        // Preserve all artifacts after an ambiguous creation failure.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create_named", out);
@@ -1815,11 +1845,6 @@ std::string FieldWalletModule::wallet_create(
     if (!writeRecoveryMarkerFor(
             paths->storage,
             *paths)) {
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
 
         out["ok"] = false;
         out["code"] =
@@ -1840,19 +1865,7 @@ std::string FieldWalletModule::wallet_create(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths->storage),
-                *paths);
-        }
-
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
-
+        // Preserve all artifacts after an ambiguous creation failure.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create", out);
