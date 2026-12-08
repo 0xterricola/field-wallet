@@ -23,7 +23,7 @@ static QString mockPendingRecovery(
             QJsonObject{
                 {"requestId", 42},
                 {"accountId", sender},
-                {"destinationAccountId", recipient},
+                {"destinationAccountId", recipient}, {"destinationInitialKey", ""},
                 {"amountLe16Hex", amount},
                 {"signingSource", "software"},
                 {"status", "pending"}
@@ -42,7 +42,7 @@ static QString mockPendingStatus(
         {"ok", true},
         {"requestId", 42},
         {"accountId", sender},
-        {"destinationAccountId", recipient},
+        {"destinationAccountId", recipient}, {"destinationInitialKey", ""},
         {"amountLe16Hex", amount},
         {"signingSource", signer},
         {"status", "pending"}
@@ -99,7 +99,7 @@ namespace history_test {
 QJsonObject historyEntry(const char* outcome, const QString& hash, bool pollable) {
     return QJsonObject{
         {"requestId", 7}, {"outcome", outcome},
-        {"accountId", QString(64, 'a')}, {"destinationAccountId", QString(64, 'b')},
+        {"accountId", QString(64, 'a')}, {"destinationAccountId", QString(64, 'b')}, {"destinationInitialKey", ""},
         {"amountLe16Hex", "01000000000000000000000000000000"},
         {"txHash", hash}, {"pollable", pollable}, {"feeReviewed", true}};
 }
@@ -820,7 +820,7 @@ private slots:
         st.reviewTransportFailure = true;
         auto status = [&st](const QString& value) {
             st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
-                {"accountId", st.sendSender}, {"destinationAccountId", st.sendRecipient},
+                {"accountId", st.sendSender}, {"destinationAccountId", st.sendRecipient}, {"destinationInitialKey", ""},
                 {"amountLe16Hex", st.sendAmount}, {"signingSource", "software"},
                 {"status", value}});
         };
@@ -858,7 +858,7 @@ private slots:
         prepareVerifiedSend(backend);
         st.reviewTransportFailure = true;
         st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
-            {"accountId", st.sendSender}, {"destinationAccountId", QString(64, 'e')},
+            {"accountId", st.sendSender}, {"destinationAccountId", QString(64, 'e')}, {"destinationInitialKey", ""},
             {"amountLe16Hex", st.sendAmount}, {"signingSource", "software"},
             {"status", "pending"}});
         backend.reviewWalletSend(42);
@@ -1002,19 +1002,19 @@ private slots:
     void resumeRefusesRequestsThatAreNotPendingSoftwareTransfers() {
         const QList<QJsonObject> bad = {
             {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'a')},
-             {"destinationAccountId", QString(64, 'd')},
+             {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
              {"amountLe16Hex", "00010000000000000000000000000000"},
              {"signingSource", "keycard"}, {"status", "pending"}},
             {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'a')},
-             {"destinationAccountId", QString(64, 'd')},
+             {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
              {"amountLe16Hex", "00010000000000000000000000000000"},
              {"signingSource", "software"}, {"status", "indeterminate"}},
             {{"ok", true}, {"requestId", 42}, {"accountId", QString(64, 'c')},
-             {"destinationAccountId", QString(64, 'd')},
+             {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
              {"amountLe16Hex", "00010000000000000000000000000000"},
              {"signingSource", "software"}, {"status", "pending"}},
             {{"ok", true}, {"requestId", 41}, {"accountId", QString(64, 'a')},
-             {"destinationAccountId", QString(64, 'd')},
+             {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
              {"amountLe16Hex", "00010000000000000000000000000000"},
              {"signingSource", "software"}, {"status", "pending"}},
         };
@@ -1698,6 +1698,96 @@ private slots:
         QCOMPARE(account_test::state.sendPrepares, 0);
     }
 
+    // ---- First-credit (keyed) send ----
+    void keyedSendRoutesThroughInitialKeyApiAndVerifiesTheKey() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        auto& st = account_test::state;
+        // Address-only keeps the ordinary API.
+        backend.prepareWalletSend(sevensId, zerosId, "1");
+        QCOMPARE(st.sendPrepares, 1);
+        QCOMPARE(st.keyedSendPrepares, 0);
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QCOMPARE(QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object()
+                     .value("destinationInitialKey").toString(), QString());
+    }
+
+    void keyedSendPreparesAndVerifiesItsKey() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();   // selected: sevens
+        auto& st = account_test::state;
+        backend.prepareWalletSendWithInitialKey(sevensId, zerosId, zerosKey, "1");
+        QCOMPARE(st.keyedSendPrepares, 1);
+        QCOMPARE(st.sendInitialKey, zerosKey);
+        QCOMPARE(st.sendRecipient, zerosId);
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendError().isEmpty());
+        const auto verified = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(verified.value("destinationInitialKey").toString(), zerosKey);
+    }
+
+    void keyedSendRefusesMismatchedOrMissingKeysWithoutFallback() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        auto& st = account_test::state;
+        for (const QString& bad : {sevensKey, QString(64, '0'),
+                                   QStringLiteral("01") + zerosKey.mid(2), QString()}) {
+            backend.prepareWalletSendWithInitialKey(sevensId, zerosId, bad, "1");
+            QCOMPARE(st.sendPrepares, 0);   // neither keyed nor address-only
+            QVERIFY(!backend.sendError().isEmpty());
+        }
+    }
+
+    void keyedSendRejectsAStatusWithAnotherKey() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        auto& st = account_test::state;
+        backend.prepareWalletSendWithInitialKey(sevensId, zerosId, zerosKey, "1");
+        st.sendInitialKey.clear();   // core reports the request without the key
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QCOMPARE(backend.sendError(), QString("Prepared transaction verification failed."));
+    }
+
+    void recoveredKeyedRequestsKeepOnlyVerifiedKeys() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();   // selected: sevens
+        const QString amount = "e8030000000000000000000000000000";
+        auto pending = [&](const QString& key) {
+            return account_test::encode({{"ok", true}, {"requests", QJsonArray{QJsonObject{
+                {"requestId", 42}, {"accountId", sevensId}, {"destinationAccountId", zerosId},
+                {"destinationInitialKey", key}, {"amountLe16Hex", amount},
+                {"signingSource", "software"}, {"status", "pending"}}}}});
+        };
+        account_test::state.sendRecoveryReply = pending(zerosKey);
+        backend.refreshPendingWalletTransactions();
+        QVERIFY(backend.sendPendingTransactionsJson().contains(zerosKey));
+        // A saved key that does not derive the recipient is never offered.
+        account_test::state.sendRecoveryReply = pending(sevensKey);
+        backend.refreshPendingWalletTransactions();
+        QVERIFY(!backend.sendPendingTransactionsJson().contains(sevensKey));
+        QVERIFY(!backend.sendPendingTransactionsJson().contains("\"requestId\":\"42\""));
+    }
+
+    void keyedSendStaleCallbackIsDropped() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSendWithInitialKey(sevensId, zerosId, zerosKey, "1");
+        backend.selectAccount(zerosId);   // context change
+        account_test::finishSendPrepare();
+        QCOMPARE(account_test::state.sendStatusQueries, 0);
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+    }
+
     void nativeSendRejectsDuplicatePreparation() {
         FieldWalletBackend backend;
         backend.refreshWallet();
@@ -1726,7 +1816,7 @@ private slots:
             {"ok", true},
             {"requestId", 999},
             {"accountId", publicId},
-            {"destinationAccountId", QString(64, 'd')},
+            {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
             {"amountLe16Hex", "01000000000000000000000000000000"},
             {"signingSource", "software"},
             {"status", "pending"}
@@ -1798,7 +1888,7 @@ private slots:
             {"ok", true},
             {"requestId", 42},
             {"accountId", publicId},
-            {"destinationAccountId", QString(64, 'd')},
+            {"destinationAccountId", QString(64, 'd')}, {"destinationInitialKey", ""},
             {"amountLe16Hex", "01000000000000000000000000000000"},
             {"signingSource", "keycard"},
             {"status", "pending"}
@@ -2404,7 +2494,7 @@ private slots:
                         {"moduleInstance", ""},
                         {"accountId", publicId},
                         {"accountKind", "public"},
-                        {"destinationAccountId", otherId},
+                        {"destinationAccountId", otherId}, {"destinationInitialKey", ""},
                         {"amountLe16Hex",
                          "01000000000000000000000000000000"}
                     }

@@ -127,6 +127,12 @@ class FieldWalletBackend
         QString recipient,
         QString amountBaseUnits))
 
+    SLOT(void prepareWalletSendWithInitialKey(
+        QString sender,
+        QString recipient,
+        QString initialKey,
+        QString amountBaseUnits))
+
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
     SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))

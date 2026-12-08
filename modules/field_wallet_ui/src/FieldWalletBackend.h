@@ -109,9 +109,13 @@ public slots:
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
     void refreshReceiveInitialKey(QString accountId) override;
     void refreshAccountReadiness() override;
+    void prepareWalletSendWithInitialKey(
+        QString sender, QString recipient, QString initialKey, QString amountBaseUnits) override;
     void refreshRecipientReadiness(QString recipient) override;
 
 private:
+    void prepareWalletSendImpl(
+        QString sender, QString recipient, QString initialKey, QString amountBaseUnits);
     void clearAccountData();
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);

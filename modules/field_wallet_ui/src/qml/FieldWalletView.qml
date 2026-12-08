@@ -4866,6 +4866,7 @@ Text {
                     && result.accountId === accountId.toLowerCase()
                     && recipientAccountId.length === 64
                     && result.destinationAccountId === recipientAccountId
+                    && (result.destinationInitialKey || "") === initialKeyText
                     ? result : null
             } catch (error) {
                 return null
@@ -4904,6 +4905,9 @@ Text {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
             return "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
+                + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
+                    ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
+                    : "address")
                 + "\nAmount · " + root.formatBaseUnits(
                     root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
@@ -4993,6 +4997,12 @@ Text {
         readonly property bool recipientValid:
             recipientAccountId.length === 64
 
+        // Optional first-credit key: empty, or canonical 66 lowercase hex
+        // (the backend verifies it derives the recipient).
+        readonly property string initialKeyText: sendInitialKey.text.trim()
+        readonly property bool initialKeyValid:
+            initialKeyText.length === 0 || /^[0-9a-f]{66}$/.test(initialKeyText)
+
         // Recipient guidance (never a gate): asked once per normalized
         // recipient, shown only for that recipient and the open wallet.
         onRecipientAccountIdChanged: {
@@ -5028,9 +5038,8 @@ Text {
                     + "initial-key evidence for a first credit. The fee review and final check "
                     + "still decide whether it can be sent."
             return "Field could not confirm this recipient on chain. If it has never received "
-                + "funds, a first credit must name its initial public key, which Field cannot "
-                + "send through LEZ Core 0.8.0. The fee review shows whether this transfer "
-                + "would be refused."
+                + "funds, add its initial public key below to send a first credit. The fee "
+                + "review shows whether this transfer would be refused."
         }
 
         // Base units of the typed token amount ("" when malformed or with
@@ -5067,6 +5076,7 @@ Text {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            sendInitialKey.text = ""
         }
 
         background: Rectangle {
@@ -5209,6 +5219,7 @@ Text {
                                 // The core re-reads and verifies the saved
                                 // request; a fresh fee review is required.
                                 sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
+                                sendInitialKey.text = modelData.destinationInitialKey || ""
                                 sendAmount.text = root.baseUnitsToTokenText(
                                     root.le16ToDecimal(modelData.amountLe16Hex))
                                 sendDialog.executeAttempt = ""
@@ -5255,6 +5266,35 @@ Text {
                         border.color: sendRecipient.activeFocus
                             ? "#329A88" : root.line
                     }
+                }
+
+                // Optional first-credit evidence: the recipient's canonical
+                // initial public key. The backend verifies it derives the
+                // recipient and never falls back to an address-only send.
+                TextField {
+                    id: sendInitialKey
+                    objectName: "sendInitialKeyField"
+                    Layout.fillWidth: true
+                    placeholderText: "Recipient initial public key (optional, for a first credit)"
+                    selectByMouse: true
+                    maximumLength: 66
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendInitialKey.activeFocus ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "sendInitialKeyError"
+                    Layout.fillWidth: true
+                    visible: !sendDialog.initialKeyValid
+                    text: "Enter the recipient's initial public key as 66 lowercase hexadecimal characters, or leave it empty."
+                    color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
                 }
 
                 TextField {
@@ -5316,6 +5356,7 @@ Text {
                     Layout.fillWidth: true
                     text: "Review transaction"
                     enabled: sendDialog.recipientValid
+                        && sendDialog.initialKeyValid
                         && sendDialog.amountValid
                         && sendDialog.accountId.length > 0
 
@@ -5336,7 +5377,12 @@ Text {
 
                 Text {
                     Layout.fillWidth: true
+                    objectName: "sendReviewRecipient"
                     text: root.publicAddress(sendDialog.recipientAccountId)
+                        + (sendDialog.initialKeyText.length
+                            ? "\nFirst credit · identified by initial public key "
+                              + sendDialog.initialKeyText
+                            : "")
                     color: root.primary
                     font.pixelSize: 11
                     wrapMode: Text.WrapAnywhere
@@ -5374,6 +5420,7 @@ Text {
                     id: sendPrepareButton
                     Layout.fillWidth: true
 
+                    objectName: "sendPrepareButton"
                     text: sendDialog.preparing
                         ? "Preparing transaction…"
                         : "Prepare transaction"
@@ -5389,15 +5436,23 @@ Text {
                         && sendDialog.accountId.toLowerCase()
                             === root.liveAccountId.toLowerCase()
                         && sendDialog.recipientValid
+                        && sendDialog.initialKeyValid
                         && sendDialog.amountValid
 
                     onClicked: {
                         sendDialog.preparationRequested = true
 
-                        root.backend.prepareWalletSend(
-                            sendDialog.accountId,
-                            sendRecipient.text.trim(),
-                            sendDialog.amountBaseUnits)
+                        if (sendDialog.initialKeyText.length)
+                            root.backend.prepareWalletSendWithInitialKey(
+                                sendDialog.accountId,
+                                sendRecipient.text.trim(),
+                                sendDialog.initialKeyText,
+                                sendDialog.amountBaseUnits)
+                        else
+                            root.backend.prepareWalletSend(
+                                sendDialog.accountId,
+                                sendRecipient.text.trim(),
+                                sendDialog.amountBaseUnits)
                     }
                 }
 

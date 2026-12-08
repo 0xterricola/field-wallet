@@ -3842,6 +3842,7 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
             {"requestId", request.id},
             {"accountId", request.account_id},
             {"destinationAccountId", request.destination_account_id},
+            {"destinationInitialKey", request.destination_initial_key},
             {"amountLe16Hex", request.amount_le16_hex},
             {"signingSource",
                 request.signing_source == field::SigningSource::Keycard
@@ -3896,6 +3897,7 @@ std::string FieldWalletModule::wallet_get_transaction_status(
     out["destinationAccountId"] =
         request->destination_account_id;
     out["amountLe16Hex"] = request->amount_le16_hex;
+    out["destinationInitialKey"] = request->destination_initial_key;
     out["signingSource"] =
         request->signing_source == field::SigningSource::Keycard
             ? "keycard"

@@ -46,6 +46,9 @@ Item {
         property string receiveInitialKeyJson: ""
         property string accountReadinessJson: ""
         property string recipientReadinessJson: ""
+        property var prepareCalls: []
+        function prepareWalletSend(a, r, amount) { prepareCalls = prepareCalls.concat([[a, r, "", amount]]) }
+        function prepareWalletSendWithInitialKey(a, r, k, amount) { prepareCalls = prepareCalls.concat([[a, r, k, amount]]) }
         property var recipientRequests: []
         function refreshRecipientReadiness(r) { recipientRequests = recipientRequests.concat([r]) }
         property int readinessRefreshes: 0
@@ -261,6 +264,7 @@ Item {
             fakeBackend.initialKeyRequests = []
             fakeBackend.accountReadinessJson = ""
             fakeBackend.recipientReadinessJson = ""
+            fakeBackend.prepareCalls = []
             fakeBackend.recipientRequests = []
             fakeBackend.storagePath = "/test/storage.json"
         }
@@ -1463,6 +1467,61 @@ Item {
             verify(text.indexOf("Amount: 1.5 TestToken") >= 0, text)
             verify(text.indexOf("002f6859") < 0)
             verify(text.indexOf("LE16") < 0)
+            send.close()
+        }
+        function test_firstCreditKeyRoutesPreparationAndResetsOnClose() {
+            fakeBackend.walletState = "open"
+            fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
+            fakeBackend.accountKind = "public"
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var key = findChild(view, "sendInitialKeyField")
+            findChild(view, "sendRecipientField").text = zerosId
+            findChild(view, "sendAmountField").text = "1"
+            // Malformed key: preparation is blocked, never sent address-only.
+            key.text = "00" + "AB".repeat(32)
+            verify(!send.initialKeyValid)
+            verify(findChild(view, "sendInitialKeyError").visible)
+            send.reviewing = true
+            verify(!findChild(view, "sendPrepareButton").enabled)
+            // Keyed preparation uses the initial-key API.
+            key.text = "0".repeat(66)
+            verify(send.initialKeyValid)
+            verify(findChild(view, "sendReviewRecipient").text.indexOf("initial public key") > 0)
+            tryVerify(function() { return findChild(view, "sendPrepareButton").enabled })
+            findChild(view, "sendPrepareButton").clicked()
+            compare(fakeBackend.prepareCalls.length, 1)
+            compare(fakeBackend.prepareCalls[0][2], "0".repeat(66))
+            compare(fakeBackend.prepareCalls[0][3], "1000000000")
+            // The prepared request must carry the same key.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
+                destinationInitialKey: "", amountLe16Hex: "00ca9a3b000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            verify(send.preparedTransaction === null)
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
+                destinationInitialKey: "0".repeat(66), amountLe16Hex: "00ca9a3b000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            verify(send.preparedTransaction !== null)
+            fakeBackend.sendPreparedJson = ""
+            // Closing resets the key.
+            send.close()
+            compare(key.text, "")
+            // Without a key the address-only API is used.
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = zerosId
+            findChild(view, "sendAmountField").text = "1"
+            send.reviewing = true
+            send.preparationRequested = false
+            tryVerify(function() { return findChild(view, "sendPrepareButton").enabled })
+            findChild(view, "sendPrepareButton").clicked()
+            compare(fakeBackend.prepareCalls.length, 2)
+            compare(fakeBackend.prepareCalls[1][2], "")
             send.close()
         }
         function test_recoveredPendingRequestResumesWithAFreshReview() {

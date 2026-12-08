@@ -8,6 +8,7 @@
 #include "logos_sdk.h"
 
 #include <algorithm>
+#include <functional>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2012,9 +2013,15 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                         return true;
                     };
 
+                    const QJsonValue savedKey =
+                        request.value(QStringLiteral("destinationInitialKey"));
                     if (sender != expectedAccount ||
                         !isHex(sender, 64) ||
                         !isHex(recipient, 64) ||
+                        !savedKey.isString() ||
+                        (!savedKey.toString().isEmpty() &&
+                         !field_wallet_ui::initialKeyDerivesAccount(
+                             savedKey.toString(), recipient.toLower())) ||
                         !isHex(amount, 32) ||
                         amount == QString(32, QChar('0')) ||
                         (signer != QStringLiteral("software") &&
@@ -2402,6 +2409,31 @@ void FieldWalletBackend::prepareWalletSend(
     QString recipient,
     QString amountBaseUnits)
 {
+    prepareWalletSendImpl(sender, recipient, QString(), amountBaseUnits);
+}
+
+// First-credit send: the recipient is also named by its initial public key.
+// An invalid key is refused; it never falls back to an address-only send.
+void FieldWalletBackend::prepareWalletSendWithInitialKey(
+    QString sender,
+    QString recipient,
+    QString initialKey,
+    QString amountBaseUnits)
+{
+    if (initialKey.trimmed().isEmpty()) {
+        if (!sendBusy() && !sendExecuteBusy())
+            setSendError(QStringLiteral("Enter the recipient's initial public key."));
+        return;
+    }
+    prepareWalletSendImpl(sender, recipient, initialKey, amountBaseUnits);
+}
+
+void FieldWalletBackend::prepareWalletSendImpl(
+    QString sender,
+    QString recipient,
+    QString initialKey,
+    QString amountBaseUnits)
+{
     if (sendBusy() || sendExecuteBusy())
         return;
 
@@ -2475,19 +2507,24 @@ void FieldWalletBackend::prepareWalletSend(
     const QString expectedSender = senderId.toLower();
     const QString expectedRecipient = *recipientId;
     const QString expectedAmount = *amount;
+    // Empty for an address-only send; otherwise the canonical key, which
+    // must derive the recipient (InitialKeyCodec.h).
+    const QString expectedKey = initialKey.trimmed();
+    if (!expectedKey.isEmpty() &&
+        !field_wallet_ui::initialKeyDerivesAccount(expectedKey, expectedRecipient)) {
+        setSendError(QStringLiteral(
+            "The initial public key does not belong to this recipient. Nothing was prepared."));
+        return;
+    }
 
     const QString expectedStorage = storagePath();
     const quint64 expectedGeneration = m_sendContextGeneration;
 
     setSendBusy(true);
 
-    m_logos->field_wallet
-        .wallet_prepare_public_transferAsyncResult(
-            expectedSender,
-            expectedRecipient,
-            expectedAmount,
+    const std::function<void(logos::AsyncResult<QString>)> onPrepared =
             [this, expectedSender, expectedRecipient,
-             expectedAmount, expectedStorage,
+             expectedAmount, expectedKey, expectedStorage,
              expectedGeneration](
                 logos::AsyncResult<QString> outcome) {
 
@@ -2555,7 +2592,7 @@ void FieldWalletBackend::prepareWalletSend(
                     .wallet_get_transaction_statusAsyncResult(
                         requestId,
                         [this, expectedSender,
-                         expectedRecipient, expectedAmount,
+                         expectedRecipient, expectedAmount, expectedKey,
                          expectedStorage, requestId,
                          expectedGeneration](
                             logos::AsyncResult<QString> response) {
@@ -2607,6 +2644,9 @@ void FieldWalletBackend::prepareWalletSend(
                                 status.value(
                                     QStringLiteral("amountLe16Hex"))
                                     .toString().toLower() != expectedAmount ||
+                                !status.value(QStringLiteral("destinationInitialKey")).isString() ||
+                                status.value(QStringLiteral("destinationInitialKey"))
+                                    .toString() != expectedKey ||
                                 status.value(
                                     QStringLiteral("signingSource"))
                                     .toString() != QStringLiteral("software") ||
@@ -2632,6 +2672,9 @@ void FieldWalletBackend::prepareWalletSend(
                                 QStringLiteral("amountLe16Hex"),
                                 expectedAmount);
                             verified.insert(
+                                QStringLiteral("destinationInitialKey"),
+                                expectedKey);
+                            verified.insert(
                                 QStringLiteral("signingSource"),
                                 QStringLiteral("software"));
                             verified.insert(
@@ -2649,7 +2692,14 @@ void FieldWalletBackend::prepareWalletSend(
                             setSendBusy(false);
                         },
                         Timeout(30000));
-            },
+            };
+
+    if (expectedKey.isEmpty())
+        m_logos->field_wallet.wallet_prepare_public_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount, onPrepared, Timeout(30000));
+    else
+        m_logos->field_wallet.wallet_prepare_public_transfer_with_initial_keyAsyncResult(
+            expectedSender, expectedRecipient, expectedKey, expectedAmount, onPrepared,
             Timeout(30000));
 }
 
@@ -3246,6 +3296,16 @@ void FieldWalletBackend::resumePendingWalletSend(
                     return true;
                 };
 
+                // A saved first-credit key must still derive the recipient.
+                const QString savedKey =
+                    status.value(QStringLiteral("destinationInitialKey")).toString();
+                if (!status.value(QStringLiteral("destinationInitialKey")).isString() ||
+                    (!savedKey.isEmpty() &&
+                     !field_wallet_ui::initialKeyDerivesAccount(savedKey, recipient))) {
+                    fail(QStringLiteral("The saved request cannot be resumed."));
+                    return;
+                }
+
                 if (!id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||
                     !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
@@ -3262,6 +3322,7 @@ void FieldWalletBackend::resumePendingWalletSend(
                 verified.insert(QStringLiteral("accountId"), sender);
                 verified.insert(QStringLiteral("destinationAccountId"), recipient);
                 verified.insert(QStringLiteral("amountLe16Hex"), amount);
+                verified.insert(QStringLiteral("destinationInitialKey"), savedKey);
                 verified.insert(QStringLiteral("signingSource"), QStringLiteral("software"));
                 verified.insert(QStringLiteral("status"), QStringLiteral("pending"));
                 verified.insert(QStringLiteral("resumed"), true);

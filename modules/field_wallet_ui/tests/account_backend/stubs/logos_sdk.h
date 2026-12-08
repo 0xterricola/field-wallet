@@ -103,6 +103,8 @@ struct State {
 
     QString sendSender;
     QString sendRecipient;
+    QString sendInitialKey;
+    int keyedSendPrepares = 0;
     QString sendAmount;
 
     QString sendPrepareReply;
@@ -263,6 +265,16 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_prepare_public_transfer_with_initial_keyAsyncResult(
+        const QString& sender, const QString& recipient, const QString& key,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        ++account_test::state.keyedSendPrepares;
+        wallet_prepare_public_transferAsyncResult(sender, recipient, amount, cb, t);
+        account_test::state.sendInitialKey = key;
+    }
+
+    template<class Callback>
     void wallet_prepare_public_transferAsyncResult(
         const QString& sender,
         const QString& recipient,
@@ -275,6 +287,7 @@ struct TestFieldWallet {
         ++st.sendPrepares;
         st.sendSender = sender;
         st.sendRecipient = recipient;
+        st.sendInitialKey.clear();
         st.sendAmount = amount;
 
         const QString reply = st.sendPrepareReply.isEmpty()
@@ -343,7 +356,7 @@ struct TestFieldWallet {
                 {"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"accountId", st.sendSender},
-                {"destinationAccountId", st.sendRecipient},
+                {"destinationAccountId", st.sendRecipient}, {"destinationInitialKey", st.sendInitialKey},
                 {"amountLe16Hex", st.sendAmount},
                 {"signingSource", "software"},
                 {"status", "pending"}
