@@ -720,7 +720,8 @@ Item {
             var createsBefore = fakeBackend.namedCreates
             var restoresBefore = fakeBackend.restores
             fakeBackend.walletState = "open"
-            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson = '[{"id":"default","walletId":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
             view.walletHomeVisible = true
             var create = findChild(view, "homeCreateWalletButton")
             var importButton = findChild(view, "homeOpenFilesButton")
@@ -735,6 +736,8 @@ Item {
             verify(restoreButton.opacity < 1)
             mouseClick(create)
             verify(!view.showCreateAnother)
+            compare(view.createKind, "")
+            verify(!view.sharedCreationAllowed)
             compare(view.walletHomeNotice, view.walletRestartNotice)
             view.walletHomeNotice = ""
             mouseClick(importButton)
@@ -1982,6 +1985,23 @@ Item {
             tryVerify(function() { return laidOut(back) })
             mouseClick(back)
             tryVerify(function() { return chooser.visible })
+
+            // Configured named-only wallets must also offer shared creation.
+            fakeBackend.walletState = "configured"
+            verify(view.sharedCreationAllowed)
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(view.createKind, "choose")
+            tryVerify(function() {
+                return laidOut(findChild(view, "chooseSharedWallet"))
+            })
+            mouseClick(findChild(view, "chooseSharedWallet"))
+            compare(view.createKind, "shared")
+            tryVerify(function() {
+                return laidOut(findChild(view, "sharedCreateForm"))
+            })
+            view.resetCreateFlow()
+
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }

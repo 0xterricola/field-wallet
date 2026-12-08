@@ -124,12 +124,12 @@ Rectangle {
         discoveryReady
         && onboardingAdvancedVisible
         && !walletLifecycleLocked
-        && setupState
+        && chooserMode
         && !showCreateAnother
         && !showKeycardConnect
         && importMode.length === 0
         && (createKind === "choose"
-            || (createKind.length === 0 && !hasSavedWallets))
+            || (setupState && createKind.length === 0 && !hasSavedWallets))
     readonly property string walletSwitchExplanation:
         "Only one wallet can be open per session, because LEZ cannot close a wallet "
         + "once it is open. To switch, restart Field Wallet (in Basecamp, restart "
@@ -3296,7 +3296,7 @@ Text {
                         newWalletSequencerField.text = ""
                         root.advancedCreateOptions = false
                         // Without a shared LEZ wallet yet, offer both types.
-                        if (root.setupState && !root.sharedWalletExists) {
+                        if (root.sharedCreationAllowed) {
                             root.createKind = "choose"
                             return
                         }
