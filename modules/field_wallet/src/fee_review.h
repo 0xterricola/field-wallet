@@ -234,6 +234,21 @@ inline std::string dryRunFailureCode(const std::string& error)
     }
 }
 
+// A simulated revert is generic unless its reason carries the text of LEZ
+// v0.4.1's UnadmittedPublicActor error ("A delivery named {actor:?}, whose
+// account is declared public but not admitted",
+// lee/state_machine/core/src/execution_state.rs:257), which the wallet copies
+// into revert_reason (lez/wallet/src/lib.rs:285-292). The error names some
+// public actor of the transaction that is not admitted; it does not by itself
+// identify which account (recipient, fee payer or another actor), so the code
+// stays neutral. Any other reason stays fee_review_would_revert.
+inline std::string revertDetailCode(const std::string& reason)
+{
+    static const std::string kUnadmitted = "whose account is declared public but not admitted";
+    return reason.find(kUnadmitted) != std::string::npos
+        ? std::string("fee_review_public_actor_not_admitted") : std::string();
+}
+
 inline FeeReviewResult parseFeeReview(const std::string& payload)
 {
     const auto doc = nlohmann::json::parse(payload, nullptr, false);
@@ -289,7 +304,8 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
     if (revert == report->end() || !(revert->is_null() || revert->is_string()))
         return {std::nullopt, FeeReviewError::MissingReport, {}};
     if (revert->is_string())
-        return {std::nullopt, FeeReviewError::WouldRevert, {}};
+        return {std::nullopt, FeeReviewError::WouldRevert,
+                revertDetailCode(revert->get<std::string>())};
 
     if (declared->kind == FeeKind::Public &&
         !detail::decimalLessOrEqual(parsed.reserve_at_head, declared->max_fee))

@@ -894,8 +894,9 @@ Rectangle {
         case "insufficient_balance_for_fee":
         case "fee_review_insufficient_funds":
         case "fee_review_payer_cannot_fund":
-        case "fee_review_cap_below_reserve":
             text = "Your balance does not cover the amount plus the maximum fee. Nothing was sent."; break
+        case "fee_review_cap_below_reserve":
+            text = "The maximum fee LEZ proposed is below the network's current fee reserve, so the transfer would not be accepted. Nothing was sent. Review the fee again."; break
         case "balance_unavailable":
             text = "Your balance could not be read, so nothing was sent."; break
         case "amount_overflow":
@@ -917,6 +918,8 @@ Rectangle {
             text = "LEZ returned an incomplete or inconsistent fee. Nothing was sent."; break
         case "fee_review_would_revert":
             text = "The simulation shows this transfer would fail. Nothing was sent."; break
+        case "fee_review_public_actor_not_admitted":
+            text = "The simulation shows that a public account involved in this transaction has not been admitted on chain. Nothing was sent. If an account has never received funds, a first credit that carries its initial-key evidence (from a compatible sender, or from the wallet that holds it) may resolve this."; break
         case "fee_review_account_not_found":
         case "fee_review_key_not_found":
             text = "LEZ could not find this account or its signing key. Nothing was sent."; break

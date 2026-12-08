@@ -991,6 +991,19 @@ Item {
             verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
             fakeBackend.sendReviewError = "review: fee_payer_mismatch"
             tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
+            // Admission failure only for its explicit code; generic reverts stay generic.
+            fakeBackend.sendReviewError = "review: fee_review_public_actor_not_admitted"
+            tryVerify(function() { return refusal.text.indexOf("has not been admitted") >= 0 })
+            verify(refusal.text.indexOf("Nothing was sent") >= 0)
+            verify(refusal.text.indexOf("initial-key evidence") >= 0)
+            verify(refusal.text.indexOf("recipient") < 0)
+            fakeBackend.sendReviewError = "review: fee_review_would_revert"
+            tryVerify(function() { return refusal.text.indexOf("would fail") >= 0 })
+            verify(refusal.text.indexOf("initial-key") < 0)
+            // A low fee cap is not reported as a balance problem.
+            fakeBackend.sendReviewError = "review: fee_review_cap_below_reserve"
+            tryVerify(function() { return refusal.text.indexOf("fee reserve") >= 0 })
+            verify(refusal.text.indexOf("balance") < 0)
         }
         function test_indeterminateFeePreviewOffersNoRetry() {
             var send = openReviewedSend()

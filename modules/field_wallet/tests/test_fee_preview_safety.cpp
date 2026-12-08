@@ -189,6 +189,13 @@ LOGOS_TEST(preview_outcomes_are_classified_conservatively)
     json reverting = report();
     reverting["revert_reason"] = "boom";
     LOGOS_ASSERT_TRUE(outcome(true, dryRun(fee(), reverting)) == RefreshOutcome::NotSent);
+    LOGOS_ASSERT_EQ(field::classifyPreviewOutcome(true, dryRun(fee(), reverting)).code,
+                    std::string("fee_review_would_revert"));
+    // An explicit admission failure keeps the same not-sent outcome.
+    reverting["revert_reason"] = "A delivery named X, whose account is declared public but not admitted";
+    const auto unadmitted = field::classifyPreviewOutcome(true, dryRun(fee(), reverting));
+    LOGOS_ASSERT_TRUE(unadmitted.outcome == RefreshOutcome::NotSent);
+    LOGOS_ASSERT_EQ(unadmitted.code, std::string("fee_review_public_actor_not_admitted"));
     // A good dry run.
     LOGOS_ASSERT_TRUE(outcome(true, dryRun()) == RefreshOutcome::Proceed);
 }
