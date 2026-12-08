@@ -225,7 +225,9 @@ testnet definition, which still refuses without its environment).
 The script selects an isolated profile (`--user-dir` and `LOGOS_USER_DIR`
 inside the sandbox, confirmed from Basecamp's log before anything is
 installed), points `HOME` and `LEE_WALLET_HOME_DIR` into the sandbox,
-creates the marked disposable wallet root `<sandbox>/disposable`, and sets
+marks LEZ Core's own wallet directory in that profile
+(`profile/module_data/lez_core/<instance>/wallet`, where Field creates its
+default and named wallets) as the disposable wallet root, and sets
 the activation variables for Basecamp only. It refuses to start unless the
 access policy is exactly `policies/lez-core-field-only.json` and no operator
 client (`logosctl`) is running. In every other sandbox session these
@@ -297,25 +299,54 @@ a token that was issued or copied elsewhere.
    cd ../.. && for t in scripts/basecamp/tests/test_*.py; do python3 "$t" || break; done
    ```
 
-2. Quit Basecamp and stop any `logosctl` session. Start the activation
-   session in a new sandbox directory:
+2. **Installation session** (submission disabled). Quit Basecamp and stop
+   any `logosctl` session. Install in an ordinary sandbox session, without
+   `SANDBOX_TESTNET_SUBMISSION` and without the Field-only policy: under that
+   policy Basecamp refuses its own install approval
+   (`package_manager_ui_backend` -> `intents_module`), and the activation
+   variables are absent, so the testnet build refuses with
+   `testnet_submission_not_requested`. Under Settings > Package Repositories,
+   select GitHub only as the download source: Basecamp's bundled
+   `storage_module` then never starts its Logos Storage node, which otherwise
+   listens on all interfaces. Basecamp 0.4.0 saves this choice to
+   `<profile>/module_data/package_downloader/<instance>/repositories.json`
+   (`"downloadSource": "http"`) only when the selection changes; the default
+   is never written, and the activation session refuses to start until the
+   file says `http`. Leave the selection alone afterwards: switching it to
+   any other source starts the storage node, and its listener at once. To reuse an existing sandbox that has no Field yet, pass
+   `--resume <dir>` instead of a new directory.
 
    ```sh
    cd ~/Developer/field-wallet
-   SANDBOX_TESTNET_SUBMISSION=1 \
-   SANDBOX_ACCESS_POLICY="$PWD/scripts/basecamp/policies/lez-core-field-only.json" \
    SANDBOX_DISPLAY_SETTINGS=runtime \
-   SANDBOX_STEPS="Install from local files, core first:
+   SANDBOX_STEPS="Under Settings > Package Repositories, select GitHub only as the download source.
+   Install from local files, core first:
      $(find -L .basecamp-out/testnet-only/result-field_wallet -name '*.lgx' | head -1)
      $(find -L .basecamp-out/testnet-only/result-field_wallet_ui -name '*.lgx' | head -1)
-   Open Field Wallet and quit Basecamp." \
+   Open Field Wallet once, then quit Basecamp." \
    bash scripts/basecamp/sandbox.sh "$HOME/.field-wallet-testnet-activation-$(date +%Y%m%d-%H%M%S)"
    ```
 
-3. Resume the same sandbox (`--resume <dir>`, same variables) to create a
-   fresh wallet inside `<dir>/disposable`, bind it to the `lez-testnet` zone,
-   and confirm in the Send dialog that the confirm control is offered (no
-   blocker notice). Fund it only with testnet funds you can afford to lose.
+3. **Activation session.** Resume the same sandbox with the activation
+   variables and the unmodified Field-only policy. The script refuses to
+   start unless Field is already installed in the profile and the download
+   source is GitHub only; it installs nothing. Create a fresh wallet inside
+   the activation profile (Create a separate wallet; Field places it under
+   the disposable root on its own), bind it to the `lez-testnet` zone, and confirm in the
+   Send dialog that the confirm control is offered (no blocker notice). Fund
+   it only with testnet funds you can afford to lose. Do not open Package
+   Manager, change the download source or install anything in this session:
+   an access-policy denial or the storage node's listener revokes
+   authorization.
+
+   ```sh
+   SANDBOX_TESTNET_SUBMISSION=1 \
+   SANDBOX_ACCESS_POLICY="$PWD/scripts/basecamp/policies/lez-core-field-only.json" \
+   SANDBOX_DISPLAY_SETTINGS=runtime \
+   SANDBOX_STEPS="Open Field Wallet. Create a separate wallet and bind it to lez-testnet." \
+   bash scripts/basecamp/sandbox.sh --resume <dir>
+   ```
+
 4. Send only while the Send dialog offers the confirm control: it appears
    after the session's live isolation checkpoint passes (shortly after
    Basecamp starts) and disappears with a `testnet_isolation_*` notice if it

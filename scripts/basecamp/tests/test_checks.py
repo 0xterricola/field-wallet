@@ -340,5 +340,34 @@ class TestnetAuthorization(unittest.TestCase):
         self.assertEqual(checks.foreign_holders("", ["1"]), [])
 
 
+class DownloadSource(unittest.TestCase):
+    def write(self, d, name, doc):
+        import json
+        os.makedirs(os.path.join(d, name), exist_ok=True)
+        path = os.path.join(d, name, "repositories.json")
+        with open(path, "w") as f:
+            f.write(doc if isinstance(doc, str) else json.dumps(doc))
+        return path
+
+    def test_only_github_only_keeps_the_storage_node_off(self):
+        d = tempfile.mkdtemp()
+        http = self.write(d, "a", {"schemaVersion": 1, "downloadSource": "http", "repositories": []})
+        self.assertTrue(checks.download_sources([http])[1])
+        for doc in ({"schemaVersion": 1, "downloadSource": "any"},
+                    {"schemaVersion": 1, "downloadSource": "logos"},
+                    {"schemaVersion": 1}, "{", []):
+            bad = self.write(d, "b", doc)
+            self.assertFalse(checks.download_sources([bad])[1], doc)
+            self.assertFalse(checks.download_sources([http, bad])[1], doc)
+        # Never set at all (no settings file): the default source is "any".
+        self.assertFalse(checks.download_sources([])[1])
+        self.assertEqual(checks.main(["checks.py", "download-source"]), 1)
+        self.assertEqual(checks.main(["checks.py", "download-source", http]), 0)
+
+    def test_competitor_check_ignores_absent_manifests(self):
+        # An empty profile has no manifests; nothing is a competitor.
+        self.assertEqual(checks.lez_competitors([]), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

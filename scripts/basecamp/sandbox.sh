@@ -52,10 +52,16 @@
 #                  are always removed and the probe, if installed, stays inert.
 #   SANDBOX_TESTNET_SUBMISSION=1  TESTNET ONLY: an activation session for the
 #                  testnet-only submission build (testnet-submission-lgx-portable).
+#                  Only with --resume of a sandbox where Field was installed in an
+#                  earlier ordinary session (no activation variables, no Field-only
+#                  policy) and the Package Manager download source is GitHub only,
+#                  so storage_module's network node never starts.
 #                  Requires SANDBOX_ACCESS_POLICY to be exactly
 #                  policies/lez-core-field-only.json and no operator client
-#                  (logosctl) running. Creates the marked disposable wallet root
-#                  <SANDBOX_DIR>/disposable and sets, for Basecamp only,
+#                  (logosctl) running. Marks LEZ Core's own wallet directory in
+#                  the profile (profile/module_data/lez_core/<instance>/wallet,
+#                  where Field creates its default and named wallets) as the
+#                  disposable wallet root and sets, for Basecamp only,
 #                  FIELD_WALLET_V04_DISPOSABLE_ROOT to it and
 #                  FIELD_WALLET_TESTNET_SUBMISSION_ZONE to the reviewed lez-testnet
 #                  zone. Fails the session on: a missing policy installation line,
@@ -160,7 +166,7 @@ PROFILE="$SBX/profile"; mkdir -p "$PROFILE/modules" "$SBX/home" "$SBX/lee-home"
 SESSION="$(date +%Y%m%d-%H%M%S)"
 if [ $RESUME = 1 ]; then
   mkdir -p "$SBX/sessions/$SESSION"
-  for f in report.txt basecamp.log listeners-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt display-metadata.txt; do
+  for f in report.txt basecamp.log listeners-seen.txt operators-seen.txt processes-seen.txt pid-libs.txt inspector.txt prefs-diff.txt static-scan.txt wallet-files.txt modules.txt display-metadata.txt; do
     [ -f "$SBX/$f" ] && mv "$SBX/$f" "$SBX/sessions/$SESSION/previous-$f"
   done
   rm -rf "$SBX/prefs-before" "$SBX/prefs-after" 2>/dev/null
@@ -260,9 +266,39 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
     die "SANDBOX_TESTNET_SUBMISSION needs SANDBOX_ACCESS_POLICY=$FIELD_ONLY_POLICY"
   pgrep -fl logosctl > "$SBX/operators-before.txt" 2>/dev/null &&
     die "an operator client (logosctl) is running; stop it first: $(tr '\n' ' ' < "$SBX/operators-before.txt")"
-  DROOT="$SBX/disposable"
+  # Installation is a separate, earlier session of this sandbox, run without
+  # SANDBOX_TESTNET_SUBMISSION (so submission stays disabled) and without the
+  # Field-only policy: under it Basecamp's own install approval
+  # (package_manager_ui_backend -> intents_module) is denied. The activation
+  # session installs nothing.
+  for m in "$PROFILE/modules/field_wallet/manifest.json" "$PROFILE/plugins/field_wallet_ui/manifest.json"; do
+    [ -f "$m" ] || die "Field is not installed in this sandbox profile (${m#$PROFILE/}); install it first in a separate session without SANDBOX_TESTNET_SUBMISSION, then resume this sandbox"
+  done
+  # Basecamp's bundled storage_module runs a Logos Storage node that listens on
+  # all interfaces. With the Package Manager download source "GitHub only"
+  # (http), package_downloader never starts that node and Basecamp unloads the
+  # module; set it in the installation session. Basecamp 0.4.0 persists the
+  # choice in <profile>/module_data/package_downloader/<instance>/
+  # repositories.json ("downloadSource"), written only when the setting is
+  # changed in Settings > Package Repositories; the default ("any") is never
+  # written. The live checks still revoke on any listener.
+  python3 "$CHECKS" download-source $(find "$PROFILE/module_data/package_downloader" -mindepth 2 -maxdepth 2 -name repositories.json 2>/dev/null) > "$SBX/download-source.txt" ||
+    die "the profile's Package Manager download source is not saved as GitHub only ($(tr '\n' ' ' < "$SBX/download-source.txt")): its storage node would open a network listener. In an installation session, select GitHub only under Settings > Package Repositories (Basecamp saves it only when the selection changes), quit, then resume"
+  # The disposable root is LEZ Core's own wallet directory in this profile:
+  # LEZ Core 0.8.0 keeps wallets in <its instance persistence dir>/wallet
+  # (lez_core_module.cpp wallet_dir), and Field creates the default wallet
+  # there and named wallets under its wallets/ subfolder. Nothing else in the
+  # profile or sandbox is inside the root. The instance folder exists once
+  # LEZ Core has loaded in the installation session.
+  LEZ_INSTANCES="$(find "$PROFILE/module_data/lez_core" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)"
+  [ -n "$LEZ_INSTANCES" ] && [ "$(printf '%s\n' "$LEZ_INSTANCES" | wc -l | tr -d ' ')" = 1 ] ||
+    die "expected exactly one LEZ Core instance folder under ${PROFILE#$SBX/}/module_data/lez_core (found: $(echo $LEZ_INSTANCES)); run the installation session first"
+  DROOT="$LEZ_INSTANCES/wallet"
+  for d in "$PROFILE/module_data" "$PROFILE/module_data/lez_core" "$LEZ_INSTANCES" "$DROOT"; do
+    [ -L "$d" ] && die "disposable root path contains a symlink: $d"
+  done
   if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
-  [ -L "$DROOT" ] && die "disposable root is a symlink: $DROOT"
+  [ "$(canon "$DROOT")" = "$DROOT" ] || die "disposable root does not resolve to itself: $DROOT"
   printf 'field-wallet-v04-disposable\n' > "$DROOT/.field-wallet-v04-disposable"
   # Live isolation checkpoint (src/testnet_activation.h): a fresh nonce binds
   # authorization to this Basecamp launch; any earlier checkpoint is removed,
@@ -393,6 +429,9 @@ finally: s.close()
 PY
 }
 checks=0; insp_fail=0; visible=0
+# Evidence of this session only (later steps read these files even when no
+# listener or operator client was ever seen).
+: > "$SBX/listeners-seen.txt"; : > "$SBX/operators-seen.txt"
 while kill -0 $BC 2>/dev/null; do
   pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
   it_visible=0; it_insp=0
@@ -595,7 +634,7 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
     pass "testnet: no access-policy denial (no other module tried to reach LEZ Core or Field)" ||
     fail "testnet: access-policy denials: $(tr '\n' ' ' < "$SBX/policy-denials.txt")"
   # Installed in the sandbox profile: must be Field and LEZ Core only.
-  python3 "$CHECKS" lez-competitors "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json \
+  python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
       > "$SBX/lez-competitors.txt" &&
     pass "testnet: no module installed in the profile other than Field can reach LEZ Core or Field" ||
     fail "testnet: $(tr '\n' ' ' < "$SBX/lez-competitors.txt")"
@@ -621,7 +660,7 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   else
     pass "testnet: authorization revoked only at the end of the session ($(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt" | cut -d' ' -f3-))"
   fi
-  wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$SBX/disposable/*" 2>/dev/null | sed "s#^$SBX/##")"
+  wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$DROOT/*" 2>/dev/null | sed "s#^$SBX/##")"
   [ -z "$wallets_outside" ] && pass "testnet: every wallet in the sandbox is inside the disposable root" ||
     note "testnet: wallets outside the disposable root (Field refuses to send from them): $(echo $wallets_outside)"
 fi

@@ -42,6 +42,11 @@
       Atomically write the testnet live-isolation authorization that Field's
       core reads (src/testnet_activation.h): owner-only, heartbeat = now.
       STATE is authorized or revoked.
+  checks.py download-source REPOSITORIES_JSON...
+      Package Manager download source of each package_downloader instance
+      (repositories.json). Exit 0 only if there is at least one and every one
+      is "http" (GitHub only): Basecamp then never starts storage_module's
+      network node.
   checks.py foreign-holders LSOF_F_OUTPUT ALLOWED_PID...
       LSOF_F_OUTPUT is `lsof -F p` output for the profile and wallet folders.
       Print every holding PID not in ALLOWED_PID; exit 1 if there is any.
@@ -302,6 +307,22 @@ def write_authorization(path, session, state, monitor_pid, basecamp_pid, check, 
     return doc
 
 
+def download_sources(paths):
+    """[(path, source or reason)] and whether every one is GitHub only."""
+    import json
+    found = []
+    for path in paths:
+        try:
+            with open(path) as f:
+                doc = json.load(f)
+            source = doc.get("downloadSource") if isinstance(doc, dict) else None
+            found.append((path, source if isinstance(source, str) else "unset"))
+        except (OSError, ValueError):
+            found.append((path, "unreadable"))
+    ok = bool(found) and all(source == "http" for _, source in found)
+    return found, ok
+
+
 def foreign_holders(lsof_output, allowed):
     allowed = {str(p) for p in allowed}
     holders = {line[1:] for line in lsof_output.splitlines() if line.startswith("p") and line[1:].isdigit()}
@@ -381,6 +402,13 @@ def main(argv):
             print("authorization-write: %s" % e, file=sys.stderr)
             return 2
         return 0
+    if cmd == "download-source":
+        found, ok = download_sources(argv[2:])
+        if not found:
+            print("no package_downloader settings (download source never set)")
+        for path, source in found:
+            print("%s: %s" % (path, source))
+        return 0 if ok else 1
     if cmd == "foreign-holders":
         try:
             found = foreign_holders(open(argv[2]).read(), argv[3:])

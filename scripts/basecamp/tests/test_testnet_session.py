@@ -48,6 +48,77 @@ class TestnetSession(unittest.TestCase):
             self.assertIn(needle, self.sandbox)
 
 
+class TestnetInstallationIsSeparate(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = read("scripts/basecamp/sandbox.sh")
+        block = self.sandbox[self.sandbox.index('if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then'):]
+        self.block = block[:block.index("\nfi\n")]
+
+    def test_activation_requires_field_installed_beforehand(self):
+        self.assertIn('"$PROFILE/modules/field_wallet/manifest.json"', self.block)
+        self.assertIn('"$PROFILE/plugins/field_wallet_ui/manifest.json"', self.block)
+        self.assertIn("install it first in a separate session without SANDBOX_TESTNET_SUBMISSION", self.block)
+        # Checked before the session nonce and activation variables exist.
+        self.assertLess(self.block.index("field_wallet/manifest.json"), self.block.index("TESTNET_SESSION="))
+
+    def test_activation_requires_the_storage_node_off(self):
+        self.assertIn('download-source $(find "$PROFILE/module_data/package_downloader"', self.block)
+        self.assertLess(self.block.index("download-source"), self.block.index("TESTNET_ENV=("))
+        # The policy stays the unmodified Field-only policy: no allowlist for
+        # Basecamp's installer, and no listener is ever tolerated.
+        policy = read("scripts/basecamp/policies/lez-core-field-only.json")
+        self.assertNotIn("intents_module", policy)
+        self.assertNotIn("storage_module", self.sandbox[self.sandbox.index("while kill -0 $BC"):])
+
+    def test_no_manifest_glob_reaches_the_competitor_check(self):
+        for line in self.sandbox.splitlines():
+            if "lez-competitors" in line and "python3" in line:
+                self.assertNotIn("/*/manifest.json", line, line)
+
+
+class TestnetDisposableRoot(unittest.TestCase):
+    """Field's create_named puts wallets in LEZ Core's wallet directory."""
+
+    def setUp(self):
+        self.sandbox = read("scripts/basecamp/sandbox.sh")
+        block = self.sandbox[self.sandbox.index('if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then'):]
+        self.block = block[:block.index("\nfi\n")]
+
+    def test_root_is_lez_cores_wallet_directory_and_nothing_wider(self):
+        self.assertIn('find "$PROFILE/module_data/lez_core" -mindepth 1 -maxdepth 1 -type d', self.block)
+        self.assertIn('DROOT="$LEZ_INSTANCES/wallet"', self.block)
+        self.assertNotIn('$SBX/disposable', self.sandbox)
+        self.assertNotIn('DROOT="$SBX"', self.sandbox)
+        self.assertNotIn('DROOT="$PROFILE"', self.sandbox)
+        # Exactly one instance, no symlink on the way, and the root resolves
+        # to itself before the marker or any authorization is written.
+        self.assertIn('= 1 ]', self.block)
+        self.assertIn('[ -L "$d" ] && die', self.block)
+        self.assertLess(self.block.index('canon "$DROOT"'), self.block.index(".field-wallet-v04-disposable"))
+        self.assertLess(self.block.index('DROOT="$LEZ_INSTANCES/wallet"'), self.block.index('AUTH="$DROOT/'))
+
+    def test_field_paths_for_named_wallets_land_inside_that_root(self):
+        core = read("modules/field_wallet/src/field_wallet_module.cpp")
+        # defaultWalletPaths: lez_core.wallet_dir(); managedWalletsRoot: its
+        # parent of config.json / "wallets"; namedWalletPaths: .../<name>.
+        self.assertIn("logos_modules.lez_core.wallet_dir(&error)", core)
+        self.assertIn(').parent_path() / "wallets";', core)
+        root = tempfile.mkdtemp()
+        wallet_dir = os.path.join(root, "profile", "module_data", "lez_core", "0c99b10a6ba3", "wallet")
+        os.makedirs(wallet_dir)
+        named = os.path.join(wallet_dir, "wallets", "testnet1")
+        for path in (os.path.join(named, "config.json"), os.path.join(named, "storage.json"),
+                     os.path.join(wallet_dir, "config.json")):
+            rel = os.path.relpath(os.path.realpath(path), os.path.realpath(wallet_dir))
+            self.assertFalse(rel.startswith(".."), path)
+
+    def test_session_evidence_files_exist_and_start_empty(self):
+        loop_start = self.sandbox.index("while kill -0 $BC 2>/dev/null; do")
+        before = self.sandbox[:loop_start]
+        self.assertIn(': > "$SBX/listeners-seen.txt"; : > "$SBX/operators-seen.txt"', before[-400:])
+        self.assertIn("listeners-seen.txt operators-seen.txt", self.sandbox)
+
+
 class TestnetLiveCheckpoint(unittest.TestCase):
     def setUp(self):
         self.sandbox = read("scripts/basecamp/sandbox.sh")
