@@ -422,7 +422,7 @@ struct TestFieldWallet {
     QString wallet_list_saved() {
         if (!account_test::state.savedWalletsReply.isEmpty())
             return account_test::state.savedWalletsReply;
-        return QStringLiteral("{\"ok\":true,\"wallets\":[]}");
+        return QStringLiteral("{\"ok\":true,\"sharedWalletState\":\"absent\",\"wallets\":[]}");
     }
     QString wallet_display_metadata_location() {
         auto& s = account_test::state;

@@ -2036,8 +2036,71 @@ private slots:
             shared["kind"] = "shared_default";
             named["kind"] = "named";
         }
-        return account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared, named}}});
+        return account_test::encode({{"ok", true}, {"sharedWalletState", "available"}, {"wallets", QJsonArray{shared, named}}});
     }
+
+    void discoveryDistinguishesEmptyInventoryFromFailure() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("absent"));
+        QVERIFY(savedWallets(backend).isEmpty());
+
+        const QStringList invalidReplies = {
+            QStringLiteral("invalid JSON"),
+            QStringLiteral(R"({"ok":false})"),
+            QStringLiteral(R"({"ok":true,"wallets":[]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent"})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"unknown","wallets":[]})")
+        };
+
+        for (const auto& reply : invalidReplies) {
+            st.savedWalletsReply = reply;
+            backend.refreshWallet();
+            QCOMPARE(backend.walletDiscoveryState(), QString("error"));
+            QCOMPARE(backend.sharedWalletState(), QString("error"));
+            QVERIFY(savedWallets(backend).isEmpty());
+        }
+
+        st.savedWalletsReply.clear();
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("absent"));
+    }
+
+
+    void discoveryRejectsContradictoryInventory() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+
+        const QStringList replies = {
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"available","wallets":[]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[null]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[{"id":"default","configPath":"/c","storagePath":"/s"}]})")
+        };
+
+        for (const auto& reply : replies) {
+            st.savedWalletsReply = reply;
+            backend.refreshWallet();
+            QCOMPARE(backend.walletDiscoveryState(), QString("error"));
+            QCOMPARE(backend.sharedWalletState(), QString("error"));
+            QVERIFY(savedWallets(backend).isEmpty());
+        }
+    }
+
+    void discoveryReportsIncompleteSharedStorage() {
+        account_test::state.savedWalletsReply =
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"incomplete","wallets":[]})");
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("incomplete"));
+    }
+
     void sharedDefaultWalletIsDistinguishedFromNamedWallets() {
         // The default LEZ wallet may have been created by any LEZ app, the
         // official LEZ Wallet included; Field's named wallets are its own.

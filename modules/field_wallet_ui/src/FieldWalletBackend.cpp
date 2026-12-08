@@ -206,6 +206,8 @@ FieldWalletBackend::FieldWalletBackend(
     setStoragePath(QString());
     setRecoveryPhrase(QString());
     setSavedWalletsJson(QStringLiteral("[]"));
+    setWalletDiscoveryState(QStringLiteral("loading"));
+    setSharedWalletState(QStringLiteral("error"));
 
     clearAccountData();
     setAccountBusy(false);
@@ -441,6 +443,9 @@ void FieldWalletBackend::applySyncState(const QJsonObject& result)
 
 void FieldWalletBackend::loadSavedWallets()
 {
+    setWalletDiscoveryState(QStringLiteral("loading"));
+    setSharedWalletState(QStringLiteral("error"));
+
     const QString raw =
         m_logos
             ->field_wallet
@@ -451,6 +456,7 @@ void FieldWalletBackend::loadSavedWallets()
     if (!parseObject(raw, result)) {
         setSavedWalletsJson(
             QStringLiteral("[]"));
+        setWalletDiscoveryState(QStringLiteral("error"));
         return;
     }
 
@@ -459,6 +465,13 @@ void FieldWalletBackend::loadSavedWallets()
              .toBool()) {
         setSavedWalletsJson(
             QStringLiteral("[]"));
+        setWalletDiscoveryState(QStringLiteral("error"));
+        return;
+    }
+
+    if (!result.value(QStringLiteral("wallets")).isArray()) {
+        setSavedWalletsJson(QStringLiteral("[]"));
+        setWalletDiscoveryState(QStringLiteral("error"));
         return;
     }
 
@@ -466,6 +479,55 @@ void FieldWalletBackend::loadSavedWallets()
         result.value(
             QStringLiteral("wallets"))
             .toArray();
+
+    const QString sharedState =
+        result.value(QStringLiteral("sharedWalletState")).toString();
+
+    if (sharedState != QStringLiteral("absent") &&
+        sharedState != QStringLiteral("available") &&
+        sharedState != QStringLiteral("incomplete")) {
+        setSavedWalletsJson(QStringLiteral("[]"));
+        setWalletDiscoveryState(QStringLiteral("error"));
+        return;
+    }
+
+    QSet<QString> walletIds;
+    QSet<QString> storagePaths;
+    int sharedCount = 0;
+
+    for (const auto& value : sourceWallets) {
+        const auto wallet = value.toObject();
+        const QString id = wallet.value("id").toString();
+        const QString config = wallet.value("configPath").toString();
+        const QString storage = wallet.value("storagePath").toString();
+        const QString kind = wallet.value("kind").toString();
+
+        if (!value.isObject() || id.isEmpty() ||
+            !QDir::isAbsolutePath(config) ||
+            !QDir::isAbsolutePath(storage) ||
+            walletIds.contains(id) ||
+            storagePaths.contains(QDir::cleanPath(storage)) ||
+            (!kind.isEmpty() &&
+             kind != "shared_default" && kind != "named") ||
+            (!kind.isEmpty() &&
+             (kind == "shared_default") != (id == "default"))) {
+            setSavedWalletsJson(QStringLiteral("[]"));
+            setWalletDiscoveryState(QStringLiteral("error"));
+            return;
+        }
+
+        walletIds.insert(id);
+        storagePaths.insert(QDir::cleanPath(storage));
+
+        if (id == "default")
+            ++sharedCount;
+    }
+
+    if (sharedCount != (sharedState == "available" ? 1 : 0)) {
+        setSavedWalletsJson(QStringLiteral("[]"));
+        setWalletDiscoveryState(QStringLiteral("error"));
+        return;
+    }
 
     QJsonArray wallets;
     // Without a profile-local location nothing is read or written; wallets
@@ -574,6 +636,8 @@ void FieldWalletBackend::loadSavedWallets()
             QJsonDocument(wallets)
                 .toJson(
                     QJsonDocument::Compact)));
+    setSharedWalletState(sharedState);
+    setWalletDiscoveryState(QStringLiteral("ready"));
 }
 
 void FieldWalletBackend::loadAccountsAndBalance(

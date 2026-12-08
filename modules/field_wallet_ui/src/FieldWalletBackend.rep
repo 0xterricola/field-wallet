@@ -8,6 +8,10 @@ class FieldWalletBackend
     PROP(QString storagePath READONLY)
     PROP(QString recoveryPhrase READONLY)
     PROP(QString savedWalletsJson READONLY)
+    // Inventory discovery: loading | ready | error.
+    PROP(QString walletDiscoveryState READONLY)
+    // Shared storage: absent | available | incomplete | error.
+    PROP(QString sharedWalletState READONLY)
 
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)
