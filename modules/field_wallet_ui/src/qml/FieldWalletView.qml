@@ -712,7 +712,9 @@ Rectangle {
         // own verification of the chain, and says nothing about success.
         case "included": return "Reported included by sequencer · outcome not verified"
         case "failed": return "Not sent"
-        case "rejected": return "Rejected"
+        // Activity lists only wallet requests, which become Rejected only by
+        // an explicit cancellation in this wallet (cancelWalletPending).
+        case "rejected": return "Canceled · never sent"
         case "indeterminate": return "Unknown outcome · do not resend"
         }
         return "Unknown state"
@@ -754,9 +756,13 @@ Rectangle {
     }
 
     // Exact display helpers for base-unit integers held as decimal strings.
-    // No floating point: LEZ amounts are u128 and exceed 2^53. Upstream
-    // defines no decimal scale for the native token, so amounts are shown as
-    // grouped integers in base units rather than converted to a guessed unit.
+    // No floating point: LEZ amounts are u128 and exceed 2^53. The protocol
+    // and CLI publish no denomination; the official LEZ Wallet
+    // (logos-execution-zone-wallet-ui src/qml/Units.js) shows one token as
+    // 10^9 base units under the placeholder symbol "TestToken", and Field
+    // follows it. Base units stay the only internal and wire representation.
+    readonly property int tokenDecimals: 9
+    readonly property string tokenSymbol: "TestToken"
     function isDecimalString(value) {
         return typeof value === "string" && /^[0-9]+$/.test(value)
     }
@@ -804,8 +810,41 @@ Rectangle {
         return x === y ? 0 : (x < y ? -1 : 1)
     }
 
+    // Base units -> "1,234.5" (grouped whole part, fraction trimmed), exact.
+    function formatTokenPlain(value) {
+        if (!isDecimalString(value))
+            return "—"
+        var digits = stripLeadingZeros(value)
+        while (digits.length <= tokenDecimals)
+            digits = "0" + digits
+        var whole = digits.substring(0, digits.length - tokenDecimals)
+        var fraction = digits.substring(digits.length - tokenDecimals).replace(/0+$/, "")
+        return groupDigits(whole) + (fraction.length ? "." + fraction : "")
+    }
+
+    // Base units -> "1234.5": ungrouped, for putting back into the amount field.
+    function baseUnitsToTokenText(value) {
+        var plain = formatTokenPlain(value)
+        return plain === "—" ? "" : plain.replace(/,/g, "")
+    }
+
+    // "1234.5" tokens -> base-unit digits, exact; "" for malformed input or
+    // more than tokenDecimals fractional digits (refused, never truncated).
+    function tokensToBaseUnits(text) {
+        var t = typeof text === "string" ? text.trim() : ""
+        var m = /^([0-9]*)(?:\.([0-9]*))?$/.exec(t)
+        if (!m || (m[1].length === 0 && (m[2] || "").length === 0))
+            return ""
+        var fraction = m[2] || ""
+        if (fraction.length > tokenDecimals)
+            return ""
+        while (fraction.length < tokenDecimals)
+            fraction += "0"
+        return stripLeadingZeros((m[1].length ? m[1] : "0") + fraction)
+    }
+
     function formatBaseUnits(value) {
-        return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
+        return isDecimalString(value) ? formatTokenPlain(value) + " " + tokenSymbol : "—"
     }
 
     function refreshActivity() {
@@ -1328,13 +1367,15 @@ Rectangle {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 168
+            // Grows with its content (readiness note) instead of overflowing.
+            Layout.preferredHeight: Math.max(168, accountCardRow.implicitHeight + 44)
             radius: 22
             color: "#D912161B"
             border.width: 1
             border.color: root.line
 
             RowLayout {
+                id: accountCardRow
                 anchors.fill: parent
                 anchors.margins: 22
 
@@ -1536,14 +1577,14 @@ Rectangle {
                     Text {
                         objectName: "balanceText"
                         Layout.alignment: Qt.AlignRight
-                        text: root.groupDigits(root.displayedBalanceRaw)
+                        text: root.formatTokenPlain(root.displayedBalanceRaw)
                         color: root.primary
                         font.pixelSize: 36
                         font.weight: Font.DemiBold
                     }
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: "LEZ balance · base units"
+                        text: "LEZ balance · " + root.tokenSymbol
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -1759,9 +1800,9 @@ Rectangle {
                     Repeater {
                         model: [
                             {
-                                symbol: "LGO",
-                                name: "Logos",
-                                amount: root.groupDigits(root.displayedBalanceRaw)
+                                symbol: root.tokenSymbol,
+                                name: "LEZ native token",
+                                amount: root.formatTokenPlain(root.displayedBalanceRaw)
                             }
                         ]
 
@@ -1903,7 +1944,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: "#" + modelData.requestId + " · "
-                                        + root.groupDigits(root.le16ToDecimal(modelData.amountLe16Hex))
+                                        + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
                                         + " → " + root.shortAccount(root.publicAddress(modelData.destinationAccountId))
                                         + (modelData.txHash.length
                                             ? " · tx " + modelData.txHash.substring(0, 10) + "…"
@@ -4622,8 +4663,9 @@ Text {
                 text: cancelPendingDialog.request
                     ? "Recipient:\n"
                         + root.publicAddress(cancelPendingDialog.request.destinationAccountId)
-                        + "\n\nAmount (raw LE16):\n"
-                        + cancelPendingDialog.request.amountLe16Hex
+                        + "\n\nAmount:\n"
+                        + root.formatBaseUnits(root.le16ToDecimal(
+                            cancelPendingDialog.request.amountLe16Hex))
                     : ""
                 color: root.secondary
                 font.pixelSize: 12
@@ -4632,7 +4674,7 @@ Text {
 
             Text {
                 Layout.fillWidth: true
-                text: "This permanently rejects the pending request. "
+                text: "This permanently cancels the pending request; it is shown as Canceled. "
                     + "It does not sign, submit, or broadcast a transaction."
                 color: root.secondary
                 font.pixelSize: 12
@@ -4991,8 +5033,12 @@ Text {
                 + "would be refused."
         }
 
+        // Base units of the typed token amount ("" when malformed or with
+        // more than tokenDecimals fractional digits).
+        readonly property string amountBaseUnits: root.tokensToBaseUnits(sendAmount.text)
+
         readonly property bool amountValid: {
-            var value = sendAmount.text.trim()
+            var value = amountBaseUnits
 
             if (!/^[0-9]+$/.test(value))
                 return false
@@ -5136,8 +5182,8 @@ Text {
                             text: "Request " + modelData.requestId
                                 + " · Pending · " + modelData.signingSource
                                 + "\nTo: " + root.publicAddress(modelData.destinationAccountId)
-                                + "\nAmount (raw LE16): "
-                                + modelData.amountLe16Hex
+                                + "\nAmount: "
+                                + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
                         }
 
                         Button {
@@ -5163,7 +5209,8 @@ Text {
                                 // The core re-reads and verifies the saved
                                 // request; a fresh fee review is required.
                                 sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
-                                sendAmount.text = root.le16ToDecimal(modelData.amountLe16Hex)
+                                sendAmount.text = root.baseUnitsToTokenText(
+                                    root.le16ToDecimal(modelData.amountLe16Hex))
                                 sendDialog.executeAttempt = ""
                                 sendDialog.preparationRequested = true
                                 sendDialog.reviewing = true
@@ -5214,7 +5261,7 @@ Text {
                     id: sendAmount
                     objectName: "sendAmountField"
                     Layout.fillWidth: true
-                    placeholderText: "Native amount (integer base units)"
+                    placeholderText: "Amount in " + root.tokenSymbol + " (up to 9 decimals)"
                     selectByMouse: true
                     color: root.primary
                     placeholderTextColor: root.secondary
@@ -5229,8 +5276,8 @@ Text {
                 Text {
                     objectName: "sendAmountPreview"
                     Layout.fillWidth: true
-                    visible: root.isDecimalString(sendAmount.text.trim())
-                    text: "= " + root.formatBaseUnits(sendAmount.text.trim())
+                    visible: sendDialog.amountValid
+                    text: "= " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
                     color: root.secondary
                     font.pixelSize: 11
                 }
@@ -5296,14 +5343,14 @@ Text {
                 }
 
                 Text {
-                    text: "Amount · native base units"
+                    text: "Amount"
                     color: root.secondary
                     font.pixelSize: 12
                 }
 
                 Text {
                     Layout.fillWidth: true
-                    text: sendAmount.text.trim()
+                    text: root.formatBaseUnits(sendDialog.amountBaseUnits)
                     color: root.primary
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
@@ -5350,7 +5397,7 @@ Text {
                         root.backend.prepareWalletSend(
                             sendDialog.accountId,
                             sendRecipient.text.trim(),
-                            sendAmount.text.trim())
+                            sendDialog.amountBaseUnits)
                     }
                 }
 
@@ -5597,7 +5644,8 @@ Text {
             Button {
                 objectName: "sendCloseButton"
                 Layout.fillWidth: true
-                text: sendDialog.executeFinished ? "Close" : "Cancel"
+                text: sendDialog.executeFinished || !sendDialog.preparedTransaction
+                    ? "Close" : "Close · request stays pending"
                 enabled: !sendDialog.executePending
             palette.button: "#252b32"
             palette.buttonText: "#e5f7f1"
@@ -6861,7 +6909,7 @@ Text {
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: root.activeApproval
-                                ? root.activeApproval.amountLe16Hex
+                                ? root.formatBaseUnits(root.le16ToDecimal(root.activeApproval.amountLe16Hex))
                                 : ""
                             color: root.primary
                             font.family: "Monospace"
@@ -6871,7 +6919,7 @@ Text {
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: "raw LE16 amount"
+                            text: "amount"
                             color: root.secondary
                             font.pixelSize: 9
                         }

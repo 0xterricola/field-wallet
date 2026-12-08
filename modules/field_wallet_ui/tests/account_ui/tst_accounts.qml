@@ -408,7 +408,7 @@ Item {
             // Newest first.
             compare(texts[0], "Not sent")
             compare(texts[1], "Unknown outcome · do not resend")
-            compare(texts[2], "Rejected")
+            compare(texts[2], "Canceled · never sent")
             compare(texts[3], "Reported included by sequencer · outcome not verified")
             compare(texts[4], "Submitted · waiting to appear on chain")
             compare(texts[5], "Prepared · not submitted")
@@ -564,7 +564,9 @@ Item {
             compare(view.compareDecimal("0005", "5"), 0)
             compare(view.compareDecimal("x", "5"), null)
             fakeBackend.balanceRaw = "5000000"
-            tryCompare(findChild(view, "balanceText"), "text", "5,000,000")
+            tryCompare(findChild(view, "balanceText"), "text", "0.005")
+            fakeBackend.balanceRaw = "1234567000000000"
+            tryCompare(findChild(view, "balanceText"), "text", "1,234,567")
             fakeBackend.balanceRaw = "0"
         }
         function test_pendingBackupIsConfirmedForThatWalletBeforeUnlock() {
@@ -813,11 +815,13 @@ Item {
             var summary = findChild(view, "sendConfirmSummary")
             verify(summary.visible)
             verify(summary.text.indexOf("Recipient · " + sendRecipientAddress) >= 0)
-            verify(summary.text.indexOf("Amount · 256 base units") >= 0)
+            verify(summary.text.indexOf("Amount · 0.000000256 TestToken") >= 0)
             verify(summary.text.indexOf("Network · devnet") >= 0)
-            verify(summary.text.indexOf("Estimated fee · 900 base units") >= 0)
-            verify(summary.text.indexOf("Maximum fee · 1,200 base units") >= 0)
-            verify(summary.text.indexOf("Total maximum debit · 1,456 base units") >= 0)
+            verify(summary.text.indexOf("Estimated fee · 0.0000009 TestToken") >= 0)
+            verify(summary.text.indexOf("Maximum fee · 0.0000012 TestToken") >= 0)
+            verify(summary.text.indexOf("Total maximum debit · 0.000001456 TestToken") >= 0)
+            // Closing the review is not cancelling the request.
+            compare(findChild(view, "sendCloseButton").text, "Close · request stays pending")
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
             var confirm = findChild(view, "sendConfirmButton")
@@ -1408,6 +1412,59 @@ Item {
             field.text = ""
             verify(!guidance.visible)
         }
+        function test_tokenAmountsAreExactAtFullWidth() {
+            var max = "340282366920938463463374607431768211455"
+            compare(view.formatTokenPlain(max), "340,282,366,920,938,463,463,374,607,431.768211455")
+            compare(view.tokensToBaseUnits("340282366920938463463374607431.768211455"), max)
+            compare(view.baseUnitsToTokenText(max), "340282366920938463463374607431.768211455")
+            compare(view.formatBaseUnits("1"), "0.000000001 TestToken")
+            compare(view.formatBaseUnits("1500000000"), "1.5 TestToken")
+            compare(view.formatBaseUnits("0"), "0 TestToken")
+            compare(view.tokensToBaseUnits("1.5"), "1500000000")
+            compare(view.tokensToBaseUnits(".5"), "500000000")
+            compare(view.tokensToBaseUnits("5."), "5000000000")
+            compare(view.tokensToBaseUnits("0.000000001"), "1")
+            compare(view.tokensToBaseUnits("007"), "7000000000")
+            // Excess precision and malformed input are refused, never rounded.
+            var refused = ["1.0000000001", "0.0000000005", "1,5", "-1", "1e9", "", ".", " ", "1.2.3", "１"]
+            for (var i = 0; i < refused.length; ++i)
+                compare(view.tokensToBaseUnits(refused[i]), "", refused[i])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var amount = findChild(view, "sendAmountField")
+            amount.text = "340282366920938463463374607431.768211455"
+            verify(send.amountValid)
+            compare(send.amountBaseUnits, max)
+            amount.text = "340282366920938463463374607431.768211456"   // u128 + 1
+            verify(!send.amountValid)
+            amount.text = "0.0000000001"
+            verify(!send.amountValid)
+            amount.text = "0"
+            verify(!send.amountValid)
+            amount.text = "2.25"
+            verify(send.amountValid)
+            compare(findChild(view, "sendAmountPreview").text, "= 2,250,000,000 base units")
+            send.close()
+        }
+        function test_pendingRequestsShowTokensNotRawHex() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "002f6859000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var text = repeater.itemAt(0).children[0].text
+            verify(text.indexOf("Amount: 1.5 TestToken") >= 0, text)
+            verify(text.indexOf("002f6859") < 0)
+            verify(text.indexOf("LE16") < 0)
+            send.close()
+        }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
             fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
@@ -1428,7 +1485,7 @@ Item {
             compare(fakeBackend.resumedRequest, "42")
             verify(send.reviewing)
             compare(findChild(view, "sendRecipientField").text, sendRecipientAddress)
-            compare(findChild(view, "sendAmountField").text, "256")
+            compare(findChild(view, "sendAmountField").text, "0.000000256")
             // Nothing can be confirmed until the resumed request is reviewed.
             verify(!send.canConfirm)
             compare(fakeBackend.walletExecutes, 0)
