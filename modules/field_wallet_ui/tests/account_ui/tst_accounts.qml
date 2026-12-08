@@ -1732,6 +1732,91 @@ Item {
             tryCompare(view, "onboardingAdvancedVisible", true)
         }
 
+
+        function test_onboardingRecommendationPolicy() {
+            var shared = {
+                id: "default", walletId: "default",
+                name: "LEZ Wallet", shared: true,
+                walletKey: "a".repeat(64),
+                configPath: "/w/config.json",
+                storagePath: "/w/storage.json",
+                recoveryPending: false
+            }
+
+            var named = {
+                id: "trip", walletId: "trip",
+                name: "Trip", shared: false,
+                walletKey: "b".repeat(64),
+                configPath: "/w/wallets/trip/config.json",
+                storagePath: "/w/wallets/trip/storage.json",
+                recoveryPending: false
+            }
+
+            fakeBackend.walletState = "configured"
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson =
+                JSON.stringify([named, shared])
+
+            // First launch recommends the shared wallet.
+            compare(view.recommendedWallet.walletId, "default")
+            verify(!view.recommendSharedCreation)
+
+            // Returning users retain their chosen wallet.
+            fakeBackend.preferredWalletKey = named.walletKey
+            compare(view.recommendedWallet.walletId, "trip")
+
+            // A missing preference must never select a replacement.
+            fakeBackend.savedWalletsJson = JSON.stringify([shared])
+            verify(view.preferredWalletMissing)
+            compare(view.recommendedWallet, null)
+            verify(!view.recommendSharedCreation)
+
+            // Named wallets alone do not displace shared-first setup.
+            fakeBackend.preferredWalletKey = ""
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.savedWalletsJson = JSON.stringify([named])
+            compare(view.recommendedWallet, null)
+            verify(view.recommendSharedCreation)
+
+            // Incomplete shared storage must never be overwritten.
+            fakeBackend.sharedWalletState = "incomplete"
+            verify(!view.sharedCreationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Discovery failure blocks all creation and restore actions.
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.walletDiscoveryState = "error"
+            compare(view.recommendedWallet, null)
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Loading is not equivalent to an empty inventory.
+            fakeBackend.walletDiscoveryState = "loading"
+            verify(!view.walletMutationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Pending recovery is not a normal unlock recommendation.
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "available"
+            shared.recoveryPending = true
+            fakeBackend.savedWalletsJson = JSON.stringify([shared])
+            compare(view.recommendedWallet, null)
+            verify(!view.recommendSharedCreation)
+
+            // Quarantined wallets are never recommended.
+            named.restoreState = "incomplete"
+            fakeBackend.savedWalletsJson = JSON.stringify([shared, named])
+            fakeBackend.preferredWalletKey = named.walletKey
+            verify(view.preferredWalletMissing)
+            compare(view.recommendedWallet, null)
+
+            // An open session prohibits creation.
+            fakeBackend.walletState = "open"
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+        }
+
         function test_firstLaunchExplainsBothTypesBeforeAskingForAPassword() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
