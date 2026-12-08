@@ -272,16 +272,52 @@ Rectangle {
     property bool startupStarted: false
     property bool startupViewReady: false
 
+    readonly property bool startupPresentationReady:
+        visible && width > 0 && height > 0
+
+    onStartupPresentationReadyChanged: beginStartupReveal()
+
     function beginStartupReveal() {
-        if (!startupViewReady || startupStarted)
+        if (!startupViewReady || startupStarted ||
+            !startupPresentationReady)
             return
 
         if (onboardingHero.status !== Image.Ready &&
             onboardingHero.status !== Image.Error)
             return
 
-        startupStarted = true
-        startupReveal.start()
+        if (!startupPresentationTimer.running)
+            startupPresentationTimer.start()
+    }
+
+    Timer {
+        id: startupPresentationTimer
+        interval: 250
+        repeat: false
+
+        onTriggered: {
+            if (!root.startupPresentationReady ||
+                root.startupStarted)
+                return
+
+            root.startupStarted = true
+            startupReveal.start()
+        }
+    }
+
+    Timer {
+        interval: 8000
+        running: root.startupViewReady && !root.startupComplete
+        repeat: false
+
+        onTriggered: {
+            startupPresentationTimer.stop()
+            startupReveal.stop()
+            root.startupStarted = true
+            root.startupBackgroundOpacity = 1
+            root.startupContentOpacity = 1
+            root.startupComplete = true
+        }
     }
 
     SequentialAnimation {
@@ -291,17 +327,17 @@ Rectangle {
             target: root
             property: "startupBackgroundOpacity"
             to: 1
-            duration: 450
+            duration: 1000
             easing.type: Easing.OutCubic
         }
 
-        PauseAnimation { duration: 400 }
+        PauseAnimation { duration: 3000 }
 
         NumberAnimation {
             target: root
             property: "startupContentOpacity"
             to: 1
-            duration: 450
+            duration: 1000
             easing.type: Easing.InOutCubic
         }
 
