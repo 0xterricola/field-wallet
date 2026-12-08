@@ -40,8 +40,91 @@ Rectangle {
     readonly property var namedWallets:
         savedWallets.filter(function(w) { return !!w && w.shared !== true })
     readonly property bool sharedWalletExists: sharedWallets.length > 0
+    property bool onboardingAdvancedVisible: false
+
+    readonly property string walletDiscoveryState:
+        backend && backend.walletDiscoveryState
+            ? backend.walletDiscoveryState : "loading"
+
+    readonly property string sharedWalletState:
+        backend && backend.sharedWalletState
+            ? backend.sharedWalletState : "error"
+
+    readonly property string preferredWalletKey:
+        backend && backend.preferredWalletKey
+            ? backend.preferredWalletKey : ""
+
+    readonly property bool discoveryReady:
+        walletDiscoveryState === "ready"
+
+    readonly property bool walletMutationAllowed:
+        discoveryReady && !walletLifecycleLocked
+
+    readonly property bool sharedCreationAllowed:
+        discoveryReady
+        && sharedWalletState === "absent"
+        && !sharedWalletExists
+        && !walletLifecycleLocked
+
+    function isRecommendableWallet(wallet) {
+        return !!wallet
+            && !!wallet.configPath
+            && !!wallet.storagePath
+            && wallet.recoveryPending === false
+            && !wallet.restoreState
+    }
+
+    readonly property var preferredWallet: {
+        if (!discoveryReady || preferredWalletKey.length === 0)
+            return null
+
+        for (var i = 0; i < savedWallets.length; ++i) {
+            var wallet = savedWallets[i]
+            if (wallet.walletKey === preferredWalletKey
+                    && isRecommendableWallet(wallet))
+                return wallet
+        }
+        return null
+    }
+
+    readonly property bool preferredWalletMissing:
+        discoveryReady
+        && preferredWalletKey.length > 0
+        && preferredWallet === null
+
+    readonly property var recommendedWallet: {
+        if (!discoveryReady)
+            return null
+
+        if (preferredWalletKey.length > 0)
+            return preferredWallet
+
+        if (sharedWalletState === "available"
+                && sharedWallets.length === 1
+                && isRecommendableWallet(sharedWallets[0]))
+            return sharedWallets[0]
+
+        return null
+    }
+
+    readonly property bool recommendSharedCreation:
+        sharedCreationAllowed
+        && preferredWalletKey.length === 0
+
+    readonly property bool onboardingLanding:
+        chooserMode
+        && !walletLifecycleLocked
+        && !onboardingAdvancedVisible
+        && !showCreateAnother
+        && !showKeycardConnect
+        && importMode.length === 0
+        && createKind.length === 0
+
     readonly property bool showCreateChoice:
-        setupState
+        discoveryReady
+        && onboardingAdvancedVisible
+        && !walletLifecycleLocked
+        && setupState
         && !showCreateAnother
         && !showKeycardConnect
         && importMode.length === 0
@@ -2140,7 +2223,8 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 objectName: "setupSubtitle"
-                visible: root.setupState
+                visible: !root.onboardingLanding
+                         && root.setupState
                          && root.importMode.length === 0
                          && !root.showCreateAnother
                          && root.createKind !== "shared"
@@ -2159,9 +2243,109 @@ Rectangle {
             }
 
             ColumnLayout {
+                objectName: "onboardingRecommendation"
+                visible: root.onboardingLanding
+                Layout.fillWidth: true
+                spacing: root.onboardingSectionGap
+
+                Text {
+                    Layout.fillWidth: true
+                    text: !root.discoveryReady
+                        ? (root.walletDiscoveryState === "error"
+                            ? "Wallet discovery failed"
+                            : "Checking for existing wallets…")
+                        : root.preferredWalletMissing
+                            ? "Your previous wallet is unavailable"
+                            : root.recommendedWallet
+                                ? (root.preferredWalletKey.length > 0
+                                    ? "Welcome back"
+                                    : "Use your existing Logos wallet")
+                                : root.recommendSharedCreation
+                                    ? "Create your shared Logos wallet"
+                                    : "Choose an existing wallet"
+                    color: root.primary
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: !root.discoveryReady
+                        ? "Wallet setup is unavailable until discovery succeeds."
+                        : root.preferredWalletMissing
+                            ? "Choose a wallet manually. Field will not create or select a replacement automatically."
+                            : root.recommendedWallet
+                                ? "Unlock " + root.recommendedWallet.name
+                                    + " with your wallet password."
+                                : root.recommendSharedCreation
+                                    ? "Use the same wallet across compatible Logos applications."
+                                    : "Review available wallets and recovery options."
+                    color: root.secondary
+                    font.pixelSize: 14
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Button {
+                    objectName: "recommendedWalletAction"
+                    Layout.fillWidth: true
+                    visible: root.discoveryReady
+                    enabled: !root.operationPending
+                    text: root.recommendedWallet
+                        ? "Unlock wallet"
+                        : root.recommendSharedCreation
+                            ? "Create shared wallet"
+                            : "Choose wallet"
+
+                    onClicked: {
+                        if (!root.discoveryReady || root.walletLifecycleLocked)
+                            return
+
+                        if (root.recommendedWallet)
+                            root.requestWalletOpen(root.recommendedWallet)
+                        else if (root.recommendSharedCreation)
+                            root.createKind = "shared"
+                        else
+                            root.onboardingAdvancedVisible = true
+                    }
+                }
+
+                Button {
+                    objectName: "onboardingAdvancedButton"
+                    Layout.fillWidth: true
+                    visible: root.discoveryReady
+                    flat: true
+                    text: "Advanced wallet options"
+                    onClicked: root.onboardingAdvancedVisible = true
+                }
+            }
+
+            Button {
+                objectName: "backToRecommendedSetup"
+                Layout.fillWidth: true
+                visible: root.chooserMode
+                    && !root.walletLifecycleLocked
+                    && root.onboardingAdvancedVisible
+                    && !root.showCreateAnother
+                    && !root.showKeycardConnect
+                    && root.importMode.length === 0
+                    && root.createKind.length === 0
+                text: "Back to wallet setup"
+                flat: true
+                onClicked: {
+                    root.resetCreateFlow()
+                    root.onboardingAdvancedVisible = false
+                }
+            }
+
+            ColumnLayout {
                 objectName: "walletChooser"
                 visible:
-                    root.chooserMode
+                    root.discoveryReady
+                    && !root.onboardingLanding
+                    && root.chooserMode
                     && root.hasSavedWallets
                     && root.importMode.length === 0
                     && !root.showKeycardConnect
@@ -2696,6 +2880,7 @@ Text {
 
                 Rectangle {
                     objectName: "chooseSharedWallet"
+                    visible: root.sharedCreationAllowed
                     Layout.fillWidth: true
                     Layout.preferredHeight: chooseSharedWalletColumn.implicitHeight + 28
                     radius: 14
@@ -2816,7 +3001,8 @@ Text {
             ColumnLayout {
                 objectName: "sharedCreateForm"
                 visible:
-                    root.setupState
+                    root.sharedCreationAllowed
+                    && root.chooserMode
                     && root.createKind === "shared"
                     && !root.showKeycardConnect
                     && root.importMode.length === 0
@@ -2962,7 +3148,8 @@ Text {
 
                     MouseArea {
                         cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-                        enabled: root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
+                        enabled: root.sharedCreationAllowed
+                                 && root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
 
                         onClicked: {
                             if (!root.backend)
@@ -2978,6 +3165,10 @@ Text {
                             root.runOperation(
                                 "Creating the shared LEZ wallet…",
                                 function() {
+                                    if (!root.backend || !root.sharedCreationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.createWallet(
                                         password,
                                         sequencer)
@@ -3045,10 +3236,14 @@ Text {
             Rectangle {
                 id: namedWalletCreateButton
                 objectName: "homeCreateWalletButton"
+                enabled: root.discoveryReady
+                         && !root.onboardingLanding
                 opacity: root.walletLifecycleLocked ? 0.4 : 1
 
                 visible:
                     root.chooserMode
+                    && !root.onboardingLanding
+                    && root.discoveryReady
                     && root.hasSavedWallets
                     && !root.showCreateAnother
                     && root.createKind.length === 0
@@ -3286,7 +3481,8 @@ Text {
                     MouseArea {
                         anchors.fill: parent
                         enabled:
-                            createNamedWalletButton.canCreate
+                            root.walletMutationAllowed
+                            && createNamedWalletButton.canCreate
 
                         cursorShape:
                             createNamedWalletButton.canCreate
@@ -3305,6 +3501,10 @@ Text {
                             root.runOperation(
                                 "Creating separate wallet " + walletName + "…",
                                 function() {
+                                    if (!root.backend || !root.walletMutationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.createNamedWallet(
                                         walletName,
                                         password,
@@ -3746,7 +3946,7 @@ Text {
 
             RowLayout {
                 objectName: "homeImportActions"
-                visible:
+                visible: !root.onboardingLanding && root.discoveryReady &&
                     !root.showKeycardConnect
                     && root.importMode.length === 0
                     && !root.showCreateAnother
@@ -4010,7 +4210,7 @@ Text {
                                 ? Qt.PointingHandCursor
                                 : Qt.ArrowCursor
 
-                        enabled: seedImportButton.canImport
+                        enabled: root.walletMutationAllowed && seedImportButton.canImport
 
                         onClicked: {
                             // Copy, then clear the secret fields before the
@@ -4027,6 +4227,10 @@ Text {
                             root.runOperation(
                                 "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.",
                                 function() {
+                                    if (!root.backend || !root.walletMutationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.restoreNamedWallet(
                                         walletName, phrase, password, sequencer)
                                 },

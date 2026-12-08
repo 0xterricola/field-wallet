@@ -19,6 +19,9 @@ Item {
         property string storagePath: "/test/storage.json"
         property string recoveryPhrase: ""
         property string savedWalletsJson: "[]"
+        property string walletDiscoveryState: "ready"
+        property string sharedWalletState: "absent"
+        property string preferredWalletKey: ""
         property string accountsJson: '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
         property bool accountsLoaded: true
         property bool accountBusy: false
@@ -233,6 +236,13 @@ Item {
             fakeBackend.polledRequest = ""
             fakeBackend.syncIncomplete = false
             fakeBackend.walletError = ""
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.preferredWalletKey = ""
+            fakeBackend.configPath = "/test/config.json"
+            view.onboardingAdvancedVisible = false
             view.createKind = ""
             view.advancedCreateOptions = false
             view.showCreateAnother = false
@@ -720,6 +730,7 @@ Item {
             view.walletHomeNotice = ""
             view.walletHomeVisible = false
             fakeBackend.walletState = "configured"
+            enterAdvancedWalletOptions()
             tryVerify(function() { return laidOut(create) })
             compare(create.opacity, 1)
             mouseClick(create)
@@ -1713,9 +1724,21 @@ Item {
             }
             return null
         }
+
+        function enterAdvancedWalletOptions() {
+            var button = findChild(view, "onboardingAdvancedButton")
+            tryVerify(function() { return laidOut(button) })
+            mouseClick(button)
+            tryCompare(view, "onboardingAdvancedVisible", true)
+        }
+
         function test_firstLaunchExplainsBothTypesBeforeAskingForAPassword() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
+            verify(view.recommendSharedCreation)
+            verify(!findChild(view, "sharedCreateForm").visible)
+            verify(!findChild(view, "namedCreateForm").visible)
+            enterAdvancedWalletOptions()
             var choice = findChild(view, "createChoice")
             tryVerify(function() { return choice.visible })
             verify(findChild(view, "chooseSharedWallet").visible)
@@ -1788,6 +1811,8 @@ Item {
                  configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"},
                 {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
                  configPath: "/w/config.json", storagePath: "/w/storage.json"}])
+            fakeBackend.sharedWalletState = "available"
+            enterAdvancedWalletOptions()
             compare(view.sharedWallets.length, 1)
             compare(view.namedWallets.length, 1)
             var shared = findChild(view, "sharedWalletsHeading")
@@ -1810,6 +1835,7 @@ Item {
             // Separate wallets only, no shared wallet yet: the list still comes
             // first, and creating offers both types.
             fakeBackend.walletState = "uninitialized"
+            fakeBackend.sharedWalletState = "absent"
             fakeBackend.savedWalletsJson = JSON.stringify([
                 {walletId: "trip", id: "trip", name: "trip", shared: false,
                  configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
@@ -1833,6 +1859,7 @@ Item {
         function test_openingFilesAndRestoringAPhraseAreSeparate() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
+            enterAdvancedWalletOptions()
             var open = findChild(view, "homeOpenFilesButton")
             var restore = findChild(view, "homeRestorePhraseButton")
             tryVerify(function() { return laidOut(open) && laidOut(restore) })
@@ -2033,6 +2060,7 @@ Item {
             compare(view.hostedInBasecamp, undefined)
             fakeBackend.walletState = "configured"
             fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
+            enterAdvancedWalletOptions()
             var keycard = findChild(view, "keycardConnectButton")
             tryVerify(function() { return laidOut(findChild(view, "homeOpenFilesButton")) })
             verify(!keycard.visible)
