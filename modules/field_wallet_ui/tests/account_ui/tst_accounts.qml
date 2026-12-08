@@ -44,6 +44,9 @@ Item {
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
         property string receiveInitialKeyJson: ""
+        property string accountReadinessJson: ""
+        property int readinessRefreshes: 0
+        function refreshAccountReadiness() { readinessRefreshes++ }
         property var initialKeyRequests: []
         function refreshReceiveInitialKey(id) {
             initialKeyRequests = initialKeyRequests.concat([id])
@@ -253,6 +256,8 @@ Item {
             fakeBackend.accountKind = "public"
             fakeBackend.receiveInitialKeyJson = ""
             fakeBackend.initialKeyRequests = []
+            fakeBackend.accountReadinessJson = ""
+            fakeBackend.storagePath = "/test/storage.json"
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -1222,6 +1227,92 @@ Item {
             dialog.close()
             openReceive(sevensId, "public")
             compare(fakeBackend.initialKeyRequests, [sevensId, sevensId])
+        }
+        // ---- Public account readiness ----
+        function readinessJson(accounts, storage) {
+            return JSON.stringify({storagePath: storage || "/test/storage.json",
+                                   zoneId: "ab".repeat(32), accounts: accounts})
+        }
+        function selectAccount(id, kind) {
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: sevensId, accountKind: "public"},
+                {accountId: zerosId, accountKind: "public"},
+                {accountId: "bb".repeat(32), accountKind: "private"}])
+            fakeBackend.accountId = id
+            fakeBackend.accountKind = kind
+        }
+        function test_readinessShowsReadyForTheSelectedAccount() {
+            selectAccount(sevensId, "public")
+            var label = findChild(view, "accountReadinessLabel")
+            var note = findChild(view, "accountReadinessNote")
+            verify(!label.visible)
+            var accounts = {}
+            accounts[sevensId] = {state: "checking"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(label.text, "On-chain · Checking…")
+            verify(label.visible)
+            accounts[sevensId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(label.text, "On-chain · Ready")
+            verify(!note.visible)
+        }
+        function test_readinessUnableToVerifyExplainsTheLimit() {
+            selectAccount(sevensId, "public")
+            var accounts = {}
+            accounts[sevensId] = {state: "unable_to_verify", code: "existence_ambiguous"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(findChild(view, "accountReadinessLabel").text, "On-chain · Unable to verify")
+            var note = findChild(view, "accountReadinessNote")
+            verify(note.visible)
+            verify(note.text.indexOf("not received funds") > 0)
+        }
+        function test_readinessNeverShowsAnotherAccountOrWallet() {
+            selectAccount(sevensId, "public")
+            var label = findChild(view, "accountReadinessLabel")
+            var accounts = {}
+            accounts[zerosId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!label.visible)          // only another account's answer
+            fakeBackend.accountId = zerosId // switching shows that account's own
+            compare(label.text, "On-chain · Ready")
+            // An answer for another wallet is ignored.
+            fakeBackend.accountReadinessJson = readinessJson(accounts, "/test/other/storage.json")
+            verify(!label.visible)
+            // States outside the evidence are never shown.
+            accounts[zerosId] = {state: "awaiting_first_credit"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!label.visible)
+            fakeBackend.accountReadinessJson = "not json"
+            verify(!label.visible)
+        }
+        function test_readinessIsNotShownForPrivateAccounts() {
+            selectAccount("bb".repeat(32), "private")
+            var accounts = {}
+            accounts["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!findChild(view, "accountReadinessLabel").visible)
+            verify(!findChild(view, "accountReadinessNote").visible)
+            compare(view.readinessFor("bb".repeat(32), "private"), null)
+        }
+        function test_accountManagerShowsReadinessBesidePublicAccounts() {
+            selectAccount(sevensId, "public")
+            var accounts = {}
+            accounts[sevensId] = {state: "ready"}
+            accounts[zerosId] = {state: "unable_to_verify", code: "lez_unreachable"}
+            accounts["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            var manager = findChild(view, "accountManager")
+            manager.open()
+            var list = findChild(view, "managedAccountList")
+            tryVerify(function() { return list.count === 3 })
+            var texts = []
+            for (var i = 0; i < 3; ++i) {
+                tryVerify(function() { return list.itemAtIndex(i) !== null })
+                var item = findChild(list.itemAtIndex(i), "managedAccountReadiness")
+                texts.push(item.visible ? item.text : "")
+            }
+            compare(texts, ["Ready", "Unable to verify", ""])
+            manager.close()
         }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
             fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",

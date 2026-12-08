@@ -73,6 +73,11 @@ public:
     std::string wallet_get_public_account_initial_key(
         const std::string& account_id);
 
+    /// Whether one public account owned by this wallet exists in the LEZ
+    /// public state of the verified zone (account_readiness.h).
+    std::string wallet_get_public_account_readiness(
+        const std::string& account_id);
+
     /// Create one public account in the underlying LEZ wallet.
     std::string wallet_create_public_account();
 

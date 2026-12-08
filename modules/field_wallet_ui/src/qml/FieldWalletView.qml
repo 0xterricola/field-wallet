@@ -552,6 +552,43 @@ Rectangle {
         return publicAddress(accountId)
     }
 
+    // Public account readiness from the backend, used only when it belongs
+    // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
+    // not that it does not, so the states are checking, ready and
+    // unable_to_verify; nothing is ever shown as absent.
+    readonly property var accountReadiness: {
+        if (!backend || !backend.accountReadinessJson)
+            return null
+        try {
+            var value = JSON.parse(backend.accountReadinessJson)
+            return value && value.storagePath === backend.storagePath
+                && value.accounts && typeof value.accounts === "object"
+                ? value : null
+        } catch (error) {
+            return null
+        }
+    }
+
+    // {state, code} for a public account of the open wallet, else null.
+    function readinessFor(accountId, accountKind) {
+        if (accountKind !== "public" || !accountReadiness || !accountId)
+            return null
+        var entry = accountReadiness.accounts[String(accountId).toLowerCase()]
+        if (!entry || ["checking", "ready", "unable_to_verify"].indexOf(entry.state) < 0)
+            return null
+        return entry
+    }
+
+    function readinessLabel(entry) {
+        if (!entry)
+            return ""
+        if (entry.state === "ready")
+            return "Ready"
+        if (entry.state === "checking")
+            return "Checking…"
+        return "Unable to verify"
+    }
+
     function accountKindLabel() {
         if (!liveAccountKind ||
             liveAccountKind.length === 0)
@@ -1443,6 +1480,30 @@ Rectangle {
                         color: root.secondary
                         font.family: "Monospace"
                         font.pixelSize: 13
+                    }
+                    // Readiness of the selected software public account only.
+                    Text {
+                        objectName: "accountReadinessLabel"
+                        readonly property var entry: root.showKeycardDetails ? null
+                            : root.readinessFor(root.liveAccountId, root.liveAccountKind)
+                        visible: entry !== null
+                        text: "On-chain · " + root.readinessLabel(entry)
+                        color: entry && entry.state === "ready" ? root.cyan : root.secondary
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        objectName: "accountReadinessNote"
+                        readonly property var entry: root.showKeycardDetails ? null
+                            : root.readinessFor(root.liveAccountId, root.liveAccountKind)
+                        visible: !!entry && entry.state === "unable_to_verify"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 420
+                        text: "Field could not confirm this account on chain. LEZ Core reports "
+                            + "a missing account the same way as an error, so a new account "
+                            + "that has not received funds yet also shows this."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
                     }
                     Rectangle {
                         Layout.preferredWidth:
@@ -6064,6 +6125,15 @@ Text {
                                         if (newName.length && newName !== modelData.name)
                                             root.backend.renameAccount(modelData.accountId, newName)
                                     }
+                                }
+                                Text {
+                                    objectName: "managedAccountReadiness"
+                                    readonly property var entry:
+                                        root.readinessFor(modelData.accountId, modelData.accountKind)
+                                    visible: entry !== null
+                                    text: root.readinessLabel(entry)
+                                    color: entry && entry.state === "ready" ? root.cyan : root.secondary
+                                    font.pixelSize: 11
                                 }
                                 Text {
                                     text: modelData.accountKind === "private" ? "Private" : "Public"

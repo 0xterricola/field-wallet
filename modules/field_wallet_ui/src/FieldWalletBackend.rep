@@ -80,6 +80,13 @@ class FieldWalletBackend
     // verified to derive "accountId". Cleared whenever the account or wallet
     // changes, so it is never shown for another account.
     PROP(QString receiveInitialKeyJson READONLY)
+    // Readiness of the open wallet's public accounts, as compact JSON
+    // {"storagePath", "zoneId", "accounts": {<account id>: {"state", "code"}}}
+    // where state is checking | ready | unable_to_verify. Ready only when the
+    // core verified the account in the public state of the verified zone;
+    // LEZ Core 0.8.0 cannot prove absence, so there is no "awaiting first
+    // credit" state. Cleared on every account or wallet change.
+    PROP(QString accountReadinessJson READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
@@ -103,6 +110,7 @@ class FieldWalletBackend
     SLOT(void createPublicAccount())
     SLOT(void createPrivateAccount())
     SLOT(void refreshReceiveInitialKey(QString accountId))
+    SLOT(void refreshAccountReadiness())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

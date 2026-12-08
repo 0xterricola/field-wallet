@@ -148,6 +148,24 @@ class AccountTests : public QObject {
             account_test::account(privateId, "private")};
     }
 
+    // ---- Public account readiness ----
+    const QString zoneA = QString("ab").repeated(32);
+    const QString zoneB = QString("cd").repeated(32);
+
+    void readinessReply(const QString& id, const QJsonObject& reply) {
+        account_test::state.readinessReplies[id] = account_test::encode(reply);
+    }
+    void readyReply(const QString& id, const QString& zone) {
+        readinessReply(id, {{"ok", true}, {"accountId", id}, {"zoneId", zone},
+                            {"readiness", "ready"}});
+    }
+    QJsonObject readiness(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.accountReadinessJson().toUtf8()).object();
+    }
+    QJsonObject readinessOf(const FieldWalletBackend& backend, const QString& id) {
+        return readiness(backend).value("accounts").toObject().value(id).toObject();
+    }
+
 private slots:
     void initTestCase() {
         QVERIFY(settingsDir.isValid());
@@ -1439,6 +1457,141 @@ private slots:
         QCOMPARE(receiveKey(backend).value("code").toString(), QString("account_not_public"));
         QVERIFY(!receiveKey(backend).contains("initialKey"));
         QVERIFY(account_test::state.initialKeyRequests.isEmpty());
+    }
+
+    void readinessReportsReadyOnlyForVerifiedExistingAccounts() {
+        useKeyAccounts();   // sevens (public), zeros (public), private
+        readyReply(sevensId, zoneA);   // funded
+        readyReply(zerosId, zoneA);    // existing with zero balance: the core
+                                       // answers ready from existence alone
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        // Public accounts only; private behaviour is unchanged.
+        QCOMPARE(account_test::state.readinessRequests, QStringList({sevensId, zerosId}));
+        QCOMPARE(readinessOf(backend, sevensId).value("state").toString(), QString("checking"));
+        QVERIFY(!readiness(backend).value("accounts").toObject().contains(privateId));
+        QCOMPARE(readiness(backend).value("storagePath").toString(), backend.storagePath());
+
+        account_test::finishAllReadiness();
+        QCOMPARE(readinessOf(backend, sevensId).value("state").toString(), QString("ready"));
+        QCOMPARE(readinessOf(backend, zerosId).value("state").toString(), QString("ready"));
+        QCOMPARE(readiness(backend).value("zoneId").toString(), zoneA);
+        QVERIFY(!readiness(backend).value("accounts").toObject().contains(privateId));
+    }
+
+    void readinessAmbiguousOrFailedAnswersAreUnableToVerify() {
+        useKeyAccounts();
+        struct Case { QJsonObject reply; bool transport; QString code; };
+        const QList<Case> cases = {
+            // LEZ Core 0.8.0 empty answer: absence or failure.
+            {{{"ok", true}, {"accountId", sevensId}, {"zoneId", ""},
+              {"readiness", "unable_to_verify"}, {"code", "existence_ambiguous"}},
+             false, "existence_ambiguous"},
+            {{{"ok", true}, {"accountId", sevensId}, {"zoneId", ""},
+              {"readiness", "unable_to_verify"}, {"code", "lez_unreachable"}},
+             false, "lez_unreachable"},
+            {{}, true, "readiness_unavailable"},
+            {{{"ok", false}, {"code", "lez_error"}}, false, "readiness_refused"},
+            {{{"ok", true}, {"accountId", zerosId}, {"zoneId", zoneA}, {"readiness", "ready"}},
+             false, "readiness_invalid"},
+            // No state outside the evidence: absence is never accepted.
+            {{{"ok", true}, {"accountId", sevensId}, {"zoneId", zoneA},
+              {"readiness", "awaiting_first_credit"}}, false, "readiness_invalid"},
+            {{{"ok", true}, {"accountId", sevensId}, {"zoneId", ""}, {"readiness", "ready"}},
+             false, "readiness_invalid"},
+            {{{"ok", true}, {"accountId", sevensId}, {"zoneId", zoneA.toUpper()},
+              {"readiness", "ready"}}, false, "readiness_invalid"},
+            {{{"ok", true}, {"accountId", sevensId}, {"readiness", "unable_to_verify"},
+              {"code", "Bad Code!"}}, false, "readiness_invalid"},
+        };
+        for (const Case& c : cases) {
+            account_test::state.readinessReplies.clear();
+            account_test::state.readinessTransportFailures.clear();
+            account_test::state.pendingReadiness.clear();
+            if (c.transport)
+                account_test::state.readinessTransportFailures << sevensId;
+            else
+                readinessReply(sevensId, c.reply);
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(account_test::finishReadiness(sevensId));
+            const auto entry = readinessOf(backend, sevensId);
+            QCOMPARE(entry.value("state").toString(), QString("unable_to_verify"));
+            QCOMPARE(entry.value("code").toString(), c.code);
+        }
+        // Malformed transport payload.
+        account_test::state.readinessReplies[sevensId] = QStringLiteral("not json");
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(account_test::finishReadiness(sevensId));
+        QCOMPARE(readinessOf(backend, sevensId).value("code").toString(), QString("readiness_invalid"));
+    }
+
+    void readinessIsNeverStaleAfterSwitchingOrRefreshing() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        readyReply(zerosId, zoneA);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(account_test::state.pendingReadiness.size(), std::size_t(2));
+
+        // Selecting another account reloads the inventory: earlier answers
+        // are dropped and every public account is checked again.
+        backend.selectAccount(zerosId);
+        QCOMPARE(backend.accountId(), zerosId);
+        QCOMPARE(account_test::state.pendingReadiness.size(), std::size_t(4));
+        QVERIFY(account_test::finishReadiness(sevensId));   // stale
+        QVERIFY(account_test::finishReadiness(zerosId));    // stale
+        QCOMPARE(readinessOf(backend, sevensId).value("state").toString(), QString("checking"));
+        QCOMPARE(readinessOf(backend, zerosId).value("state").toString(), QString("checking"));
+        account_test::finishAllReadiness();
+        QCOMPARE(readinessOf(backend, zerosId).value("state").toString(), QString("ready"));
+
+        // A manual refresh starts over: nothing from before is kept.
+        backend.refreshWallet();
+        QCOMPARE(readinessOf(backend, zerosId).value("state").toString(), QString("checking"));
+        readinessReply(zerosId, {{"ok", true}, {"accountId", zerosId}, {"zoneId", ""},
+                                 {"readiness", "unable_to_verify"},
+                                 {"code", "lez_unreachable"}});
+        backend.refreshAccountReadiness();
+        account_test::finishAllReadiness();
+        QCOMPARE(readinessOf(backend, zerosId).value("state").toString(), QString("unable_to_verify"));
+    }
+
+    void readinessFromDifferentZonesIsNotTrusted() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        readyReply(zerosId, zoneB);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+        QCOMPARE(readinessOf(backend, sevensId).value("state").toString(), QString("unable_to_verify"));
+        QCOMPARE(readinessOf(backend, sevensId).value("code").toString(), QString("zone_changed"));
+        QCOMPARE(readinessOf(backend, zerosId).value("code").toString(), QString("zone_changed"));
+        QCOMPARE(readiness(backend).value("zoneId").toString(), QString());
+    }
+
+    void readinessIsNotRequestedForPrivateOnlyWallets() {
+        auto& s = account_test::state;
+        s.inventories[s.storage] = {account_test::account(privateId, "private")};
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountKind(), QString("private"));
+        QVERIFY(s.readinessRequests.isEmpty());
+        QVERIFY(backend.accountReadinessJson().isEmpty());
+    }
+
+    void readinessIsRecheckedAfterCreatingAnAccount() {
+        auto& s = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(s.readinessRequests, QStringList{publicId});
+        backend.createPublicAccount();
+        account_test::finish();   // the stub creates public account "c" * 64
+        QCOMPARE(backend.accountId(), QString(64, 'c'));
+        QVERIFY(s.readinessRequests.count(QString(64, 'c')) == 1);
+        QVERIFY(s.readinessRequests.count(publicId) >= 2);
     }
 
     void nativeSendRejectsDuplicatePreparation() {

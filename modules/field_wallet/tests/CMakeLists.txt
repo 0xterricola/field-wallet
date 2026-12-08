@@ -55,6 +55,7 @@ logos_test(
         test_equivalent_transfer.cpp
         test_testnet_activation.cpp
         test_public_initial_key.cpp
+        test_account_readiness.cpp
     EXTRA_INCLUDES
         ../src
 )

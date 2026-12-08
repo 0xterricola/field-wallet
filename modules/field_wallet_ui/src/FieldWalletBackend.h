@@ -108,6 +108,7 @@ public slots:
     void executeTransaction(qulonglong requestId) override;
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
     void refreshReceiveInitialKey(QString accountId) override;
+    void refreshAccountReadiness() override;
 
 private:
     void clearAccountData();
@@ -135,6 +136,12 @@ private:
 
     quint64 m_sendContextGeneration = 0;
     quint64 m_receiveKeyGeneration = 0;
+    quint64 m_readinessGeneration = 0;
+    QString m_readinessStorage;
+    QString m_readinessZone;
+    QJsonObject m_readinessAccounts;
+    void invalidateAccountReadiness();
+    void publishAccountReadiness();
     void invalidateReceiveInitialKey();
     void publishReceiveInitialKey(const QString& accountId, const QString& state,
                                   const QString& initialKey, const QString& code);

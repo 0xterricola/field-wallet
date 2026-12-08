@@ -122,8 +122,40 @@ struct State {
     bool initialKeyTransportFailure = false;
     QStringList initialKeyRequests;
     std::vector<std::function<void()>> pendingInitialKeys;
+
+    // wallet_get_public_account_readiness: replies keyed by account id
+    // (default: unable_to_verify / existence_ambiguous, as LEZ Core 0.8.0
+    // answers for an account it cannot confirm), delivered when the test
+    // chooses.
+    QMap<QString, QString> readinessReplies;
+    QStringList readinessTransportFailures;
+    QStringList readinessRequests;
+    std::vector<std::pair<QString, std::function<void()>>> pendingReadiness;
 };
 inline State state;
+
+// Delivers the oldest pending readiness answer for `id`; false if none.
+inline bool finishReadiness(const QString& id) {
+    for (auto it = state.pendingReadiness.begin(); it != state.pendingReadiness.end(); ++it) {
+        if (it->first != id)
+            continue;
+        auto callback = std::move(it->second);
+        state.pendingReadiness.erase(it);
+        if (callback)
+            callback();
+        return true;
+    }
+    return false;
+}
+
+inline void finishAllReadiness() {
+    while (!state.pendingReadiness.empty()) {
+        auto callback = std::move(state.pendingReadiness.front().second);
+        state.pendingReadiness.erase(state.pendingReadiness.begin());
+        if (callback)
+            callback();
+    }
+}
 
 inline void finishInitialKeyAt(std::size_t index) {
     if (index >= state.pendingInitialKeys.size())
@@ -392,6 +424,25 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         if (!s.inventoryReply.isEmpty()) return s.inventoryReply;
         return account_test::encode({{"ok", true}, {"accounts", s.inventories.value(s.storage)}});
+    }
+    template<class Callback>
+    void wallet_get_public_account_readinessAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.readinessRequests << id;
+        const QString reply = s.readinessReplies.value(
+            id, account_test::encode({{"ok", true}, {"accountId", id}, {"zoneId", ""},
+                                      {"readiness", "unable_to_verify"},
+                                      {"code", "existence_ambiguous"}}));
+        const bool fail = s.readinessTransportFailures.contains(id);
+        s.pendingReadiness.emplace_back(id, [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
     }
     template<class Callback>
     void wallet_get_public_account_initial_keyAsyncResult(

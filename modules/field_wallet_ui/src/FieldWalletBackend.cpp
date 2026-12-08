@@ -699,6 +699,10 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     loadSavedWallets();
 
+    // After creation, restoration, unlocking, selection and manual refresh,
+    // which all reload the inventory here.
+    refreshAccountReadiness();
+
     const QString balanceRaw =
         m_logos
             ->field_wallet
@@ -2046,8 +2050,10 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
 void FieldWalletBackend::invalidateSendPreparation()
 {
-    // Every account or wallet context change also drops the Receive key.
+    // Every account or wallet context change also drops the Receive key and
+    // account readiness.
     invalidateReceiveInitialKey();
+    invalidateAccountReadiness();
     ++m_sendContextGeneration;
     m_sendPreparedForContext = false;
     setSendCancelBusy(false);
@@ -2071,6 +2077,129 @@ void FieldWalletBackend::invalidateSendPreparation()
     setZoneBindingError(QString());
     setZoneBindingResult(QString());
     setZoneBindingBusy(false);
+}
+
+void FieldWalletBackend::invalidateAccountReadiness()
+{
+    ++m_readinessGeneration;
+    m_readinessStorage.clear();
+    m_readinessZone.clear();
+    m_readinessAccounts = QJsonObject();
+    setAccountReadinessJson(QString());
+}
+
+void FieldWalletBackend::publishAccountReadiness()
+{
+    const QJsonObject value{
+        {QStringLiteral("storagePath"), m_readinessStorage},
+        {QStringLiteral("zoneId"),
+         m_readinessZone.size() == 64 ? m_readinessZone : QString()},
+        {QStringLiteral("accounts"), m_readinessAccounts},
+    };
+    setAccountReadinessJson(QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact)));
+}
+
+// Asks the core about every public account of the open wallet. An answer is
+// used only for the current generation and wallet, for an account still in
+// the inventory as public, naming that account, and (when ready) for the
+// same verified zone as every other ready answer. Anything else is
+// unable_to_verify; nothing is ever shown as absent.
+void FieldWalletBackend::refreshAccountReadiness()
+{
+    invalidateAccountReadiness();
+    const quint64 generation = m_readinessGeneration;
+
+    if (walletState() != QStringLiteral("open") || !accountsLoaded())
+        return;
+
+    QStringList ids;
+    const QJsonArray accounts =
+        QJsonDocument::fromJson(accountsJson().toUtf8()).array();
+    for (const QJsonValue& value : accounts) {
+        const QJsonObject account = value.toObject();
+        if (account.value(QStringLiteral("accountKind")).toString() != QStringLiteral("public"))
+            continue;
+        const QString id = account.value(QStringLiteral("accountId")).toString().toLower();
+        if (id.size() == 64 && !ids.contains(id))
+            ids << id;
+    }
+    if (ids.isEmpty())
+        return;
+
+    m_readinessStorage = storagePath();
+    for (const QString& id : ids)
+        m_readinessAccounts.insert(id, QJsonObject{{QStringLiteral("state"), QStringLiteral("checking")}});
+    publishAccountReadiness();
+
+    const QString storage = m_readinessStorage;
+    for (const QString& id : ids) {
+        m_logos->field_wallet.wallet_get_public_account_readinessAsyncResult(
+            id,
+            [this, id, generation, storage](logos::AsyncResult<QString> outcome) {
+                if (generation != m_readinessGeneration || storagePath() != storage ||
+                    !m_readinessAccounts.contains(id))
+                    return;
+
+                QString state = QStringLiteral("unable_to_verify");
+                QString code;
+                QJsonObject result;
+                if (!outcome.ok()) {
+                    code = QStringLiteral("readiness_unavailable");
+                } else if (!parseObject(outcome.value, result) ||
+                           !result.value(QStringLiteral("ok")).isBool()) {
+                    code = QStringLiteral("readiness_invalid");
+                } else if (!result.value(QStringLiteral("ok")).toBool()) {
+                    code = QStringLiteral("readiness_refused");
+                } else if (result.value(QStringLiteral("accountId")).toString() != id) {
+                    code = QStringLiteral("readiness_invalid");
+                } else {
+                    const QString readiness = result.value(QStringLiteral("readiness")).toString();
+                    const QString zone = result.value(QStringLiteral("zoneId")).toString();
+                    const bool zoneHex = zone.size() == 64 &&
+                        std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                            const ushort u = c.unicode();
+                            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+                        });
+                    if (readiness == QStringLiteral("ready")) {
+                        if (!zoneHex) {
+                            code = QStringLiteral("readiness_invalid");
+                        } else if (!m_readinessZone.isEmpty() && m_readinessZone != zone) {
+                            // Answers from different zones: none can be trusted.
+                            code = QStringLiteral("zone_changed");
+                            m_readinessZone = QStringLiteral("conflict");
+                            for (auto it = m_readinessAccounts.begin();
+                                 it != m_readinessAccounts.end(); ++it) {
+                                if (it.value().toObject().value(QStringLiteral("state")).toString() ==
+                                    QStringLiteral("ready"))
+                                    it.value() = QJsonObject{
+                                        {QStringLiteral("state"), QStringLiteral("unable_to_verify")},
+                                        {QStringLiteral("code"), QStringLiteral("zone_changed")}};
+                            }
+                        } else {
+                            m_readinessZone = zone;
+                            state = QStringLiteral("ready");
+                        }
+                    } else if (readiness == QStringLiteral("unable_to_verify")) {
+                        const QString reason = result.value(QStringLiteral("code")).toString();
+                        const bool known = !reason.isEmpty() && reason.size() <= 64 &&
+                            std::all_of(reason.cbegin(), reason.cend(), [](QChar c) {
+                                return (c >= 'a' && c <= 'z') || c == '_';
+                            });
+                        code = known ? reason : QStringLiteral("readiness_invalid");
+                    } else {
+                        code = QStringLiteral("readiness_invalid");
+                    }
+                }
+
+                QJsonObject entry{{QStringLiteral("state"), state}};
+                if (!code.isEmpty())
+                    entry.insert(QStringLiteral("code"), code);
+                m_readinessAccounts.insert(id, entry);
+                publishAccountReadiness();
+            },
+            Timeout(60000));
+    }
 }
 
 void FieldWalletBackend::invalidateReceiveInitialKey()
