@@ -2101,6 +2101,121 @@ private slots:
         QCOMPARE(backend.sharedWalletState(), QString("incomplete"));
     }
 
+
+    void onboardingPreferenceRequiresSuccessfulOpen() {
+        auto& st = account_test::state;
+
+        QJsonObject wallet{
+            {"id", "default"},
+            {"kind", "shared_default"},
+            {"name", "LEZ Wallet"},
+            {"configPath", "/test/vault-a/config.json"},
+            {"storagePath", "/test/vault-a/storage.json"},
+            {"recoveryPending", false}
+        };
+
+        st.savedWalletsReply = account_test::encode({
+            {"ok", true},
+            {"sharedWalletState", "available"},
+            {"wallets", QJsonArray{wallet}}
+        });
+
+        st.statusReply = account_test::encode({
+            {"ok", true}, {"state", "configured"},
+            {"configPath", wallet.value("configPath")},
+            {"storagePath", wallet.value("storagePath")}
+        });
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+
+        const QString key = savedWallets(backend)
+            .first().toObject().value("walletKey").toString();
+        QCOMPARE(key.size(), 64);
+
+        st.statusReply = account_test::encode({
+            {"ok", false}, {"code", "wallet_open_failed"}
+        });
+
+        backend.openWallet("/test/vault-a/config.json",
+                           "/test/vault-a/storage.json", "wrong");
+
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+
+        st.statusReply = account_test::encode({
+            {"ok", true}, {"state", "open"},
+            {"configPath", wallet.value("configPath")},
+            {"storagePath", wallet.value("storagePath")},
+            {"syncComplete", true}
+        });
+
+        // Pending recovery must not complete onboarding.
+        wallet["recoveryPending"] = true;
+        st.savedWalletsReply = account_test::encode({
+            {"ok", true},
+            {"sharedWalletState", "available"},
+            {"wallets", QJsonArray{wallet}}
+        });
+
+        backend.openWallet("/test/vault-a/config.json",
+                           "/test/vault-a/storage.json",
+                           "test-unlock-phrase");
+
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+
+        wallet["recoveryPending"] = false;
+        st.savedWalletsReply = account_test::encode({
+            {"ok", true},
+            {"sharedWalletState", "available"},
+            {"wallets", QJsonArray{wallet}}
+        });
+
+        backend.openWallet("/test/vault-a/config.json",
+                           "/test/vault-a/storage.json",
+                           "test-unlock-phrase");
+
+        QCOMPARE(backend.preferredWalletKey(), key);
+
+        st.statusReply = account_test::encode({
+            {"ok", true}, {"state", "configured"},
+            {"configPath", wallet.value("configPath")},
+            {"storagePath", wallet.value("storagePath")}
+        });
+
+        FieldWalletBackend restarted;
+        restarted.refreshWallet();
+        QCOMPARE(restarted.preferredWalletKey(), key);
+
+        // Failed authentication must preserve the preference.
+        st.statusReply = account_test::encode({
+            {"ok", false}, {"code", "wallet_open_failed"}
+        });
+        restarted.openWallet("/test/vault-a/config.json",
+                             "/test/vault-a/storage.json", "wrong");
+
+        QCOMPARE(restarted.preferredWalletKey(), key);
+
+        // Failed discovery hides the preference from navigation.
+        st.savedWalletsReply = QStringLiteral(R"({"ok":false})");
+        restarted.refreshWallet();
+        QVERIFY(restarted.preferredWalletKey().isEmpty());
+
+        // A different profile must not inherit the preference.
+        st.displayFile =
+            settingsDir.filePath("onboarding-profile-b.ini");
+
+        st.savedWalletsReply = account_test::encode({
+            {"ok", true},
+            {"sharedWalletState", "available"},
+            {"wallets", QJsonArray{wallet}}
+        });
+
+        FieldWalletBackend otherProfile;
+        otherProfile.refreshWallet();
+        QVERIFY(otherProfile.preferredWalletKey().isEmpty());
+    }
+
     void sharedDefaultWalletIsDistinguishedFromNamedWallets() {
         // The default LEZ wallet may have been created by any LEZ app, the
         // official LEZ Wallet included; Field's named wallets are its own.

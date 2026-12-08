@@ -120,6 +120,8 @@ private:
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);
     void loadSavedWallets();
+    void loadWalletPreference();
+    void rememberOpenedWallet();
     void applySyncState(const QJsonObject& result);
     // LEZ keeps one wallet open per session and cannot close it. Before a
     // create or import, ask the core for its state: true only when it

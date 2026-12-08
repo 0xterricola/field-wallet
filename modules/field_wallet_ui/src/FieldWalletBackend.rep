@@ -12,6 +12,8 @@ class FieldWalletBackend
     PROP(QString walletDiscoveryState READONLY)
     // Shared storage: absent | available | incomplete | error.
     PROP(QString sharedWalletState READONLY)
+    // Navigation preference only; never grants wallet access.
+    PROP(QString preferredWalletKey READONLY)
 
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)

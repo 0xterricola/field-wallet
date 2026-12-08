@@ -441,9 +441,74 @@ void FieldWalletBackend::applySyncState(const QJsonObject& result)
     setSyncIncomplete(!(complete.isBool() && complete.toBool()));
 }
 
+void FieldWalletBackend::loadWalletPreference()
+{
+    setPreferredWalletKey(QString());
+
+    const auto settings = openDisplaySettings();
+    if (!settings ||
+        settings->value("onboarding/version").toInt() != 1)
+        return;
+
+    const QString key =
+        settings->value("onboarding/preferredWalletKey").toString();
+
+    if (key.size() != 64)
+        return;
+
+    for (const QChar ch : key) {
+        if (!((ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+              (ch >= QLatin1Char('a') && ch <= QLatin1Char('f'))))
+            return;
+    }
+
+    if (settings->status() == QSettings::NoError)
+        setPreferredWalletKey(key);
+}
+
+void FieldWalletBackend::rememberOpenedWallet()
+{
+    if (walletState() != QStringLiteral("open") ||
+        !recoveryPhrase().isEmpty() ||
+        walletDiscoveryState() != QStringLiteral("ready") ||
+        storagePath().isEmpty())
+        return;
+
+    const auto wallets =
+        QJsonDocument::fromJson(savedWalletsJson().toUtf8()).array();
+
+    for (const auto& value : wallets) {
+        const auto wallet = value.toObject();
+        if (wallet.value("storagePath").toString() != storagePath() ||
+            wallet.value("configPath").toString() != configPath() ||
+            !wallet.value("recoveryPending").isBool() ||
+            wallet.value("recoveryPending").toBool() ||
+            wallet.contains("restoreState"))
+            continue;
+
+        const QByteArray key = QCryptographicHash::hash(
+            storagePath().toUtf8(), QCryptographicHash::Sha256).toHex();
+
+        const auto settings = openDisplaySettings();
+        if (!settings)
+            return;
+
+        settings->setValue("onboarding/version", 1);
+        settings->setValue(
+            "onboarding/preferredWalletKey",
+            QString::fromLatin1(key));
+        settings->sync();
+
+        if (settings->status() == QSettings::NoError)
+            setPreferredWalletKey(QString::fromLatin1(key));
+        return;
+    }
+}
+
 void FieldWalletBackend::loadSavedWallets()
 {
     setWalletDiscoveryState(QStringLiteral("loading"));
+    setPreferredWalletKey(QString());
     setSharedWalletState(QStringLiteral("error"));
 
     const QString raw =
@@ -548,6 +613,11 @@ void FieldWalletBackend::loadSavedWallets()
                 .toString();
 
         if (!storagePath.isEmpty()) {
+            wallet[QStringLiteral("walletKey")] =
+                QString::fromLatin1(QCryptographicHash::hash(
+                    storagePath.toUtf8(),
+                    QCryptographicHash::Sha256).toHex());
+
             const QString prefix =
                 walletMetadataKey(
                     storagePath);
@@ -637,6 +707,7 @@ void FieldWalletBackend::loadSavedWallets()
                 .toJson(
                     QJsonDocument::Compact)));
     setSharedWalletState(sharedState);
+    loadWalletPreference();
     setWalletDiscoveryState(QStringLiteral("ready"));
 }
 
@@ -1147,6 +1218,7 @@ void FieldWalletBackend::restoreNamedWallet(
                 loadSavedWallets();
                 clearAccountData();
                 loadAccountsAndBalance();
+                rememberOpenedWallet();
 
                 setWalletBusy(false);
             },
@@ -1283,6 +1355,7 @@ QString FieldWalletBackend::openWalletWithOutcome(
 
     loadSavedWallets();
     loadAccountsAndBalance();
+    rememberOpenedWallet();
     return QString();
 }
 
@@ -1373,6 +1446,7 @@ void FieldWalletBackend::switchWallet(
                 // data refreshes so the old wallet never flashes through.
                 loadSavedWallets();
                 loadAccountsAndBalance();
+                rememberOpenedWallet();
 
                 setWalletSwitchBusy(false);
             },
@@ -1417,6 +1491,7 @@ void FieldWalletBackend::clearRecoveryPhrase()
 
     setRecoveryPhrase(QString());
     refreshWallet();
+    rememberOpenedWallet();
 }
 
 void FieldWalletBackend::confirmWalletBackup(QString storagePath)
