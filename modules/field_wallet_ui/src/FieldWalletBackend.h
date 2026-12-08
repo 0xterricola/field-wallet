@@ -109,6 +109,7 @@ public slots:
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
     void refreshReceiveInitialKey(QString accountId) override;
     void refreshAccountReadiness() override;
+    void refreshRecipientReadiness(QString recipient) override;
 
 private:
     void clearAccountData();
@@ -137,6 +138,7 @@ private:
     quint64 m_sendContextGeneration = 0;
     quint64 m_receiveKeyGeneration = 0;
     quint64 m_readinessGeneration = 0;
+    quint64 m_recipientReadinessGeneration = 0;
     QString m_readinessStorage;
     QString m_readinessZone;
     QJsonObject m_readinessAccounts;

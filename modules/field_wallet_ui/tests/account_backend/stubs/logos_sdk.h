@@ -432,7 +432,7 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         s.readinessRequests << id;
         const QString reply = s.readinessReplies.value(
-            id, account_test::encode({{"ok", true}, {"accountId", id}, {"zoneId", ""},
+            id, account_test::encode({{"ok", true}, {"accountId", id}, {"owned", false}, {"zoneId", ""},
                                       {"readiness", "unable_to_verify"},
                                       {"code", "existence_ambiguous"}}));
         const bool fail = s.readinessTransportFailures.contains(id);

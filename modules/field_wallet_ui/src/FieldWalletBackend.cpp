@@ -2054,6 +2054,8 @@ void FieldWalletBackend::invalidateSendPreparation()
     // account readiness.
     invalidateReceiveInitialKey();
     invalidateAccountReadiness();
+    ++m_recipientReadinessGeneration;
+    setRecipientReadinessJson(QString());
     ++m_sendContextGeneration;
     m_sendPreparedForContext = false;
     setSendCancelBusy(false);
@@ -2200,6 +2202,87 @@ void FieldWalletBackend::refreshAccountReadiness()
             },
             Timeout(60000));
     }
+}
+
+// Recipient guidance for Send. The recipient is normalized exactly as
+// prepareWalletSend normalizes it; the answer is used only for the latest
+// request, the same wallet and recipient, and (when ready) the verified zone
+// that answered the inventory's readiness, if any.
+void FieldWalletBackend::refreshRecipientReadiness(QString recipient)
+{
+    ++m_recipientReadinessGeneration;
+    const quint64 generation = m_recipientReadinessGeneration;
+    const auto normalized = field_wallet_ui::accountIdHexFromAddress(recipient);
+    const QString storage = storagePath();
+
+    auto publish = [this](const QString& id, const QString& storagePath, bool owned,
+                          const QString& zone, const QString& state, const QString& code) {
+        QJsonObject value{
+            {QStringLiteral("recipient"), id},
+            {QStringLiteral("storagePath"), storagePath},
+            {QStringLiteral("zoneId"), zone},
+            {QStringLiteral("owned"), owned},
+            {QStringLiteral("state"), state},
+        };
+        if (!code.isEmpty())
+            value.insert(QStringLiteral("code"), code);
+        setRecipientReadinessJson(QString::fromUtf8(
+            QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    };
+
+    if (!normalized.has_value() || walletState() != QStringLiteral("open")) {
+        setRecipientReadinessJson(QString());
+        return;
+    }
+    const QString id = *normalized;
+
+    // Owned only when this wallet's inventory lists it as public and the core
+    // agrees; LEZ Core then supplies the initial-key evidence itself.
+    bool listedPublic = false;
+    for (const QJsonValue& value : QJsonDocument::fromJson(accountsJson().toUtf8()).array()) {
+        const QJsonObject account = value.toObject();
+        if (account.value(QStringLiteral("accountId")).toString().toLower() == id &&
+            account.value(QStringLiteral("accountKind")).toString() == QStringLiteral("public"))
+            listedPublic = true;
+    }
+
+    publish(id, storage, false, QString(), QStringLiteral("checking"), QString());
+
+    m_logos->field_wallet.wallet_get_public_account_readinessAsyncResult(
+        id,
+        [this, id, storage, generation, listedPublic, publish](logos::AsyncResult<QString> outcome) {
+            if (generation != m_recipientReadinessGeneration || storagePath() != storage)
+                return;
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).toBool() ||
+                result.value(QStringLiteral("accountId")).toString() != id ||
+                !result.value(QStringLiteral("owned")).isBool()) {
+                publish(id, storage, false, QString(), QStringLiteral("unable_to_verify"),
+                        QStringLiteral("readiness_invalid"));
+                return;
+            }
+            const bool owned = listedPublic && result.value(QStringLiteral("owned")).toBool();
+            const QString readiness = result.value(QStringLiteral("readiness")).toString();
+            const QString zone = result.value(QStringLiteral("zoneId")).toString();
+            const bool zoneHex = zone.size() == 64 &&
+                std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                    const ushort u = c.unicode();
+                    return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+                });
+            if (readiness == QStringLiteral("ready") && zoneHex &&
+                (m_readinessZone.size() != 64 || m_readinessZone == zone)) {
+                publish(id, storage, owned, zone, QStringLiteral("ready"), QString());
+                return;
+            }
+            const QString code = readiness == QStringLiteral("ready")
+                ? (zoneHex ? QStringLiteral("zone_changed") : QStringLiteral("readiness_invalid"))
+                : readiness == QStringLiteral("unable_to_verify")
+                    ? QStringLiteral("existence_unverified")
+                    : QStringLiteral("readiness_invalid");
+            publish(id, storage, owned, QString(), QStringLiteral("unable_to_verify"), code);
+        },
+        Timeout(60000));
 }
 
 void FieldWalletBackend::invalidateReceiveInitialKey()

@@ -2634,15 +2634,11 @@ std::string FieldWalletModule::wallet_get_public_account_readiness(
         return diagnosticDump("get_public_account_readiness", out);
     }
 
+    // Also answers for a Send recipient this wallet does not own: existence
+    // in the public state is a read-only lookup of any account id. Only this
+    // wallet's private accounts are refused.
     const auto account = field::findOwnedAccount(*owned_accounts, account_id);
-    if (!account.has_value()) {
-        out["ok"] = false;
-        out["code"] = "account_not_owned";
-        return diagnosticDump("get_public_account_readiness", out);
-    }
-
-    // Private accounts are not part of the public state.
-    if (account->account_kind != field::AccountKind::Public) {
+    if (account.has_value() && account->account_kind != field::AccountKind::Public) {
         out["ok"] = false;
         out["code"] = "account_not_public";
         return diagnosticDump("get_public_account_readiness", out);
@@ -2674,6 +2670,7 @@ std::string FieldWalletModule::wallet_get_public_account_readiness(
 
     out["ok"] = true;
     out["accountId"] = lower_id;
+    out["owned"] = account.has_value();
     out["zoneId"] = zone_verified ? zone_before : std::string();
     out["readiness"] = field::accountReadinessName(result.readiness);
     if (!result.code.empty())

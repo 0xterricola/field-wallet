@@ -1594,6 +1594,110 @@ private slots:
         QVERIFY(s.readinessRequests.count(publicId) >= 2);
     }
 
+    // ---- Send recipient guidance ----
+    QJsonObject recipientReadiness(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.recipientReadinessJson().toUtf8()).object();
+    }
+
+    void recipientGuidanceDistinguishesExistingOwnedAndUnverified() {
+        useKeyAccounts();   // sevens and zeros are this wallet's public accounts
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();   // inventory readiness
+
+        // External recipient entered as Base58, verified on chain.
+        const QString external = QString(64, 'e');
+        readinessReply(external, {{"ok", true}, {"accountId", external}, {"owned", false},
+                                  {"zoneId", zoneA}, {"readiness", "ready"}});
+        backend.refreshRecipientReadiness(
+            QStringLiteral("H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF"));
+        QCOMPARE(account_test::state.readinessRequests.last(), external);
+        QCOMPARE(recipientReadiness(backend).value("state").toString(), QString("checking"));
+        QVERIFY(account_test::finishReadiness(external));
+        auto r = recipientReadiness(backend);
+        QCOMPARE(r.value("recipient").toString(), external);
+        QCOMPARE(r.value("state").toString(), QString("ready"));
+        QCOMPARE(r.value("owned").toBool(), false);
+        QCOMPARE(r.value("storagePath").toString(), backend.storagePath());
+
+        // Own public account that cannot be confirmed: owned guidance.
+        readinessReply(zerosId, {{"ok", true}, {"accountId", zerosId}, {"owned", true},
+                                 {"zoneId", ""}, {"readiness", "unable_to_verify"},
+                                 {"code", "existence_ambiguous"}});
+        backend.refreshRecipientReadiness(QStringLiteral("Public/") +
+            QStringLiteral("GWPgxCryHi9rQsQbkgp2nBPmrRKe85QAPzQGRi9mMw3r"));
+        QVERIFY(account_test::finishReadiness(zerosId));
+        r = recipientReadiness(backend);
+        QCOMPARE(r.value("recipient").toString(), zerosId);
+        QCOMPARE(r.value("state").toString(), QString("unable_to_verify"));
+        QCOMPARE(r.value("owned").toBool(), true);
+
+        // The core alone cannot make a recipient "owned": it must be in this
+        // wallet's inventory as public.
+        readinessReply(external, {{"ok", true}, {"accountId", external}, {"owned", true},
+                                  {"zoneId", ""}, {"readiness", "unable_to_verify"}});
+        backend.refreshRecipientReadiness(external);
+        QVERIFY(account_test::finishReadiness(external));
+        QCOMPARE(recipientReadiness(backend).value("owned").toBool(), false);
+        QCOMPARE(recipientReadiness(backend).value("code").toString(), QString("existence_unverified"));
+    }
+
+    void recipientGuidanceRejectsStaleAndInvalidAnswers() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+        QCOMPARE(readiness(backend).value("zoneId").toString(), zoneA);
+
+        const QString a = QString(64, 'e');
+        const QString b = QString(64, 'f');
+        readinessReply(a, {{"ok", true}, {"accountId", a}, {"owned", false},
+                           {"zoneId", zoneA}, {"readiness", "ready"}});
+        backend.refreshRecipientReadiness(a);
+        backend.refreshRecipientReadiness(b);          // supersedes a
+        QVERIFY(account_test::finishReadiness(a));
+        QCOMPARE(recipientReadiness(backend).value("recipient").toString(), b);
+        QCOMPARE(recipientReadiness(backend).value("state").toString(), QString("checking"));
+
+        // Switching accounts clears guidance and drops the late answer.
+        backend.selectAccount(zerosId);
+        QVERIFY(backend.recipientReadinessJson().isEmpty());
+        QVERIFY(account_test::finishReadiness(b));
+        QVERIFY(backend.recipientReadinessJson().isEmpty());
+        account_test::finishAllReadiness();
+
+        // Malformed recipients are not looked up.
+        const int before = account_test::state.readinessRequests.size();
+        backend.refreshRecipientReadiness(QStringLiteral("Private/") +
+            QStringLiteral("H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF"));
+        backend.refreshRecipientReadiness(QString(63, 'e'));
+        QCOMPARE(account_test::state.readinessRequests.size(), before);
+        QVERIFY(backend.recipientReadinessJson().isEmpty());
+
+        // Invalid answers and another zone are never "ready".
+        const QList<QJsonObject> bad = {
+            {{"ok", false}, {"code", "lez_error"}},
+            {{"ok", true}, {"accountId", a}, {"zoneId", zoneA}, {"readiness", "ready"}},   // no owned
+            {{"ok", true}, {"accountId", b}, {"owned", false}, {"zoneId", zoneA}, {"readiness", "ready"}},
+            {{"ok", true}, {"accountId", a}, {"owned", false}, {"zoneId", zoneB}, {"readiness", "ready"}},
+            {{"ok", true}, {"accountId", a}, {"owned", false}, {"zoneId", zoneA},
+             {"readiness", "awaiting_first_credit"}}};
+        for (const QJsonObject& reply : bad) {
+            readinessReply(a, reply);
+            backend.refreshRecipientReadiness(a);
+            QVERIFY(account_test::finishReadiness(a));
+            QCOMPARE(recipientReadiness(backend).value("state").toString(), QString("unable_to_verify"));
+        }
+        readinessReply(a, bad[3]);
+        backend.refreshRecipientReadiness(a);
+        QVERIFY(account_test::finishReadiness(a));
+        QCOMPARE(recipientReadiness(backend).value("code").toString(), QString("zone_changed"));
+
+        // Guidance never prepares or blocks anything.
+        QCOMPARE(account_test::state.sendPrepares, 0);
+    }
+
     void nativeSendRejectsDuplicatePreparation() {
         FieldWalletBackend backend;
         backend.refreshWallet();

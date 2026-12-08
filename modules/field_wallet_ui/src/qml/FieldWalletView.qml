@@ -4948,6 +4948,46 @@ Text {
         readonly property bool recipientValid:
             recipientAccountId.length === 64
 
+        // Recipient guidance (never a gate): asked once per normalized
+        // recipient, shown only for that recipient and the open wallet.
+        onRecipientAccountIdChanged: {
+            if (recipientAccountId.length === 64 && accountKind === "public"
+                    && root.backend && root.backend.refreshRecipientReadiness)
+                root.backend.refreshRecipientReadiness(recipientAccountId)
+        }
+        readonly property var recipientReadiness: {
+            if (!root.backend || !root.backend.recipientReadinessJson
+                    || recipientAccountId.length !== 64)
+                return null
+            try {
+                var value = JSON.parse(root.backend.recipientReadinessJson)
+                return value.recipient === recipientAccountId
+                    && value.storagePath === root.backend.storagePath
+                    && ["checking", "ready", "unable_to_verify"].indexOf(value.state) >= 0
+                    ? value : null
+            } catch (error) {
+                return null
+            }
+        }
+        readonly property string recipientGuidance: {
+            var r = recipientReadiness
+            if (!r)
+                return ""
+            if (r.state === "checking")
+                return "Checking the recipient…"
+            if (r.state === "ready")
+                return "This recipient exists on chain: an ordinary address-based transfer. "
+                    + "The fee review and final check still decide whether it can be sent."
+            if (r.owned === true)
+                return "This recipient is an account in this wallet, so LEZ Core attaches its "
+                    + "initial-key evidence for a first credit. The fee review and final check "
+                    + "still decide whether it can be sent."
+            return "Field could not confirm this recipient on chain. If it has never received "
+                + "funds, a first credit must name its initial public key, which Field cannot "
+                + "send through LEZ Core 0.8.0. The fee review shows whether this transfer "
+                + "would be refused."
+        }
+
         readonly property bool amountValid: {
             var value = sendAmount.text.trim()
 
@@ -5198,6 +5238,16 @@ Text {
                         && !sendDialog.recipientValid
                     text: "Enter a valid public account address (Base58, Public/<Base58>, or 64 hexadecimal characters)."
                     color: "#ff8b8b"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    objectName: "sendRecipientGuidance"
+                    Layout.fillWidth: true
+                    visible: sendDialog.recipientValid && sendDialog.recipientGuidance.length > 0
+                    text: sendDialog.recipientGuidance
+                    color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }

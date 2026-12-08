@@ -109,6 +109,9 @@ LOGOS_TEST(readiness_entry_point_queries_only_for_the_verified_zone)
     LOGOS_ASSERT_TRUE(body.find("verified_zone_id_ == zone_before && activeWalletScope() == scope_before") >
                       query);
     LOGOS_ASSERT_TRUE(body.find("account_not_public") != std::string::npos);
+    // External Send recipients are answered too, marked as not owned.
+    LOGOS_ASSERT_TRUE(body.find("account_not_owned") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("out[\"owned\"] = account.has_value();") != std::string::npos);
     // Absence is never reported, and balance is never consulted.
     LOGOS_ASSERT_TRUE(body.find("awaiting") == std::string::npos);
     LOGOS_ASSERT_TRUE(body.find("get_balance") == std::string::npos);

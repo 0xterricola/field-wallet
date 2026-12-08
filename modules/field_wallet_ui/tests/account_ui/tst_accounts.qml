@@ -45,6 +45,9 @@ Item {
         property string accountKind: "public"
         property string receiveInitialKeyJson: ""
         property string accountReadinessJson: ""
+        property string recipientReadinessJson: ""
+        property var recipientRequests: []
+        function refreshRecipientReadiness(r) { recipientRequests = recipientRequests.concat([r]) }
         property int readinessRefreshes: 0
         function refreshAccountReadiness() { readinessRefreshes++ }
         property var initialKeyRequests: []
@@ -257,6 +260,8 @@ Item {
             fakeBackend.receiveInitialKeyJson = ""
             fakeBackend.initialKeyRequests = []
             fakeBackend.accountReadinessJson = ""
+            fakeBackend.recipientReadinessJson = ""
+            fakeBackend.recipientRequests = []
             fakeBackend.storagePath = "/test/storage.json"
         }
         function cleanup() {
@@ -1349,6 +1354,45 @@ Item {
             priv["bb".repeat(32)] = {state: "ready"}
             fakeBackend.accountReadinessJson = readinessJson(priv)
             openReceive("bb".repeat(32), "private")
+            verify(!guidance.visible)
+        }
+        function test_sendRecipientGuidanceIsCorrelatedAndNeverAGate() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            var guidance = findChild(view, "sendRecipientGuidance")
+            field.text = "Public/N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE"
+            compare(fakeBackend.recipientRequests, [sevensId])   // normalized
+            verify(!guidance.visible)
+            function answer(fields) {
+                var v = {recipient: sevensId, storagePath: "/test/storage.json",
+                         zoneId: "", owned: false, state: "checking"}
+                for (var k in fields) v[k] = fields[k]
+                fakeBackend.recipientReadinessJson = JSON.stringify(v)
+            }
+            answer({})
+            verify(guidance.text.indexOf("Checking") === 0)
+            answer({state: "ready", zoneId: "ab".repeat(32)})
+            verify(guidance.text.indexOf("ordinary address-based transfer") > 0)
+            verify(guidance.text.indexOf("fee review") > 0)
+            answer({state: "unable_to_verify", owned: true})
+            verify(guidance.text.indexOf("account in this wallet") > 0)
+            answer({state: "unable_to_verify", owned: false})
+            verify(guidance.text.indexOf("could not confirm") > 0)
+            verify(guidance.text.indexOf("initial public key") > 0)
+            verify(guidance.text.indexOf("does not exist") < 0)
+            // Guidance never changes whether review can start.
+            verify(send.recipientValid)
+            // Another recipient's or wallet's answer is never shown.
+            answer({state: "ready", recipient: zerosId})
+            verify(!guidance.visible)
+            answer({state: "ready", storagePath: "/test/other/storage.json"})
+            verify(!guidance.visible)
+            answer({state: "awaiting_first_credit"})
+            verify(!guidance.visible)
+            field.text = ""
             verify(!guidance.visible)
         }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
