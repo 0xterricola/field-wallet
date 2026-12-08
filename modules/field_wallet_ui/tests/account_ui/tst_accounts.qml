@@ -212,6 +212,27 @@ Item {
     TestCase {
         name: "AccountControls"
         when: windowShown
+
+        function initTestCase() {
+            tryCompare(view, "startupComplete", true, 10000)
+        }
+
+        function test_startupRevealCompletesWithoutReplay() {
+            compare(view.startupStarted, true)
+            compare(view.startupComplete, true)
+            compare(view.startupBackgroundOpacity, 1)
+            compare(view.startupContentOpacity, 1)
+
+            view.returnToWalletSetup()
+            view.beginStartupReveal()
+
+            compare(view.startupComplete, true)
+            compare(view.startupBackgroundOpacity, 1)
+            compare(view.startupContentOpacity, 1)
+
+            view.walletHomeVisible = false
+        }
+
         function init() {
             view.privacyMode = false
             fakeBackend.accountBusy = false

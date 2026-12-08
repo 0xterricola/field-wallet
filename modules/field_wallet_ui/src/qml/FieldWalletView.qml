@@ -265,6 +265,51 @@ Rectangle {
         showKeycardDetails ? "" : liveBalanceRaw
     property bool privacyMode: false
 
+    // One cinematic reveal per view instance.
+    property real startupBackgroundOpacity: 0
+    property real startupContentOpacity: 0
+    property bool startupComplete: false
+    property bool startupStarted: false
+    property bool startupViewReady: false
+
+    function beginStartupReveal() {
+        if (!startupViewReady || startupStarted)
+            return
+
+        if (onboardingHero.status !== Image.Ready &&
+            onboardingHero.status !== Image.Error)
+            return
+
+        startupStarted = true
+        startupReveal.start()
+    }
+
+    SequentialAnimation {
+        id: startupReveal
+
+        NumberAnimation {
+            target: root
+            property: "startupBackgroundOpacity"
+            to: 1
+            duration: 450
+            easing.type: Easing.OutCubic
+        }
+
+        PauseAnimation { duration: 400 }
+
+        NumberAnimation {
+            target: root
+            property: "startupContentOpacity"
+            to: 1
+            duration: 450
+            easing.type: Easing.InOutCubic
+        }
+
+        ScriptAction {
+            script: root.startupComplete = true
+        }
+    }
+
 
     Shortcut {
         sequences: [
@@ -1185,6 +1230,8 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        startupViewReady = true
+        beginStartupReveal()
         Qt.callLater(function() {
             root.refreshWallet()
             root.refreshApprovals()
@@ -2111,6 +2158,9 @@ Rectangle {
         z: 20
 
         Image {
+            id: onboardingHero
+            onStatusChanged: root.beginStartupReveal()
+            opacity: root.startupBackgroundOpacity
             anchors.fill: parent
             source: Qt.resolvedUrl(
                 "assets/branding/field-hero.png")
@@ -2126,6 +2176,7 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             color: "#a30b0d10"
+            opacity: root.startupContentOpacity
         }
 
         Text {
@@ -2140,7 +2191,7 @@ Rectangle {
 
             text: "LOGOS EXECUTION ZONES"
             color: root.primary
-            opacity: 0.42
+            opacity: 0.42 * root.startupContentOpacity
             font.pixelSize: 10
             font.weight: Font.Medium
             font.letterSpacing: 4.2
@@ -2148,6 +2199,8 @@ Rectangle {
         }
 
         ColumnLayout {
+            opacity: root.startupContentOpacity
+            enabled: root.startupComplete
             width: Math.min(root.onboardingWidth, parent.width - 48)
             anchors.top: parent.top
             anchors.topMargin: Math.max(72, parent.height * 0.11)
@@ -2297,6 +2350,27 @@ Rectangle {
 
                 Button {
                     objectName: "recommendedWalletAction"
+
+                    Layout.preferredHeight: root.onboardingControlHeight
+                    hoverEnabled: true
+
+                    background: Rectangle {
+                        radius: root.onboardingControlRadius
+                        color: parent.down ? "#244d55" : parent.hovered ? "#203b44" : "#BF10151C"
+                        border.width: 1
+                        border.color: parent.enabled ? "#805ce7e7" : root.line
+                    }
+
+                    contentItem: Text {
+                        text: parent.text
+                        color: root.primary
+                        opacity: parent.enabled ? 1 : 0.45
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
                     Layout.fillWidth: true
                     visible: root.discoveryReady
                     enabled: !root.operationPending
@@ -2321,6 +2395,27 @@ Rectangle {
 
                 Button {
                     objectName: "onboardingAdvancedButton"
+
+                    Layout.preferredHeight: root.onboardingControlHeight
+                    hoverEnabled: true
+
+                    background: Rectangle {
+                        radius: root.onboardingControlRadius
+                        color: parent.hovered ? "#401B2229" : "transparent"
+                        border.width: 1
+                        border.color: parent.hovered ? root.line : "transparent"
+                    }
+
+                    contentItem: Text {
+                        text: parent.text
+                        color: root.cyan
+                        opacity: parent.enabled ? 1 : 0.45
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
                     Layout.fillWidth: true
                     visible: root.discoveryReady
                     flat: true
@@ -2331,6 +2426,27 @@ Rectangle {
 
             Button {
                 objectName: "backToRecommendedSetup"
+
+                    Layout.preferredHeight: root.onboardingControlHeight
+                    hoverEnabled: true
+
+                    background: Rectangle {
+                        radius: root.onboardingControlRadius
+                        color: parent.hovered ? "#401B2229" : "transparent"
+                        border.width: 1
+                        border.color: parent.hovered ? root.line : "transparent"
+                    }
+
+                    contentItem: Text {
+                        text: parent.text
+                        color: root.cyan
+                        opacity: parent.enabled ? 1 : 0.45
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
                 Layout.fillWidth: true
                 visible: root.chooserMode
                     && !root.walletLifecycleLocked
