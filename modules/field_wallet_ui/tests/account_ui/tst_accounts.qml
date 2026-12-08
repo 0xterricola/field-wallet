@@ -1314,6 +1314,43 @@ Item {
             compare(texts, ["Ready", "Unable to verify", ""])
             manager.close()
         }
+        function test_receiveGuidanceFollowsVerifiedReadiness() {
+            selectAccount(sevensId, "public")
+            var dialog = openReceive(sevensId, "public")
+            var guidance = findChild(view, "receiveAdmissionGuidance")
+            verify(!guidance.visible)                      // no readiness yet
+            var accounts = {}
+            accounts[sevensId] = {state: "checking"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("Checking") === 0)
+            accounts[sevensId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("Base58 address is enough") > 0)
+            verify(guidance.text.indexOf("does not guarantee") > 0)
+            accounts[sevensId] = {state: "unable_to_verify", code: "existence_ambiguous"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("may need the initial public key") > 0)
+            verify(findChild(view, "receiveInitialKeyExplanation").text
+                   .indexOf("supports initial-key evidence") > 0)
+            // Both copy actions remain.
+            verify(findChild(view, "receiveCopyButton").visible)
+            verify(findChild(view, "receiveInitialKeyCopyButton").visible)
+            // Another account's or wallet's readiness is never used.
+            var other = {}
+            other[zerosId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(other)
+            verify(!guidance.visible)
+            fakeBackend.accountReadinessJson = readinessJson(accounts, "/test/other/storage.json")
+            verify(!guidance.visible)
+            dialog.close()
+            // Private accounts are unchanged: no guidance.
+            selectAccount("bb".repeat(32), "private")
+            var priv = {}
+            priv["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(priv)
+            openReceive("bb".repeat(32), "private")
+            verify(!guidance.visible)
+        }
         function test_recoveredPendingRequestResumesWithAFreshReview() {
             fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,

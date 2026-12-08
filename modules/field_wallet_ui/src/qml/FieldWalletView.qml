@@ -5909,6 +5909,29 @@ Text {
                     font.pixelSize: 13
                 }
 
+                // Admission guidance from verified readiness (account- and
+                // wallet-correlated by readinessFor). Ready is verified
+                // existence only; nothing is ever read as absence.
+                Text {
+                    objectName: "receiveAdmissionGuidance"
+                    readonly property var entry:
+                        root.readinessFor(receiveDialog.accountId, receiveDialog.addressKind)
+                    Layout.fillWidth: true
+                    visible: entry !== null
+                    text: !entry ? ""
+                        : entry.state === "ready"
+                            ? "This account exists on chain, so its Base58 address is enough for "
+                              + "ordinary transfers. Existence does not guarantee that every "
+                              + "transfer will be accepted."
+                        : entry.state === "checking"
+                            ? "Checking whether this account exists on chain…"
+                            : "Field could not confirm this account on chain. If it has never "
+                              + "received funds, its first deposit may need the initial public key."
+                    color: root.primary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
                 Text {
                     objectName: "receiveInitialKeyExplanation"
                     Layout.fillWidth: true
@@ -5916,7 +5939,9 @@ Text {
                         + "never received funds also needs this key for its first "
                         + "deposit: the sender's wallet or a bridge deposit names the key, "
                         + "and the network derives this address from it. It is public "
-                        + "and cannot spend funds."
+                        + "and cannot spend funds. Funding from another wallet requires a "
+                        + "sender that supports initial-key evidence, as the upstream LEZ "
+                        + "wallet does."
                     color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
