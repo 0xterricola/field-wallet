@@ -1862,8 +1862,24 @@ Rectangle {
         }
 
         Button {
+            id: inspectTokenAction
             objectName: "inspectTokenButton"
             text: "Inspect token"
+            Layout.preferredHeight: 36
+
+            background: Rectangle {
+                color: "#151B22"
+                radius: 10
+                border.color: root.line
+            }
+
+            contentItem: Text {
+                text: inspectTokenAction.text
+                color: root.cyan
+                font.pixelSize: 13
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
             visible: root.liveAccountKind === "public"
                 && root.accountControlsEnabled
             enabled: visible
@@ -2401,14 +2417,33 @@ Rectangle {
                 }
 
                 Text {
+                    objectName: "recommendedWalletName"
+                    Layout.fillWidth: true
+                    visible: root.discoveryReady
+                        && !root.preferredWalletMissing
+                        && !!root.recommendedWallet
+
+                    text: root.recommendedWallet
+                        ? root.recommendedWallet.name : ""
+
+                    textFormat: Text.PlainText
+                    color: root.cyan
+                    font.pixelSize: 24
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WrapAnywhere
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+
+                Text {
                     Layout.fillWidth: true
                     text: !root.discoveryReady
                         ? "Wallet setup is unavailable until discovery succeeds."
                         : root.preferredWalletMissing
                             ? "Choose a wallet manually. Field will not create or select a replacement automatically."
                             : root.recommendedWallet
-                                ? "Unlock " + root.recommendedWallet.name
-                                    + " with your wallet password."
+                                ? "Enter your wallet password to unlock."
                                 : root.recommendSharedCreation
                                     ? "Use the same wallet across compatible Logos applications."
                                     : "Review available wallets and recovery options."
@@ -4997,6 +5032,12 @@ Text {
         padding: 24
         closePolicy: Popup.CloseOnEscape
 
+        background: Rectangle {
+            color: "#151B22"
+            radius: 16
+            border.color: root.line
+        }
+
         property string accountId: ""
 
         readonly property bool contextValid:
@@ -5059,6 +5100,17 @@ Text {
                 placeholderText: "Base58 address"
                 maximumLength: 128
                 selectByMouse: true
+                color: root.primary
+                placeholderTextColor: root.secondary
+                selectionColor: "#285C54"
+                selectedTextColor: root.primary
+
+                background: Rectangle {
+                    color: "#10151B"
+                    radius: 8
+                    border.color: tokenDefinitionInput.activeFocus
+                        ? root.cyan : root.line
+                }
 
                 onTextChanged: {
                     if (tokenDialog.opened && root.backend)
@@ -5067,7 +5119,25 @@ Text {
             }
 
             Button {
+                id: discoverTokenAction
                 objectName: "discoverTokenButton"
+
+                background: Rectangle {
+                    radius: 10
+                    color: discoverTokenAction.enabled
+                        ? "#164039" : "#252B31"
+                    border.color: discoverTokenAction.enabled
+                        ? "#329A88" : root.line
+                }
+
+                contentItem: Text {
+                    text: discoverTokenAction.text
+                    color: discoverTokenAction.enabled
+                        ? root.primary : root.secondary
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+
                 text: tokenDialog.result
                     && tokenDialog.result.state === "checking"
                     ? "Checking..." : "Inspect"
@@ -5092,7 +5162,11 @@ Text {
                     objectName: "discoveredTokenName"
                     Layout.fillWidth: true
                     text: tokenDialog.result
-                        ? tokenDialog.result.name || "" : ""
+                        ? String(tokenDialog.result.name || "").replace(
+                            /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+                            "\ufffd") : ""
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     color: root.primary
@@ -5134,9 +5208,12 @@ Text {
                 }
 
                 Text {
-                    text: tokenDialog.result
-                        && tokenDialog.result.mintable
-                        ? "Mint authority present" : "No mint authority"
+                    text: !tokenDialog.result
+                        || tokenDialog.result.mintable === null
+                        ? "Mint authority not verified"
+                        : tokenDialog.result.mintable
+                            ? "Mint authority present"
+                            : "No mint authority"
                     color: root.secondary
                 }
             }
@@ -5145,7 +5222,11 @@ Text {
                 Layout.fillWidth: true
                 visible: tokenDialog.result !== null
                     && tokenDialog.result.state === "unable_to_verify"
-                text: "Unable to verify token"
+                textFormat: Text.PlainText
+                text: tokenDialog.result
+                    ? "Unable to verify token: "
+                        + (tokenDialog.result.code || "unknown")
+                    : ""
                 wrapMode: Text.WordWrap
                 color: root.secondary
             }
@@ -5158,8 +5239,23 @@ Text {
             }
 
             Button {
+                id: closeTokenAction
                 Layout.alignment: Qt.AlignRight
                 text: "Close"
+
+                background: Rectangle {
+                    radius: 10
+                    color: "#252B31"
+                    border.color: root.line
+                }
+
+                contentItem: Text {
+                    text: closeTokenAction.text
+                    color: root.primary
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+
                 onClicked: tokenDialog.close()
             }
         }
