@@ -89,6 +89,7 @@ public:
 
     /// Read a supported fungible token definition in the verified zone.
     std::string wallet_discover_token(
+        const std::string& account_id,
         const std::string& definition_id);
 
     /// Create one public account in the underlying LEZ wallet.

@@ -2719,6 +2719,7 @@ std::string FieldWalletModule::wallet_get_public_account_readiness(
 }
 
 std::string FieldWalletModule::wallet_discover_token(
+    const std::string& account_id,
     const std::string& definition_id)
 {
     if (auto refused = refuseIfNotOperational("wallet_discover_token"))
@@ -2739,6 +2740,9 @@ std::string FieldWalletModule::wallet_discover_token(
     if (!wallet_open_)
         return fail("wallet_not_open");
 
+    if (!field::isAccountIdHex(account_id))
+        return fail("invalid_account_id");
+
     if (!field::isAccountIdHex(definition_id))
         return fail("invalid_definition_id");
 
@@ -2747,6 +2751,12 @@ std::string FieldWalletModule::wallet_discover_token(
 
     std::string lower_id = definition_id;
     for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    std::string lower_account = account_id;
+    for (char& c : lower_account) {
         if (c >= 'A' && c <= 'F')
             c = static_cast<char>(c - 'A' + 'a');
     }
@@ -2766,6 +2776,15 @@ std::string FieldWalletModule::wallet_discover_token(
 
     if (!error.ok() || !owned.has_value())
         return fail("lez_error");
+
+    const auto selected =
+        field::findOwnedAccount(*owned, lower_account);
+
+    if (!selected.has_value())
+        return fail("account_not_owned");
+
+    if (selected->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
 
     for (const auto& id : {
             lower_id, std::string(field::kTokenDiscoveryProgram)}) {
@@ -2804,7 +2823,20 @@ std::string FieldWalletModule::wallet_discover_token(
     if (!definition)
         return fail("token_definition_unverified");
 
+    logos::CallError holding_error;
+    const auto holding_raw = modules().lez_core.get_account_public(
+        lower_account, &holding_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    const auto holding = field::inspectTokenHolding(
+        holding_error.ok() ? holding_raw : std::string(),
+        lower_id);
+
     nlohmann::json out = {
+        {"accountId", lower_account},
+        {"holdingStatus", holding.status},
         {"ok", true},
         {"zoneId", zone},
         {"definitionId", lower_id},
@@ -2815,6 +2847,9 @@ std::string FieldWalletModule::wallet_discover_token(
         {"mintable", definition->authority.has_value()},
         {"executionSupported", false}
     };
+
+    if (holding.balance_raw)
+        out["balanceRaw"] = *holding.balance_raw;
 
     return diagnosticDump("discover_token", out);
 }

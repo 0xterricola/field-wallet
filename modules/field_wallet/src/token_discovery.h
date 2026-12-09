@@ -2,6 +2,7 @@
 
 #include "account_readiness.h"
 #include "token_definition_codec.h"
+#include "token_holding_codec.h"
 
 namespace field {
 
@@ -67,6 +68,78 @@ inline std::optional<FungibleTokenDefinition> discoverTokenDefinition(
             (nibble((*state)[i]) << 4) | nibble((*state)[i + 1])));
 
     return decodeTokenDefinition(bytes);
+}
+
+
+struct TokenHoldingInspection {
+    std::string status;
+    std::optional<std::string> balance_raw;
+};
+
+inline TokenHoldingInspection inspectTokenHolding(
+    const std::string& raw,
+    const std::string& definition_id)
+{
+    const TokenHoldingInspection unknown{
+        "unable_to_verify", std::nullopt};
+
+    if (!detail::isLowerHexString(definition_id, 64) ||
+        !isLezPublicAccountJson(raw))
+        return unknown;
+
+    const auto account = nlohmann::json::parse(raw);
+    unsigned matches = 0;
+
+    for (const auto& actor : account["actor_states"]) {
+        if (actor["program"] == kTokenDiscoveryProgram)
+            ++matches;
+    }
+
+    if (matches == 0)
+        return {"not_initialized", std::nullopt};
+
+    if (matches != 1)
+        return unknown;
+
+    const auto state = tokenActorData(raw, kTokenDiscoveryProgram);
+
+    if (!state || state->size() != 98)
+        return unknown;
+
+    const auto nibble = [](char c) -> unsigned {
+        return c <= '9' ? c - '0' : c - 'a' + 10;
+    };
+
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(49);
+
+    for (std::size_t i = 0; i < state->size(); i += 2)
+        bytes.push_back(static_cast<std::uint8_t>(
+            (nibble((*state)[i]) << 4) |
+            nibble((*state)[i + 1])));
+
+    const auto holding = decodeTokenHolding(bytes);
+
+    if (!holding ||
+        holding->kind != TokenHoldingKind::Fungible ||
+        decodeTokenDefinition(bytes).has_value())
+        return unknown;
+
+    constexpr char hex[] = "0123456789abcdef";
+    std::string actual_definition;
+
+    for (const auto byte : holding->definition_id) {
+        actual_definition += hex[byte >> 4];
+        actual_definition += hex[byte & 15];
+    }
+
+    if (actual_definition != definition_id)
+        return {"conflicting_token", std::nullopt};
+
+    return {
+        "initialized",
+        tokenQuantityDecimal(holding->quantity_le)
+    };
 }
 
 } // namespace field
