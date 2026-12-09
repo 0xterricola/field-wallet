@@ -13,7 +13,8 @@ namespace field {
 
 enum class TokenDefinitionLayout {
     WithAuthority,
-    LegacyMetadataOnly
+    LegacyMetadataOnly,
+    ActorV04
 };
 
 struct FungibleTokenDefinition {
@@ -101,11 +102,15 @@ decodeTokenDefinition(
     TokenDefinitionLayout layout = TokenDefinitionLayout::WithAuthority)
 {
     // Wallet policy: bound untrusted display metadata.
-    constexpr std::uint32_t kMaxNameBytes = 1024;
+    const bool actor_model =
+        layout == TokenDefinitionLayout::ActorV04;
+    const std::uint32_t kMaxNameBytes = actor_model ? 64 : 1024;
 
     const bool has_authority =
-        layout == TokenDefinitionLayout::WithAuthority;
-    const std::size_t minimum_size = has_authority ? 23 : 22;
+        layout != TokenDefinitionLayout::LegacyMetadataOnly;
+    const bool has_metadata = !actor_model;
+    const std::size_t minimum_size =
+        21 + (has_metadata ? 1 : 0) + (has_authority ? 1 : 0);
 
     if (data.size() < minimum_size || data[0] != 0)
         return std::nullopt;
@@ -153,7 +158,7 @@ decodeTokenDefinition(
         return true;
     };
 
-    if (!read_option(result.metadata_id) ||
+    if ((has_metadata && !read_option(result.metadata_id)) ||
         (has_authority && !read_option(result.authority)) ||
         offset != data.size())
         return std::nullopt;

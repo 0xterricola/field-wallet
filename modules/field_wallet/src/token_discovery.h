@@ -87,7 +87,7 @@ inline std::optional<FungibleTokenDefinition> discoverTokenDefinition(
     if (!state || state->empty())
         return fail("token_state_empty");
 
-    if (state->size() > 2222)
+    if (state->size() > 236)
         return fail("token_state_oversized");
 
     const auto nibble = [](char c) -> unsigned {
@@ -101,17 +101,13 @@ inline std::optional<FungibleTokenDefinition> discoverTokenDefinition(
         bytes.push_back(static_cast<std::uint8_t>(
             (nibble((*state)[i]) << 4) | nibble((*state)[i + 1])));
 
-    // The observed deployment's live state matches the older
-    // metadata-only layout. This is read-only compatibility,
-    // not authentication of the deployed executable.
+    // LEZ v0.4 actor schema, consistent with observed testnet state.
+    // Read-only compatibility, not deployment authentication.
     const auto definition = decodeTokenDefinition(
-        bytes, TokenDefinitionLayout::LegacyMetadataOnly);
+        bytes, TokenDefinitionLayout::ActorV04);
 
     if (!definition)
         return fail("token_definition_invalid");
-
-    if (decodeTokenHolding(bytes).has_value())
-        return fail("token_state_ambiguous");
 
     return definition;
 }
@@ -149,7 +145,13 @@ inline TokenHoldingInspection inspectTokenHolding(
 
     const auto state = tokenActorData(raw, kTokenDiscoveryProgram);
 
-    if (!state || state->size() != 98)
+    if (!state)
+        return unknown;
+
+    if (state->empty())
+        return {"not_initialized", std::nullopt};
+
+    if (state->size() != 98)
         return unknown;
 
     const auto nibble = [](char c) -> unsigned {
@@ -164,13 +166,10 @@ inline TokenHoldingInspection inspectTokenHolding(
             (nibble((*state)[i]) << 4) |
             nibble((*state)[i + 1])));
 
-    const auto holding = decodeTokenHolding(bytes);
+    const auto holding = decodeTokenHolding(
+        bytes, TokenHoldingLayout::ActorV04);
 
-    if (!holding ||
-        holding->kind != TokenHoldingKind::Fungible ||
-        decodeTokenDefinition(bytes).has_value() ||
-        decodeTokenDefinition(
-            bytes, TokenDefinitionLayout::LegacyMetadataOnly).has_value())
+    if (!holding)
         return unknown;
 
     constexpr char hex[] = "0123456789abcdef";

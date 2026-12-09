@@ -27,7 +27,8 @@ LOGOS_TEST(token_discovery_reads_vesttest)
 
     LOGOS_ASSERT_TRUE(token.has_value());
     LOGOS_ASSERT_EQ(token->name, std::string("VESTTEST"));
-    LOGOS_ASSERT_FALSE(token->authority_known);
+    LOGOS_ASSERT_TRUE(token->authority_known);
+    LOGOS_ASSERT_FALSE(token->authority.has_value());
     LOGOS_ASSERT_FALSE(token->metadata_id.has_value());
     LOGOS_ASSERT_EQ(field::tokenQuantityDecimal(token->supply_le),
                     std::string("1000000000000"));
@@ -94,7 +95,7 @@ LOGOS_TEST(token_inspection_preserves_zero_balance)
 {
     const auto result = field::inspectTokenHolding(
         accountWithActor(field::kTokenDiscoveryProgram,
-            "00" + std::string(64, 'a') + std::string(32, '0')),
+            "01" + std::string(64, 'a') + std::string(32, '0')),
         std::string(64, 'a'));
 
     LOGOS_ASSERT_EQ(result.status, std::string("initialized"));
@@ -106,7 +107,7 @@ LOGOS_TEST(token_inspection_preserves_full_width_balance)
 {
     const auto result = field::inspectTokenHolding(
         accountWithActor(field::kTokenDiscoveryProgram,
-            "00" + std::string(64, 'a') + std::string(32, 'f')),
+            "01" + std::string(64, 'a') + std::string(32, 'f')),
         std::string(64, 'a'));
 
     LOGOS_ASSERT_EQ(result.status, std::string("initialized"));
@@ -119,7 +120,7 @@ LOGOS_TEST(token_inspection_detects_conflicting_definition)
 {
     const auto result = field::inspectTokenHolding(
         accountWithActor(field::kTokenDiscoveryProgram,
-            "00" + std::string(64, 'b') + std::string(32, '0')),
+            "01" + std::string(64, 'b') + std::string(32, '0')),
         std::string(64, 'a'));
 
     LOGOS_ASSERT_EQ(result.status, std::string("conflicting_token"));
@@ -133,11 +134,10 @@ LOGOS_TEST(token_inspection_refuses_ambiguous_responses)
     for (const auto& raw : {
             std::string(),
             std::string("{}"),
-            accountWithActor(field::kTokenDiscoveryProgram, ""),
             accountWithActor(field::kTokenDiscoveryProgram, "zz"),
             accountWithActor(field::kTokenDiscoveryProgram, kVesttest),
             accountWithActor(field::kTokenDiscoveryProgram,
-                "01" + definition + std::string(32, '0'))}) {
+                "00" + definition + std::string(32, '0'))}) {
 
         const auto result = field::inspectTokenHolding(raw, definition);
         LOGOS_ASSERT_EQ(result.status, std::string("unable_to_verify"));
@@ -149,7 +149,7 @@ LOGOS_TEST(token_inspection_refuses_duplicate_actor)
 {
     auto account = nlohmann::json::parse(
         accountWithActor(field::kTokenDiscoveryProgram,
-            "00" + std::string(64, 'a') + std::string(32, '0')));
+            "01" + std::string(64, 'a') + std::string(32, '0')));
 
     const auto actor = account["actor_states"][0];
     account["actor_states"].push_back(actor);
@@ -190,32 +190,35 @@ LOGOS_TEST(token_discovery_reports_specific_failures)
     LOGOS_ASSERT_TRUE(reason.empty());
 }
 
-LOGOS_TEST(token_discovery_rejects_overlapping_state_encodings)
+LOGOS_TEST(token_discovery_distinguishes_actor_state_variants)
 {
-    // A legacy definition with a 27-byte name also occupies
-    // 49 bytes, overlapping the fungible holding encoding.
-    const std::string overlapping =
+    const std::string definition =
         "001b000000" + std::string(54, '4') + std::string(34, '0');
 
-    std::string reason;
-
-    LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, overlapping),
-        &reason).has_value());
-
-    LOGOS_ASSERT_EQ(reason, std::string("token_state_ambiguous"));
+    LOGOS_ASSERT_TRUE(field::discoverTokenDefinition(
+        accountWithActor(field::kTokenDiscoveryProgram, definition))
+        .has_value());
 
     const auto holding = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram, overlapping),
+        accountWithActor(field::kTokenDiscoveryProgram, definition),
         std::string(64, 'a'));
 
     LOGOS_ASSERT_EQ(holding.status, std::string("unable_to_verify"));
 }
 
+LOGOS_TEST(token_inspection_accepts_empty_actor_state)
+{
+    const auto result = field::inspectTokenHolding(
+        accountWithActor(field::kTokenDiscoveryProgram, ""),
+        std::string(64, 'a'));
+
+    LOGOS_ASSERT_EQ(result.status, std::string("not_initialized"));
+    LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
+}
 
 LOGOS_TEST(token_discovery_keeps_schema_selection_strict)
 {
-    // The same token in the newer layout includes an authority tag.
+    // Historical metadata-plus-authority encoding is not actor state.
     const std::string modern = kVesttest + "00";
     std::string reason;
 
