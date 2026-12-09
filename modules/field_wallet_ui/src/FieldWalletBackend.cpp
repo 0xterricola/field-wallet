@@ -2450,8 +2450,11 @@ void FieldWalletBackend::prepareTokenInitialization()
 
     if (!parseObject(tokenDiscoveryJson(), snapshot) ||
         snapshot.value("state").toString() != "ready" ||
+        snapshot.value("programVerified") != QJsonValue(true) ||
         snapshot.value("holdingStatus").toString() != "not_initialized" ||
         snapshot.value("initializationState").toString() == "preparing" ||
+        snapshot.value("initializationState").toString() == "verifying" ||
+        snapshot.value("initializationState").toString() == "preparation_unverified" ||
         snapshot.value("initializationState").toString() == "prepared")
         return;
 
@@ -2510,18 +2513,73 @@ void FieldWalletBackend::prepareTokenInitialization()
                 static_cast<double>(
                     static_cast<qulonglong>(numericId)) != numericId) {
 
-                snapshot.insert("initializationState", "preparation_failed");
+                snapshot.insert("initializationState",
+                    answered && result.value("ok") == QJsonValue(false)
+                        ? "preparation_failed"
+                        : "preparation_unverified");
                 snapshot.insert("initializationError",
                     answered ? "preparation_refused" : "preparation_unverified");
                 publish(snapshot);
                 return;
             }
 
-            snapshot.insert("initializationState", "prepared");
-            snapshot.insert("requestId",
-                QString::number(static_cast<qulonglong>(numericId)));
+            const auto requestId =
+                static_cast<qulonglong>(numericId);
 
+            snapshot.insert("requestId", QString::number(requestId));
+            snapshot.insert("initializationState", "verifying");
             publish(snapshot);
+
+            m_logos->field_wallet.wallet_get_transaction_statusAsyncResult(
+                requestId,
+                [this, generation, account, definition, program,
+                 storage, requestId, preparedSnapshot = snapshot, publish](
+                    logos::AsyncResult<QString> statusOutcome) {
+
+                    auto snapshot = preparedSnapshot;
+
+                    if (generation != m_tokenDiscoveryGeneration ||
+                        storagePath() != storage ||
+                        walletState() != QStringLiteral("open") ||
+                        !accountsLoaded() ||
+                        accountKind() != QStringLiteral("public") ||
+                        accountId().toLower() != account)
+                        return;
+
+                    QJsonObject status;
+
+                    const bool verified =
+                        statusOutcome.ok() &&
+                        parseObject(statusOutcome.value, status) &&
+                        status.value("ok") == QJsonValue(true) &&
+                        status.value("requestId").isDouble() &&
+                        status.value("requestId").toDouble() ==
+                            static_cast<double>(requestId) &&
+                        status.value("kind").toString() ==
+                            "token_initialize_holding" &&
+                        status.value("status").toString() == "pending" &&
+                        status.value("accountId").toString() == account &&
+                        status.value("tokenDefinitionId").toString() ==
+                            definition &&
+                        status.value("tokenProgramId").toString() ==
+                            program &&
+                        status.value("signingSource").toString() ==
+                            "software";
+
+                    if (!verified) {
+                        snapshot.insert("initializationState",
+                            "preparation_unverified");
+                        snapshot.insert("initializationError",
+                            "request_status_unverified");
+                        publish(snapshot);
+                        return;
+                    }
+
+                    snapshot.insert("initializationState", "prepared");
+                    snapshot.remove("initializationError");
+                    publish(snapshot);
+                },
+                Timeout(30000));
         },
         Timeout(60000));
 }
@@ -2624,6 +2682,8 @@ void FieldWalletBackend::discoverToken(
                     "token_definition_invalid",
                     "token_state_ambiguous",
                     "token_program_unverified",
+                    "token_program_incompatible",
+                    "token_zone_unverified",
                     "wallet_context_changed",
                     "lez_error"
                 };
@@ -2692,6 +2752,10 @@ void FieldWalletBackend::discoverToken(
                 fail(QStringLiteral("discovery_invalid"));
                 return;
             }
+
+            result.insert("programVerified",
+                result.value("programVerified").isBool() &&
+                result.value("programVerified").toBool());
 
             result.insert("state", "ready");
             publish(result);

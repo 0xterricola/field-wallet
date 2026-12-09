@@ -1774,6 +1774,7 @@ private slots:
             {"name", "VESTTEST"},
             {"totalSupplyRaw", "1000000000000"},
             {"mintable", false},
+            {"programVerified", true},
             {"executionSupported", false},
             {"holdingStatus", "not_initialized"}
         });
@@ -1810,13 +1811,35 @@ private slots:
         finish();
 
         QCOMPARE(result().value("initializationState").toString(),
-                 QString("preparation_failed"));
+                 QString("preparation_unverified"));
         QVERIFY(!result().contains("requestId"));
+
+        backend.prepareTokenInitialization();
+        QVERIFY(s.pendingTokenInitializations.empty());
+
+        backend.discoverToken(account, definition);
+
+        discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        QCOMPARE(result().value("state").toString(), QString("ready"));
 
         s.tokenInitializationReply = account_test::encode({
             {"ok", true},
             {"requestId", 42},
             {"kind", "token_initialize_holding"},
+            {"accountId", account},
+            {"tokenDefinitionId", definition},
+            {"tokenProgramId", program}
+        });
+
+        s.sendStatusReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 42},
+            {"kind", "token_initialize_holding"},
+            {"status", "pending"},
+            {"signingSource", "software"},
             {"accountId", account},
             {"tokenDefinitionId", definition},
             {"tokenProgramId", program}
@@ -1829,6 +1852,15 @@ private slots:
         finish = std::move(s.pendingTokenInitializations.front());
         s.pendingTokenInitializations.clear();
         finish();
+
+        QCOMPARE(result().value("initializationState").toString(),
+                 QString("verifying"));
+
+        QVERIFY(bool(s.pendingSendStatus));
+
+        auto finishStatus = std::move(s.pendingSendStatus);
+        s.pendingSendStatus = {};
+        finishStatus();
 
         QCOMPARE(result().value("initializationState").toString(),
                  QString("prepared"));
@@ -1844,11 +1876,20 @@ private slots:
 
         QCOMPARE(s.pendingTokenInitializations.size(), std::size_t(1));
 
-        backend.clearTokenDiscovery();
-
         finish = std::move(s.pendingTokenInitializations.front());
         s.pendingTokenInitializations.clear();
         finish();
+
+        QCOMPARE(result().value("initializationState").toString(),
+                 QString("verifying"));
+
+        QVERIFY(bool(s.pendingSendStatus));
+
+        backend.clearTokenDiscovery();
+
+        finishStatus = std::move(s.pendingSendStatus);
+        s.pendingSendStatus = {};
+        finishStatus();
 
         QVERIFY(backend.tokenDiscoveryJson().isEmpty());
         QCOMPARE(s.sendPrepares, 0);

@@ -5080,7 +5080,7 @@ Text {
             spacing: 14
 
             Text {
-                text: "Inspect token"
+                text: "Add token"
                 color: root.primary
                 font.pixelSize: 22
                 font.weight: Font.DemiBold
@@ -5233,8 +5233,65 @@ Text {
 
             Text {
                 Layout.fillWidth: true
-                text: "Read-only discovery · Testnet"
+                objectName: "tokenProgramTrustStatus"
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "ready"
+                text: tokenDialog.result
+                    && tokenDialog.result.programVerified === true
+                    ? "Program matches trusted deployment registry"
+                    : "Unverified program · Inspection only"
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
                 color: root.secondary
+                font.pixelSize: 12
+            }
+
+            Button {
+                id: initializeTokenAction
+                objectName: "initializeTokenButton"
+                Layout.fillWidth: true
+
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "ready"
+                    && tokenDialog.result.holdingStatus === "not_initialized"
+
+                enabled: tokenDialog.contextValid
+                    && visible
+                    && tokenDialog.result.programVerified === true
+                    && tokenDialog.result.executionSupported === true
+                    && !tokenDialog.result.initializationState
+
+                text: "Initialize holding"
+
+                onClicked: root.backend.prepareTokenInitialization()
+
+                background: Rectangle {
+                    radius: 10
+                    color: initializeTokenAction.enabled
+                        ? "#164039" : "#252B31"
+                    border.color: initializeTokenAction.enabled
+                        ? "#329A88" : root.line
+                }
+
+                contentItem: Text {
+                    text: initializeTokenAction.text
+                    color: initializeTokenAction.enabled
+                        ? root.primary : root.secondary
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: initializeTokenAction.visible
+                    && !initializeTokenAction.enabled
+                text: tokenDialog.result
+                    && tokenDialog.result.programVerified === true
+                    ? "Holding initialization awaits execution support."
+                    : "This token program is not trusted for transactions."
+                color: root.secondary
+                wrapMode: Text.WordWrap
                 font.pixelSize: 12
             }
 
