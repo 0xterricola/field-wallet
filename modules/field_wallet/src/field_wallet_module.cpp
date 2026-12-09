@@ -13,6 +13,7 @@
 #include "wallet_preparation_policy.h"
 #include "public_initial_key.h"
 #include "account_readiness.h"
+#include "token_discovery.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
@@ -2715,6 +2716,107 @@ std::string FieldWalletModule::wallet_get_public_account_readiness(
     if (!result.code.empty())
         out["code"] = result.code;
     return diagnosticDump("get_public_account_readiness", out);
+}
+
+std::string FieldWalletModule::wallet_discover_token(
+    const std::string& definition_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_discover_token"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("discover_token", account_read.status);
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("discover_token",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("approval_not_authorized");
+
+    if (!wallet_open_)
+        return fail("wallet_not_open");
+
+    if (!field::isAccountIdHex(definition_id))
+        return fail("invalid_definition_id");
+
+    if (verified_zone_id_ != field::kTokenDiscoveryZone)
+        return fail("unsupported_token_zone");
+
+    std::string lower_id = definition_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    const auto same_context = [&]() {
+        return wallet_open_ &&
+            verified_zone_id_ == zone &&
+            activeWalletScope() == scope;
+    };
+
+    logos::CallError error;
+    const auto owned =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok() || !owned.has_value())
+        return fail("lez_error");
+
+    for (const auto& id : {
+            lower_id, std::string(field::kTokenDiscoveryProgram)}) {
+        const auto account = field::findOwnedAccount(*owned, id);
+        if (account.has_value() &&
+            account->account_kind != field::AccountKind::Public)
+            return fail("account_not_public");
+    }
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    logos::CallError program_error;
+    const auto program = modules().lez_core.get_account_public(
+        field::kTokenDiscoveryProgram, &program_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!program_error.ok() ||
+        !field::matchesObservedTokenProgram(program))
+        return fail("token_program_unverified");
+
+    logos::CallError definition_error;
+    const auto raw = modules().lez_core.get_account_public(
+        lower_id, &definition_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!definition_error.ok())
+        return fail("lez_error");
+
+    const auto definition = field::discoverTokenDefinition(raw);
+
+    if (!definition)
+        return fail("token_definition_unverified");
+
+    nlohmann::json out = {
+        {"ok", true},
+        {"zoneId", zone},
+        {"definitionId", lower_id},
+        {"programId", field::kTokenDiscoveryProgram},
+        {"name", definition->name},
+        {"totalSupplyRaw",
+            field::tokenQuantityDecimal(definition->supply_le)},
+        {"mintable", definition->authority.has_value()},
+        {"executionSupported", false}
+    };
+
+    return diagnosticDump("discover_token", out);
 }
 
 std::string FieldWalletModule::wallet_create_public_account()

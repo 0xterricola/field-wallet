@@ -27,6 +27,7 @@ logos_test(
         test_token_transfer_codec.cpp
         test_token_holding_codec.cpp
         test_token_definition_codec.cpp
+        test_token_discovery.cpp
         test_owned_account.cpp
         test_approval_authorization.cpp
         test_wallet_preparation_policy.cpp
