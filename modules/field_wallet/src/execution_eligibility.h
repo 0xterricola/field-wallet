@@ -34,6 +34,7 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
     switch (kind) {
     case TransactionRequestKind::PublicNativeTransfer:
         return true;
+    case TransactionRequestKind::TokenInitializeHolding:
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
@@ -92,6 +93,8 @@ inline bool executionRequestUnchanged(
            now.destination_account_id == checked.destination_account_id &&
            now.destination_initial_key == checked.destination_initial_key &&
            now.amount_le16_hex == checked.amount_le16_hex &&
+           now.token_definition_id == checked.token_definition_id &&
+           now.token_program_id == checked.token_program_id &&
            now.signing_source == checked.signing_source &&
            now.wallet_storage_path == checked.wallet_storage_path &&
            now.caller_key == checked.caller_key &&

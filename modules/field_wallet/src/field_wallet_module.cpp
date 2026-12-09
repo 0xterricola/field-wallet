@@ -649,6 +649,8 @@ std::string simulateLezTransfer(
     logos::CallError& error)
 {
     switch (request.kind) {
+    case field::TransactionRequestKind::TokenInitializeHolding:
+        return {};
     case field::TransactionRequestKind::PublicNativeTransfer:
         return publicTransferCall(logos_modules, request, fee_params_json, true, error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
@@ -3860,6 +3862,8 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         std::string type;
 
         switch (request.kind) {
+        case field::TransactionRequestKind::TokenInitializeHolding:
+            continue;
         case field::TransactionRequestKind::PublicNativeTransfer:
             type = "public_native_transfer";
             break;

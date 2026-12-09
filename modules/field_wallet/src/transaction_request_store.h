@@ -33,7 +33,8 @@ enum class TransactionRequestKind {
     PublicNativeTransfer,
     PrivateToPublicNativeTransfer,
     PublicToOwnedPrivateNativeTransfer,
-    PrivateToOwnedPrivateNativeTransfer
+    PrivateToOwnedPrivateNativeTransfer,
+    TokenInitializeHolding
 };
 
 enum class TransactionOrigin {
@@ -82,6 +83,9 @@ struct TransactionRequest {
     // (journal v6). Not part of the transfer identity.
     std::string destination_initial_key;
     std::string amount_le16_hex;
+
+    std::string token_definition_id;
+    std::string token_program_id;
 
     TransactionRequestStatus status =
         TransactionRequestStatus::Pending;
@@ -165,8 +169,59 @@ inline bool isValidWalletExecutionRequest(
             request.signing_source == SigningSource::Keycard);
 }
 
+inline bool isValidTokenInitializationRequest(
+    const TransactionRequest& request)
+{
+    const auto valid_id = [](const std::string& id) {
+        return id.size() == 64 &&
+               id.find_first_not_of("0123456789abcdef") == std::string::npos &&
+               id.find_first_not_of('0') != std::string::npos;
+    };
+
+    return request.kind == TransactionRequestKind::TokenInitializeHolding &&
+           request.origin == TransactionOrigin::Wallet &&
+           request.account_kind == AccountKind::Public &&
+           request.signing_source == SigningSource::Software &&
+           !request.wallet_storage_path.empty() &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           valid_id(request.account_id) &&
+           valid_id(request.token_definition_id) &&
+           valid_id(request.token_program_id) &&
+           request.account_id != request.token_definition_id &&
+           request.account_id != request.token_program_id &&
+           request.token_definition_id != request.token_program_id &&
+           request.destination_account_id.empty() &&
+           request.destination_initial_key.empty() &&
+           request.amount_le16_hex.empty();
+}
+
 class TransactionRequestStore {
 public:
+
+    std::optional<std::uint64_t> createWalletTokenInitializeHolding(
+        const std::string& account_id,
+        const std::string& definition_id,
+        const std::string& program_id,
+        const std::string& wallet_storage_path)
+    {
+        TransactionRequest request;
+        request.id = next_id_;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind = TransactionRequestKind::TokenInitializeHolding;
+        request.account_kind = AccountKind::Public;
+        request.signing_source = SigningSource::Software;
+        request.wallet_storage_path = wallet_storage_path;
+        request.account_id = account_id;
+        request.token_definition_id = definition_id;
+        request.token_program_id = program_id;
+
+        if (!restore(request))
+            return std::nullopt;
+
+        return request.id;
+    }
 
     std::optional<std::uint64_t> createWalletPublicTransfer(
         const std::string& account_id,
@@ -585,6 +640,17 @@ public:
     bool restore(
         const TransactionRequest& request)
     {
+        const bool token_init =
+            request.kind == TransactionRequestKind::TokenInitializeHolding;
+
+        if (token_init) {
+            if (!isValidTokenInitializationRequest(request))
+                return false;
+        } else if (!request.token_definition_id.empty() ||
+                   !request.token_program_id.empty()) {
+            return false;
+        }
+
         if (request.id == 0 ||
             request.id ==
                 std::numeric_limits<std::uint64_t>::max() ||
@@ -595,7 +661,8 @@ public:
             // A persisted key must be canonical and derive the destination.
             !destinationInitialKeyValid(request.destination_initial_key,
                                         request.destination_account_id) ||
-            (request.origin == TransactionOrigin::Wallet &&
+            (!token_init &&
+             request.origin == TransactionOrigin::Wallet &&
              (!request.caller_key.empty() ||
               !request.module_name.empty() ||
               !request.module_instance.empty() ||
@@ -609,12 +676,14 @@ public:
                   std::string::npos ||
               request.signing_source == SigningSource::Unknown)) ||
             request.account_id.empty() ||
-            request.destination_account_id.empty() ||
-            request.amount_le16_hex.empty()) {
+            (!token_init &&
+             (request.destination_account_id.empty() ||
+              request.amount_le16_hex.empty()))) {
             return false;
         }
 
         const bool source_should_be_public =
+            token_init ||
             request.kind ==
                 TransactionRequestKind::PublicNativeTransfer ||
             request.kind ==

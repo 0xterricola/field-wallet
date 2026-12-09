@@ -13,7 +13,9 @@
 //     same scope therefore never separates them by zone: it fails closed.
 //   - sender, recipient: account_id, destination_account_id (hex, compared
 //     case-insensitively);
-//   - asset: every request kind is a native-token transfer;
+//   - asset: native token or the token program account;
+//   - initialization reserves the holding actor independently
+//     of the requested token definition;
 //   - route: the request kind (public, private to public, ...), which also
 //     fixes the source account kind;
 //   - exact amount: amount_le16_hex (compared case-insensitively).
@@ -68,6 +70,8 @@ inline const char* transferRouteName(TransactionRequestKind kind)
         return "public_to_owned_private";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private";
+    case TransactionRequestKind::TokenInitializeHolding:
+        return "token_initialize_holding";
     }
     return "";
 }
@@ -80,6 +84,21 @@ inline std::optional<TransferIdentity> transferIdentity(
     const TransactionRequest& request,
     const std::string& scope_zone_id)
 {
+    if (request.kind == TransactionRequestKind::TokenInitializeHolding) {
+        if (request.wallet_storage_path.empty() ||
+            !isAccountIdHex(request.account_id) ||
+            !isAccountIdHex(request.token_program_id))
+            return std::nullopt;
+
+        TransferIdentity identity;
+        identity.wallet_scope = request.wallet_storage_path;
+        identity.zone_id = detail::lowerAscii(scope_zone_id);
+        identity.sender = detail::lowerAscii(request.account_id);
+        identity.asset = detail::lowerAscii(request.token_program_id);
+        identity.route = "token_initialize_holding";
+        return identity;
+    }
+
     if (request.wallet_storage_path.empty() || request.account_id.empty() ||
         request.destination_account_id.empty() || request.amount_le16_hex.empty())
         return std::nullopt;
