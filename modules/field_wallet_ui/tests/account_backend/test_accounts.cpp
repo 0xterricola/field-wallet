@@ -314,6 +314,70 @@ private slots:
         QVERIFY(backend.sendCancelResult().isEmpty());
     }
 
+    void tokenCancellationRequiresMatchingRecoveredIdentity() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        auto& st = account_test::state;
+
+        const QJsonObject request{
+            {"requestId", 42},
+            {"kind", "token_initialize_holding"},
+            {"status", "pending"},
+            {"signingSource", "software"},
+            {"accountId", backend.accountId()},
+            {"tokenDefinitionId", QString(64, 'd')},
+            {"tokenProgramId", QString(64, 'e')},
+            {"destinationAccountId", ""},
+            {"destinationInitialKey", ""},
+            {"amountLe16Hex", ""}
+        };
+
+        st.sendRecoveryReply = account_test::encode({
+            {"ok", true},
+            {"requests", QJsonArray{request}}
+        });
+
+        backend.refreshPendingWalletTransactions();
+
+        QCOMPARE(QJsonDocument::fromJson(
+            backend.tokenPendingTransactionsJson().toUtf8())
+                .array().size(), 1);
+
+        QCOMPARE(QJsonDocument::fromJson(
+            backend.sendPendingTransactionsJson().toUtf8())
+                .array().size(), 0);
+
+        const int queriesBefore = st.sendStatusQueries;
+
+        backend.cancelPendingWalletTransaction(42);
+
+        QCOMPARE(st.sendStatusQueries, queriesBefore);
+        QCOMPARE(st.sendCancellations, 0);
+
+        auto status = request;
+        status.insert("ok", true);
+        status.insert("tokenProgramId", QString(64, 'f'));
+
+        st.sendStatusReply = account_test::encode(status);
+
+        backend.cancelPendingTokenInitialization(42);
+        account_test::finishSendStatus();
+
+        QCOMPARE(st.sendCancellations, 0);
+        QVERIFY(!backend.sendCancelError().isEmpty());
+
+        status.insert("tokenProgramId", QString(64, 'e'));
+        st.sendStatusReply = account_test::encode(status);
+
+        backend.cancelPendingTokenInitialization(42);
+        account_test::finishSendStatus();
+
+        QCOMPARE(st.sendCancellations, 1);
+        QCOMPARE(st.lastSendCancellationId, 42ULL);
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
     void nativeSendOldCallbackCannotOverwriteNewPreparation() {
         FieldWalletBackend backend;
 
@@ -1775,6 +1839,7 @@ private slots:
             {"totalSupplyRaw", "1000000000000"},
             {"mintable", false},
             {"programVerified", true},
+            {"previewSupported", true},
             {"executionSupported", false},
             {"holdingStatus", "not_initialized"}
         });
@@ -1866,6 +1931,52 @@ private slots:
                  QString("prepared"));
         QCOMPARE(result().value("requestId").toString(), QString("42"));
 
+        s.reviewReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 42},
+            {"feeReview", QJsonObject{
+                {"kind", "public"},
+                {"maxCharge", "1200"},
+                {"tip", "0"},
+                {"feeAtHead", "900"},
+                {"payer", "Payer1111"},
+                {"height", "1667"}
+            }}
+        });
+
+        const int reviewsBefore = s.reviews;
+
+        backend.reviewTokenInitialization();
+        backend.reviewTokenInitialization();
+        backend.reviewWalletSend(42);
+
+        QCOMPARE(s.reviews, reviewsBefore + 1);
+        QVERIFY(bool(s.pendingReview));
+
+        auto finishReview = std::move(s.pendingReview);
+        s.pendingReview = {};
+        finishReview();
+
+        QVERIFY(!backend.sendFeeReviewJson().isEmpty());
+
+        const auto reviewed = QJsonDocument::fromJson(
+            backend.sendFeeReviewJson().toUtf8()).object();
+
+        QCOMPARE(reviewed.value("requestId").toString(), QString("42"));
+        QCOMPARE(reviewed.value("maxCharge").toString(), QString("1200"));
+
+        backend.executeWalletSend("native-attempt", 42);
+        backend.executeTokenInitialization("token-attempt");
+
+        QCOMPARE(s.walletExecutes, 0);
+
+        backend.clearTokenDiscovery();
+
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QCOMPARE(s.walletExecutes, 0);
+
+
         backend.discoverToken(account, definition);
 
         discovery = std::move(s.pendingTokenDiscoveries.front());
@@ -1894,6 +2005,45 @@ private slots:
         QVERIFY(backend.tokenDiscoveryJson().isEmpty());
         QCOMPARE(s.sendPrepares, 0);
         QCOMPARE(s.walletExecutes, 0);
+
+        backend.discoverToken(account, definition);
+        discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        auto pending = QJsonDocument::fromJson(
+            s.sendStatusReply.toUtf8()).object();
+
+        pending.remove("ok");
+        pending.insert("destinationAccountId", "");
+        pending.insert("destinationInitialKey", "");
+        pending.insert("amountLe16Hex", "");
+
+        s.sendRecoveryReply = account_test::encode({
+            {"ok", true}, {"requests", QJsonArray{pending}}
+        });
+
+        backend.refreshPendingWalletTransactions();
+
+        const int queries = s.sendStatusQueries;
+
+        backend.resumePendingTokenInitialization(43);
+        QCOMPARE(s.sendStatusQueries, queries);
+
+        backend.resumePendingTokenInitialization(42);
+        backend.resumePendingTokenInitialization(42);
+
+        QCOMPARE(s.sendStatusQueries, queries + 1);
+        QVERIFY(s.pendingTokenInitializations.empty());
+
+        account_test::finishSendStatus();
+
+        QCOMPARE(result().value("initializationState").toString(),
+                 QString("prepared"));
+        QCOMPARE(result().value("requestId").toString(), QString("42"));
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QCOMPARE(s.walletExecutes, 0);
+
     }
 
     void tokenDiscoveryRejectsStaleAndInvalidRequests() {

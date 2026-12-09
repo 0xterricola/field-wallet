@@ -2919,13 +2919,17 @@ std::string FieldWalletModule::wallet_discover_token(
         {"definitionId", lower_id},
         {"programId", program_id},
         {"programVerified", program_verified},
+        {"previewSupported", program_verified &&
+            field::kTokenInitializationPreviewEnabled},
         {"name", definition->name},
         {"totalSupplyRaw",
             field::tokenQuantityDecimal(definition->supply_le)},
         {"mintable", definition->authority_known
             ? nlohmann::json(definition->authority.has_value())
             : nlohmann::json(nullptr)},
-        {"executionSupported", false}
+        {"executionSupported", program_verified &&
+            field::kTokenInitializationPreviewEnabled &&
+            field::kTokenInitializationSubmissionEnabled}
     };
 
     if (holding.balance_raw)

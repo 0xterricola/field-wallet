@@ -115,6 +115,10 @@ public slots:
     void discoverToken(QString accountId, QString definitionAddress) override;
     void clearTokenDiscovery() override;
     void prepareTokenInitialization() override;
+    void reviewTokenInitialization() override;
+    void executeTokenInitialization(QString attemptId) override;
+    void cancelPendingTokenInitialization(qulonglong requestId) override;
+    void resumePendingTokenInitialization(qulonglong requestId) override;
 
 private:
     void prepareWalletSendImpl(
@@ -158,6 +162,16 @@ private:
     void publishReceiveInitialKey(const QString& accountId, const QString& state,
                                   const QString& initialKey, const QString& code);
     bool m_sendPreparedForContext = false;
+    QString m_tokenReviewKey;
+    void verifyTokenInitializationRequest(
+        QJsonObject snapshot, qulonglong requestId);
+
+    void reviewPreparedTransaction(
+        qulonglong requestId, bool tokenOperation);
+    void executePreparedTransaction(
+        QString attemptId, qulonglong requestId, bool tokenOperation);
+    void cancelVerifiedPendingRequest(
+        qulonglong requestId, bool tokenOperation);
 
     void invalidateSendPreparation();
     void refreshExecutionAvailability();

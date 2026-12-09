@@ -5030,7 +5030,8 @@ Text {
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         padding: 24
-        closePolicy: Popup.CloseOnEscape
+        closePolicy: root.backend && root.backend.sendExecuteBusy
+            ? Popup.NoAutoClose : Popup.CloseOnEscape
 
         background: Rectangle {
             color: "#151B22"
@@ -5039,6 +5040,63 @@ Text {
         }
 
         property string accountId: ""
+        property string executionAttempt: ""
+
+        property bool cancellationRequested: false
+
+        readonly property var matchingPendingInitialization: {
+            if (!result)
+                return null
+
+            var matches = pendingInitializations.filter(function(request) {
+                return request.accountId === result.accountId
+                    && request.tokenDefinitionId === result.definitionId
+                    && request.tokenProgramId === result.programId
+            })
+
+            return matches.length === 1 ? matches[0] : null
+        }
+
+
+        readonly property var pendingInitializations: {
+            if (!root.backend)
+                return []
+
+            try {
+                var requests = JSON.parse(
+                    root.backend.tokenPendingTransactionsJson || "[]")
+
+                return Array.isArray(requests)
+                    ? requests.filter(function(request) {
+                        return request.kind === "token_initialize_holding"
+                            && request.accountId === accountId.toLowerCase()
+                            && request.status === "pending"
+                    })
+                    : []
+            } catch (error) {
+                return []
+            }
+        }
+
+        property int executionSequence: 0
+
+        readonly property var executionOutcome: {
+            if (!executionAttempt || !result || !root.backend)
+                return null
+
+            try {
+                var outcome = JSON.parse(
+                    root.backend.sendExecuteOutcome || "{}")
+
+                if (outcome.attempt !== executionAttempt
+                    || outcome.requestId !== result.requestId)
+                    return null
+
+                return outcome
+            } catch (error) {
+                return null
+            }
+        }
 
         readonly property bool contextValid:
             root.accountControlsEnabled
@@ -5065,7 +5123,10 @@ Text {
         }
 
         onOpened: {
+            executionAttempt = ""
+            cancellationRequested = false
             root.backend.clearTokenDiscovery()
+            root.backend.refreshPendingWalletTransactions()
             tokenDefinitionInput.text = ""
             tokenDefinitionInput.forceActiveFocus()
         }
@@ -5099,6 +5160,9 @@ Text {
                 Layout.fillWidth: true
                 placeholderText: "Base58 address"
                 maximumLength: 128
+                readOnly: !!tokenDialog.executionAttempt
+                    || (tokenDialog.result !== null
+                        && !!tokenDialog.result.initializationState)
                 selectByMouse: true
                 color: root.primary
                 placeholderTextColor: root.secondary
@@ -5144,6 +5208,9 @@ Text {
 
                 enabled: tokenDialog.contextValid
                     && tokenDefinitionInput.text.trim().length > 0
+                    && !tokenDialog.executionAttempt
+                    && (!tokenDialog.result
+                        || !tokenDialog.result.initializationState)
                     && (!tokenDialog.result
                         || tokenDialog.result.state !== "checking")
 
@@ -5258,12 +5325,21 @@ Text {
                 enabled: tokenDialog.contextValid
                     && visible
                     && tokenDialog.result.programVerified === true
-                    && tokenDialog.result.executionSupported === true
+                    && tokenDialog.result.previewSupported === true
                     && !tokenDialog.result.initializationState
 
-                text: "Initialize holding"
+                text: tokenDialog.matchingPendingInitialization
+                    ? "Resume initialization" : "Initialize holding"
 
-                onClicked: root.backend.prepareTokenInitialization()
+                onClicked: {
+                    var pending = tokenDialog.matchingPendingInitialization
+
+                    if (pending)
+                        root.backend.resumePendingTokenInitialization(
+                            Number(pending.requestId))
+                    else
+                        root.backend.prepareTokenInitialization()
+                }
 
                 background: Rectangle {
                     radius: 10
@@ -5286,17 +5362,316 @@ Text {
                 Layout.fillWidth: true
                 visible: initializeTokenAction.visible
                     && !initializeTokenAction.enabled
+                    && !tokenDialog.result.initializationState
                 text: tokenDialog.result
                     && tokenDialog.result.programVerified === true
-                    ? "Holding initialization awaits execution support."
+                    ? "Holding initialization awaits fee-preview support."
                     : "This token program is not trusted for transactions."
                 color: root.secondary
                 wrapMode: Text.WordWrap
                 font.pixelSize: 12
             }
 
+            Text {
+                Layout.fillWidth: true
+                visible: tokenDialog.result !== null
+                    && !!tokenDialog.result.initializationState
+                text: {
+                    if (!tokenDialog.result)
+                        return ""
+                    switch (tokenDialog.result.initializationState) {
+                    case "preparing":
+                        return "Preparing holding initialization..."
+                    case "verifying":
+                        return "Verifying prepared request..."
+                    case "prepared":
+                        return "Holding initialization prepared."
+                    case "preparation_unverified":
+                        return "Request status unknown. Do not retry."
+                    case "preparation_failed":
+                        return "Preparation refused."
+                    default:
+                        return ""
+                    }
+                }
+                color: root.secondary
+                wrapMode: Text.WordWrap
+            }
+
+            Button {
+                id: reviewTokenAction
+                objectName: "reviewTokenInitializationButton"
+                Layout.fillWidth: true
+
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.initializationState === "prepared"
+
+                enabled: visible
+                    && tokenDialog.contextValid
+                    && tokenDialog.result.programVerified === true
+                    && tokenDialog.result.previewSupported === true
+                    && !root.backend.sendReviewBusy
+                    && !root.backend.sendPreparedJson
+
+                text: root.backend.sendReviewBusy
+                    ? "Reviewing fee..." : "Review network fee"
+
+                onClicked: root.backend.reviewTokenInitialization()
+            }
+
+            Button {
+                objectName: "checkTokenInitializationStatusButton"
+                Layout.fillWidth: true
+
+                text: "Check request status"
+
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.initializationState === "prepared"
+                    && !!tokenDialog.result.requestId
+                    && !tokenDialog.executionAttempt
+
+                enabled: visible
+                    && tokenDialog.contextValid
+                    && !root.backend.sendReviewBusy
+                    && !root.backend.sendExecuteBusy
+                    && !root.backend.sendCancelBusy
+
+                onClicked: root.backend.reconcileWalletReview(
+                    Number(tokenDialog.result.requestId))
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+
+                readonly property var fee: {
+                    if (!tokenDialog.result)
+                        return null
+                    try {
+                        var prepared = JSON.parse(
+                            root.backend.sendPreparedJson || "{}")
+                        var review = JSON.parse(
+                            root.backend.sendFeeReviewJson || "{}")
+
+                        if (prepared.kind !== "token_initialize_holding"
+                            || prepared.requestId !== tokenDialog.result.requestId
+                            || review.requestId !== prepared.requestId
+                            || review.kind !== "public")
+                            return null
+
+                        return review
+                    } catch (error) {
+                        return null
+                    }
+                }
+
+                visible: fee !== null
+                spacing: 6
+
+                Text {
+                    text: "Maximum network fee: "
+                        + (parent.fee ? parent.fee.maxCharge : "")
+                        + " raw units"
+                    color: root.primary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    text: "Estimated fee: "
+                        + (parent.fee ? parent.fee.feeAtHead : "")
+                        + " raw units"
+                    color: root.secondary
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    text: "No token amount is transferred."
+                    color: root.secondary
+                }
+
+                Text {
+                    text: "Initialize this token holding using the selected "
+                        + "public account. Only the network fee is charged."
+                    color: root.secondary
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+
+                Button {
+                    id: confirmTokenAction
+                    objectName: "confirmTokenInitializationButton"
+                    Layout.fillWidth: true
+
+                    text: "Confirm initialization"
+
+                    enabled: parent.fee !== null
+                        && tokenDialog.contextValid
+                        && tokenDialog.result !== null
+                        && tokenDialog.result.programVerified === true
+                        && tokenDialog.result.executionSupported === true
+                        && root.backend.walletExecutionAvailable
+                        && !root.backend.sendExecuteBusy
+                        && !root.backend.sendReviewBusy
+                        && !tokenDialog.executionAttempt
+
+                    onClicked: {
+                        tokenDialog.executionSequence += 1
+                        tokenDialog.executionAttempt =
+                            "token-" + Date.now() + "-"
+                            + tokenDialog.executionSequence
+
+                        root.backend.executeTokenInitialization(
+                            tokenDialog.executionAttempt)
+                    }
+                }
+
+                Text {
+                    visible: !confirmTokenAction.enabled
+                        && !tokenDialog.executionAttempt
+                    text: "Transaction submission is unavailable."
+                    color: root.secondary
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Text {
+                objectName: "tokenInitializationOutcome"
+                Layout.fillWidth: true
+
+                visible: !!tokenDialog.executionAttempt
+
+                text: {
+                    var outcome = tokenDialog.executionOutcome
+
+                    if (!outcome)
+                        return root.backend.sendExecuteBusy
+                            ? "Submitting initialization..."
+                            : "Awaiting verified transaction outcome."
+
+                    switch (outcome.state) {
+                    case "submitted":
+                        return "Initialization submitted. "
+                            + "Inclusion is not yet verified."
+                    case "refused":
+                        return "Initialization refused."
+                    case "rejected":
+                        return "Transaction rejected."
+                    case "indeterminate":
+                        return "Transaction outcome unknown. Do not retry."
+                    default:
+                        return "Unable to verify transaction outcome."
+                    }
+                }
+
+                color: root.primary
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: tokenDialog.executionOutcome !== null
+                    && !!tokenDialog.executionOutcome.txHash
+
+                text: visible
+                    ? tokenDialog.executionOutcome.txHash : ""
+
+                color: root.secondary
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                font.pixelSize: 12
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: tokenDialog.pendingInitializations.length > 0
+                spacing: 6
+
+                Text {
+                    text: "Pending initializations"
+                    color: root.primary
+                    font.weight: Font.DemiBold
+                }
+
+                ListView {
+                    objectName: "pendingTokenInitializationList"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(
+                        126, tokenDialog.pendingInitializations.length * 42)
+
+                    clip: true
+                    spacing: 4
+                    model: tokenDialog.pendingInitializations
+
+                    delegate: RowLayout {
+                        required property var modelData
+
+                        width: ListView.view.width
+                        height: 38
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.tokenDefinitionId
+                            textFormat: Text.PlainText
+                            elide: Text.ElideMiddle
+                            color: root.secondary
+                            font.pixelSize: 12
+                        }
+
+                        Button {
+                            text: "Inspect"
+                            enabled: tokenDialog.contextValid
+                                && !tokenDialog.executionAttempt
+                                && !root.backend.sendCancelBusy
+                                && (!tokenDialog.result
+                                    || !tokenDialog.result.initializationState)
+
+                            onClicked: {
+                                tokenDefinitionInput.text =
+                                    modelData.tokenDefinitionId
+                            }
+                        }
+
+                        Button {
+                            text: "Cancel"
+                            enabled: tokenDialog.contextValid
+                                && !root.backend.sendCancelBusy
+                                && !root.backend.sendReviewBusy
+                                && !root.backend.sendExecuteBusy
+                                && !root.backend.sendPreparedJson
+                                && (!tokenDialog.result
+                                    || !tokenDialog.result.initializationState)
+
+                            onClicked: {
+                                tokenDialog.cancellationRequested = true
+                                root.backend.cancelPendingTokenInitialization(
+                                    Number(modelData.requestId))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: tokenDialog.cancellationRequested
+
+                text: root.backend.sendCancelBusy
+                    ? "Verifying cancellation..."
+                    : root.backend.sendCancelError
+                        || root.backend.sendCancelResult || ""
+
+                color: root.secondary
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+
             Button {
                 id: closeTokenAction
+                enabled: !root.backend.sendExecuteBusy
                 Layout.alignment: Qt.AlignRight
                 text: "Close"
 
