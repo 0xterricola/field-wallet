@@ -1840,6 +1840,19 @@ Rectangle {
             }
         }
 
+        Button {
+            objectName: "inspectTokenButton"
+            text: "Inspect token"
+            visible: root.liveAccountKind === "public"
+                && root.accountControlsEnabled
+            enabled: visible
+
+            onClicked: {
+                tokenDialog.accountId = root.liveAccountId
+                tokenDialog.open()
+            }
+        }
+
         // A possibly sent transaction that could not be recorded. Shown above
         // everything else, with what to do, and never dismissible.
         Rectangle {
@@ -4949,6 +4962,184 @@ Text {
                     root.backend.cancelPendingWalletTransaction(id)
                     cancelPendingDialog.close()
                 }
+            }
+        }
+    }
+
+    Popup {
+        id: tokenDialog
+        objectName: "tokenDiscoveryDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property string accountId: ""
+
+        readonly property bool contextValid:
+            root.accountControlsEnabled
+            && root.liveAccountKind === "public"
+            && root.liveAccountId === accountId
+
+        onContextValidChanged: {
+            if (!contextValid && visible)
+                close()
+        }
+
+        readonly property var result: {
+            if (!root.backend || !root.backend.tokenDiscoveryJson)
+                return null
+            try {
+                var value = JSON.parse(root.backend.tokenDiscoveryJson)
+                if (value.state === "ready"
+                    && value.accountId !== accountId.toLowerCase())
+                    return null
+                return value
+            } catch (error) {
+                return null
+            }
+        }
+
+        onOpened: {
+            root.backend.clearTokenDiscovery()
+            tokenDefinitionInput.text = ""
+            tokenDefinitionInput.forceActiveFocus()
+        }
+
+        onClosed: {
+            if (root.backend)
+                root.backend.clearTokenDiscovery()
+            tokenDefinitionInput.text = ""
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            Text {
+                text: "Inspect token"
+                color: root.primary
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Token definition address"
+                color: root.secondary
+                font.pixelSize: 13
+            }
+
+            TextField {
+                id: tokenDefinitionInput
+                objectName: "tokenDefinitionInput"
+                Layout.fillWidth: true
+                placeholderText: "Base58 address"
+                maximumLength: 128
+                selectByMouse: true
+
+                onTextChanged: {
+                    if (tokenDialog.opened && root.backend)
+                        root.backend.clearTokenDiscovery()
+                }
+            }
+
+            Button {
+                objectName: "discoverTokenButton"
+                text: tokenDialog.result
+                    && tokenDialog.result.state === "checking"
+                    ? "Checking..." : "Inspect"
+
+                enabled: tokenDialog.contextValid
+                    && tokenDefinitionInput.text.trim().length > 0
+                    && (!tokenDialog.result
+                        || tokenDialog.result.state !== "checking")
+
+                onClicked: root.backend.discoverToken(
+                    tokenDialog.accountId,
+                    tokenDefinitionInput.text.trim())
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "ready"
+                spacing: 8
+
+                Text {
+                    objectName: "discoveredTokenName"
+                    Layout.fillWidth: true
+                    text: tokenDialog.result
+                        ? tokenDialog.result.name || "" : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: root.primary
+                    font.pixelSize: 20
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Total supply (raw units): "
+                        + (tokenDialog.result
+                           ? tokenDialog.result.totalSupplyRaw || "" : "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: root.secondary
+                }
+
+                Text {
+                    objectName: "tokenHoldingStatus"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: root.primary
+
+                    text: {
+                        var r = tokenDialog.result
+                        if (!r)
+                            return ""
+                        switch (r.holdingStatus) {
+                        case "initialized":
+                            return "Balance (raw units): " + r.balanceRaw
+                        case "not_initialized":
+                            return "Token holding not initialized"
+                        case "conflicting_token":
+                            return "Account already holds another token"
+                        default:
+                            return "Unable to verify token holding"
+                        }
+                    }
+                }
+
+                Text {
+                    text: tokenDialog.result
+                        && tokenDialog.result.mintable
+                        ? "Mint authority present" : "No mint authority"
+                    color: root.secondary
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "unable_to_verify"
+                text: "Unable to verify token"
+                wrapMode: Text.WordWrap
+                color: root.secondary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Read-only discovery · Testnet"
+                color: root.secondary
+                font.pixelSize: 12
+            }
+
+            Button {
+                Layout.alignment: Qt.AlignRight
+                text: "Close"
+                onClicked: tokenDialog.close()
             }
         }
     }

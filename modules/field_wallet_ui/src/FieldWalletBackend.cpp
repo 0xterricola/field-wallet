@@ -2196,6 +2196,7 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
 void FieldWalletBackend::invalidateSendPreparation()
 {
+    clearTokenDiscovery();
     // Every account or wallet context change also drops the Receive key and
     // account readiness.
     invalidateReceiveInitialKey();
@@ -2427,6 +2428,167 @@ void FieldWalletBackend::refreshRecipientReadiness(QString recipient)
                     ? QStringLiteral("existence_unverified")
                     : QStringLiteral("readiness_invalid");
             publish(id, storage, owned, QString(), QStringLiteral("unable_to_verify"), code);
+        },
+        Timeout(60000));
+}
+
+void FieldWalletBackend::clearTokenDiscovery()
+{
+    ++m_tokenDiscoveryGeneration;
+    setTokenDiscoveryJson(QString());
+}
+
+void FieldWalletBackend::discoverToken(
+    QString accountId, QString definitionAddress)
+{
+    clearTokenDiscovery();
+    const quint64 generation = m_tokenDiscoveryGeneration;
+
+    const auto account =
+        field_wallet_ui::accountIdHexFromAddress(accountId);
+
+    const auto definition =
+        field_wallet_ui::accountIdHexFromAddress(definitionAddress);
+
+    const auto publish = [this](const QJsonObject& result) {
+        setTokenDiscoveryJson(QString::fromUtf8(
+            QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    };
+
+    const auto fail = [publish](const QString& code) {
+        publish({
+            {"state", "unable_to_verify"},
+            {"code", code}
+        });
+    };
+
+    if (!account || !definition) {
+        fail(QStringLiteral("invalid_address"));
+        return;
+    }
+
+    if (walletState() != QStringLiteral("open") ||
+        !accountsLoaded()) {
+        fail(QStringLiteral("wallet_not_ready"));
+        return;
+    }
+
+    const auto isOwnedPublic = [this](const QString& id) {
+        const auto accounts =
+            QJsonDocument::fromJson(accountsJson().toUtf8()).array();
+
+        for (const auto& value : accounts) {
+            const auto entry = value.toObject();
+
+            if (entry.value("accountId").toString().toLower() == id &&
+                entry.value("accountKind").toString() == "public")
+                return true;
+        }
+
+        return false;
+    };
+
+    const QString id = *account;
+    const QString token = *definition;
+    const QString storage = storagePath();
+
+    if (!isOwnedPublic(id)) {
+        fail(QStringLiteral("account_not_owned_public"));
+        return;
+    }
+
+    publish({
+        {"state", "checking"},
+        {"accountId", id},
+        {"definitionId", token}
+    });
+
+    m_logos->field_wallet.wallet_discover_tokenAsyncResult(
+        id, token,
+        [this, id, token, storage, generation,
+         publish, fail, isOwnedPublic](logos::AsyncResult<QString> outcome) {
+
+            if (generation != m_tokenDiscoveryGeneration ||
+                storagePath() != storage ||
+                walletState() != QStringLiteral("open") ||
+                !accountsLoaded() || !isOwnedPublic(id))
+                return;
+
+            QJsonObject result;
+
+            if (!outcome.ok() ||
+                !parseObject(outcome.value, result) ||
+                !result.value("ok").isBool()) {
+                fail(QStringLiteral("discovery_unavailable"));
+                return;
+            }
+
+            if (!result.value("ok").toBool()) {
+                fail(QStringLiteral("discovery_refused"));
+                return;
+            }
+
+            const QString zone = result.value("zoneId").toString();
+            const QString program = result.value("programId").toString();
+            const QString holding = result.value("holdingStatus").toString();
+
+            const auto validHex = [](const QString& value) {
+                return value.size() == 64 &&
+                    std::all_of(value.cbegin(), value.cend(), [](QChar ch) {
+                        return (ch >= '0' && ch <= '9') ||
+                               (ch >= 'a' && ch <= 'f');
+                    });
+            };
+
+            const auto validQuantity = [](const QJsonValue& value) {
+                if (!value.isString())
+                    return false;
+
+                const QString digits = value.toString();
+                const QString maximum =
+                    QStringLiteral("340282366920938463463374607431768211455");
+
+                if (digits.isEmpty() ||
+                    digits.size() > maximum.size() ||
+                    (digits.size() > 1 && digits.startsWith('0')))
+                    return false;
+
+                for (const QChar ch : digits)
+                    if (ch < '0' || ch > '9')
+                        return false;
+
+                return digits.size() < maximum.size() ||
+                       digits <= maximum;
+            };
+
+            if (result.value("accountId").toString() != id ||
+                result.value("definitionId").toString() != token ||
+                !validHex(zone) || !validHex(program) ||
+                (!m_readinessZone.isEmpty() && m_readinessZone != zone) ||
+                !result.value("name").isString() ||
+                !validQuantity(result.value("totalSupplyRaw")) ||
+                !result.value("mintable").isBool() ||
+                !result.value("executionSupported").isBool() ||
+                result.value("executionSupported").toBool()) {
+                fail(QStringLiteral("discovery_invalid"));
+                return;
+            }
+
+            if (holding == "initialized") {
+                if (!validQuantity(result.value("balanceRaw"))) {
+                    fail(QStringLiteral("discovery_invalid"));
+                    return;
+                }
+            } else if ((holding != "not_initialized" &&
+                        holding != "conflicting_token" &&
+                        holding != "unable_to_verify") ||
+                       result.contains("balanceRaw")) {
+                fail(QStringLiteral("discovery_invalid"));
+                return;
+            }
+
+            result.insert("state", "ready");
+            publish(result);
         },
         Timeout(60000));
 }

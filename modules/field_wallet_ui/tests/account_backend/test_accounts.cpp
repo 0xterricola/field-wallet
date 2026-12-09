@@ -1698,6 +1698,106 @@ private slots:
         QCOMPARE(account_test::state.sendPrepares, 0);
     }
 
+    // ---- Custom token discovery ----
+    void tokenDiscoveryNormalizesAddressAndPreservesBalance() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+
+        auto& s = account_test::state;
+        const QString account = backend.accountId();
+        const QString definition =
+            "87b129d11b2c21f3a82c9a62b56ab599516a9533e3eb1bc8104d2dff15f731b6";
+
+        const QString address =
+            "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+
+        QCOMPARE(backend.accountKind(), QString("public"));
+
+        const QString balance =
+            "340282366920938463463374607431768211455";
+
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", true},
+            {"accountId", account},
+            {"definitionId", definition},
+            {"zoneId", "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"},
+            {"programId", "bf6d3a49d4fcc1651feedb069e6c79c2254d40f9856be616de422920b7998026"},
+            {"name", "VESTTEST"},
+            {"totalSupplyRaw", "1000000000000"},
+            {"mintable", false},
+            {"executionSupported", false},
+            {"holdingStatus", "initialized"},
+            {"balanceRaw", balance}
+        });
+
+        backend.discoverToken(account, address);
+
+        const QStringList expected{account, definition};
+        QCOMPARE(s.tokenDiscoveryRequests, expected);
+
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+        auto finish = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        finish();
+
+        const auto result = QJsonDocument::fromJson(
+            backend.tokenDiscoveryJson().toUtf8()).object();
+
+        QCOMPARE(result.value("state").toString(), QString("ready"));
+        QCOMPARE(result.value("name").toString(), QString("VESTTEST"));
+        QCOMPARE(result.value("balanceRaw").toString(), balance);
+        QCOMPARE(s.sendPrepares, 0);
+    }
+
+    void tokenDiscoveryRejectsStaleAndInvalidRequests() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        auto& s = account_test::state;
+        const QString account = backend.accountId();
+        const QString definition(64, 'e');
+
+        backend.discoverToken(account, "invalid");
+        QVERIFY(s.tokenDiscoveryRequests.isEmpty());
+
+        backend.discoverToken(QString(64, 'f'), definition);
+        QVERIFY(s.tokenDiscoveryRequests.isEmpty());
+
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", false}, {"code", "lez_error"}
+        });
+
+        backend.discoverToken(account, definition);
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+
+        backend.clearTokenDiscovery();
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+
+        auto finish = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        finish();
+
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+
+        backend.discoverToken(account, definition);
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+
+        backend.selectAccount(
+            account == zerosId ? sevensId : zerosId);
+
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+
+        finish = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        finish();
+
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+        QCOMPARE(s.sendPrepares, 0);
+    }
+
     // ---- First-credit (keyed) send ----
     void keyedSendRoutesThroughInitialKeyApiAndVerifiesTheKey() {
         useKeyAccounts();

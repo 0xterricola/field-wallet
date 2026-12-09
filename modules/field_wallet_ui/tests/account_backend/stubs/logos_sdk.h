@@ -132,6 +132,11 @@ struct State {
     QMap<QString, QString> readinessReplies;
     QStringList readinessTransportFailures;
     QStringList readinessRequests;
+
+    QString tokenDiscoveryReply;
+    bool tokenDiscoveryTransportFailure = false;
+    QStringList tokenDiscoveryRequests;
+    std::vector<std::function<void()>> pendingTokenDiscoveries;
     std::vector<std::pair<QString, std::function<void()>>> pendingReadiness;
 };
 inline State state;
@@ -438,6 +443,26 @@ struct TestFieldWallet {
         if (!s.inventoryReply.isEmpty()) return s.inventoryReply;
         return account_test::encode({{"ok", true}, {"accounts", s.inventories.value(s.storage)}});
     }
+    template<class Callback>
+    void wallet_discover_tokenAsyncResult(
+        const QString& id, const QString& definition,
+        Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.tokenDiscoveryRequests << id << definition;
+
+        const QString reply = s.tokenDiscoveryReply;
+        const bool fail = s.tokenDiscoveryTransportFailure;
+
+        s.pendingTokenDiscoveries.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
     template<class Callback>
     void wallet_get_public_account_readinessAsyncResult(
         const QString& id, Callback cb, Timeout)

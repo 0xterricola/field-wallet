@@ -99,6 +99,7 @@ class FieldWalletBackend
     // the final dry run and the execution gates still decide. Cleared on
     // every account or wallet change.
     PROP(QString recipientReadinessJson READONLY)
+    PROP(QString tokenDiscoveryJson READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
@@ -124,6 +125,8 @@ class FieldWalletBackend
     SLOT(void refreshReceiveInitialKey(QString accountId))
     SLOT(void refreshAccountReadiness())
     SLOT(void refreshRecipientReadiness(QString recipient))
+    SLOT(void discoverToken(QString accountId, QString definitionAddress))
+    SLOT(void clearTokenDiscovery())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

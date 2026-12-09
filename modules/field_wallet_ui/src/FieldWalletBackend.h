@@ -112,6 +112,8 @@ public slots:
     void prepareWalletSendWithInitialKey(
         QString sender, QString recipient, QString initialKey, QString amountBaseUnits) override;
     void refreshRecipientReadiness(QString recipient) override;
+    void discoverToken(QString accountId, QString definitionAddress) override;
+    void clearTokenDiscovery() override;
 
 private:
     void prepareWalletSendImpl(
@@ -145,6 +147,7 @@ private:
     quint64 m_receiveKeyGeneration = 0;
     quint64 m_readinessGeneration = 0;
     quint64 m_recipientReadinessGeneration = 0;
+    quint64 m_tokenDiscoveryGeneration = 0;
     QString m_readinessStorage;
     QString m_readinessZone;
     QJsonObject m_readinessAccounts;

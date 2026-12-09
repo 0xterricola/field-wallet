@@ -49,6 +49,15 @@ Item {
         property string receiveInitialKeyJson: ""
         property string accountReadinessJson: ""
         property string recipientReadinessJson: ""
+        property string tokenDiscoveryJson: ""
+
+        function clearTokenDiscovery() {
+            tokenDiscoveryJson = ""
+        }
+
+        function discoverToken(accountId, definitionAddress) {
+            tokenDiscoveryJson = '{"state":"checking"}'
+        }
         property var prepareCalls: []
         function prepareWalletSend(a, r, amount) { prepareCalls = prepareCalls.concat([[a, r, "", amount]]) }
         function prepareWalletSendWithInitialKey(a, r, k, amount) { prepareCalls = prepareCalls.concat([[a, r, k, amount]]) }
