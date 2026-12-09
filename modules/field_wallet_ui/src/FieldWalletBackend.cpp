@@ -1540,6 +1540,12 @@ void FieldWalletBackend::selectAccount(QString selectedAccountId)
     setWalletError(QString());
     loadAccountsAndBalance(selectedAccountId);
     setAccountBusy(false);
+
+    if (m_readinessStorage == storagePath() &&
+        m_readinessAccounts.value(accountId()).toObject()
+            .value("state").toString() == QStringLiteral("ready"))
+        refreshTrackedAssets();
+
 }
 
 void FieldWalletBackend::renameAccount(QString selectedAccountId, QString displayName)
@@ -2307,6 +2313,10 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
 void FieldWalletBackend::invalidateSendPreparation()
 {
+    ++m_assetRefreshGeneration;
+    setTrackedAssetsJson(QStringLiteral("[]"));
+    setTrackedAssetsError(QString());
+
     clearTokenDiscovery();
     // Every account or wallet context change also drops the Receive key and
     // account readiness.
@@ -2342,6 +2352,10 @@ void FieldWalletBackend::invalidateSendPreparation()
 
 void FieldWalletBackend::invalidateAccountReadiness()
 {
+    ++m_assetRefreshGeneration;
+    setTrackedAssetsJson(QStringLiteral("[]"));
+    setTrackedAssetsError(QString());
+
     ++m_readinessGeneration;
     m_readinessStorage.clear();
     m_readinessZone.clear();
@@ -2458,6 +2472,19 @@ void FieldWalletBackend::refreshAccountReadiness()
                     entry.insert(QStringLiteral("code"), code);
                 m_readinessAccounts.insert(id, entry);
                 publishAccountReadiness();
+
+                bool complete = true;
+
+                for (const auto& value : m_readinessAccounts) {
+                    if (value.toObject().value("state").toString() ==
+                        QStringLiteral("checking")) {
+                        complete = false;
+                        break;
+                    }
+                }
+
+                if (complete)
+                    refreshTrackedAssets();
             },
             Timeout(60000));
     }
@@ -2724,6 +2751,407 @@ void FieldWalletBackend::verifyTokenInitializationRequest(
         Timeout(30000));
 }
 
+
+namespace {
+
+bool validAssetIdentity(const QString& value)
+{
+    return value.size() == 64 &&
+        value != QString(64, QChar('0')) &&
+        std::all_of(value.cbegin(), value.cend(), [](QChar ch) {
+            return (ch >= '0' && ch <= '9') ||
+                   (ch >= 'a' && ch <= 'f');
+        });
+}
+
+QString trackedAssetKey(
+    const QString& storage,
+    const QString& zone,
+    const QString& account)
+{
+    return walletMetadataKey(storage) +
+        QStringLiteral("trackedAssets/v1/") +
+        zone + QLatin1Char('/') + account;
+}
+
+bool validTrackedAssetEntry(const QString& entry)
+{
+    const auto parts = entry.split(QLatin1Char(':'));
+
+    return parts.size() == 2 &&
+        validAssetIdentity(parts[0]) &&
+        validAssetIdentity(parts[1]) &&
+        parts[0] != parts[1];
+}
+
+}
+
+void FieldWalletBackend::refreshTrackedAssets()
+{
+    const auto generation = ++m_assetRefreshGeneration;
+    setTrackedAssetsJson(QStringLiteral("[]"));
+    setTrackedAssetsError(QString());
+
+    const QString account = accountId().toLower();
+    const QString zone = m_readinessZone;
+
+    if (walletState() != QStringLiteral("open") ||
+        !accountsLoaded() || walletBusy() ||
+        walletSwitchBusy() || accountBusy() ||
+        accountKind() != QStringLiteral("public") ||
+        storagePath().isEmpty() ||
+        !validAssetIdentity(account) ||
+        !validAssetIdentity(zone))
+        return;
+
+    const auto settings = openDisplaySettings();
+
+    if (!settings) {
+        setTrackedAssetsError("Asset storage unavailable.");
+        return;
+    }
+
+    const auto entries = settings->value(
+        trackedAssetKey(storagePath(), zone, account))
+        .toStringList();
+
+    if (settings->status() != QSettings::NoError ||
+        entries.size() > 128) {
+        setTrackedAssetsError("Asset registry unavailable.");
+        return;
+    }
+
+    QJsonArray assets;
+    QSet<QString> seen;
+
+    for (const auto& entry : entries) {
+        if (!validTrackedAssetEntry(entry) ||
+            seen.contains(entry)) {
+            setTrackedAssetsError("Asset registry failed validation.");
+            return;
+        }
+
+        seen.insert(entry);
+        const auto parts = entry.split(QLatin1Char(':'));
+
+        assets.append(QJsonObject{
+            {"accountId", account},
+            {"zoneId", zone},
+            {"programId", parts[0]},
+            {"definitionId", parts[1]},
+            {"state", "unverified"}
+        });
+    }
+
+    setTrackedAssetsJson(QString::fromUtf8(
+        QJsonDocument(assets).toJson(QJsonDocument::Compact)));
+
+    if (!assets.isEmpty())
+        resolveNextTrackedAsset(
+            generation, storagePath(), account, zone, 0);
+}
+
+void FieldWalletBackend::trackDiscoveredToken()
+{
+    QJsonObject token;
+
+    if (!parseObject(tokenDiscoveryJson(), token) ||
+        token.value("state").toString() != "ready" ||
+        walletState() != QStringLiteral("open") ||
+        walletBusy() || walletSwitchBusy() || accountBusy() ||
+        !accountsLoaded() ||
+        accountKind() != QStringLiteral("public") ||
+        storagePath().isEmpty())
+        return;
+
+    const QString account = token.value("accountId").toString();
+    const QString zone = token.value("zoneId").toString();
+    const QString program = token.value("programId").toString();
+    const QString definition = token.value("definitionId").toString();
+
+    if (!validAssetIdentity(account) ||
+        !validAssetIdentity(zone) ||
+        !validAssetIdentity(program) ||
+        !validAssetIdentity(definition) ||
+        account != accountId().toLower() ||
+        zone != m_readinessZone ||
+        account == program || account == definition ||
+        program == definition)
+        return;
+
+    const auto settings = openDisplaySettings();
+
+    if (!settings) {
+        setTrackedAssetsError("Asset storage unavailable.");
+        return;
+    }
+
+    const QString key = trackedAssetKey(
+        storagePath(), zone, account);
+
+    auto entries = settings->value(key).toStringList();
+
+    QSet<QString> seen;
+
+    for (const auto& entry : entries) {
+        if (!validTrackedAssetEntry(entry) ||
+            seen.contains(entry)) {
+            setTrackedAssetsError("Asset registry failed validation.");
+            return;
+        }
+
+        seen.insert(entry);
+    }
+
+    const QString entry = program + QLatin1Char(':') + definition;
+
+    if (entries.size() > 128 ||
+        (!entries.contains(entry) && entries.size() >= 128)) {
+        setTrackedAssetsError("Asset registry capacity reached.");
+        return;
+    }
+
+    if (!entries.contains(entry))
+        entries.append(entry);
+
+    settings->setValue(key, entries);
+    settings->sync();
+
+    if (settings->status() != QSettings::NoError) {
+        setTrackedAssetsError("Could not save tracked asset.");
+        return;
+    }
+
+    refreshTrackedAssets();
+}
+
+
+namespace {
+
+bool validateTokenDiscovery(
+    QJsonObject& result,
+    const QString& id,
+    const QString& token,
+    const QString& expectedZone)
+{
+    const QString zone = result.value("zoneId").toString();
+    const QString program = result.value("programId").toString();
+    const QString holding = result.value("holdingStatus").toString();
+
+    const auto validHex = [](const QString& value) {
+        return value.size() == 64 &&
+            std::all_of(value.cbegin(), value.cend(), [](QChar ch) {
+                return (ch >= '0' && ch <= '9') ||
+                       (ch >= 'a' && ch <= 'f');
+            });
+    };
+
+    const auto validQuantity = [](const QJsonValue& value) {
+        if (!value.isString())
+            return false;
+
+        const QString digits = value.toString();
+        const QString maximum =
+            QStringLiteral("340282366920938463463374607431768211455");
+
+        if (digits.isEmpty() ||
+            digits.size() > maximum.size() ||
+            (digits.size() > 1 && digits.startsWith('0')))
+            return false;
+
+        for (const QChar ch : digits)
+            if (ch < '0' || ch > '9')
+                return false;
+
+        return digits.size() < maximum.size() ||
+               digits <= maximum;
+    };
+
+    if (result.value("accountId").toString() != id ||
+        result.value("definitionId").toString() != token ||
+        !validHex(zone) || !validHex(program) ||
+        (!expectedZone.isEmpty() && expectedZone != zone) ||
+        !result.value("name").isString() ||
+        !validQuantity(result.value("totalSupplyRaw")) ||
+        (!result.value("mintable").isBool() &&
+         !result.value("mintable").isNull()) ||
+        !result.value("executionSupported").isBool() ||
+        (result.value("executionSupported").toBool() &&
+        (result.value("programVerified") != QJsonValue(true) ||
+         result.value("previewSupported") != QJsonValue(true)))) {
+        return false;
+    }
+
+    if (holding == "initialized") {
+        if (!validQuantity(result.value("balanceRaw"))) {
+            return false;
+        }
+    } else if ((holding != "not_initialized" &&
+                holding != "conflicting_token" &&
+                holding != "unable_to_verify") ||
+               result.contains("balanceRaw")) {
+        return false;
+    }
+
+    result.insert("programVerified",
+        result.value("programVerified").isBool() &&
+        result.value("programVerified").toBool());
+
+    result.insert("previewSupported",
+        result.value("programVerified") == QJsonValue(true) &&
+        result.value("previewSupported") == QJsonValue(true));
+
+    result.insert("state", "ready");
+
+    return true;
+}
+
+}
+
+void FieldWalletBackend::removeTrackedAsset(
+    QString account, QString zone,
+    QString program, QString definition)
+{
+    if (walletState() != QStringLiteral("open") ||
+        !accountsLoaded() || walletBusy() ||
+        walletSwitchBusy() || accountBusy() ||
+        accountKind() != QStringLiteral("public") ||
+        storagePath().isEmpty() ||
+        account != accountId().toLower() ||
+        zone != m_readinessZone ||
+        !validAssetIdentity(account) ||
+        !validAssetIdentity(zone) ||
+        !validAssetIdentity(program) ||
+        !validAssetIdentity(definition))
+        return;
+
+    const auto settings = openDisplaySettings();
+
+    if (!settings) {
+        setTrackedAssetsError("Asset storage unavailable.");
+        return;
+    }
+
+    const QString key =
+        trackedAssetKey(storagePath(), zone, account);
+
+    auto entries = settings->value(key).toStringList();
+
+    if (settings->status() != QSettings::NoError ||
+        entries.size() > 128) {
+        setTrackedAssetsError("Asset registry unavailable.");
+        return;
+    }
+
+    QSet<QString> seen;
+
+    for (const auto& entry : entries) {
+        if (!validTrackedAssetEntry(entry) ||
+            seen.contains(entry)) {
+            setTrackedAssetsError("Asset registry failed validation.");
+            return;
+        }
+
+        seen.insert(entry);
+    }
+
+    const QString entry = program + QLatin1Char(':') + definition;
+
+    if (!entries.removeOne(entry))
+        return;
+
+    settings->setValue(key, entries);
+    settings->sync();
+
+    if (settings->status() != QSettings::NoError) {
+        setTrackedAssetsError("Could not remove tracked asset.");
+        return;
+    }
+
+    refreshTrackedAssets();
+}
+
+void FieldWalletBackend::resolveNextTrackedAsset(
+    quint64 generation, QString storage,
+    QString account, QString zone, int index)
+{
+    const auto current = [this, generation, storage, account, zone]() {
+        return generation == m_assetRefreshGeneration &&
+            storagePath() == storage &&
+            accountId().toLower() == account &&
+            m_readinessZone == zone &&
+            walletState() == QStringLiteral("open") &&
+            accountsLoaded() &&
+            accountKind() == QStringLiteral("public");
+    };
+
+    if (!current())
+        return;
+
+    const auto assets = QJsonDocument::fromJson(
+        trackedAssetsJson().toUtf8()).array();
+
+    if (index < 0 || index >= assets.size())
+        return;
+
+    const auto asset = assets.at(index).toObject();
+    const QString program = asset.value("programId").toString();
+    const QString definition = asset.value("definitionId").toString();
+
+    m_logos->field_wallet.wallet_discover_tokenAsyncResult(
+        account, definition,
+        [this, current, generation, storage, account, zone,
+         index, program, definition, asset](
+            logos::AsyncResult<QString> outcome) {
+
+            if (!current())
+                return;
+
+            auto updated = asset;
+            QJsonObject result;
+
+            updated.insert("state", "unavailable");
+
+            if (outcome.ok() &&
+                parseObject(outcome.value, result) &&
+                result.value("ok") == QJsonValue(true) &&
+                validateTokenDiscovery(
+                    result, account, definition, zone) &&
+                result.value("programId").toString() == program) {
+
+                updated.insert("name", result.value("name"));
+                updated.insert("holdingStatus",
+                    result.value("holdingStatus"));
+
+                if (result.value("programVerified") == QJsonValue(true)) {
+                    updated.insert("state", "ready");
+
+                    if (result.contains("balanceRaw"))
+                        updated.insert("balanceRaw",
+                            result.value("balanceRaw"));
+                } else {
+                    updated.insert("state", "unverified_program");
+                }
+            }
+
+            auto assets = QJsonDocument::fromJson(
+                trackedAssetsJson().toUtf8()).array();
+
+            if (index >= assets.size() ||
+                assets.at(index).toObject() != asset)
+                return;
+
+            assets.replace(index, updated);
+
+            setTrackedAssetsJson(QString::fromUtf8(
+                QJsonDocument(assets).toJson(QJsonDocument::Compact)));
+
+            resolveNextTrackedAsset(
+                generation, storage, account, zone, index + 1);
+        },
+        Timeout(60000));
+}
+
 void FieldWalletBackend::discoverToken(
     QString accountId, QString definitionAddress)
 {
@@ -2833,77 +3261,12 @@ void FieldWalletBackend::discoverToken(
                 return;
             }
 
-            const QString zone = result.value("zoneId").toString();
-            const QString program = result.value("programId").toString();
-            const QString holding = result.value("holdingStatus").toString();
-
-            const auto validHex = [](const QString& value) {
-                return value.size() == 64 &&
-                    std::all_of(value.cbegin(), value.cend(), [](QChar ch) {
-                        return (ch >= '0' && ch <= '9') ||
-                               (ch >= 'a' && ch <= 'f');
-                    });
-            };
-
-            const auto validQuantity = [](const QJsonValue& value) {
-                if (!value.isString())
-                    return false;
-
-                const QString digits = value.toString();
-                const QString maximum =
-                    QStringLiteral("340282366920938463463374607431768211455");
-
-                if (digits.isEmpty() ||
-                    digits.size() > maximum.size() ||
-                    (digits.size() > 1 && digits.startsWith('0')))
-                    return false;
-
-                for (const QChar ch : digits)
-                    if (ch < '0' || ch > '9')
-                        return false;
-
-                return digits.size() < maximum.size() ||
-                       digits <= maximum;
-            };
-
-            if (result.value("accountId").toString() != id ||
-                result.value("definitionId").toString() != token ||
-                !validHex(zone) || !validHex(program) ||
-                (!m_readinessZone.isEmpty() && m_readinessZone != zone) ||
-                !result.value("name").isString() ||
-                !validQuantity(result.value("totalSupplyRaw")) ||
-                (!result.value("mintable").isBool() &&
-                 !result.value("mintable").isNull()) ||
-                !result.value("executionSupported").isBool() ||
-                (result.value("executionSupported").toBool() &&
-                (result.value("programVerified") != QJsonValue(true) ||
-                 result.value("previewSupported") != QJsonValue(true)))) {
+            if (!validateTokenDiscovery(
+                    result, id, token, m_readinessZone)) {
                 fail(QStringLiteral("discovery_invalid"));
                 return;
             }
 
-            if (holding == "initialized") {
-                if (!validQuantity(result.value("balanceRaw"))) {
-                    fail(QStringLiteral("discovery_invalid"));
-                    return;
-                }
-            } else if ((holding != "not_initialized" &&
-                        holding != "conflicting_token" &&
-                        holding != "unable_to_verify") ||
-                       result.contains("balanceRaw")) {
-                fail(QStringLiteral("discovery_invalid"));
-                return;
-            }
-
-            result.insert("programVerified",
-                result.value("programVerified").isBool() &&
-                result.value("programVerified").toBool());
-
-            result.insert("previewSupported",
-                result.value("programVerified") == QJsonValue(true) &&
-                result.value("previewSupported") == QJsonValue(true));
-
-            result.insert("state", "ready");
             publish(result);
         },
         Timeout(60000));

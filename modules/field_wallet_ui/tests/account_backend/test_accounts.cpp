@@ -1817,6 +1817,100 @@ private slots:
         QCOMPARE(s.sendPrepares, 0);
     }
 
+    void trackedAssetsPersistWithoutCachingBalances() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        readyReply(zerosId, zoneA);
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        account_test::state.displayFile = profile.filePath("assets.ini");
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+
+        auto& s = account_test::state;
+        const QString account = backend.accountId();
+        const QString definition(64, 'e');
+        const QString program =
+            "bf6d3a49d4fcc1651feedb069e6c79c2254d40f9856be616de422920b7998026";
+
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", true},
+            {"accountId", account},
+            {"definitionId", definition},
+            {"zoneId", zoneA},
+            {"programId", program},
+            {"name", "VESTTEST"},
+            {"totalSupplyRaw", "1000000000000"},
+            {"mintable", false},
+            {"programVerified", true},
+            {"previewSupported", true},
+            {"executionSupported", false},
+            {"holdingStatus", "initialized"},
+            {"balanceRaw", "340282366920938463463374607431768211455"}
+        });
+
+        backend.discoverToken(account, definition);
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+        auto discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+
+        const auto assets = [&]() {
+            return QJsonDocument::fromJson(
+                backend.trackedAssetsJson().toUtf8()).array();
+        };
+
+        QCOMPARE(readiness(backend).value("zoneId").toString(), zoneA);
+        backend.trackDiscoveredToken();
+        QCOMPARE(assets().size(), 1);
+        QCOMPARE(assets().at(0).toObject().value("state").toString(),
+                 QString("unverified"));
+
+        backend.trackDiscoveredToken();
+        QCOMPARE(assets().size(), 1);
+
+        auto pending = std::move(s.pendingTokenDiscoveries);
+        s.pendingTokenDiscoveries.clear();
+
+        for (auto& callback : pending)
+            callback();
+
+        QCOMPARE(assets().size(), 1);
+        QCOMPARE(assets().at(0).toObject().value("state").toString(),
+                 QString("ready"));
+        QCOMPARE(assets().at(0).toObject().value("balanceRaw").toString(),
+                 QString("340282366920938463463374607431768211455"));
+
+        QSettings settings(s.displayFile, QSettings::IniFormat);
+
+        const auto keys = settings.allKeys().filter("trackedAssets/v1/");
+        QCOMPARE(keys.size(), 1);
+        QCOMPARE(settings.value(keys.front()).toStringList(),
+                 QStringList{program + ":" + definition});
+
+        backend.refreshTrackedAssets();
+        QCOMPARE(assets().size(), 1);
+        QCOMPARE(assets().at(0).toObject().value("state").toString(),
+                 QString("unverified"));
+
+        const QString zone =
+            assets().at(0).toObject().value("zoneId").toString();
+
+        backend.removeTrackedAsset(account, zone, program, definition);
+        QVERIFY(assets().isEmpty());
+
+        pending = std::move(s.pendingTokenDiscoveries);
+        s.pendingTokenDiscoveries.clear();
+
+        for (auto& callback : pending)
+            callback();
+
+        QVERIFY(assets().isEmpty());
+        QCOMPARE(s.walletExecutes, 0);
+    }
+
     void tokenInitializationCorrelatesPreparationAndRejectsStaleReplies() {
         useKeyAccounts();
         FieldWalletBackend backend;

@@ -114,6 +114,11 @@ public slots:
     void refreshRecipientReadiness(QString recipient) override;
     void discoverToken(QString accountId, QString definitionAddress) override;
     void clearTokenDiscovery() override;
+    void refreshTrackedAssets() override;
+    void trackDiscoveredToken() override;
+    void removeTrackedAsset(
+        QString account, QString zone,
+        QString program, QString definition) override;
     void prepareTokenInitialization() override;
     void reviewTokenInitialization() override;
     void executeTokenInitialization(QString attemptId) override;
@@ -163,6 +168,11 @@ private:
                                   const QString& initialKey, const QString& code);
     bool m_sendPreparedForContext = false;
     QString m_tokenReviewKey;
+    quint64 m_assetRefreshGeneration = 0;
+
+    void resolveNextTrackedAsset(
+        quint64 generation, QString storage,
+        QString account, QString zone, int index);
     void verifyTokenInitializationRequest(
         QJsonObject snapshot, qulonglong requestId);
 

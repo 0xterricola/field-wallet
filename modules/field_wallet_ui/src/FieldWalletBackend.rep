@@ -100,6 +100,8 @@ class FieldWalletBackend
     // every account or wallet change.
     PROP(QString recipientReadinessJson READONLY)
     PROP(QString tokenDiscoveryJson READONLY)
+    PROP(QString trackedAssetsJson READONLY)
+    PROP(QString trackedAssetsError READONLY)
     PROP(QString tokenPendingTransactionsJson READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
@@ -128,6 +130,9 @@ class FieldWalletBackend
     SLOT(void refreshRecipientReadiness(QString recipient))
     SLOT(void discoverToken(QString accountId, QString definitionAddress))
     SLOT(void clearTokenDiscovery())
+    SLOT(void refreshTrackedAssets())
+    SLOT(void trackDiscoveredToken())
+    SLOT(void removeTrackedAsset(QString account, QString zone, QString program, QString definition))
     SLOT(void prepareTokenInitialization())
     SLOT(void reviewTokenInitialization())
     SLOT(void executeTokenInitialization(QString attemptId))

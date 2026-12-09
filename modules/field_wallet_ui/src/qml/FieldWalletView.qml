@@ -2012,11 +2012,25 @@ Rectangle {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text {
-                        text: "Assets"
-                        color: root.primary
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        width: parent.width
+
+                        Text {
+                            text: "Assets"
+                            color: root.primary
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            objectName: "refreshTrackedAssetsButton"
+                            text: "Refresh"
+                            visible: root.liveAccountKind === "public"
+                            enabled: root.accountControlsEnabled
+                            onClicked: root.backend.refreshTrackedAssets()
+                        }
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
 
@@ -2065,6 +2079,92 @@ Rectangle {
                             }
                         }
                     }
+                    Text {
+                        width: parent.width
+                        visible: text.length > 0
+                        text: root.backend
+                            ? root.backend.trackedAssetsError || ""
+                            : ""
+                        color: root.secondary
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                    }
+
+                    ListView {
+                        objectName: "trackedAssetsList"
+                        width: parent.width
+                        height: Math.max(0, parent.height - y)
+                        clip: true
+                        spacing: 4
+
+                        model: {
+                            if (!root.backend ||
+                                root.liveAccountKind !== "public")
+                                return []
+
+                            try {
+                                var items = JSON.parse(
+                                    root.backend.trackedAssetsJson || "[]")
+                                return Array.isArray(items) ? items : []
+                            } catch (error) {
+                                return []
+                            }
+                        }
+
+                        delegate: RowLayout {
+                            required property var modelData
+                            width: ListView.view.width
+                            height: 48
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                        || modelData.definitionId
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: {
+                                        if (modelData.state === "ready") {
+                                            if (modelData.holdingStatus === "initialized")
+                                                return modelData.balanceRaw + " raw units"
+                                            if (modelData.holdingStatus === "not_initialized")
+                                                return "Holding not initialized"
+                                            return "Holding unavailable"
+                                        }
+                                        if (modelData.state === "unverified_program")
+                                            return "Unverified program"
+                                        return modelData.state === "unverified"
+                                            ? "Awaiting verification"
+                                            : "Balance unavailable"
+                                    }
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            Button {
+                                text: "Hide"
+                                enabled: root.accountControlsEnabled
+                                onClicked: root.backend.removeTrackedAsset(
+                                    modelData.accountId,
+                                    modelData.zoneId,
+                                    modelData.programId,
+                                    modelData.definitionId)
+                            }
+                        }
+                    }
+
                 }
             }
 
@@ -5667,6 +5767,21 @@ Text {
                 color: root.secondary
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+            }
+
+            Button {
+                objectName: "trackDiscoveredTokenButton"
+                Layout.fillWidth: true
+                text: "Track in Assets"
+
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "ready"
+
+                enabled: visible
+                    && tokenDialog.contextValid
+                    && !root.backend.sendExecuteBusy
+
+                onClicked: root.backend.trackDiscoveredToken()
             }
 
             Button {
