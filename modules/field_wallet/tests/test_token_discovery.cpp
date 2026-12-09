@@ -15,6 +15,12 @@ std::string accountWithActor(
     }.dump();
 }
 
+const std::string kProgram(64, 'c');
+const std::string kZone(64, 'd');
+const std::string kHeader =
+    "00" + std::string(64, 'a') +
+    std::string(64, 'b') + "00";
+
 const std::string kVesttest =
     "000800000056455354544553540010a5d4e8000000000000000000000000";
 
@@ -23,7 +29,7 @@ const std::string kVesttest =
 LOGOS_TEST(token_discovery_reads_vesttest)
 {
     const auto token = field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, kVesttest));
+        accountWithActor(kProgram, kVesttest), kProgram);
 
     LOGOS_ASSERT_TRUE(token.has_value());
     LOGOS_ASSERT_EQ(token->name, std::string("VESTTEST"));
@@ -37,46 +43,46 @@ LOGOS_TEST(token_discovery_reads_vesttest)
 LOGOS_TEST(token_discovery_refuses_wrong_program)
 {
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(std::string(64, 'a'), kVesttest)).has_value());
+        accountWithActor(std::string(64, 'a'), kVesttest), kProgram).has_value());
 }
 
 LOGOS_TEST(token_discovery_refuses_duplicate_actor)
 {
     auto account = nlohmann::json::parse(
-        accountWithActor(field::kTokenDiscoveryProgram, kVesttest));
+        accountWithActor(kProgram, kVesttest));
     const auto actor = account["actor_states"][0];
     account["actor_states"].push_back(actor);
 
     LOGOS_ASSERT_FALSE(
-        field::discoverTokenDefinition(account.dump()).has_value());
+        field::discoverTokenDefinition(account.dump(), kProgram).has_value());
 }
 
 LOGOS_TEST(token_discovery_refuses_unverified_state)
 {
-    LOGOS_ASSERT_FALSE(field::discoverTokenDefinition("").has_value());
-    LOGOS_ASSERT_FALSE(field::discoverTokenDefinition("{}").has_value());
+    LOGOS_ASSERT_FALSE(field::discoverTokenDefinition("", kProgram).has_value());
+    LOGOS_ASSERT_FALSE(field::discoverTokenDefinition("{}", kProgram).has_value());
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, "zz")).has_value());
+        accountWithActor(kProgram, "zz"), kProgram).has_value());
 }
 
-LOGOS_TEST(token_discovery_checks_observed_loader_header)
+LOGOS_TEST(token_discovery_checks_loader_header_structure)
 {
     std::string loader;
     for (unsigned i = 0; i < 32; ++i)
         loader += "fe";
 
-    LOGOS_ASSERT_TRUE(field::matchesObservedTokenProgram(
-        accountWithActor(loader, field::kObservedTokenHeader)));
+    LOGOS_ASSERT_TRUE(field::hasCompatibleProgramHeader(
+        accountWithActor(loader, kHeader)));
 
-    std::string changed = field::kObservedTokenHeader;
-    changed[2] = '0';
+    std::string changed = kHeader;
+    changed[1] = '2';
 
-    LOGOS_ASSERT_FALSE(field::matchesObservedTokenProgram(
+    LOGOS_ASSERT_FALSE(field::hasCompatibleProgramHeader(
         accountWithActor(loader, changed)));
 
-    LOGOS_ASSERT_FALSE(field::matchesObservedTokenProgram(
+    LOGOS_ASSERT_FALSE(field::hasCompatibleProgramHeader(
         accountWithActor(std::string(64, 'a'),
-                         field::kObservedTokenHeader)));
+                         kHeader)));
 }
 
 
@@ -85,7 +91,7 @@ LOGOS_TEST(token_inspection_detects_uninitialized_holding)
     const auto result = field::inspectTokenHolding(
         accountWithActor(std::string(64, '0'),
                          std::string(32, '0')),
-        std::string(64, 'a'));
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("not_initialized"));
     LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
@@ -94,9 +100,9 @@ LOGOS_TEST(token_inspection_detects_uninitialized_holding)
 LOGOS_TEST(token_inspection_preserves_zero_balance)
 {
     const auto result = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram,
+        accountWithActor(kProgram,
             "01" + std::string(64, 'a') + std::string(32, '0')),
-        std::string(64, 'a'));
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("initialized"));
     LOGOS_ASSERT_TRUE(result.balance_raw.has_value());
@@ -106,9 +112,9 @@ LOGOS_TEST(token_inspection_preserves_zero_balance)
 LOGOS_TEST(token_inspection_preserves_full_width_balance)
 {
     const auto result = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram,
+        accountWithActor(kProgram,
             "01" + std::string(64, 'a') + std::string(32, 'f')),
-        std::string(64, 'a'));
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("initialized"));
     LOGOS_ASSERT_TRUE(result.balance_raw.has_value());
@@ -119,9 +125,9 @@ LOGOS_TEST(token_inspection_preserves_full_width_balance)
 LOGOS_TEST(token_inspection_detects_conflicting_definition)
 {
     const auto result = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram,
+        accountWithActor(kProgram,
             "01" + std::string(64, 'b') + std::string(32, '0')),
-        std::string(64, 'a'));
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("conflicting_token"));
     LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
@@ -134,12 +140,12 @@ LOGOS_TEST(token_inspection_refuses_ambiguous_responses)
     for (const auto& raw : {
             std::string(),
             std::string("{}"),
-            accountWithActor(field::kTokenDiscoveryProgram, "zz"),
-            accountWithActor(field::kTokenDiscoveryProgram, kVesttest),
-            accountWithActor(field::kTokenDiscoveryProgram,
+            accountWithActor(kProgram, "zz"),
+            accountWithActor(kProgram, kVesttest),
+            accountWithActor(kProgram,
                 "00" + definition + std::string(32, '0'))}) {
 
-        const auto result = field::inspectTokenHolding(raw, definition);
+        const auto result = field::inspectTokenHolding(raw, definition, kProgram);
         LOGOS_ASSERT_EQ(result.status, std::string("unable_to_verify"));
         LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
     }
@@ -148,14 +154,14 @@ LOGOS_TEST(token_inspection_refuses_ambiguous_responses)
 LOGOS_TEST(token_inspection_refuses_duplicate_actor)
 {
     auto account = nlohmann::json::parse(
-        accountWithActor(field::kTokenDiscoveryProgram,
+        accountWithActor(kProgram,
             "01" + std::string(64, 'a') + std::string(32, '0')));
 
     const auto actor = account["actor_states"][0];
     account["actor_states"].push_back(actor);
 
     const auto result = field::inspectTokenHolding(
-        account.dump(), std::string(64, 'a'));
+        account.dump(), std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("unable_to_verify"));
     LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
@@ -167,25 +173,25 @@ LOGOS_TEST(token_discovery_reports_specific_failures)
     std::string reason;
 
     LOGOS_ASSERT_FALSE(
-        field::discoverTokenDefinition("", &reason).has_value());
+        field::discoverTokenDefinition("", kProgram, &reason).has_value());
     LOGOS_ASSERT_EQ(reason, std::string("token_account_unavailable"));
 
     LOGOS_ASSERT_FALSE(
-        field::discoverTokenDefinition("{}", &reason).has_value());
+        field::discoverTokenDefinition("{}", kProgram, &reason).has_value());
     LOGOS_ASSERT_EQ(reason, std::string("token_account_malformed"));
 
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(std::string(64, 'a'), kVesttest),
+        accountWithActor(std::string(64, 'a'), kVesttest), kProgram,
         &reason).has_value());
     LOGOS_ASSERT_EQ(reason, std::string("token_actor_missing"));
 
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, "00"),
+        accountWithActor(kProgram, "00"), kProgram,
         &reason).has_value());
     LOGOS_ASSERT_EQ(reason, std::string("token_definition_invalid"));
 
     LOGOS_ASSERT_TRUE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, kVesttest),
+        accountWithActor(kProgram, kVesttest), kProgram,
         &reason).has_value());
     LOGOS_ASSERT_TRUE(reason.empty());
 }
@@ -196,12 +202,12 @@ LOGOS_TEST(token_discovery_distinguishes_actor_state_variants)
         "001b000000" + std::string(54, '4') + std::string(34, '0');
 
     LOGOS_ASSERT_TRUE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, definition))
+        accountWithActor(kProgram, definition), kProgram)
         .has_value());
 
     const auto holding = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram, definition),
-        std::string(64, 'a'));
+        accountWithActor(kProgram, definition),
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(holding.status, std::string("unable_to_verify"));
 }
@@ -209,8 +215,8 @@ LOGOS_TEST(token_discovery_distinguishes_actor_state_variants)
 LOGOS_TEST(token_inspection_accepts_empty_actor_state)
 {
     const auto result = field::inspectTokenHolding(
-        accountWithActor(field::kTokenDiscoveryProgram, ""),
-        std::string(64, 'a'));
+        accountWithActor(kProgram, ""),
+        std::string(64, 'a'), kProgram);
 
     LOGOS_ASSERT_EQ(result.status, std::string("not_initialized"));
     LOGOS_ASSERT_FALSE(result.balance_raw.has_value());
@@ -223,14 +229,68 @@ LOGOS_TEST(token_discovery_keeps_schema_selection_strict)
     std::string reason;
 
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram, modern),
+        accountWithActor(kProgram, modern), kProgram,
         &reason).has_value());
 
     LOGOS_ASSERT_EQ(reason, std::string("token_definition_invalid"));
 
     // Truncation and trailing bytes must remain invalid.
     LOGOS_ASSERT_FALSE(field::discoverTokenDefinition(
-        accountWithActor(field::kTokenDiscoveryProgram,
-                         kVesttest.substr(0, kVesttest.size() - 2)))
+        accountWithActor(kProgram,
+                         kVesttest.substr(0, kVesttest.size() - 2)), kProgram)
         .has_value());
+}
+
+
+LOGOS_TEST(token_registry_supports_multiple_deployments)
+{
+    const std::string second(64, 'e');
+
+    const nlohmann::json entry = {
+        {"zoneId", kZone},
+        {"programId", kProgram},
+        {"loaderHeader", kHeader},
+        {"abi", "actor_v04"}
+    };
+
+    auto alternate = entry;
+    alternate["programId"] = second;
+
+    nlohmann::json doc = {
+        {"version", 1},
+        {"deployments", nlohmann::json::array({entry, alternate})}
+    };
+
+    const auto registry = field::parseTokenProgramRegistry(doc.dump());
+    LOGOS_ASSERT_TRUE(registry.has_value());
+
+    std::string loader;
+    for (unsigned i = 0; i < 32; ++i)
+        loader += "fe";
+
+    const auto state = accountWithActor(loader, kHeader);
+
+    LOGOS_ASSERT_TRUE(field::matchesTrustedTokenProgram(
+        *registry, kZone, kProgram, state));
+
+    LOGOS_ASSERT_TRUE(field::matchesTrustedTokenProgram(
+        *registry, kZone, second, state));
+
+    LOGOS_ASSERT_FALSE(field::matchesTrustedTokenProgram(
+        *registry, std::string(64, 'a'), kProgram, state));
+
+    LOGOS_ASSERT_FALSE(field::matchesTrustedTokenProgram(
+        *registry, kZone, std::string(64, 'b'), state));
+
+    auto changed = kHeader;
+    changed[2] = '9';
+
+    LOGOS_ASSERT_FALSE(field::matchesTrustedTokenProgram(
+        *registry, kZone, kProgram,
+        accountWithActor(loader, changed)));
+
+    doc["deployments"].push_back(entry);
+
+    LOGOS_ASSERT_FALSE(
+        field::parseTokenProgramRegistry(doc.dump()).has_value());
 }

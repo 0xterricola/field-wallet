@@ -2787,8 +2787,8 @@ std::string FieldWalletModule::wallet_discover_token(
     if (!field::isAccountIdHex(definition_id))
         return fail("invalid_definition_id");
 
-    if (verified_zone_id_ != field::kTokenDiscoveryZone)
-        return fail("unsupported_token_zone");
+    if (!field::detail::isLowerHexString(verified_zone_id_, 64))
+        return fail("token_zone_unverified");
 
     std::string lower_id = definition_id;
     for (char& c : lower_id) {
@@ -2827,27 +2827,15 @@ std::string FieldWalletModule::wallet_discover_token(
     if (selected->account_kind != field::AccountKind::Public)
         return fail("account_not_public");
 
-    for (const auto& id : {
-            lower_id, std::string(field::kTokenDiscoveryProgram)}) {
-        const auto account = field::findOwnedAccount(*owned, id);
-        if (account.has_value() &&
-            account->account_kind != field::AccountKind::Public)
-            return fail("account_not_public");
-    }
+    const auto definition_account =
+        field::findOwnedAccount(*owned, lower_id);
+
+    if (definition_account &&
+        definition_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
 
     if (!same_context())
         return fail("wallet_context_changed");
-
-    logos::CallError program_error;
-    const auto program = modules().lez_core.get_account_public(
-        field::kTokenDiscoveryProgram, &program_error);
-
-    if (!same_context())
-        return fail("wallet_context_changed");
-
-    if (!program_error.ok() ||
-        !field::matchesObservedTokenProgram(program))
-        return fail("token_program_unverified");
 
     logos::CallError definition_error;
     const auto raw = modules().lez_core.get_account_public(
@@ -2859,12 +2847,58 @@ std::string FieldWalletModule::wallet_discover_token(
     if (!definition_error.ok())
         return fail("lez_error");
 
-    std::string definition_error_code;
-    const auto definition =
-        field::discoverTokenDefinition(raw, &definition_error_code);
+    if (!field::isLezPublicAccountJson(raw))
+        return fail("token_account_malformed");
+
+    const auto definition_state = nlohmann::json::parse(raw);
+
+    std::string program_id;
+    std::optional<field::FungibleTokenDefinition> definition;
+
+    for (const auto& actor : definition_state["actor_states"]) {
+        const auto candidate = actor["program"].get<std::string>();
+
+        const auto decoded =
+            field::discoverTokenDefinition(raw, candidate);
+
+        if (!decoded)
+            continue;
+
+        if (definition)
+            return fail("token_actor_ambiguous");
+
+        definition = decoded;
+        program_id = candidate;
+    }
 
     if (!definition)
-        return fail(definition_error_code.c_str());
+        return fail("token_definition_invalid");
+
+    const auto program_account =
+        field::findOwnedAccount(*owned, program_id);
+
+    if (program_account &&
+        program_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+
+    logos::CallError program_error;
+    const auto program = modules().lez_core.get_account_public(
+        program_id, &program_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!program_error.ok() ||
+        !field::hasCompatibleProgramHeader(program))
+        return fail("token_program_incompatible");
+
+    const auto registry =
+        field::loadTokenProgramRegistry(instancePersistencePath());
+
+    const bool program_verified = registry.has_value() &&
+        field::matchesTrustedTokenProgram(
+            *registry, zone, program_id, program);
+
 
     logos::CallError holding_error;
     const auto holding_raw = modules().lez_core.get_account_public(
@@ -2875,7 +2909,7 @@ std::string FieldWalletModule::wallet_discover_token(
 
     const auto holding = field::inspectTokenHolding(
         holding_error.ok() ? holding_raw : std::string(),
-        lower_id);
+        lower_id, program_id);
 
     nlohmann::json out = {
         {"accountId", lower_account},
@@ -2883,7 +2917,8 @@ std::string FieldWalletModule::wallet_discover_token(
         {"ok", true},
         {"zoneId", zone},
         {"definitionId", lower_id},
-        {"programId", field::kTokenDiscoveryProgram},
+        {"programId", program_id},
+        {"programVerified", program_verified},
         {"name", definition->name},
         {"totalSupplyRaw",
             field::tokenQuantityDecimal(definition->supply_le)},
@@ -3214,11 +3249,6 @@ std::string FieldWalletModule::wallet_prepare_token_initialization(
     candidate.wallet_storage_path = scope;
     candidate.account_id = account_id;
     candidate.token_definition_id = definition_id;
-    candidate.token_program_id = field::kTokenDiscoveryProgram;
-
-    if (!field::buildTokenInitializationPlan(candidate, zone))
-        return fail("invalid_request");
-
     const auto discovery = nlohmann::json::parse(
         wallet_discover_token(account_id, definition_id),
         nullptr, false);
@@ -3226,6 +3256,23 @@ std::string FieldWalletModule::wallet_prepare_token_initialization(
     if (!discovery.is_object() ||
         discovery.value("ok", false) != true)
         return fail("token_discovery_failed");
+
+    if (!discovery.contains("programId") ||
+        !discovery["programId"].is_string() ||
+        discovery.value("accountId", std::string()) != account_id ||
+        discovery.value("definitionId", std::string()) != definition_id ||
+        discovery.value("zoneId", std::string()) != zone)
+        return fail("token_discovery_mismatch");
+
+    candidate.token_program_id =
+        discovery["programId"].get<std::string>();
+
+    if (!field::buildTokenInitializationPlan(candidate, zone))
+        return fail("invalid_request");
+
+    if (!discovery.contains("programVerified") ||
+        discovery["programVerified"] != true)
+        return fail("token_program_unverified");
 
     if (discovery.value("holdingStatus", std::string()) != "not_initialized")
         return fail("holding_not_initializable");
@@ -4363,6 +4410,7 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    const auto token_zone = verified_zone_id_;
     std::optional<field::TokenInitializationPlan> token_plan;
 
     if (token_initialization) {
@@ -4395,12 +4443,14 @@ std::string FieldWalletModule::wallet_review_transfer(
             discovered["definitionId"] != request->token_definition_id ||
             !discovered.contains("programId") ||
             discovered["programId"] != request->token_program_id ||
+            !discovered.contains("programVerified") ||
+            discovered["programVerified"] != true ||
             !discovered.contains("zoneId") ||
-            discovered["zoneId"] != field::kTokenDiscoveryZone ||
+            discovered["zoneId"] != token_zone ||
             !discovered.contains("holdingStatus") ||
             discovered["holdingStatus"] != "not_initialized" ||
             activeWalletScope() != wallet_scope ||
-            verified_zone_id_ != field::kTokenDiscoveryZone ||
+            verified_zone_id_ != token_zone ||
             sync_incomplete_) {
             out["ok"] = false;
             out["code"] = "token_initialization_state_changed";
@@ -5036,6 +5086,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     }
 
+    const auto token_zone = verified_zone_id_;
     std::optional<field::TokenInitializationPlan> token_plan;
 
     const auto tokenStateCurrent = [&]() {
@@ -5056,12 +5107,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             discovered["definitionId"] == request->token_definition_id &&
             discovered.contains("programId") &&
             discovered["programId"] == request->token_program_id &&
+            discovered.contains("programVerified") &&
+            discovered["programVerified"] == true &&
             discovered.contains("zoneId") &&
-            discovered["zoneId"] == field::kTokenDiscoveryZone &&
+            discovered["zoneId"] == token_zone &&
             discovered.contains("holdingStatus") &&
             discovered["holdingStatus"] == "not_initialized" &&
             activeWalletScope() == request->wallet_storage_path &&
-            verified_zone_id_ == field::kTokenDiscoveryZone &&
+            verified_zone_id_ == token_zone &&
             !sync_incomplete_;
     };
 

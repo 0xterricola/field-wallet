@@ -455,7 +455,7 @@ LOGOS_TEST(token_initialization_plan_pins_native_arguments)
     const std::string definition(64, 'b');
 
     const auto id = store.createWalletTokenInitializeHolding(
-        account, definition, field::kTokenDiscoveryProgram, kWalletA);
+        account, definition, std::string(64, 'c'), kWalletA);
 
     LOGOS_ASSERT_TRUE(id.has_value());
 
@@ -463,7 +463,7 @@ LOGOS_TEST(token_initialization_plan_pins_native_arguments)
     LOGOS_ASSERT_TRUE(request.has_value());
 
     const auto plan = field::buildTokenInitializationPlan(
-        *request, field::kTokenDiscoveryZone);
+        *request, std::string(64, 'd'));
 
     LOGOS_ASSERT_TRUE(plan.has_value());
     LOGOS_ASSERT_EQ(plan->account_ids.size(), std::size_t(2));
@@ -476,9 +476,9 @@ LOGOS_TEST(token_initialization_plan_pins_native_arguments)
     LOGOS_ASSERT_EQ(plan->payer_account_id, account);
     LOGOS_ASSERT_EQ(plan->actor_program_ids.size(), std::size_t(2));
     LOGOS_ASSERT_EQ(plan->actor_program_ids[0],
-                    std::string(field::kTokenDiscoveryProgram));
+                    std::string(std::string(64, 'c')));
     LOGOS_ASSERT_EQ(plan->actor_program_ids[1],
-                    std::string(field::kTokenDiscoveryProgram));
+                    std::string(std::string(64, 'c')));
     LOGOS_ASSERT_EQ(plan->message.size(), std::size_t(33));
     LOGOS_ASSERT_EQ(int(plan->message[0]), 1);
 
@@ -491,6 +491,12 @@ LOGOS_TEST(token_initialization_plan_pins_native_arguments)
     auto foreign = *request;
     foreign.token_program_id = std::string(64, 'e');
 
-    LOGOS_ASSERT_FALSE(field::buildTokenInitializationPlan(
-        foreign, field::kTokenDiscoveryZone).has_value());
+    const auto alternate = field::buildTokenInitializationPlan(
+        foreign, std::string(64, 'd'));
+
+    LOGOS_ASSERT_TRUE(alternate.has_value());
+    LOGOS_ASSERT_EQ(alternate->actor_program_ids[0],
+                    foreign.token_program_id);
+    LOGOS_ASSERT_EQ(alternate->actor_program_ids[1],
+                    foreign.token_program_id);
 }

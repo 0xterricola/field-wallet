@@ -26,8 +26,7 @@ inline std::optional<TokenInitializationPlan> buildTokenInitializationPlan(
     const std::string& verified_zone)
 {
     if (!isValidTokenInitializationRequest(request) ||
-        verified_zone != kTokenDiscoveryZone ||
-        request.token_program_id != kTokenDiscoveryProgram)
+        !detail::isLowerHexString(verified_zone, 64))
         return std::nullopt;
 
     std::array<std::uint8_t, 32> definition{};
