@@ -14,6 +14,7 @@
 #include "public_initial_key.h"
 #include "account_readiness.h"
 #include "token_discovery.h"
+#include "token_initialization_plan.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
@@ -3138,6 +3139,98 @@ std::string FieldWalletModule::provider_get_balance(
     return out.dump();
 }
 
+std::string FieldWalletModule::wallet_prepare_token_initialization(
+    const std::string& account_id,
+    const std::string& definition_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_token_initialization"))
+        return *refused;
+
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_token_initialization");
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("prepare_token_initialization",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("prepare_token_initialization");
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    if (!wallet_open_ || scope.empty() ||
+        !provider_state_.ready() || !transaction_state_.ready())
+        return fail("wallet_not_ready");
+
+    field::TransactionRequest candidate;
+    candidate.origin = field::TransactionOrigin::Wallet;
+    candidate.kind = field::TransactionRequestKind::TokenInitializeHolding;
+    candidate.account_kind = field::AccountKind::Public;
+    candidate.signing_source = field::SigningSource::Software;
+    candidate.wallet_storage_path = scope;
+    candidate.account_id = account_id;
+    candidate.token_definition_id = definition_id;
+    candidate.token_program_id = field::kTokenDiscoveryProgram;
+
+    if (!field::buildTokenInitializationPlan(candidate, zone))
+        return fail("invalid_request");
+
+    const auto discovery = nlohmann::json::parse(
+        wallet_discover_token(account_id, definition_id),
+        nullptr, false);
+
+    if (!discovery.is_object() ||
+        discovery.value("ok", false) != true)
+        return fail("token_discovery_failed");
+
+    if (discovery.value("holdingStatus", std::string()) != "not_initialized")
+        return fail("holding_not_initializable");
+
+    const auto signer = resolveSigningSource(
+        modules(), account_id, field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signer || *signer != field::SigningSource::Software)
+        return fail("software_signer_required");
+
+    if (!wallet_open_ || sync_incomplete_ ||
+        activeWalletScope() != scope || verified_zone_id_ != zone)
+        return fail("wallet_context_changed");
+
+    std::optional<std::uint64_t> blocking;
+
+    const auto id = transaction_state_.createWalletTokenInitializeHolding(
+        account_id, definition_id, candidate.token_program_id,
+        scope, &blocking);
+
+    if (!id) {
+        if (blocking)
+            return diagnosticDump("prepare_token_initialization",
+                nlohmann::json{
+                    {"ok", false},
+                    {"code", "holding_request_conflict"},
+                    {"equivalentRequestId", *blocking}
+                });
+        return fail("request_failed");
+    }
+
+    return diagnosticDump("prepare_token_initialization",
+        nlohmann::json{
+            {"ok", true},
+            {"requestId", *id},
+            {"kind", "token_initialize_holding"},
+            {"accountId", account_id},
+            {"tokenDefinitionId", definition_id},
+            {"tokenProgramId", candidate.token_program_id}
+        });
+}
+
 std::string FieldWalletModule::wallet_prepare_public_transfer(
     const std::string& account_id,
     const std::string& destination_account_id,
@@ -4003,6 +4096,9 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
 
         requests.push_back({
             {"requestId", request.id},
+            {"kind", field::transactionKindName(request.kind)},
+            {"tokenDefinitionId", request.token_definition_id},
+            {"tokenProgramId", request.token_program_id},
             {"accountId", request.account_id},
             {"destinationAccountId", request.destination_account_id},
             {"destinationInitialKey", request.destination_initial_key},
@@ -4056,6 +4152,9 @@ std::string FieldWalletModule::wallet_get_transaction_status(
 
     out["ok"] = true;
     out["requestId"] = request->id;
+    out["kind"] = field::transactionKindName(request->kind);
+    out["tokenDefinitionId"] = request->token_definition_id;
+    out["tokenProgramId"] = request->token_program_id;
     out["accountId"] = request->account_id;
     out["destinationAccountId"] =
         request->destination_account_id;

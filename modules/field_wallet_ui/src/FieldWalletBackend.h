@@ -114,6 +114,7 @@ public slots:
     void refreshRecipientReadiness(QString recipient) override;
     void discoverToken(QString accountId, QString definitionAddress) override;
     void clearTokenDiscovery() override;
+    void prepareTokenInitialization() override;
 
 private:
     void prepareWalletSendImpl(

@@ -127,6 +127,7 @@ class FieldWalletBackend
     SLOT(void refreshRecipientReadiness(QString recipient))
     SLOT(void discoverToken(QString accountId, QString definitionAddress))
     SLOT(void clearTokenDiscovery())
+    SLOT(void prepareTokenInitialization())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

@@ -2122,6 +2122,12 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
                     const QJsonObject request = value.toObject();
 
+                    const QString kind = request.value(
+                        QStringLiteral("kind")).toString();
+
+                    if (kind != QStringLiteral("public_native_transfer"))
+                        continue;
+
                     const QString sender = request.value(
                         QStringLiteral("accountId")).toString().toLower();
 
@@ -2436,6 +2442,88 @@ void FieldWalletBackend::clearTokenDiscovery()
 {
     ++m_tokenDiscoveryGeneration;
     setTokenDiscoveryJson(QString());
+}
+
+void FieldWalletBackend::prepareTokenInitialization()
+{
+    QJsonObject snapshot;
+
+    if (!parseObject(tokenDiscoveryJson(), snapshot) ||
+        snapshot.value("state").toString() != "ready" ||
+        snapshot.value("holdingStatus").toString() != "not_initialized" ||
+        snapshot.value("initializationState").toString() == "preparing" ||
+        snapshot.value("initializationState").toString() == "prepared")
+        return;
+
+    const QString account = snapshot.value("accountId").toString();
+    const QString definition = snapshot.value("definitionId").toString();
+    const QString program = snapshot.value("programId").toString();
+    const QString storage = storagePath();
+    const quint64 generation = m_tokenDiscoveryGeneration;
+
+    if (walletState() != QStringLiteral("open") ||
+        walletBusy() || walletSwitchBusy() || accountBusy() ||
+        !accountsLoaded() || storage.isEmpty() ||
+        accountKind() != QStringLiteral("public") ||
+        accountId().toLower() != account)
+        return;
+
+    const auto publish = [this](const QJsonObject& result) {
+        setTokenDiscoveryJson(QString::fromUtf8(
+            QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    };
+
+    snapshot.insert("initializationState", "preparing");
+    snapshot.remove("initializationError");
+    snapshot.remove("requestId");
+    publish(snapshot);
+
+    m_logos->field_wallet.wallet_prepare_token_initializationAsyncResult(
+        account, definition,
+        [this, generation, account, definition, program, storage,
+         snapshot, publish](logos::AsyncResult<QString> outcome) mutable {
+
+            if (generation != m_tokenDiscoveryGeneration ||
+                storagePath() != storage ||
+                walletState() != QStringLiteral("open") ||
+                !accountsLoaded() ||
+                accountKind() != QStringLiteral("public") ||
+                accountId().toLower() != account)
+                return;
+
+            QJsonObject result;
+
+            const bool answered = outcome.ok() &&
+                parseObject(outcome.value, result);
+
+            const QJsonValue id = result.value("requestId");
+            const double numericId = id.toDouble();
+
+            if (!answered ||
+                !result.value("ok").toBool() ||
+                result.value("kind").toString() != "token_initialize_holding" ||
+                result.value("accountId").toString() != account ||
+                result.value("tokenDefinitionId").toString() != definition ||
+                result.value("tokenProgramId").toString() != program ||
+                !id.isDouble() || numericId < 1 ||
+                numericId > 9007199254740991.0 ||
+                static_cast<double>(
+                    static_cast<qulonglong>(numericId)) != numericId) {
+
+                snapshot.insert("initializationState", "preparation_failed");
+                snapshot.insert("initializationError",
+                    answered ? "preparation_refused" : "preparation_unverified");
+                publish(snapshot);
+                return;
+            }
+
+            snapshot.insert("initializationState", "prepared");
+            snapshot.insert("requestId",
+                QString::number(static_cast<qulonglong>(numericId)));
+
+            publish(snapshot);
+        },
+        Timeout(60000));
 }
 
 void FieldWalletBackend::discoverToken(

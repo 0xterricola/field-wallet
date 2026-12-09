@@ -108,6 +108,11 @@ public:
     std::string provider_get_balance(const std::string& account_id);
 
     /// Prepare a wallet-owned public native transfer without executing it.
+    /// Prepare a public fungible token holding initialization.
+    std::string wallet_prepare_token_initialization(
+        const std::string& account_id,
+        const std::string& definition_id);
+
     std::string wallet_prepare_public_transfer(
         const std::string& account_id,
         const std::string& destination_account_id,

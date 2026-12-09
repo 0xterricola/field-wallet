@@ -22,6 +22,7 @@ static QString mockPendingRecovery(
         {"requests", QJsonArray{
             QJsonObject{
                 {"requestId", 42},
+                {"kind", "public_native_transfer"},
                 {"accountId", sender},
                 {"destinationAccountId", recipient}, {"destinationInitialKey", ""},
                 {"amountLe16Hex", amount},
@@ -1752,6 +1753,108 @@ private slots:
         QCOMPARE(s.sendPrepares, 0);
     }
 
+    void tokenInitializationCorrelatesPreparationAndRejectsStaleReplies() {
+        useKeyAccounts();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+
+        auto& s = account_test::state;
+        const QString account = backend.accountId();
+        const QString definition(64, 'e');
+        const QString program =
+            "bf6d3a49d4fcc1651feedb069e6c79c2254d40f9856be616de422920b7998026";
+
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", true},
+            {"accountId", account},
+            {"definitionId", definition},
+            {"zoneId", "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"},
+            {"programId", program},
+            {"name", "VESTTEST"},
+            {"totalSupplyRaw", "1000000000000"},
+            {"mintable", false},
+            {"executionSupported", false},
+            {"holdingStatus", "not_initialized"}
+        });
+
+        backend.discoverToken(account, definition);
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+        auto discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        const auto result = [&]() {
+            return QJsonDocument::fromJson(
+                backend.tokenDiscoveryJson().toUtf8()).object();
+        };
+
+        QCOMPARE(result().value("state").toString(), QString("ready"));
+
+        s.tokenInitializationReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 42},
+            {"kind", "token_initialize_holding"},
+            {"accountId", account},
+            {"tokenDefinitionId", QString(64, 'd')},
+            {"tokenProgramId", program}
+        });
+
+        backend.prepareTokenInitialization();
+        backend.prepareTokenInitialization();
+
+        QCOMPARE(s.pendingTokenInitializations.size(), std::size_t(1));
+
+        auto finish = std::move(s.pendingTokenInitializations.front());
+        s.pendingTokenInitializations.clear();
+        finish();
+
+        QCOMPARE(result().value("initializationState").toString(),
+                 QString("preparation_failed"));
+        QVERIFY(!result().contains("requestId"));
+
+        s.tokenInitializationReply = account_test::encode({
+            {"ok", true},
+            {"requestId", 42},
+            {"kind", "token_initialize_holding"},
+            {"accountId", account},
+            {"tokenDefinitionId", definition},
+            {"tokenProgramId", program}
+        });
+
+        backend.prepareTokenInitialization();
+
+        QCOMPARE(s.pendingTokenInitializations.size(), std::size_t(1));
+
+        finish = std::move(s.pendingTokenInitializations.front());
+        s.pendingTokenInitializations.clear();
+        finish();
+
+        QCOMPARE(result().value("initializationState").toString(),
+                 QString("prepared"));
+        QCOMPARE(result().value("requestId").toString(), QString("42"));
+
+        backend.discoverToken(account, definition);
+
+        discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        backend.prepareTokenInitialization();
+
+        QCOMPARE(s.pendingTokenInitializations.size(), std::size_t(1));
+
+        backend.clearTokenDiscovery();
+
+        finish = std::move(s.pendingTokenInitializations.front());
+        s.pendingTokenInitializations.clear();
+        finish();
+
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+        QCOMPARE(s.sendPrepares, 0);
+        QCOMPARE(s.walletExecutes, 0);
+    }
+
     void tokenDiscoveryRejectsStaleAndInvalidRequests() {
         useKeyAccounts();
         FieldWalletBackend backend;
@@ -1865,7 +1968,7 @@ private slots:
         auto pending = [&](const QString& key) {
             return account_test::encode({{"ok", true}, {"requests", QJsonArray{QJsonObject{
                 {"requestId", 42}, {"accountId", sevensId}, {"destinationAccountId", zerosId},
-                {"destinationInitialKey", key}, {"amountLe16Hex", amount},
+                {"kind", "public_native_transfer"}, {"destinationInitialKey", key}, {"amountLe16Hex", amount},
                 {"signingSource", "software"}, {"status", "pending"}}}}});
         };
         account_test::state.sendRecoveryReply = pending(zerosKey);
