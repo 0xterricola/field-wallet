@@ -2818,10 +2818,12 @@ std::string FieldWalletModule::wallet_discover_token(
     if (!definition_error.ok())
         return fail("lez_error");
 
-    const auto definition = field::discoverTokenDefinition(raw);
+    std::string definition_error_code;
+    const auto definition =
+        field::discoverTokenDefinition(raw, &definition_error_code);
 
     if (!definition)
-        return fail("token_definition_unverified");
+        return fail(definition_error_code.c_str());
 
     logos::CallError holding_error;
     const auto holding_raw = modules().lez_core.get_account_public(
@@ -2844,7 +2846,9 @@ std::string FieldWalletModule::wallet_discover_token(
         {"name", definition->name},
         {"totalSupplyRaw",
             field::tokenQuantityDecimal(definition->supply_le)},
-        {"mintable", definition->authority.has_value()},
+        {"mintable", definition->authority_known
+            ? nlohmann::json(definition->authority.has_value())
+            : nlohmann::json(nullptr)},
         {"executionSupported", false}
     };
 

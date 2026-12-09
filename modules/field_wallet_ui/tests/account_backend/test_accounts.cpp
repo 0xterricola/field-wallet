@@ -1726,7 +1726,7 @@ private slots:
             {"programId", "bf6d3a49d4fcc1651feedb069e6c79c2254d40f9856be616de422920b7998026"},
             {"name", "VESTTEST"},
             {"totalSupplyRaw", "1000000000000"},
-            {"mintable", false},
+            {"mintable", QJsonValue(QJsonValue::Null)},
             {"executionSupported", false},
             {"holdingStatus", "initialized"},
             {"balanceRaw", balance}
@@ -1747,6 +1747,7 @@ private slots:
 
         QCOMPARE(result.value("state").toString(), QString("ready"));
         QCOMPARE(result.value("name").toString(), QString("VESTTEST"));
+        QVERIFY(result.value("mintable").isNull());
         QCOMPARE(result.value("balanceRaw").toString(), balance);
         QCOMPARE(s.sendPrepares, 0);
     }

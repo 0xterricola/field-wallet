@@ -11,11 +11,17 @@
 
 namespace field {
 
+enum class TokenDefinitionLayout {
+    WithAuthority,
+    LegacyMetadataOnly
+};
+
 struct FungibleTokenDefinition {
     std::string name;
     std::array<std::uint8_t, 16> supply_le{};
     std::optional<std::array<std::uint8_t, 32>> metadata_id;
     std::optional<std::array<std::uint8_t, 32>> authority;
+    bool authority_known = true;
 };
 
 inline bool validTokenNameUtf8(const std::string& name)
@@ -90,12 +96,18 @@ inline std::string tokenQuantityDecimal(
 }
 
 inline std::optional<FungibleTokenDefinition>
-decodeTokenDefinition(const std::vector<std::uint8_t>& data)
+decodeTokenDefinition(
+    const std::vector<std::uint8_t>& data,
+    TokenDefinitionLayout layout = TokenDefinitionLayout::WithAuthority)
 {
     // Wallet policy: bound untrusted display metadata.
     constexpr std::uint32_t kMaxNameBytes = 1024;
 
-    if (data.size() < 23 || data[0] != 0)
+    const bool has_authority =
+        layout == TokenDefinitionLayout::WithAuthority;
+    const std::size_t minimum_size = has_authority ? 23 : 22;
+
+    if (data.size() < minimum_size || data[0] != 0)
         return std::nullopt;
 
     std::uint32_t name_size = 0;
@@ -103,10 +115,11 @@ decodeTokenDefinition(const std::vector<std::uint8_t>& data)
         name_size |= std::uint32_t(data[1 + i]) << (8 * i);
 
     if (name_size > kMaxNameBytes ||
-        name_size > data.size() - 23)
+        name_size > data.size() - minimum_size)
         return std::nullopt;
 
     FungibleTokenDefinition result;
+    result.authority_known = has_authority;
     std::size_t offset = 5;
 
     result.name.assign(
@@ -141,7 +154,7 @@ decodeTokenDefinition(const std::vector<std::uint8_t>& data)
     };
 
     if (!read_option(result.metadata_id) ||
-        !read_option(result.authority) ||
+        (has_authority && !read_option(result.authority)) ||
         offset != data.size())
         return std::nullopt;
 

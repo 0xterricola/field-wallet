@@ -50,11 +50,45 @@ inline bool matchesObservedTokenProgram(const std::string& raw)
 }
 
 inline std::optional<FungibleTokenDefinition> discoverTokenDefinition(
-    const std::string& raw)
+    const std::string& raw,
+    std::string* reason = nullptr)
 {
-    const auto state = tokenActorData(raw, kTokenDiscoveryProgram);
-    if (!state || state->empty() || state->size() > 2222)
+    const auto fail = [&](const char* code)
+        -> std::optional<FungibleTokenDefinition> {
+        if (reason)
+            *reason = code;
         return std::nullopt;
+    };
+
+    if (reason)
+        reason->clear();
+
+    if (raw.empty())
+        return fail("token_account_unavailable");
+
+    if (!isLezPublicAccountJson(raw))
+        return fail("token_account_malformed");
+
+    const auto account = nlohmann::json::parse(raw);
+    unsigned matches = 0;
+
+    for (const auto& actor : account["actor_states"])
+        if (actor["program"] == kTokenDiscoveryProgram)
+            ++matches;
+
+    if (matches == 0)
+        return fail("token_actor_missing");
+
+    if (matches != 1)
+        return fail("token_actor_ambiguous");
+
+    const auto state = tokenActorData(raw, kTokenDiscoveryProgram);
+
+    if (!state || state->empty())
+        return fail("token_state_empty");
+
+    if (state->size() > 2222)
+        return fail("token_state_oversized");
 
     const auto nibble = [](char c) -> unsigned {
         return c <= '9' ? c - '0' : c - 'a' + 10;
@@ -67,7 +101,19 @@ inline std::optional<FungibleTokenDefinition> discoverTokenDefinition(
         bytes.push_back(static_cast<std::uint8_t>(
             (nibble((*state)[i]) << 4) | nibble((*state)[i + 1])));
 
-    return decodeTokenDefinition(bytes);
+    // The observed deployment's live state matches the older
+    // metadata-only layout. This is read-only compatibility,
+    // not authentication of the deployed executable.
+    const auto definition = decodeTokenDefinition(
+        bytes, TokenDefinitionLayout::LegacyMetadataOnly);
+
+    if (!definition)
+        return fail("token_definition_invalid");
+
+    if (decodeTokenHolding(bytes).has_value())
+        return fail("token_state_ambiguous");
+
+    return definition;
 }
 
 
@@ -122,7 +168,9 @@ inline TokenHoldingInspection inspectTokenHolding(
 
     if (!holding ||
         holding->kind != TokenHoldingKind::Fungible ||
-        decodeTokenDefinition(bytes).has_value())
+        decodeTokenDefinition(bytes).has_value() ||
+        decodeTokenDefinition(
+            bytes, TokenDefinitionLayout::LegacyMetadataOnly).has_value())
         return unknown;
 
     constexpr char hex[] = "0123456789abcdef";

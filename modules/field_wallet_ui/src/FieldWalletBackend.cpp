@@ -2524,7 +2524,24 @@ void FieldWalletBackend::discoverToken(
             }
 
             if (!result.value("ok").toBool()) {
-                fail(QStringLiteral("discovery_refused"));
+                const QString code = result.value("code").toString();
+
+                const QStringList known{
+                    "token_account_unavailable",
+                    "token_account_malformed",
+                    "token_actor_missing",
+                    "token_actor_ambiguous",
+                    "token_state_empty",
+                    "token_state_oversized",
+                    "token_definition_invalid",
+                    "token_state_ambiguous",
+                    "token_program_unverified",
+                    "wallet_context_changed",
+                    "lez_error"
+                };
+
+                fail(known.contains(code)
+                    ? code : QStringLiteral("discovery_refused"));
                 return;
             }
 
@@ -2567,7 +2584,8 @@ void FieldWalletBackend::discoverToken(
                 (!m_readinessZone.isEmpty() && m_readinessZone != zone) ||
                 !result.value("name").isString() ||
                 !validQuantity(result.value("totalSupplyRaw")) ||
-                !result.value("mintable").isBool() ||
+                (!result.value("mintable").isBool() &&
+                 !result.value("mintable").isNull()) ||
                 !result.value("executionSupported").isBool() ||
                 result.value("executionSupported").toBool()) {
                 fail(QStringLiteral("discovery_invalid"));
