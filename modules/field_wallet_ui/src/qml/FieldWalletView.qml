@@ -1591,6 +1591,13 @@ Rectangle {
                                 Instantiator {
                                     model: root.accounts
                                     delegate: MenuItem {
+                                        id: accountMenuEntry
+                                        hoverEnabled: true
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: accountMenuEntry.highlighted || accountMenuEntry.hovered || accountMenuEntry.down
+                                                ? "#203B39" : "transparent"
+                                        }
                                         required property var modelData
                                         text: (modelData.name || "Account")
                                             + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
@@ -1610,10 +1617,24 @@ Rectangle {
 
                                 MenuSeparator {}
                                 MenuItem {
+                                    id: manageAccountsEntry
+                                    hoverEnabled: true
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: manageAccountsEntry.highlighted || manageAccountsEntry.hovered || manageAccountsEntry.down
+                                            ? "#203B39" : "transparent"
+                                    }
                                     text: "Manage accounts…"
                                     onTriggered: accountManager.open()
                                 }
                                 MenuItem {
+                                    id: refreshAccountsEntry
+                                    hoverEnabled: true
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: refreshAccountsEntry.highlighted || refreshAccountsEntry.hovered || refreshAccountsEntry.down
+                                            ? "#203B39" : "transparent"
+                                    }
                                     text: "Refresh accounts"
                                     onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
                                 }
