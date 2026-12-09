@@ -2027,6 +2027,32 @@ Rectangle {
                         Button {
                             objectName: "refreshTrackedAssetsButton"
                             text: "Refresh"
+                            id: refreshAssetsAction
+                            hoverEnabled: true
+
+                            background: Rectangle {
+                                implicitWidth: 76
+                                implicitHeight: 32
+                                radius: 10
+                                color: refreshAssetsAction.down
+                                    ? "#25343D"
+                                    : refreshAssetsAction.hovered
+                                        ? "#1D2730"
+                                        : "#151B22"
+                                border.width: 1
+                                border.color: refreshAssetsAction.activeFocus
+                                    ? root.cyan : root.line
+                            }
+
+                            contentItem: Text {
+                                text: refreshAssetsAction.text
+                                color: refreshAssetsAction.enabled
+                                    ? root.cyan : root.secondary
+                                font.pixelSize: 13
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                opacity: refreshAssetsAction.enabled ? 1.0 : 0.5
+                            }
                             visible: root.liveAccountKind === "public"
                             enabled: root.accountControlsEnabled
                             onClicked: root.backend.refreshTrackedAssets()
@@ -2155,6 +2181,32 @@ Rectangle {
 
                             Button {
                                 text: "Hide"
+                                id: hideAssetAction
+                                hoverEnabled: true
+
+                                background: Rectangle {
+                                    implicitWidth: 76
+                                    implicitHeight: 32
+                                    radius: 10
+                                    color: hideAssetAction.down
+                                        ? "#25343D"
+                                        : hideAssetAction.hovered
+                                            ? "#1D2730"
+                                            : "#151B22"
+                                    border.width: 1
+                                    border.color: hideAssetAction.activeFocus
+                                        ? root.cyan : root.line
+                                }
+
+                                contentItem: Text {
+                                    text: hideAssetAction.text
+                                    color: hideAssetAction.enabled
+                                        ? root.secondary : root.secondary
+                                    font.pixelSize: 13
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    opacity: hideAssetAction.enabled ? 1.0 : 0.5
+                                }
                                 enabled: root.accountControlsEnabled
                                 onClicked: root.backend.removeTrackedAsset(
                                     modelData.accountId,
@@ -5773,6 +5825,32 @@ Text {
                 objectName: "trackDiscoveredTokenButton"
                 Layout.fillWidth: true
                 text: "Track in Assets"
+                id: trackAssetAction
+                hoverEnabled: true
+
+                background: Rectangle {
+                    implicitWidth: 76
+                    implicitHeight: 32
+                    radius: 10
+                    color: trackAssetAction.down
+                        ? "#25343D"
+                        : trackAssetAction.hovered
+                            ? "#1D2730"
+                            : "#151B22"
+                    border.width: 1
+                    border.color: trackAssetAction.activeFocus
+                        ? root.cyan : root.line
+                }
+
+                contentItem: Text {
+                    text: trackAssetAction.text
+                    color: trackAssetAction.enabled
+                        ? root.cyan : root.secondary
+                    font.pixelSize: 13
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    opacity: trackAssetAction.enabled ? 1.0 : 0.5
+                }
 
                 visible: tokenDialog.result !== null
                     && tokenDialog.result.state === "ready"
