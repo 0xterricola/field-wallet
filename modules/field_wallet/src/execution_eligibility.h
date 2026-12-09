@@ -40,6 +40,7 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
     case TransactionRequestKind::TokenInitializeHolding:
         return kTokenInitializationPreviewEnabled &&
                kTokenInitializationSubmissionEnabled;
+    case TransactionRequestKind::TokenTransfer:
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:

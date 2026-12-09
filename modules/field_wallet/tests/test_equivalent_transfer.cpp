@@ -308,7 +308,7 @@ LOGOS_TEST(token_initialization_journal_round_trip)
     const auto raw = field::transactionStoreToJsonString(store);
     auto doc = nlohmann::json::parse(raw);
 
-    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 7);
+    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 8);
 
     const auto restored = field::transactionStoreFromJsonString(raw);
     LOGOS_ASSERT_TRUE(restored.has_value());
@@ -499,4 +499,218 @@ LOGOS_TEST(token_initialization_plan_pins_native_arguments)
                     foreign.token_program_id);
     LOGOS_ASSERT_EQ(alternate->actor_program_ids[1],
                     foreign.token_program_id);
+}
+
+LOGOS_TEST(token_transfer_journal_v8_round_trip)
+{
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletTokenTransfer(
+        std::string(64, '1'),
+        std::string(64, '2'),
+        std::string(64, '3'),
+        std::string(64, '4'),
+        std::string(32, 'f'),
+        kWalletA);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    auto doc = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 8);
+
+    const auto restored =
+        field::transactionStoreFromJsonString(doc.dump());
+
+    LOGOS_ASSERT_TRUE(restored.has_value());
+
+    const auto request = restored->find(*id);
+
+    LOGOS_ASSERT_TRUE(request.has_value());
+    LOGOS_ASSERT_TRUE(request->kind ==
+        field::TransactionRequestKind::TokenTransfer);
+    LOGOS_ASSERT_EQ(request->account_id, std::string(64, '1'));
+    LOGOS_ASSERT_EQ(request->destination_account_id, std::string(64, '2'));
+    LOGOS_ASSERT_EQ(request->token_definition_id, std::string(64, '3'));
+    LOGOS_ASSERT_EQ(request->token_program_id, std::string(64, '4'));
+    LOGOS_ASSERT_EQ(request->amount_le16_hex, std::string(32, 'f'));
+
+    doc["version"] = 7;
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(doc.dump()).has_value());
+}
+
+LOGOS_TEST(token_transfer_journal_rejects_invalid_fields)
+{
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletTokenTransfer(
+        std::string(64, '1'), std::string(64, '2'),
+        std::string(64, '3'), std::string(64, '4'),
+        std::string(32, 'f'), kWalletA);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto original = nlohmann::json::parse(
+        field::transactionStoreToJsonString(store));
+
+    for (const auto& key : {
+            "tokenDefinitionId", "tokenProgramId",
+            "destinationAccountId", "amountLe16Hex"}) {
+        auto doc = original;
+        doc["requests"][0][key] = "";
+
+        LOGOS_ASSERT_FALSE(
+            field::transactionStoreFromJsonString(doc.dump()).has_value());
+    }
+
+    auto doc = original;
+    doc["requests"][0]["signingSource"] = "keycard";
+
+    LOGOS_ASSERT_FALSE(
+        field::transactionStoreFromJsonString(doc.dump()).has_value());
+}
+
+LOGOS_TEST(token_transfer_identity_separates_assets)
+{
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletTokenTransfer(
+        std::string(64, '1'), std::string(64, '2'),
+        std::string(64, '3'), std::string(64, '4'),
+        std::string(32, 'f'), kWalletA);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto request = store.find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+
+    const auto identity = field::transferIdentity(*request, "");
+    LOGOS_ASSERT_TRUE(identity.has_value());
+
+    auto other = *request;
+    other.token_definition_id = std::string(64, '5');
+
+    const auto other_identity = field::transferIdentity(other, "");
+    LOGOS_ASSERT_TRUE(other_identity.has_value());
+    LOGOS_ASSERT_FALSE(*identity == *other_identity);
+
+    other = *request;
+    other.kind = field::TransactionRequestKind::PublicNativeTransfer;
+    other.token_definition_id.clear();
+    other.token_program_id.clear();
+
+    const auto native_identity = field::transferIdentity(other, "");
+    LOGOS_ASSERT_TRUE(native_identity.has_value());
+    LOGOS_ASSERT_FALSE(*identity == *native_identity);
+}
+
+LOGOS_TEST(token_transfer_survives_restart)
+{
+    const auto dir = freshDir("field-token-transfer-restart");
+
+    const std::string sender(64, '1');
+    const std::string recipient(64, '2');
+    const std::string definition(64, '3');
+    const std::string program(64, '4');
+    const std::string amount(32, 'f');
+
+    std::uint64_t request_id = 0;
+
+    {
+        TransactionState state;
+        state.initialize(dir);
+        LOGOS_ASSERT_TRUE(state.ready());
+
+        const auto id = state.createWalletTokenTransfer(
+            sender, recipient, definition, program, amount, kWalletA);
+
+        LOGOS_ASSERT_TRUE(id.has_value());
+        request_id = *id;
+
+        const auto reused = state.createWalletTokenTransfer(
+            sender, recipient, definition, program, amount, kWalletA);
+
+        LOGOS_ASSERT_TRUE(reused == id);
+        LOGOS_ASSERT_TRUE(state.quarantine(request_id, kHashResult));
+    }
+
+    {
+        TransactionState state;
+        state.initialize(dir);
+        LOGOS_ASSERT_TRUE(state.ready());
+
+        const auto recovered = state.find(request_id);
+        LOGOS_ASSERT_TRUE(recovered.has_value());
+        LOGOS_ASSERT_TRUE(recovered->status ==
+            TransactionRequestStatus::Indeterminate);
+
+        std::optional<std::uint64_t> blocking;
+
+        LOGOS_ASSERT_FALSE(state.createWalletTokenTransfer(
+            sender, recipient, definition, program,
+            amount, kWalletA, &blocking).has_value());
+
+        LOGOS_ASSERT_TRUE(blocking.has_value());
+        LOGOS_ASSERT_EQ(*blocking, request_id);
+
+        LOGOS_ASSERT_FALSE(state.cancelWalletPending(request_id));
+
+        LOGOS_ASSERT_TRUE(state.createWalletTokenTransfer(
+            sender, recipient, definition, program,
+            amount, kWalletB).has_value());
+    }
+
+    cleanup(dir);
+}
+
+LOGOS_TEST(token_transfer_orphan_quarantine_blocks_equivalent)
+{
+    const auto dir = freshDir("field-token-transfer-orphan");
+
+    const std::string sender(64, '1');
+    const std::string recipient(64, '2');
+    const std::string definition(64, '3');
+    const std::string program(64, '4');
+    const std::string amount(32, 'f');
+
+    nlohmann::json records = nlohmann::json::array();
+
+    records.push_back({
+        {"id", 99},
+        {"kind", "token_transfer"},
+        {"walletStoragePath", kWalletA},
+        {"accountId", sender},
+        {"destinationAccountId", recipient},
+        {"tokenDefinitionId", definition},
+        {"tokenProgramId", program},
+        {"amountLe16Hex", amount},
+        {"evidence", "lost"}
+    });
+
+    std::ofstream(dir / "transactions.quarantine.json")
+        << records.dump();
+
+    TransactionState state;
+    state.initialize(dir);
+
+    LOGOS_ASSERT_TRUE(state.ready());
+    LOGOS_ASSERT_EQ(state.unmatchedQuarantineCount(), std::size_t(1));
+
+    std::optional<std::uint64_t> blocking;
+
+    LOGOS_ASSERT_FALSE(state.createWalletTokenTransfer(
+        sender, recipient, definition, program,
+        amount, kWalletA, &blocking).has_value());
+
+    LOGOS_ASSERT_TRUE(blocking ==
+        std::optional<std::uint64_t>(99));
+
+    LOGOS_ASSERT_TRUE(state.createWalletTokenTransfer(
+        sender, recipient, definition, program,
+        amount, kWalletB).has_value());
+
+    cleanup(dir);
 }

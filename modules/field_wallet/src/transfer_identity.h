@@ -72,6 +72,8 @@ inline const char* transferRouteName(TransactionRequestKind kind)
         return "private_to_owned_private";
     case TransactionRequestKind::TokenInitializeHolding:
         return "token_initialize_holding";
+    case TransactionRequestKind::TokenTransfer:
+        return "token_transfer";
     }
     return "";
 }
@@ -108,7 +110,15 @@ inline std::optional<TransferIdentity> transferIdentity(
     identity.zone_id = detail::lowerAscii(scope_zone_id);
     identity.sender = detail::lowerAscii(request.account_id);
     identity.recipient = detail::lowerAscii(request.destination_account_id);
-    identity.asset = "native";
+    if (request.kind == TransactionRequestKind::TokenTransfer) {
+        if (!isValidTokenTransferRequest(request))
+            return std::nullopt;
+
+        identity.asset = "token:" + request.token_program_id +
+                         ":" + request.token_definition_id;
+    } else {
+        identity.asset = "native";
+    }
     identity.route = detail::transferRouteName(request.kind);
     identity.amount_le16_hex = detail::lowerAscii(request.amount_le16_hex);
     return identity;

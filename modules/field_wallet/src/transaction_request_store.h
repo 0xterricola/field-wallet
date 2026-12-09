@@ -2,6 +2,7 @@
 #define FIELD_TRANSACTION_REQUEST_STORE_H
 
 #include "fee_review.h"
+#include "token_transfer_plan.h"
 #include "public_initial_key.h"
 #include "provider_validation.h"
 
@@ -34,7 +35,8 @@ enum class TransactionRequestKind {
     PrivateToPublicNativeTransfer,
     PublicToOwnedPrivateNativeTransfer,
     PrivateToOwnedPrivateNativeTransfer,
-    TokenInitializeHolding
+    TokenInitializeHolding,
+    TokenTransfer
 };
 
 enum class TransactionOrigin {
@@ -125,7 +127,8 @@ inline std::optional<std::string> pollableTxHash(const TransactionRequest& reque
 inline TransferRoute transferRouteFor(TransactionRequestKind kind)
 {
     return (kind == TransactionRequestKind::PublicNativeTransfer ||
-            kind == TransactionRequestKind::TokenInitializeHolding)
+            kind == TransactionRequestKind::TokenInitializeHolding ||
+            kind == TransactionRequestKind::TokenTransfer)
         ? TransferRoute::PublicTransaction
         : TransferRoute::PrivacyPreserving;
 }
@@ -198,8 +201,55 @@ inline bool isValidTokenInitializationRequest(
            request.amount_le16_hex.empty();
 }
 
+inline bool isValidTokenTransferRequest(
+    const TransactionRequest& request)
+{
+    return request.kind == TransactionRequestKind::TokenTransfer &&
+           request.origin == TransactionOrigin::Wallet &&
+           request.account_kind == AccountKind::Public &&
+           request.signing_source == SigningSource::Software &&
+           !request.wallet_storage_path.empty() &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           request.destination_initial_key.empty() &&
+           buildTokenTransferPlan(
+               request.account_id,
+               request.destination_account_id,
+               request.token_definition_id,
+               request.token_program_id,
+               request.amount_le16_hex).has_value();
+}
+
 class TransactionRequestStore {
 public:
+
+    std::optional<std::uint64_t> createWalletTokenTransfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount,
+        const std::string& storage)
+    {
+        TransactionRequest request;
+        request.id = next_id_;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind = TransactionRequestKind::TokenTransfer;
+        request.account_kind = AccountKind::Public;
+        request.signing_source = SigningSource::Software;
+        request.wallet_storage_path = storage;
+        request.account_id = sender;
+        request.destination_account_id = recipient;
+        request.token_definition_id = definition;
+        request.token_program_id = program;
+        request.amount_le16_hex = amount;
+
+        if (!restore(request))
+            return std::nullopt;
+
+        return request.id;
+    }
 
     std::optional<std::uint64_t> createWalletTokenInitializeHolding(
         const std::string& account_id,
@@ -644,7 +694,13 @@ public:
         const bool token_init =
             request.kind == TransactionRequestKind::TokenInitializeHolding;
 
-        if (token_init) {
+        const bool token_transfer =
+            request.kind == TransactionRequestKind::TokenTransfer;
+
+        if (token_transfer) {
+            if (!isValidTokenTransferRequest(request))
+                return false;
+        } else if (token_init) {
             if (!isValidTokenInitializationRequest(request))
                 return false;
         } else if (!request.token_definition_id.empty() ||
@@ -662,7 +718,7 @@ public:
             // A persisted key must be canonical and derive the destination.
             !destinationInitialKeyValid(request.destination_initial_key,
                                         request.destination_account_id) ||
-            (!token_init &&
+            (!token_init && !token_transfer &&
              request.origin == TransactionOrigin::Wallet &&
              (!request.caller_key.empty() ||
               !request.module_name.empty() ||
@@ -684,7 +740,7 @@ public:
         }
 
         const bool source_should_be_public =
-            token_init ||
+            token_init || token_transfer ||
             request.kind ==
                 TransactionRequestKind::PublicNativeTransfer ||
             request.kind ==

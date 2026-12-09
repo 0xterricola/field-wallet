@@ -114,7 +114,7 @@ LOGOS_TEST(journal_v6_round_trips_keys_and_loads_legacy_journals)
     store.createWalletPublicTransfer(kSender, kDest, kAmount, SigningSource::Software, kWallet);
     const std::string raw = field::transactionStoreToJsonString(store);
     auto doc = nlohmann::json::parse(raw);
-    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 7);
+    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 8);
 
     const auto loaded = field::transactionStoreFromJsonString(raw);
     LOGOS_ASSERT_TRUE(loaded.has_value());

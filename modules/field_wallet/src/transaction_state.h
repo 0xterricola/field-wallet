@@ -159,6 +159,67 @@ public:
         return store_.all();
     }
 
+    std::optional<std::uint64_t> createWalletTokenTransfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount,
+        const std::string& storage,
+        std::optional<std::uint64_t>* blocking_request = nullptr)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (blocking_request)
+            blocking_request->reset();
+
+        if (!writable() || unsafe_)
+            return std::nullopt;
+
+        TransactionRequestStore candidate = store_;
+
+        const auto id = candidate.createWalletTokenTransfer(
+            sender, recipient, definition, program, amount, storage);
+
+        if (!id)
+            return std::nullopt;
+
+        const auto request = candidate.find(*id);
+
+        if (!request)
+            return std::nullopt;
+
+        const auto blocked = equivalentUnresolvedLocked(
+            store_, *request, 0);
+
+        if (blocked) {
+            if (blocking_request)
+                *blocking_request = blocked;
+            return std::nullopt;
+        }
+
+        const auto wanted = transferIdentity(*request, "");
+
+        if (!wanted)
+            return std::nullopt;
+
+        for (const auto& existing : store_.all()) {
+            if (existing.status != TransactionRequestStatus::Pending)
+                continue;
+
+            const auto identity = transferIdentity(existing, "");
+
+            if (identity && *identity == *wanted)
+                return existing.id;
+        }
+
+        if (!repository_->save(candidate))
+            return std::nullopt;
+
+        store_ = std::move(candidate);
+        return id;
+    }
+
     std::optional<std::uint64_t>
     createWalletTokenInitializeHolding(
         const std::string& account_id,
@@ -539,8 +600,11 @@ public:
             record["accountId"] = request->account_id;
             record["destinationAccountId"] = request->destination_account_id;
             record["amountLe16Hex"] = request->amount_le16_hex;
-            if (request->kind == TransactionRequestKind::TokenInitializeHolding) {
-                record["kind"] = "token_initialize_holding";
+            if (request->kind == TransactionRequestKind::TokenInitializeHolding ||
+                request->kind == TransactionRequestKind::TokenTransfer) {
+                record["kind"] =
+                    request->kind == TransactionRequestKind::TokenTransfer
+                        ? "token_transfer" : "token_initialize_holding";
                 record["tokenDefinitionId"] = request->token_definition_id;
                 record["tokenProgramId"] = request->token_program_id;
             }
@@ -724,15 +788,20 @@ private:
                 return record.contains(key) && record[key].is_string()
                     ? record[key].get<std::string>() : std::string();
             };
-            const bool token_init = record.contains("kind");
+            const bool token_record = record.contains("kind");
+            const bool token_transfer = field("kind") == "token_transfer";
+            const auto token_kind = token_transfer
+                ? TransactionRequestKind::TokenTransfer
+                : TransactionRequestKind::TokenInitializeHolding;
 
-            if (token_init) {
-                if (field("kind") != "token_initialize_holding")
+            if (token_record) {
+                if (!token_transfer &&
+                    field("kind") != "token_initialize_holding")
                     return false;
 
                 TransactionRequest recorded;
                 recorded.origin = TransactionOrigin::Wallet;
-                recorded.kind = TransactionRequestKind::TokenInitializeHolding;
+                recorded.kind = token_kind;
                 recorded.account_kind = AccountKind::Public;
                 recorded.signing_source = SigningSource::Software;
                 recorded.wallet_storage_path = field("walletStoragePath");
@@ -740,13 +809,18 @@ private:
                 recorded.token_definition_id = field("tokenDefinitionId");
                 recorded.token_program_id = field("tokenProgramId");
 
-                if (!isValidTokenInitializationRequest(recorded) ||
+                recorded.destination_account_id = field("destinationAccountId");
+                recorded.amount_le16_hex = field("amountLe16Hex");
+
+                const bool valid = token_transfer
+                    ? isValidTokenTransferRequest(recorded)
+                    : isValidTokenInitializationRequest(recorded);
+
+                if (!valid ||
                     !record.contains("destinationAccountId") ||
                     !record["destinationAccountId"].is_string() ||
                     !record.contains("amountLe16Hex") ||
-                    !record["amountLe16Hex"].is_string() ||
-                    !field("destinationAccountId").empty() ||
-                    !field("amountLe16Hex").empty())
+                    !record["amountLe16Hex"].is_string())
                     return false;
             } else if (record.contains("tokenDefinitionId") ||
                        record.contains("tokenProgramId")) {
@@ -754,8 +828,8 @@ private:
             }
 
             const bool matches = request.has_value() &&
-                (token_init
-                    ? request->kind == TransactionRequestKind::TokenInitializeHolding &&
+                (token_record
+                    ? request->kind == token_kind &&
                       field("tokenDefinitionId") == request->token_definition_id &&
                       field("tokenProgramId") == request->token_program_id
                     : request->kind == TransactionRequestKind::PublicNativeTransfer) &&
@@ -830,9 +904,14 @@ private:
             };
             TransactionRequest recorded;
             recorded.id = id;
-            recorded.kind = field("kind") == "token_initialize_holding"
-                ? TransactionRequestKind::TokenInitializeHolding
-                : TransactionRequestKind::PublicNativeTransfer;
+            recorded.origin = TransactionOrigin::Wallet;
+            recorded.account_kind = AccountKind::Public;
+            recorded.signing_source = SigningSource::Software;
+            recorded.kind = field("kind") == "token_transfer"
+                ? TransactionRequestKind::TokenTransfer
+                : field("kind") == "token_initialize_holding"
+                    ? TransactionRequestKind::TokenInitializeHolding
+                    : TransactionRequestKind::PublicNativeTransfer;
             recorded.token_definition_id = field("tokenDefinitionId");
             recorded.token_program_id = field("tokenProgramId");
             recorded.wallet_storage_path = field("walletStoragePath");
