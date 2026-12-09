@@ -235,7 +235,15 @@ inline const char* publicFeeSafetyError(
         return "fee_reserve_inconsistent";
 
     // The sender pays both: amount + max_fee, without overflow.
-    const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);
+    const bool token_init =
+        request.kind == TransactionRequestKind::TokenInitializeHolding;
+
+    if (token_init && !isValidTokenInitializationRequest(request))
+        return "wallet_request_invalid";
+
+    const auto amount = token_init
+        ? std::optional<detail::u128>{0}
+        : detail::parseAmountLe16Hex(request.amount_le16_hex);
     const auto balance = detail::parseU128Decimal(sender_balance);
     if (!amount.has_value() || !balance.has_value())
         return "balance_unavailable";

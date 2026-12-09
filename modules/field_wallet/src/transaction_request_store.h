@@ -124,7 +124,8 @@ inline std::optional<std::string> pollableTxHash(const TransactionRequest& reque
 
 inline TransferRoute transferRouteFor(TransactionRequestKind kind)
 {
-    return kind == TransactionRequestKind::PublicNativeTransfer
+    return (kind == TransactionRequestKind::PublicNativeTransfer ||
+            kind == TransactionRequestKind::TokenInitializeHolding)
         ? TransferRoute::PublicTransaction
         : TransferRoute::PrivacyPreserving;
 }

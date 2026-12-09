@@ -1,6 +1,7 @@
 #include <logos_test.h>
 
 #include "transaction_state.h"
+#include "token_initialization_plan.h"
 #include "execution_eligibility.h"
 #include "transfer_identity.h"
 
@@ -444,4 +445,52 @@ LOGOS_TEST(token_initialization_reserves_actor_and_survives_restart)
     }
 
     cleanup(dir);
+}
+
+LOGOS_TEST(token_initialization_plan_pins_native_arguments)
+{
+    field::TransactionRequestStore store;
+
+    const std::string account(64, 'a');
+    const std::string definition(64, 'b');
+
+    const auto id = store.createWalletTokenInitializeHolding(
+        account, definition, field::kTokenDiscoveryProgram, kWalletA);
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto request = store.find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+
+    const auto plan = field::buildTokenInitializationPlan(
+        *request, field::kTokenDiscoveryZone);
+
+    LOGOS_ASSERT_TRUE(plan.has_value());
+    LOGOS_ASSERT_EQ(plan->account_ids.size(), std::size_t(2));
+    LOGOS_ASSERT_EQ(plan->account_ids[0], account);
+    LOGOS_ASSERT_EQ(plan->account_ids[1], definition);
+    LOGOS_ASSERT_EQ(plan->root_mention, std::uint64_t(0));
+    LOGOS_ASSERT_EQ(plan->signing_requirements.size(), std::size_t(2));
+    LOGOS_ASSERT_TRUE(plan->signing_requirements[0]);
+    LOGOS_ASSERT_FALSE(plan->signing_requirements[1]);
+    LOGOS_ASSERT_EQ(plan->payer_account_id, account);
+    LOGOS_ASSERT_EQ(plan->actor_program_ids.size(), std::size_t(2));
+    LOGOS_ASSERT_EQ(plan->actor_program_ids[0],
+                    std::string(field::kTokenDiscoveryProgram));
+    LOGOS_ASSERT_EQ(plan->actor_program_ids[1],
+                    std::string(field::kTokenDiscoveryProgram));
+    LOGOS_ASSERT_EQ(plan->message.size(), std::size_t(33));
+    LOGOS_ASSERT_EQ(int(plan->message[0]), 1);
+
+    for (std::size_t i = 1; i < plan->message.size(); ++i)
+        LOGOS_ASSERT_EQ(int(plan->message[i]), 187);
+
+    LOGOS_ASSERT_FALSE(field::buildTokenInitializationPlan(
+        *request, "unknown-zone").has_value());
+
+    auto foreign = *request;
+    foreign.token_program_id = std::string(64, 'e');
+
+    LOGOS_ASSERT_FALSE(field::buildTokenInitializationPlan(
+        foreign, field::kTokenDiscoveryZone).has_value());
 }

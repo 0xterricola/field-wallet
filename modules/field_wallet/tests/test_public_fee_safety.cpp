@@ -283,3 +283,38 @@ LOGOS_TEST(execution_request_revalidation_detects_any_change)
     unreviewed.fee_review.reset();
     LOGOS_ASSERT_FALSE(field::executionRequestUnchanged(r, unreviewed));
 }
+
+LOGOS_TEST(token_initialization_requires_only_native_fee)
+{
+    field::TransactionRequestStore store;
+
+    const auto id = store.createWalletTokenInitializeHolding(
+        request().account_id,
+        std::string(64, 'd'),
+        std::string(64, 'e'),
+        "/wallet/token/storage.json");
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+
+    const auto init = store.find(*id);
+    LOGOS_ASSERT_TRUE(init.has_value());
+
+    LOGOS_ASSERT_TRUE(
+        field::transferRouteFor(init->kind) ==
+        field::TransferRoute::PublicTransaction);
+
+    LOGOS_ASSERT_EQ(
+        check(review(), review("1005"), "1200", policy(), *init),
+        std::string());
+
+    LOGOS_ASSERT_EQ(
+        check(review(), review("1005"), "1199", policy(), *init),
+        std::string("insufficient_balance_for_fee"));
+
+    auto malformed = *init;
+    malformed.amount_le16_hex = "e8030000000000000000000000000000";
+
+    LOGOS_ASSERT_EQ(
+        check(review(), review("1005"), "999999", policy(), malformed),
+        std::string("wallet_request_invalid"));
+}
