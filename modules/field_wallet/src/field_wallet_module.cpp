@@ -640,6 +640,31 @@ std::string publicTransferCall(
         request.amount_le16_hex, fee_params_json, dry_run, &error);
 }
 
+// Token previews remain closed until LEZ transaction isolation is verified.
+using field::kTokenInitializationPreviewEnabled;
+using field::kTokenInitializationSubmissionEnabled;
+
+std::string tokenInitializationCall(
+    LogosModules& logos_modules,
+    const field::TokenInitializationPlan& plan,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    if (!kTokenInitializationPreviewEnabled ||
+        (!dry_run && !kTokenInitializationSubmissionEnabled))
+        return {};
+
+    return logos_modules.lez_core.send_generic_public_transaction(
+        plan.account_ids,
+        plan.root_mention,
+        plan.signing_requirements,
+        plan.message,
+        plan.payer_account_id,
+        plan.actor_program_ids,
+        fee_params_json, dry_run, &error);
+}
+
 // Simulates the lez_core transfer for a request's route (always a dry run)
 // for the fee review shown before execution. Never submits. The caller
 // passes explicit fee parameters (a public preview pins a zero tip).
@@ -647,11 +672,15 @@ std::string simulateLezTransfer(
     LogosModules& logos_modules,
     const field::TransactionRequest& request,
     const std::string& fee_params_json,
-    logos::CallError& error)
+    logos::CallError& error,
+    const std::optional<field::TokenInitializationPlan>& token_plan)
 {
     switch (request.kind) {
     case field::TransactionRequestKind::TokenInitializeHolding:
-        return {};
+        if (!kTokenInitializationPreviewEnabled || !token_plan)
+            return {};
+        return tokenInitializationCall(
+            logos_modules, *token_plan, fee_params_json, true, error);
     case field::TransactionRequestKind::PublicNativeTransfer:
         return publicTransferCall(logos_modules, request, fee_params_json, true, error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
@@ -680,9 +709,18 @@ std::string runEligibleTransfer(
     const field::EligibleExecution& eligible,
     const std::string& fee_params_json,
     bool dry_run,
-    logos::CallError& error)
+    logos::CallError& error,
+    const std::optional<field::TokenInitializationPlan>& token_plan = std::nullopt)
 {
     const field::TransactionRequest& request = eligible.request();
+
+    if (request.kind == field::TransactionRequestKind::TokenInitializeHolding) {
+        if (!token_plan)
+            return {};
+        return tokenInitializationCall(
+            logos_modules, *token_plan, fee_params_json, dry_run, error);
+    }
+
     if (request.kind != field::TransactionRequestKind::PublicNativeTransfer)
         return {};
     return publicTransferCall(logos_modules, request, fee_params_json, dry_run, error);
@@ -4306,8 +4344,11 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Previews are public native transfers only, whose fee carries no tip.
-    if (request->kind != field::TransactionRequestKind::PublicNativeTransfer ||
+    const bool token_initialization =
+        request->kind == field::TransactionRequestKind::TokenInitializeHolding;
+
+    if ((!token_initialization &&
+         request->kind != field::TransactionRequestKind::PublicNativeTransfer) ||
         request->account_kind != field::AccountKind::Public) {
         out["ok"] = false;
         out["code"] = "fee_preview_route_unsupported";
@@ -4320,6 +4361,51 @@ std::string FieldWalletModule::wallet_review_transfer(
         out["ok"] = false;
         out["code"] = "dependency_not_ready";
         return diagnosticDump("review_transfer", out);
+    }
+
+    std::optional<field::TokenInitializationPlan> token_plan;
+
+    if (token_initialization) {
+        if (!kTokenInitializationPreviewEnabled) {
+            out["ok"] = false;
+            out["code"] = "token_preview_disabled";
+            return diagnosticDump("review_transfer", out);
+        }
+
+        token_plan = field::buildTokenInitializationPlan(
+            *request, verified_zone_id_);
+
+        if (!token_plan) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_invalid";
+            return diagnosticDump("review_transfer", out);
+        }
+
+        const auto discovered = nlohmann::json::parse(
+            wallet_discover_token(
+                request->account_id, request->token_definition_id),
+            nullptr, false);
+
+        if (!discovered.is_object() ||
+            !discovered.contains("ok") ||
+            discovered["ok"] != true ||
+            !discovered.contains("accountId") ||
+            discovered["accountId"] != request->account_id ||
+            !discovered.contains("definitionId") ||
+            discovered["definitionId"] != request->token_definition_id ||
+            !discovered.contains("programId") ||
+            discovered["programId"] != request->token_program_id ||
+            !discovered.contains("zoneId") ||
+            discovered["zoneId"] != field::kTokenDiscoveryZone ||
+            !discovered.contains("holdingStatus") ||
+            discovered["holdingStatus"] != "not_initialized" ||
+            activeWalletScope() != wallet_scope ||
+            verified_zone_id_ != field::kTokenDiscoveryZone ||
+            sync_incomplete_) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_state_changed";
+            return diagnosticDump("review_transfer", out);
+        }
     }
 
     // Durable safety barrier before the simulation: a dry run must never
@@ -4343,7 +4429,7 @@ std::string FieldWalletModule::wallet_review_transfer(
     // measured, then pinned from this review at execution.
     logos::CallError error;
     const std::string lez_result = simulateLezTransfer(
-        modules(), *request, field::publicPreviewFeeParamsJson(), error);
+        modules(), *request, field::publicPreviewFeeParamsJson(), error, token_plan);
 
     const field::RefreshClassification preview =
         field::classifyPreviewOutcome(error.ok(), lez_result);
@@ -4881,7 +4967,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     } else if (required_origin ==
                field::TransactionOrigin::Wallet) {
-        if (!field::isValidWalletExecutionRequest(*request)) {
+        if (!field::isValidWalletExecutionRequest(*request) &&
+            !field::isValidTokenInitializationRequest(*request)) {
             out["ok"] = false;
             out["code"] = "wallet_request_invalid";
             return diagnosticDump("execute_transaction", out);
@@ -4949,6 +5036,53 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     }
 
+    std::optional<field::TokenInitializationPlan> token_plan;
+
+    const auto tokenStateCurrent = [&]() {
+        if (!token_plan)
+            return false;
+
+        const auto discovered = nlohmann::json::parse(
+            wallet_discover_token(
+                request->account_id, request->token_definition_id),
+            nullptr, false);
+
+        return discovered.is_object() &&
+            discovered.contains("ok") &&
+            discovered["ok"] == true &&
+            discovered.contains("accountId") &&
+            discovered["accountId"] == request->account_id &&
+            discovered.contains("definitionId") &&
+            discovered["definitionId"] == request->token_definition_id &&
+            discovered.contains("programId") &&
+            discovered["programId"] == request->token_program_id &&
+            discovered.contains("zoneId") &&
+            discovered["zoneId"] == field::kTokenDiscoveryZone &&
+            discovered.contains("holdingStatus") &&
+            discovered["holdingStatus"] == "not_initialized" &&
+            activeWalletScope() == request->wallet_storage_path &&
+            verified_zone_id_ == field::kTokenDiscoveryZone &&
+            !sync_incomplete_;
+    };
+
+    if (request->kind == field::TransactionRequestKind::TokenInitializeHolding) {
+        if (!kTokenInitializationPreviewEnabled ||
+            !kTokenInitializationSubmissionEnabled) {
+            out["ok"] = false;
+            out["code"] = "token_submission_disabled";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        token_plan = field::buildTokenInitializationPlan(
+            *request, verified_zone_id_);
+
+        if (!token_plan || !tokenStateCurrent()) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_state_changed";
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
     // Gate 4: execute only what was reviewed, at no more than the reviewed
     // fee. Unreachable while submission_disabled is enforced above.
     if (!request->fee_review.has_value()) {
@@ -5008,7 +5142,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     {
         logos::CallError refresh_error;
         const std::string refreshed =
-            runEligibleTransfer(modules(), *eligible, pinned_fee_params, true, refresh_error);
+            runEligibleTransfer(modules(), *eligible, pinned_fee_params,
+                                true, refresh_error, token_plan);
 
         const field::RefreshClassification fresh =
             field::classifyRefreshOutcome(refresh_error.ok(), refreshed, reviewed);
@@ -5054,6 +5189,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // Immediately before submission: the session must still hold its
         // live isolation checkpoint. The final dry run sent nothing, so a
         // revoked or stale authorization returns the request to Pending.
+        if (!fee_error && token_plan && !tokenStateCurrent())
+            fee_error = "token_initialization_state_changed";
+
         if (!fee_error)
             fee_error = testnetGate();
         if (fee_error) {
@@ -5071,7 +5209,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     const std::string lez_result = runEligibleTransfer(
         modules(), *eligible,
         pinned_fee_params,
-        false, error);
+        false, error, token_plan);
 
     const field::ExecutionClassification outcome =
         field::classifyExecutionOutcome(error.ok(), lez_result);

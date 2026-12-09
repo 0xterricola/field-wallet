@@ -299,7 +299,7 @@ LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
     const std::size_t second_abort = impl.find("abortUnsentExecution(", first_abort + 1);
     LOGOS_ASSERT_TRUE(first_abort > not_sent);
     LOGOS_ASSERT_TRUE(second_abort > impl.find("field::publicFeeSafetyError("));
-    LOGOS_ASSERT_TRUE(second_abort < impl.find("pinned_fee_params,\n        false, error);"));
+    LOGOS_ASSERT_TRUE(second_abort < impl.find("pinned_fee_params,\n        false, error, token_plan);"));
 }
 
 LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
@@ -330,9 +330,9 @@ LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
     const std::string impl = functionBody(
         "std::string FieldWalletModule::approval_execute_transaction_impl(");
     // The final dry run and the submission pass the same pinned parameters.
-    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,"),
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer(modules(), *eligible, pinned_fee_params,\n                                true,"),
                     std::size_t(1));
-    LOGOS_ASSERT_TRUE(impl.find("modules(), *eligible,\n        pinned_fee_params,\n        false, error);") !=
+    LOGOS_ASSERT_TRUE(impl.find("modules(), *eligible,\n        pinned_fee_params,\n        false, error, token_plan);") !=
                       std::string::npos);
     LOGOS_ASSERT_EQ(countOf(impl, "pinnedFeeParamsJson("), std::size_t(1));
 
@@ -340,9 +340,9 @@ LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
     const std::size_t revalidate = impl.find("field::executionRequestUnchanged(");
     const std::size_t reviewed_check = impl.find("field::reviewedFeeSafetyError(");
     const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
-    const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,");
+    const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params,\n                                true,");
     const std::size_t full_check = impl.find("field::publicFeeSafetyError(");
-    const std::size_t submit = impl.find("pinned_fee_params,\n        false, error);");
+    const std::size_t submit = impl.find("pinned_fee_params,\n        false, error, token_plan);");
     LOGOS_ASSERT_TRUE(slot < revalidate);
     LOGOS_ASSERT_TRUE(revalidate < reviewed_check);
     LOGOS_ASSERT_TRUE(reviewed_check < barrier);
@@ -393,7 +393,7 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     LOGOS_ASSERT_TRUE(validate < persist);
     // An explicit zero tip, never wallet defaults; the review is persisted
     // only through the validated, atomic completion.
-    LOGOS_ASSERT_TRUE(review.find("simulateLezTransfer(\n        modules(), *request, field::publicPreviewFeeParamsJson(), error);") !=
+    LOGOS_ASSERT_TRUE(review.find("simulateLezTransfer(\n        modules(), *request, field::publicPreviewFeeParamsJson(), error, token_plan);") !=
                       std::string::npos);
     LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
     // The fee policy (unapproved) does not gate previews.
@@ -474,7 +474,7 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id)"));
     LOGOS_ASSERT_TRUE(second_gate > impl.find("field::reviewedFeeSafetyError("));
     LOGOS_ASSERT_TRUE(third_gate > impl.find("field::publicFeeSafetyError("));
-    LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error);"));
+    LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error, token_plan);"));
     LOGOS_ASSERT_TRUE(impl.find("if (!fee_error)\n            fee_error = testnetGate();") != std::string::npos);
     // The environment is read afresh, never cached in the module.
     const std::string env = functionBody(

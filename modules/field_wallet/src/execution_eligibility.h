@@ -27,6 +27,9 @@
 
 namespace field {
 
+inline constexpr bool kTokenInitializationPreviewEnabled = false;
+inline constexpr bool kTokenInitializationSubmissionEnabled = false;
+
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.
 inline bool supportedExecutionRoute(TransactionRequestKind kind)
@@ -35,6 +38,8 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
     case TransactionRequestKind::PublicNativeTransfer:
         return true;
     case TransactionRequestKind::TokenInitializeHolding:
+        return kTokenInitializationPreviewEnabled &&
+               kTokenInitializationSubmissionEnabled;
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
@@ -64,6 +69,10 @@ inline const char* executionEligibilityError(
     if (!supportedExecutionRoute(request.kind) ||
         request.account_kind != AccountKind::Public)
         return "execution_route_unsupported";
+
+    if (request.kind == TransactionRequestKind::TokenInitializeHolding)
+        return isValidTokenInitializationRequest(request)
+            ? nullptr : "token_initialization_invalid";
 
     // A first-credit key must still be canonical and derive the destination.
     if (!destinationInitialKeyValid(request.destination_initial_key,
