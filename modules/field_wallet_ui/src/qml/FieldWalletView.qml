@@ -7205,6 +7205,49 @@ Text {
                 wrapMode: Text.WordWrap
             }
 
+            ColumnLayout {
+                objectName: "receiveLezCodeSection"
+                Layout.fillWidth: true
+                spacing: 8
+
+                readonly property string receiveCode:
+                    receiveDialog.initialKey.length > 0
+                    && receiveDialog.initialKeyState.receiveCodeNetwork === "testnet"
+                    && /^tlez1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61}$/.test(
+                        receiveDialog.initialKeyState.receiveCode || "")
+                    ? receiveDialog.initialKeyState.receiveCode : ""
+
+                id: lezCodeSection
+                visible: receiveCode.length > 0
+
+                Text {
+                    text: "LEZ Code · Experimental testnet"
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+
+                Text {
+                    objectName: "receiveLezCodeText"
+                    Layout.fillWidth: true
+                    text: root.privacyMode ? "Hidden in Privacy Mode"
+                                           : lezCodeSection.receiveCode
+                    color: root.primary
+                    font.family: "Monospace"
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Button {
+                    objectName: "receiveLezCodeCopyButton"
+                    text: "Copy LEZ Code"
+                    enabled: !root.privacyMode && lezCodeSection.visible
+                    onClicked: {
+                        if (!root.privacyMode && lezCodeSection.visible)
+                            root.copyToClipboard(lezCodeSection.receiveCode)
+                    }
+                }
+            }
+
             // Public accounts only: private accounts have no initial public key.
             ColumnLayout {
                 objectName: "receiveInitialKeySection"

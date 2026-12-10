@@ -1288,6 +1288,15 @@ Item {
             fakeBackend.receiveInitialKeyJson = JSON.stringify(
                 {accountId: sevensId, state: "ready", initialKey: sevensKey})
             view.privacyMode = true
+            fakeBackend.receiveInitialKeyJson = JSON.stringify({
+                accountId: sevensId,
+                state: "ready",
+                initialKey: sevensKey,
+                receiveCode: "tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65hm",
+                receiveCodeNetwork: "testnet"
+            })
+            compare(findChild(view, "receiveLezCodeText").text, "Hidden in Privacy Mode")
+            verify(!findChild(view, "receiveLezCodeCopyButton").enabled)
             compare(findChild(view, "receiveInitialKeyText").text, "Hidden in Privacy Mode")
             verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
             view.privacyMode = false

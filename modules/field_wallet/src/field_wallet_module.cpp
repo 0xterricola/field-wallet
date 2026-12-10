@@ -2607,6 +2607,14 @@ std::string FieldWalletModule::wallet_get_public_account_initial_key(
         return diagnosticDump("get_public_account_initial_key", out);
     }
 
+    const auto receive_scope = activeWalletScope();
+    const auto receive_zone = verified_zone_id_;
+    const auto same_context = [&]() {
+        return wallet_open_ &&
+            activeWalletScope() == receive_scope &&
+            verified_zone_id_ == receive_zone;
+    };
+
     logos::CallError error;
     const auto owned_accounts =
         loadOwnedAccounts(modules(), error, keycard_account_id_);
@@ -2659,10 +2667,60 @@ std::string FieldWalletModule::wallet_get_public_account_initial_key(
         return diagnosticDump("get_public_account_initial_key", out);
     }
 
+    if (!same_context()) {
+        out["ok"] = false;
+        out["code"] = "account_changed";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
     out["ok"] = true;
     out["accountId"] = lower_id;
     out["initialKey"] = key->text;
     out["keyType"] = key->key_type;
+
+    // Experimental Receive only. Use the independently verified testnet
+    // zone, never an endpoint-derived network guess.
+    const bool testnet =
+        receive_zone ==
+        "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+
+    if (testnet && !receive_scope.empty() && same_context()) {
+        logos::CallError codec_error;
+
+        const auto code = modules().lez_core.encode_receive_code(
+            "testnet", key->text, &codec_error);
+
+        if (codec_error.ok() && same_context() &&
+            code.size() <= 90 && code.rfind("tlez1", 0) == 0) {
+
+            logos::CallError decode_error;
+
+            const auto raw = modules().lez_core.decode_receive_code(
+                "testnet", code, &decode_error);
+
+            const auto decoded =
+                nlohmann::json::parse(raw, nullptr, false);
+
+            if (decode_error.ok() && same_context() &&
+                decoded.is_object() &&
+                decoded.contains("network") &&
+                decoded["network"] == "testnet" &&
+                decoded.contains("initial_key_hex") &&
+                decoded["initial_key_hex"] == key->text &&
+                decoded.contains("account_id_hex") &&
+                decoded["account_id_hex"] == lower_id) {
+
+                out["receiveCode"] = code;
+                out["receiveCodeNetwork"] = "testnet";
+                out["receiveCodeZone"] = receive_zone;
+            }
+        }
+    }
+
+    if (!same_context()) {
+        out = {{"ok", false}, {"code", "account_changed"}};
+    }
+
     return diagnosticDump("get_public_account_initial_key", out);
 }
 

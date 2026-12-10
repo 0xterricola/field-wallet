@@ -3359,7 +3359,33 @@ void FieldWalletBackend::refreshReceiveInitialKey(QString requestedAccountId)
                                          QStringLiteral("initial_key_unverified"));
                 return;
             }
-            publishReceiveInitialKey(id, QStringLiteral("ready"), key, QString());
+            QJsonObject ready{
+                {QStringLiteral("accountId"), id},
+                {QStringLiteral("state"), QStringLiteral("ready")},
+                {QStringLiteral("initialKey"), key},
+            };
+
+            const auto code = result.value(QStringLiteral("receiveCode")).toString();
+            const auto zone = result.value(QStringLiteral("receiveCodeZone")).toString();
+            const auto alphabet = QStringLiteral("qpzry9x8gf2tvdw0s3jn54khce6mua7l");
+
+            if (result.value(QStringLiteral("receiveCodeNetwork")).toString() ==
+                    QStringLiteral("testnet") &&
+                zone == QStringLiteral("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb") &&
+                std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                    return QStringLiteral("0123456789abcdef").contains(c);
+                }) &&
+                (m_readinessZone.isEmpty() || m_readinessZone == zone) &&
+                code.size() == 66 &&
+                code.startsWith(QStringLiteral("tlez1")) &&
+                std::all_of(code.cbegin() + 5, code.cend(),
+                    [&](QChar c) { return alphabet.contains(c); })) {
+                ready.insert(QStringLiteral("receiveCode"), code);
+                ready.insert(QStringLiteral("receiveCodeNetwork"), QStringLiteral("testnet"));
+            }
+
+            setReceiveInitialKeyJson(QString::fromUtf8(
+                QJsonDocument(ready).toJson(QJsonDocument::Compact)));
         },
         Timeout(30000));
 }

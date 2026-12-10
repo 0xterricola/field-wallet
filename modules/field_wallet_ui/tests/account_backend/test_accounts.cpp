@@ -1400,6 +1400,126 @@ private slots:
         QCOMPARE(key.value("initialKey").toString(), sevensKey);
     }
 
+    void receiveLezCodeValid() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), sevensId);
+
+        account_test::state.initialKeyReplies[sevensId] =
+            account_test::encode({
+                {"ok", true},
+                {"accountId", sevensId},
+                {"initialKey", sevensKey},
+                {"keyType", "schnorr"},
+                {"receiveCode", "tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65hm"},
+                {"receiveCodeNetwork", "testnet"},
+                {"receiveCodeZone", "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"}
+            });
+        backend.refreshReceiveInitialKey(sevensId.toUpper());
+        QCOMPARE(account_test::state.initialKeyRequests, QStringList{sevensId});
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+
+        account_test::finishInitialKeyAt(0);
+        const auto key = receiveKey(backend);
+        QCOMPARE(key.value("state").toString(), QString("ready"));
+        QCOMPARE(key.value("accountId").toString(), sevensId);
+        QCOMPARE(key.value("initialKey").toString(), sevensKey);
+        QCOMPARE(key.value("receiveCode").toString(), QString("tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65hm"));
+    }
+
+    void receiveLezCodeWrongNetwork() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), sevensId);
+
+        account_test::state.initialKeyReplies[sevensId] =
+            account_test::encode({
+                {"ok", true},
+                {"accountId", sevensId},
+                {"initialKey", sevensKey},
+                {"keyType", "schnorr"},
+                {"receiveCode", "tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65hm"},
+                {"receiveCodeNetwork", "mainnet"},
+                {"receiveCodeZone", "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"}
+            });
+        backend.refreshReceiveInitialKey(sevensId.toUpper());
+        QCOMPARE(account_test::state.initialKeyRequests, QStringList{sevensId});
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+
+        account_test::finishInitialKeyAt(0);
+        const auto key = receiveKey(backend);
+        QCOMPARE(key.value("state").toString(), QString("ready"));
+        QCOMPARE(key.value("accountId").toString(), sevensId);
+        QCOMPARE(key.value("initialKey").toString(), sevensKey);
+        QVERIFY(!key.contains("receiveCode"));
+    }
+
+    void receiveLezCodeWrongZone() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), sevensId);
+
+        account_test::state.initialKeyReplies[sevensId] =
+            account_test::encode({
+                {"ok", true},
+                {"accountId", sevensId},
+                {"initialKey", sevensKey},
+                {"keyType", "schnorr"},
+                {"receiveCode", "tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65hm"},
+                {"receiveCodeNetwork", "testnet"},
+                {"receiveCodeZone", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            });
+        backend.refreshReceiveInitialKey(sevensId.toUpper());
+        QCOMPARE(account_test::state.initialKeyRequests, QStringList{sevensId});
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+
+        account_test::finishInitialKeyAt(0);
+        const auto key = receiveKey(backend);
+        QCOMPARE(key.value("state").toString(), QString("ready"));
+        QCOMPARE(key.value("accountId").toString(), sevensId);
+        QCOMPARE(key.value("initialKey").toString(), sevensKey);
+        QVERIFY(!key.contains("receiveCode"));
+    }
+
+    void receiveLezCodeMalformed() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), sevensId);
+
+        account_test::state.initialKeyReplies[sevensId] =
+            account_test::encode({
+                {"ok", true},
+                {"accountId", sevensId},
+                {"initialKey", sevensKey},
+                {"keyType", "schnorr"},
+                {"receiveCode", "tlez1qqqqwpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpcvh65h"},
+                {"receiveCodeNetwork", "testnet"},
+                {"receiveCodeZone", "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"}
+            });
+        backend.refreshReceiveInitialKey(sevensId.toUpper());
+        QCOMPARE(account_test::state.initialKeyRequests, QStringList{sevensId});
+        QCOMPARE(receiveKey(backend).value("state").toString(), QString("loading"));
+        QVERIFY(!receiveKey(backend).contains("initialKey"));
+
+        account_test::finishInitialKeyAt(0);
+        const auto key = receiveKey(backend);
+        QCOMPARE(key.value("state").toString(), QString("ready"));
+        QCOMPARE(key.value("accountId").toString(), sevensId);
+        QCOMPARE(key.value("initialKey").toString(), sevensKey);
+        QVERIFY(!key.contains("receiveCode"));
+    }
+
     void receiveKeyThatDoesNotDeriveTheAccountIsRefused() {
         useKeyAccounts();
         const QStringList bad = {
