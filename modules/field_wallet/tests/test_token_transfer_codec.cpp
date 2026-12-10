@@ -227,3 +227,158 @@ LOGOS_TEST(token_transfer_plan_rejects_invalid_amount) {
             amount).has_value());
     }
 }
+
+#include "../src/token_transfer_preflight.h"
+
+namespace {
+
+using Quantity = std::array<std::uint8_t, 16>;
+using Definition = std::array<std::uint8_t, 32>;
+
+std::vector<std::uint8_t> preflightHolding(
+    const Definition& definition, const Quantity& quantity)
+{
+    std::vector<std::uint8_t> data{1};
+    data.insert(data.end(), definition.begin(), definition.end());
+    data.insert(data.end(), quantity.begin(), quantity.end());
+    return data;
+}
+
+} // namespace
+
+LOGOS_TEST(token_preflight_exact_balance) {
+    Definition definition{};
+    definition.fill(3);
+
+    Quantity amount{};
+    amount[1] = 1;
+
+    const auto sender = preflightHolding(definition, amount);
+    const auto recipient = preflightHolding(definition, Quantity{});
+
+    LOGOS_ASSERT_TRUE(field::tokenTransferHoldingError(
+        sender, recipient, definition, amount) == nullptr);
+
+    amount[0] = 1;
+
+    const auto error = field::tokenTransferHoldingError(
+        sender, recipient, definition, amount);
+
+    LOGOS_ASSERT_TRUE(error != nullptr);
+    LOGOS_ASSERT_EQ(std::string(error),
+        std::string("token_balance_insufficient"));
+}
+
+LOGOS_TEST(token_preflight_u128_boundary) {
+    Definition definition{};
+    definition.fill(3);
+
+    Quantity maximum{};
+    maximum.fill(255);
+
+    Quantity one{};
+    one[0] = 1;
+
+    auto almost_maximum = maximum;
+    almost_maximum[0] = 254;
+
+    const auto sender = preflightHolding(definition, maximum);
+
+    LOGOS_ASSERT_TRUE(field::tokenTransferHoldingError(
+        sender, preflightHolding(definition, almost_maximum),
+        definition, one) == nullptr);
+
+    const auto error = field::tokenTransferHoldingError(
+        sender, preflightHolding(definition, maximum),
+        definition, one);
+
+    LOGOS_ASSERT_TRUE(error != nullptr);
+    LOGOS_ASSERT_EQ(std::string(error),
+        std::string("token_recipient_balance_overflow"));
+}
+
+LOGOS_TEST(token_preflight_rejects_invalid_holdings) {
+    Definition definition{};
+    definition.fill(3);
+
+    Quantity one{};
+    one[0] = 1;
+
+    const auto valid = preflightHolding(definition, one);
+
+    auto wrong_definition = definition;
+    wrong_definition[0] = 4;
+
+    auto malformed = valid;
+    malformed.pop_back();
+
+    auto historical = valid;
+    historical[0] = 0;
+
+    for (const auto& invalid : {
+            malformed, historical,
+            preflightHolding(wrong_definition, one)}) {
+        LOGOS_ASSERT_TRUE(field::tokenTransferHoldingError(
+            invalid, valid, definition, one) != nullptr);
+
+        LOGOS_ASSERT_TRUE(field::tokenTransferHoldingError(
+            valid, invalid, definition, one) != nullptr);
+    }
+
+    LOGOS_ASSERT_TRUE(field::tokenTransferHoldingError(
+        valid, valid, definition, Quantity{}) != nullptr);
+}
+
+LOGOS_TEST(token_preflight_account_state) {
+    const std::string sender(64, '1');
+    const std::string recipient(64, '2');
+    const std::string definition(64, '3');
+    const std::string program(64, '4');
+    const std::string amount = "01000000000000000000000000000000";
+
+    const auto account = [](const std::string& p,
+                            const std::string& data) {
+        return nlohmann::json{
+            {"nonce", "1"},
+            {"actor_states", nlohmann::json::array({
+                {{"program", p}, {"data", data}}
+            })}
+        };
+    };
+
+    const auto valid = account(program, "01" + definition + amount);
+
+    const auto check = [&](const nlohmann::json& from,
+                           const nlohmann::json& to) {
+        return field::tokenTransferAccountError(
+            from.dump(), to.dump(), sender, recipient,
+            definition, program, amount);
+    };
+
+    LOGOS_ASSERT_TRUE(check(valid, valid) == nullptr);
+
+    auto duplicate = valid;
+    const auto actor = duplicate["actor_states"][0];
+    duplicate["actor_states"].push_back(actor);
+
+    for (const auto& invalid : {
+            duplicate,
+            account(std::string(64, '5'), "01" + definition + amount),
+            account(program, "01" + std::string(64, '6') + amount),
+            account(program, ""),
+            account(program, "zz"),
+            nlohmann::json::object()}) {
+
+        LOGOS_ASSERT_TRUE(check(invalid, valid) != nullptr);
+        LOGOS_ASSERT_TRUE(check(valid, invalid) != nullptr);
+    }
+
+    LOGOS_ASSERT_TRUE(check(
+        account(program, "01" + definition + std::string(32, '0')),
+        valid) != nullptr);
+
+    LOGOS_ASSERT_TRUE(check(
+        valid,
+        account(program, "01" + definition + std::string(32, 'f')))
+        != nullptr);
+}

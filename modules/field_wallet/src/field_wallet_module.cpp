@@ -14,6 +14,7 @@
 #include "public_initial_key.h"
 #include "account_readiness.h"
 #include "token_discovery.h"
+#include "token_transfer_preflight.h"
 #include "token_initialization_plan.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
@@ -676,6 +677,8 @@ std::string simulateLezTransfer(
     const std::optional<field::TokenInitializationPlan>& token_plan)
 {
     switch (request.kind) {
+    case field::TransactionRequestKind::TokenTransfer:
+        return {};
     case field::TransactionRequestKind::TokenInitializeHolding:
         if (!kTokenInitializationPreviewEnabled || !token_plan)
             return {};
@@ -2759,6 +2762,124 @@ std::string FieldWalletModule::wallet_get_public_account_readiness(
     return diagnosticDump("get_public_account_readiness", out);
 }
 
+std::string FieldWalletModule::wallet_preflight_token_transfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount_le16_hex,
+        const std::string& expected_zone)
+{
+    if (auto refused = refuseIfNotOperational("wallet_preflight_token_transfer"))
+        return *refused;
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("preflight_token_transfer",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("preflight_token_transfer");
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    if (!wallet_open_ || scope.empty() || sync_incomplete_ ||
+        !transaction_state_.ready())
+        return fail("wallet_not_ready");
+
+    if (!field::detail::isLowerHexString(zone, 64) ||
+        expected_zone != zone)
+        return fail("token_zone_unverified");
+
+    if (!field::buildTokenTransferPlan(
+            sender, recipient, definition, program, amount_le16_hex))
+        return fail("token_transfer_invalid");
+
+    const auto same_context = [&]() {
+        return wallet_open_ && !sync_incomplete_ &&
+            activeWalletScope() == scope && verified_zone_id_ == zone;
+    };
+
+    const auto discovery = nlohmann::json::parse(
+        wallet_discover_token(sender, definition), nullptr, false);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!discovery.is_object() ||
+        discovery.value("ok", false) != true)
+        return fail("token_discovery_failed");
+
+    if (discovery["accountId"] != sender ||
+        discovery["definitionId"] != definition ||
+        discovery["programId"] != program ||
+        discovery["zoneId"] != zone ||
+        discovery["programVerified"] != true)
+        return fail("token_deployment_unverified");
+
+    const auto signer = resolveSigningSource(
+        modules(), sender, field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signer || *signer != field::SigningSource::Software)
+        return fail("software_signer_required");
+
+    logos::CallError owned_error;
+    const auto owned =
+        loadOwnedAccounts(modules(), owned_error, keycard_account_id_);
+
+    if (!owned_error.ok() || !owned || !same_context())
+        return fail("wallet_context_unverified");
+
+    const auto source = field::findOwnedAccount(*owned, sender);
+
+    if (!source || source->account_kind != field::AccountKind::Public)
+        return fail("token_sender_not_owned_public");
+
+    const auto destination = field::findOwnedAccount(*owned, recipient);
+
+    if (destination &&
+        destination->account_kind != field::AccountKind::Public)
+        return fail("token_recipient_not_public");
+
+    logos::CallError sender_error;
+    const auto sender_raw = modules().lez_core.get_account_public(
+        sender, &sender_error);
+
+    if (!sender_error.ok() || !same_context())
+        return fail("token_sender_unverified");
+
+    logos::CallError recipient_error;
+    const auto recipient_raw = modules().lez_core.get_account_public(
+        recipient, &recipient_error);
+
+    if (!recipient_error.ok() || !same_context())
+        return fail("token_recipient_unverified");
+
+    if (const auto error = field::tokenTransferAccountError(
+            sender_raw, recipient_raw, sender, recipient,
+            definition, program, amount_le16_hex))
+        return fail(error);
+
+    return diagnosticDump("preflight_token_transfer",
+        nlohmann::json{
+            {"ok", true},
+            {"accountId", sender},
+            {"destinationAccountId", recipient},
+            {"definitionId", definition},
+            {"programId", program},
+            {"zoneId", zone},
+            {"amountLe16Hex", amount_le16_hex},
+            {"previewSupported", false},
+            {"executionSupported", false}
+        });
+}
+
 std::string FieldWalletModule::wallet_discover_token(
     const std::string& account_id,
     const std::string& definition_id)
@@ -4044,6 +4165,7 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         std::string type;
 
         switch (request.kind) {
+        case field::TransactionRequestKind::TokenTransfer:
         case field::TransactionRequestKind::TokenInitializeHolding:
             continue;
         case field::TransactionRequestKind::PublicNativeTransfer:

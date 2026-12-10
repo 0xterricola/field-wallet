@@ -88,6 +88,14 @@ public:
         const std::string& account_id);
 
     /// Read a supported fungible token definition in the verified zone.
+    std::string wallet_preflight_token_transfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount_le16_hex,
+        const std::string& expected_zone);
+
     std::string wallet_discover_token(
         const std::string& account_id,
         const std::string& definition_id);
