@@ -3294,6 +3294,84 @@ void FieldWalletBackend::publishReceiveInitialKey(
         QJsonDocument(value).toJson(QJsonDocument::Compact)));
 }
 
+namespace {
+
+// Independent verification of the experimental v0 testnet encoding.
+// The caller has already verified that the initial key derives the account.
+QString expectedTestnetReceiveCode(const QString& key)
+{
+    if (key.size() != 66 || !key.startsWith(QStringLiteral("00")))
+        return {};
+
+    const auto bytes = QByteArray::fromHex(key.toLatin1());
+    if (bytes.size() != 33 || bytes.toHex() != key.toLatin1())
+        return {};
+
+    QByteArray payload(1, char(0));
+    payload.append(bytes);
+
+    const QString hrp = QStringLiteral("tlez");
+    const QString alphabet =
+        QStringLiteral("qpzry9x8gf2tvdw0s3jn54khce6mua7l");
+
+    constexpr quint32 generators[] = {
+        0x3b6a57b2, 0x26508e6d, 0x1ea119fa,
+        0x3d4233dd, 0x2a1462b3
+    };
+
+    quint32 checksum = 1;
+
+    const auto step = [&](quint32 value) {
+        const quint32 top = checksum >> 25;
+        checksum = ((checksum & 0x1ffffffu) << 5) ^ value;
+
+        for (unsigned i = 0; i < 5; ++i)
+            if ((top >> i) & 1u)
+                checksum ^= generators[i];
+    };
+
+    for (const auto c : hrp)
+        step(c.unicode() >> 5);
+    step(0);
+    for (const auto c : hrp)
+        step(c.unicode() & 31u);
+
+    QString code = hrp + QStringLiteral("1");
+
+    quint32 accumulator = 0;
+    unsigned bits = 0;
+
+    const auto emitSymbol = [&](quint32 value) {
+        code.append(alphabet.at(value));
+        step(value);
+    };
+
+    for (const unsigned char byte : payload) {
+        accumulator = (accumulator << 8) | byte;
+        bits += 8;
+
+        while (bits >= 5) {
+            bits -= 5;
+            emitSymbol((accumulator >> bits) & 31u);
+        }
+    }
+
+    if (bits)
+        emitSymbol((accumulator << (5 - bits)) & 31u);
+
+    for (unsigned i = 0; i < 6; ++i)
+        step(0);
+
+    checksum ^= 0x2bc830a3u;
+
+    for (int i = 5; i >= 0; --i)
+        code.append(alphabet.at((checksum >> (5 * i)) & 31u));
+
+    return code;
+}
+
+} // namespace
+
 // Read-only lookup for the Receive dialog. The answer is published only for
 // the request that is still current (same generation), for the account that
 // is still selected and public, naming that account, and with a key that
@@ -3359,7 +3437,30 @@ void FieldWalletBackend::refreshReceiveInitialKey(QString requestedAccountId)
                                          QStringLiteral("initial_key_unverified"));
                 return;
             }
-            publishReceiveInitialKey(id, QStringLiteral("ready"), key, QString());
+            QJsonObject ready{
+                {QStringLiteral("accountId"), id},
+                {QStringLiteral("state"), QStringLiteral("ready")},
+                {QStringLiteral("initialKey"), key},
+            };
+
+            const auto code = result.value(QStringLiteral("receiveCode")).toString();
+            const auto zone = result.value(QStringLiteral("receiveCodeZone")).toString();
+
+            if (result.value(QStringLiteral("receiveCodeNetwork")).toString() ==
+                    QStringLiteral("testnet") &&
+                zone == QStringLiteral("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb") &&
+                std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                    return QStringLiteral("0123456789abcdef").contains(c);
+                }) &&
+                (m_readinessZone.isEmpty() || m_readinessZone == zone) &&
+                code.size() == 66 &&
+                code == expectedTestnetReceiveCode(key)) {
+                ready.insert(QStringLiteral("receiveCode"), code);
+                ready.insert(QStringLiteral("receiveCodeNetwork"), QStringLiteral("testnet"));
+            }
+
+            setReceiveInitialKeyJson(QString::fromUtf8(
+                QJsonDocument(ready).toJson(QJsonDocument::Compact)));
         },
         Timeout(30000));
 }
