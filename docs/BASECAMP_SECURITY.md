@@ -253,6 +253,8 @@ checkpoint of the running session passes, and only while it keeps passing
   - no `logosctl` process runs;
   - no process outside Basecamp and the monitor holds files in the profile
     or the disposable root.
+  - process, operator, interface and manifest enumeration must complete
+    successfully; incomplete enumeration cannot authorize submission;
   - both listener and file-holder inspections must complete without
     diagnostics; inspection errors revoke authorization rather than
     being interpreted as empty results.

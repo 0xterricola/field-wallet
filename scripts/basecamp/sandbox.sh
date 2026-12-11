@@ -155,7 +155,138 @@ inside "$H" "$S" && die "sandbox would contain HOME"
 # --- Basecamp binary ---
 EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null)"
 [ -x "$EXE" ] || die "Basecamp executable not found: $EXE"
-pgrep -f "$EXE" >/dev/null && die "quit the running Basecamp first"
+
+# --- checked enumeration (begin) ---
+capture_enumeration() {
+  local mode="$1" output="$2" errors="$3" rc
+  shift 3
+
+  if {
+    if "$@" >&3 2>&4; then
+      rc=0
+    else
+      rc=$?
+    fi
+  } 3>"$output" 4>"$errors"; then
+    :
+  else
+    return 1
+  fi
+
+  [ -f "$output" ] && [ -f "$errors" ] &&
+    [ ! -s "$errors" ] || return 1
+
+  case "$mode:$rc" in
+    complete:0) return 0 ;;
+    matches:0) [ -s "$output" ] ;;
+    matches:1) [ ! -s "$output" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+checked_output() (
+  local mode="$1" dir
+  shift
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/field-enum.XXXXXXXX")" ||
+    exit 1
+  trap 'rm -f "$dir/out" "$dir/err"; rmdir "$dir"' EXIT
+
+  capture_enumeration "$mode" "$dir/out" "$dir/err" "$@" ||
+    exit 1
+
+  cat "$dir/out"
+)
+
+# Keep NUL-delimited paths intact, including whitespace.
+checked_find_paths() {
+  local dir path="" rc=0
+  ENUM_PATHS=()
+
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/field-find.XXXXXXXX")" ||
+    return 1
+
+  if capture_enumeration complete "$dir/out" "$dir/err" \
+      find "$@" -print0; then
+    while IFS= read -r -d '' path; do
+      if [ -z "$path" ]; then
+        rc=1
+        break
+      fi
+      ENUM_PATHS+=("$path")
+    done < "$dir/out"
+    [ -z "$path" ] || rc=1
+  else
+    rc=1
+  fi
+
+  rm -f "$dir/out" "$dir/err"
+  rmdir "$dir" || rc=1
+
+  if [ "$rc" != 0 ]; then
+    ENUM_PATHS=()
+    return 1
+  fi
+  return 0
+}
+
+# Derive descendants from a single validated process-table snapshot.
+tree_from_snapshot() {
+  local root="$1"
+  awk -v root="$root" '
+    NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ {
+      bad=1
+      next
+    }
+    {
+      if ($1 in parent) bad=1
+      parent[$1]=$2
+      order[++n]=$1
+    }
+    END {
+      if (bad || root !~ /^[1-9][0-9]*$/ ||
+          !(root in parent)) exit 1
+
+      selected[root]=1
+      do {
+        changed=0
+        for (pid in parent) {
+          if (!(pid in selected) && parent[pid] in selected) {
+            selected[pid]=1
+            changed=1
+          }
+        }
+      } while (changed)
+
+      print root
+      for (i=1; i<=n; ++i)
+        if (order[i] != root && order[i] in selected)
+          print order[i]
+    }
+  '
+}
+
+collect_isolation_processes() {
+  local snapshot
+
+  snapshot="$(checked_output complete ps -axo pid=,ppid=)" ||
+    return 1
+
+  basecamp_tree="$(tree_from_snapshot "$BC" <<< "$snapshot")" ||
+    return 1
+
+  monitor_tree="$(tree_from_snapshot "$$" <<< "$snapshot")" ||
+    return 1
+
+  pids="$(printf '%s\n' "$basecamp_tree" |
+    tr '\n' ',' | sed 's/,$//')" || return 1
+
+  [ -n "$pids" ]
+}
+# --- checked enumeration (end) ---
+
+existing_basecamp="$(checked_output matches pgrep -f "$EXE")" ||
+  die "could not inspect running Basecamp processes"
+[ -z "$existing_basecamp" ] || die "quit the running Basecamp first"
 for t in lsof pgrep python3 strings shasum; do command -v "$t" >/dev/null || die "required tool unavailable: $t"; done
 
 if [ $RESUME = 0 ]; then
@@ -264,8 +395,12 @@ TESTNET_ENV=()
 if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   [ -n "${SANDBOX_ACCESS_POLICY:-}" ] && python3 "$CHECKS" same-policy "$SANDBOX_ACCESS_POLICY" "$FIELD_ONLY_POLICY" ||
     die "SANDBOX_TESTNET_SUBMISSION needs SANDBOX_ACCESS_POLICY=$FIELD_ONLY_POLICY"
-  pgrep -fl logosctl > "$SBX/operators-before.txt" 2>/dev/null &&
-    die "an operator client (logosctl) is running; stop it first: $(tr '\n' ' ' < "$SBX/operators-before.txt")"
+  operators_before="$(checked_output matches pgrep -fl logosctl)" ||
+    die "operator inspection failed before activation"
+  printf '%s' "$operators_before" > "$SBX/operators-before.txt" ||
+    die "could not record operator inspection"
+  [ -z "$operators_before" ] ||
+    die "an operator client (logosctl) is running; stop it first: $operators_before"
   # Installation is a separate, earlier session of this sandbox, run without
   # SANDBOX_TESTNET_SUBMISSION (so submission stays disabled) and without the
   # Field-only policy: under it Basecamp's own install approval
@@ -282,7 +417,11 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   # repositories.json ("downloadSource"), written only when the setting is
   # changed in Settings > Package Repositories; the default ("any") is never
   # written. The live checks still revoke on any listener.
-  python3 "$CHECKS" download-source $(find "$PROFILE/module_data/package_downloader" -mindepth 2 -maxdepth 2 -name repositories.json 2>/dev/null) > "$SBX/download-source.txt" ||
+  checked_find_paths "$PROFILE/module_data/package_downloader" \
+    -mindepth 2 -maxdepth 2 -name repositories.json ||
+    die "package downloader settings enumeration failed"
+  python3 "$CHECKS" download-source \
+    ${ENUM_PATHS[@]+"${ENUM_PATHS[@]}"} > "$SBX/download-source.txt" ||
     die "the profile's Package Manager download source is not saved as GitHub only ($(tr '\n' ' ' < "$SBX/download-source.txt")): its storage node would open a network listener. In an installation session, select GitHub only under Settings > Package Repositories (Basecamp saves it only when the selection changes), quit, then resume"
   # The disposable root is LEZ Core's own wallet directory in this profile:
   # LEZ Core 0.8.0 keeps wallets in <its instance persistence dir>/wallet
@@ -290,9 +429,12 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   # there and named wallets under its wallets/ subfolder. Nothing else in the
   # profile or sandbox is inside the root. The instance folder exists once
   # LEZ Core has loaded in the installation session.
-  LEZ_INSTANCES="$(find "$PROFILE/module_data/lez_core" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)"
-  [ -n "$LEZ_INSTANCES" ] && [ "$(printf '%s\n' "$LEZ_INSTANCES" | wc -l | tr -d ' ')" = 1 ] ||
-    die "expected exactly one LEZ Core instance folder under ${PROFILE#$SBX/}/module_data/lez_core (found: $(echo $LEZ_INSTANCES)); run the installation session first"
+  checked_find_paths "$PROFILE/module_data/lez_core" \
+    -mindepth 1 -maxdepth 1 -type d ||
+    die "LEZ Core instance enumeration failed"
+  [ -n "${ENUM_PATHS[0]:-}" ] && [ "${#ENUM_PATHS[@]}" = 1 ] ||
+    die "expected exactly one LEZ Core instance folder under ${PROFILE#$SBX/}/module_data/lez_core; run the installation session first"
+  LEZ_INSTANCES="${ENUM_PATHS[0]}"
   DROOT="$LEZ_INSTANCES/wallet"
   for d in "$PROFILE/module_data" "$PROFILE/module_data/lez_core" "$LEZ_INSTANCES" "$DROOT"; do
     [ -L "$d" ] && die "disposable root path contains a symlink: $d"
@@ -322,7 +464,12 @@ fi
 # core refuses it as soon as this process is gone (testnet_isolation_monitor_
 # lost), without waiting for the heartbeat to expire.
 AUTH_ISSUED=0; AUTH_REVOKED=0; AUTH_FIRST=""; AUTH_LAST=""; AUTH_FAILED=0
-tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
+tree() {
+  local snapshot
+  snapshot="$(checked_output complete ps -axo pid=,ppid=)" ||
+    return 1
+  tree_from_snapshot "$1" <<< "$snapshot"
+}
 auth_write() {  # STATE CHECK; returns nonzero if the state was not written
   [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
   local rc=0
@@ -336,7 +483,9 @@ session_kill_now() {  # end Basecamp and every process it started, at once
   # Capture the whole tree first (children re-parent once Basecamp dies),
   # then SIGKILL it with no grace period: this path runs only when a
   # revocation could not be written, and nothing may keep running then.
-  all="$(tree "$BC")"
+  # Even if enumeration fails, terminate the known Basecamp root.
+  # Monitor termination independently invalidates Core authorization.
+  all="$(tree "$BC")" || all="$BC"
   for p in $all; do kill -KILL "$p" 2>/dev/null; done
   return 0
 }
@@ -418,7 +567,7 @@ else
 fi
 
 # --- fail-closed inspector check while Basecamp runs ---
-ifaddrs() { ifconfig 2>/dev/null | awk '/^[a-z0-9]+:/{u=($0~/UP/&&$0!~/LOOPBACK/)} u&&$1=="inet"{print $2} u&&$1=="inet6"&&$2!~/^fe80/{sub(/%.*/,"",$2);print $2}'; }
+ifaddrs() { checked_output complete ifconfig | awk '/^[a-z0-9]+:/{u=($0~/UP/&&$0!~/LOOPBACK/)} u&&$1=="inet"{print $2} u&&$1=="inet6"&&$2!~/^fe80/{sub(/%.*/,"",$2);print $2}'; }
 probe() { python3 - "$1" 3768 <<'PY'
 import socket, sys
 h, p = sys.argv[1], int(sys.argv[2]); s = socket.socket(socket.AF_INET6 if ":" in h else socket.AF_INET); s.settimeout(3)
@@ -504,11 +653,21 @@ checks=0; insp_fail=0; visible=0
 # listener or operator client was ever seen).
 : > "$SBX/listeners-seen.txt"; : > "$SBX/operators-seen.txt"
 while kill -0 $BC 2>/dev/null; do
-  pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
+  if ! collect_isolation_processes; then
+    insp_fail=1
+    auth_revoke "check $((checks + 1)): process enumeration failed"
+    break
+  fi
   it_visible=0; it_insp=0
   lsof_rc=0
   visibility_output="$("$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err")" || lsof_rc=$?
-  if [ "$lsof_rc" = 0 ] && printf '%s\n' "$visibility_output" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
+  all_visible=1
+  for pid in $basecamp_tree; do
+    printf '%s\n' "$visibility_output" | grep -qx "p$pid" ||
+      all_visible=0
+  done
+  if [ "$lsof_rc" = 0 ] && [ "$all_visible" = 1 ] &&
+     [ ! -s "$SBX/lsof.err" ]; then
     visible=1; it_visible=1
   else
     if inspector_visibility_lost "$lsof_rc" "$visibility_output"; then
@@ -519,9 +678,14 @@ while kill -0 $BC 2>/dev/null; do
   out="$(lsof -nP -w -a -p "$pids" -iTCP:3768 -sTCP:LISTEN 2>&1)"; rc=$?
   if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
   elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
-  for a in 127.0.0.1 ::1 $(ifaddrs); do
-    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; it_insp=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
-  done
+  if it_addrs="$(ifaddrs)"; then
+    for a in 127.0.0.1 ::1 $it_addrs; do
+      r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; it_insp=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
+    done
+  else
+    insp_fail=1; it_insp=1
+    echo "$(date +%T) interface enumeration failed" >> "$SBX/inspector.txt"
+  fi
   it_listener_probe_ok=0
   it_listener_found=0
   it_listeners=""
@@ -537,7 +701,10 @@ while kill -0 $BC 2>/dev/null; do
   fi
   [ -n "$it_listeners" ] && printf '%s\n' "$it_listeners" >> "$SBX/listeners-seen.txt"
   ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
-  it_operators="$(pgrep -fl logosctl 2>/dev/null)"
+  it_operator_probe_ok=0
+  if it_operators="$(checked_output matches pgrep -fl logosctl)"; then
+    it_operator_probe_ok=1
+  fi
   [ -n "$it_operators" ] && printf '%s\n' "$it_operators" >> "$SBX/operators-seen.txt"
   lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
     awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
@@ -545,7 +712,10 @@ while kill -0 $BC 2>/dev/null; do
   if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] && [ $AUTH_REVOKED = 0 ]; then
     # Live isolation checkpoint over this check's evidence only.
     hard=""; soft=""
-    [ -n "$it_operators" ] && hard="$hard; operator client: $(echo $it_operators)"
+    [ "$it_operator_probe_ok" = 1 ] ||
+      hard="$hard; operator inspection failed"
+    [ -n "$it_operators" ] &&
+      hard="$hard; operator client: $it_operators"
     [ "$it_listener_probe_ok" = 1 ] ||
       hard="$hard; TCP listener inspection failed"
     [ "$it_listener_found" = 0 ] ||
@@ -553,14 +723,32 @@ while kill -0 $BC 2>/dev/null; do
     [ $it_insp = 1 ] && hard="$hard; inspector port check failed"
     python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials-live.txt" ||
       hard="$hard; access-policy denial: $(head -1 "$SBX/policy-denials-live.txt")"
-    python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
-      > "$SBX/lez-competitors-live.txt" || hard="$hard; $(head -1 "$SBX/lez-competitors-live.txt")"
+    if checked_find_paths "$PROFILE/modules" "$PROFILE/plugins" \
+        -mindepth 2 -maxdepth 2 -name manifest.json &&
+        [ -n "${ENUM_PATHS[0]:-}" ]; then
+      for required in \
+          "$PROFILE/modules/lez_core/manifest.json" \
+          "$PROFILE/modules/field_wallet/manifest.json" \
+          "$PROFILE/plugins/field_wallet_ui/manifest.json"; do
+        found=0
+        for manifest in "${ENUM_PATHS[@]}"; do
+          [ "$manifest" != "$required" ] || found=1
+        done
+        [ "$found" = 1 ] ||
+          hard="$hard; required module manifest missing"
+      done
+      python3 "$CHECKS" lez-competitors "${ENUM_PATHS[@]}" \
+        > "$SBX/lez-competitors-live.txt" ||
+        hard="$hard; competitor inspection failed: $(head -1 "$SBX/lez-competitors-live.txt")"
+    else
+      hard="$hard; manifest enumeration failed"
+    fi
     if capture_isolation_lsof \
         "$SBX/holders-live.txt" "$SBX/holders-live.err" \
         -nP -F p +D "$PROFILE" +D "$DROOT" &&
         awk '/^p[1-9][0-9]*$/ {next} {bad=1} END {exit bad ? 1 : 0}' \
           "$SBX/holders-live.txt"; then
-      python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $(tree $BC) $(tree $$) > "$SBX/foreign-live.txt" ||
+      python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $basecamp_tree $monitor_tree > "$SBX/foreign-live.txt" ||
         hard="$hard; process outside Basecamp holds profile or wallet files: $(tr '\n' ' ' < "$SBX/foreign-live.txt")"
     else
       hard="$hard; file-holder inspection failed"

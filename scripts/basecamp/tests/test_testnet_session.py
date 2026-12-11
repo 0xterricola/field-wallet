@@ -62,7 +62,8 @@ class TestnetInstallationIsSeparate(unittest.TestCase):
         self.assertLess(self.block.index("field_wallet/manifest.json"), self.block.index("TESTNET_SESSION="))
 
     def test_activation_requires_the_storage_node_off(self):
-        self.assertIn('download-source $(find "$PROFILE/module_data/package_downloader"', self.block)
+        self.assertIn('checked_find_paths "$PROFILE/module_data/package_downloader"', self.block)
+        self.assertLess(self.block.index("checked_find_paths"), self.block.index("download-source"))
         self.assertLess(self.block.index("download-source"), self.block.index("TESTNET_ENV=("))
         # The policy stays the unmodified Field-only policy: no allowlist for
         # Basecamp's installer, and no listener is ever tolerated.
@@ -85,7 +86,7 @@ class TestnetDisposableRoot(unittest.TestCase):
         self.block = block[:block.index("\nfi\n")]
 
     def test_root_is_lez_cores_wallet_directory_and_nothing_wider(self):
-        self.assertIn('find "$PROFILE/module_data/lez_core" -mindepth 1 -maxdepth 1 -type d', self.block)
+        self.assertIn('checked_find_paths "$PROFILE/module_data/lez_core"', self.block)
         self.assertIn('DROOT="$LEZ_INSTANCES/wallet"', self.block)
         self.assertNotIn('$SBX/disposable', self.sandbox)
         self.assertNotIn('DROOT="$SBX"', self.sandbox)
@@ -160,12 +161,28 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
         start = sandbox.index("# --- isolation probe capture (begin) ---")
         end = sandbox.index("# --- isolation probe capture (end) ---")
         self.helper = sandbox[start:end]
+        start = sandbox.index("# --- checked enumeration (begin) ---")
+        end = sandbox.index("# --- checked enumeration (end) ---")
+        self.helper += "\n" + sandbox[start:end]
+
+        start = sandbox.index("  if ! collect_isolation_processes; then")
+        end = sandbox.index("  it_visible=0;", start)
+        self.process_collection = sandbox[start:end]
+
+        start = sandbox.index("ifaddrs() {")
+        self.helper += "\n" + sandbox[start:sandbox.index("\n", start)]
+
+        start = sandbox.index('  if it_addrs="$(ifaddrs)"; then')
+        end = sandbox.index("  it_listener_probe_ok=0\n", start)
+        self.interface_check = sandbox[start:end]
 
         start = sandbox.index("  it_listener_probe_ok=0\n")
         end = sandbox.index("  # Interruptible wait:", start)
         self.decision = sandbox[start:end]
 
-    def run_checkpoint(self, listener, holder, issued):
+    def run_checkpoint(self, listener, holder, issued,
+                       process="clean", operator="clean",
+                       manifests="clean", interfaces="clean"):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)
             env.update(
@@ -174,6 +191,10 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
                 LISTENER_MODE=listener,
                 HOLDER_MODE=holder,
                 AUTH_ISSUED=str(issued),
+                PROCESS_MODE=process,
+                OPERATOR_MODE=operator,
+                MANIFEST_MODE=manifests,
+                INTERFACE_MODE=interfaces,
             )
 
             script = r"""
@@ -194,10 +215,54 @@ LOG="$SBX/basecamp.log"
 mkdir -p "$DROOT"
 printf '%s\n' 'Installing inter-module access policy:' > "$LOG"
 
-tree() { echo "$$"; }
-ps() { return 0; }
-pgrep() { return 1; }
-find() { return 0; }
+ps() {
+  if [ "$1" = "-axo" ]; then
+    case "$PROCESS_MODE" in
+      error) return 2 ;;
+      partial) echo "$$ 1"; return 2 ;;
+      malformed) echo "invalid process table"; return 0 ;;
+      missing_root) echo "99999999 1"; return 0 ;;
+      warning) echo "inspection warning" >&2 ;;
+    esac
+    printf '%s 1\n99999998 %s\n' "$$" "$$"
+  fi
+  return 0
+}
+
+pgrep() {
+  case "$OPERATOR_MODE" in
+    clean) return 1 ;;
+    error) return 2 ;;
+    diagnostic) echo "inspection failed" >&2; return 1 ;;
+    found) echo "99999999 logosctl"; return 0 ;;
+    *) return 99 ;;
+  esac
+}
+
+find() {
+  case "$MANIFEST_MODE" in
+    error) return 2 ;;
+    partial)
+      printf '%s\0' "$PROFILE/modules/field_wallet/manifest.json"
+      return 1 ;;
+    diagnostic) echo "unreadable directory" >&2 ;;
+    empty) return 0 ;;
+  esac
+  printf '%s\0' \
+    "$PROFILE/modules/lez_core/manifest.json" \
+    "$PROFILE/modules/field_wallet/manifest.json" \
+    "$PROFILE/plugins/field_wallet_ui/manifest.json"
+  return 0
+}
+
+ifconfig() {
+  case "$INTERFACE_MODE" in
+    error) return 2 ;;
+    diagnostic) echo "inspection failed" >&2; return 0 ;;
+    clean) return 0 ;;
+  esac
+}
+probe() { echo refused; }
 
 python3() {
   case "$2" in
@@ -237,7 +302,16 @@ mock_probe() {
 
 lsof() {
   case " $* " in
-    *" -iTCP "*) mock_probe "$LISTENER_MODE" ;;
+    *" -iTCP "*)
+      if [ "$LISTENER_MODE" = child_listener ]; then
+        case " $* " in
+          *99999998*) mock_probe listener ;;
+          *) return 1 ;;
+        esac
+      else
+        mock_probe "$LISTENER_MODE"
+      fi
+      ;;
     *" +D "*) mock_probe "$HOLDER_MODE" ;;
     *) return 1 ;;
   esac
@@ -245,8 +319,10 @@ lsof() {
 """
             result = subprocess.run(
                 ["bash", "-c", script + "\n" + self.helper +
-                 "\n" + self.decision +
-                 '\necho "REVOKED=$AUTH_REVOKED"\n'],
+                 "\nfor iteration in 1; do\n" +
+                 self.process_collection + "\n" +
+                 self.interface_check + "\n" + self.decision +
+                 '\ndone\necho "REVOKED=$AUTH_REVOKED"\n'],
                 env=env, capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -295,6 +371,81 @@ lsof() {
                     self.assertIn("REVOKED=0", out)
 
 
+
+    def test_enumeration_failures_revoke_initial_and_renewed_authorization(self):
+        scenarios = [
+            {"process": mode}
+            for mode in ("error", "partial", "malformed",
+                         "missing_root", "warning")
+        ] + [
+            {"operator": mode}
+            for mode in ("error", "diagnostic", "found")
+        ] + [
+            {"manifests": mode}
+            for mode in ("error", "partial", "diagnostic", "empty")
+        ] + [
+            {"interfaces": mode}
+            for mode in ("error", "diagnostic")
+        ]
+
+        for issued in (0, 1):
+            for scenario in scenarios:
+                with self.subTest(issued=issued, scenario=scenario):
+                    out = self.run_checkpoint(
+                        "clean", "clean", issued, **scenario
+                    )
+                    self.assertNotIn("AUTH_WRITE", out)
+                    self.assertIn("AUTH_REVOKE", out)
+                    self.assertIn("REVOKED=1", out)
+
+    def test_child_listener_is_not_omitted(self):
+        for issued in (0, 1):
+            out = self.run_checkpoint(
+                "child_listener", "clean", issued
+            )
+            self.assertNotIn("AUTH_WRITE", out)
+            self.assertIn("TCP listener:", out)
+            self.assertIn("REVOKED=1", out)
+
+    def test_prelaunch_operator_inspection_fails_closed(self):
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        start = sandbox.index('  operators_before="$(checked_output')
+        end = sandbox.index("  # Installation is a separate", start)
+        block = sandbox[start:end]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ("clean", "error", "diagnostic", "found"):
+                with self.subTest(mode=mode):
+                    env = dict(os.environ, SBX=tmp, MODE=mode)
+                    script = r"""
+set -uo pipefail
+die() { echo "REFUSED $*"; exit 77; }
+pgrep() {
+  case "$MODE" in
+    clean) return 1 ;;
+    error) return 2 ;;
+    diagnostic) echo "inspection error" >&2; return 1 ;;
+    found) echo "99999999 logosctl"; return 0 ;;
+  esac
+}
+"""
+                    result = subprocess.run(
+                        ["bash", "-c", script + "\n" +
+                         self.helper + "\n" + block +
+                         "\necho ACTIVATION_CONTINUES\n"],
+                        env=env, capture_output=True,
+                        text=True, timeout=10,
+                    )
+                    if mode == "clean":
+                        self.assertEqual(result.returncode, 0)
+                        self.assertIn("ACTIVATION_CONTINUES",
+                                      result.stdout)
+                    else:
+                        self.assertEqual(result.returncode, 77)
+                        self.assertNotIn("ACTIVATION_CONTINUES",
+                                         result.stdout)
+
+
 SESSION = "0123456789abcdef0123456789abcdef"
 AUTH_NAME = ".field-wallet-testnet-authorization"
 
@@ -335,7 +486,9 @@ class TestnetRevocationFailure(unittest.TestCase):
         sandbox = read("scripts/basecamp/sandbox.sh")
         begin = sandbox.index("# --- testnet authorization (begin")
         end = sandbox.index("# --- testnet authorization (end) ---")
-        self.block = sandbox[begin:end]
+        helper_begin = sandbox.index("# --- checked enumeration (begin) ---")
+        helper_end = sandbox.index("# --- checked enumeration (end) ---")
+        self.block = sandbox[helper_begin:helper_end] + "\n" + sandbox[begin:end]
         self.dir = tempfile.mkdtemp()
         self.droot = os.path.join(self.dir, "disposable")
         os.mkdir(self.droot, 0o700)
