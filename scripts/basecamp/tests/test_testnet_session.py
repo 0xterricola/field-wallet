@@ -168,6 +168,9 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
         start = sandbox.index("  if ! collect_isolation_processes; then")
         end = sandbox.index("  it_visible=0;", start)
         self.process_collection = sandbox[start:end]
+        start = sandbox.index("# --- monitor file access (begin) ---")
+        end = sandbox.index("# --- monitor file access (end) ---")
+        self.helper += "\n" + sandbox[start:end]
 
         start = sandbox.index("ifaddrs() {")
         self.helper += "\n" + sandbox[start:sandbox.index("\n", start)]
@@ -186,7 +189,7 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)
             env.update(
-                SBX=tmp,
+                SBX=os.path.realpath(tmp),
                 CHECKS=os.path.join(WT, "scripts/basecamp/checks.py"),
                 LISTENER_MODE=listener,
                 HOLDER_MODE=holder,
@@ -213,6 +216,8 @@ DROOT="$PROFILE/wallet"
 LOG="$SBX/basecamp.log"
 
 mkdir -p "$DROOT"
+MONITOR_ID="$(python3 "$CHECKS" activation-files "$SBX" "$DROOT")" ||
+  exit 77
 printf '%s\n' 'Installing inter-module access policy:' > "$LOG"
 
 ps() {
@@ -452,7 +457,7 @@ class TestnetActivationFileSafety(unittest.TestCase):
 
     def setUp(self):
         sandbox = read("scripts/basecamp/sandbox.sh")
-        start = sandbox.index('  python3 "$CHECKS" activation-files')
+        start = sandbox.index('  MONITOR_ID="$(python3 "$CHECKS" activation-files')
         end = sandbox.index("\n", sandbox.index(
             'die "could not safely initialize testnet activation files"',
             start
@@ -566,6 +571,83 @@ class TestnetActivationFileSafety(unittest.TestCase):
                             path.stat().st_mode & 0o777, 0o600
                         )
 
+
+    def test_monitor_replacement_after_initialization_is_refused(self):
+        source = read("scripts/basecamp/sandbox.sh")
+        start = source.index("# --- monitor file access (begin) ---")
+        end = source.index("# --- monitor file access (end) ---")
+        helpers = source[start:end]
+
+        for kind in ("symlink", "hardlink", "regular"):
+            with self.subTest(kind=kind):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root, sandbox, disposable, marker, monitor = (
+                        self.fixture(tmp)
+                    )
+
+                    outside = root / "outside-sentinel"
+                    outside.write_bytes(b"DO NOT MODIFY\n")
+
+                    script = r"""
+set -uo pipefail
+die() { echo "REFUSED $*"; exit 77; }
+""" + self.block + "\n" + helpers + r"""
+monitor_access verify || exit 10
+monitor_log "original evidence" || exit 11
+monitor_access read || exit 12
+
+mv "$SBX/testnet-monitor.txt" "$SBX/original-monitor"
+
+case "$KIND" in
+  symlink) ln -s "$OUTSIDE" "$SBX/testnet-monitor.txt" ;;
+  hardlink) ln "$OUTSIDE" "$SBX/testnet-monitor.txt" ;;
+  regular)
+    printf 'substituted content\n' > "$SBX/testnet-monitor.txt"
+    chmod 600 "$SBX/testnet-monitor.txt" ;;
+esac
+
+if monitor_access verify; then exit 20; fi
+if monitor_log "UNSAFE WRITE"; then exit 21; fi
+if monitor_access read; then exit 22; fi
+echo REPLACEMENT_REFUSED
+"""
+
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        env=dict(
+                            os.environ,
+                            SBX=str(sandbox),
+                            DROOT=str(disposable),
+                            OUTSIDE=str(outside),
+                            KIND=kind,
+                            CHECKS=os.path.join(
+                                WT, "scripts/basecamp/checks.py"
+                            ),
+                        ),
+                        capture_output=True, text=True, timeout=10,
+                    )
+
+                    self.assertEqual(
+                        result.returncode, 0,
+                        result.stdout + result.stderr
+                    )
+                    self.assertIn(
+                        "REPLACEMENT_REFUSED", result.stdout
+                    )
+                    self.assertIn(
+                        "original evidence", result.stdout
+                    )
+                    self.assertNotIn(
+                        "substituted content", result.stdout
+                    )
+                    self.assertEqual(
+                        outside.read_bytes(), b"DO NOT MODIFY\n"
+                    )
+                    self.assertEqual(
+                        (sandbox / "original-monitor").read_bytes(),
+                        b"original evidence\n"
+                    )
+
     def test_disposable_root_outside_sandbox_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, sandbox, disposable, marker, monitor = (
@@ -625,7 +707,7 @@ class TestnetRevocationFailure(unittest.TestCase):
         helper_begin = sandbox.index("# --- checked enumeration (begin) ---")
         helper_end = sandbox.index("# --- checked enumeration (end) ---")
         self.block = sandbox[helper_begin:helper_end] + "\n" + sandbox[begin:end]
-        self.dir = tempfile.mkdtemp()
+        self.dir = os.path.realpath(tempfile.mkdtemp())
         self.droot = os.path.join(self.dir, "disposable")
         os.mkdir(self.droot, 0o700)
         self.auth = os.path.join(self.droot, AUTH_NAME)
@@ -644,6 +726,8 @@ SBX={sbx}
 AUTH={auth}
 TESTNET_SESSION={session}
 checks=0
+MONITOR_ID="$(python3 "$CHECKS" activation-files "$SBX" "$SBX/disposable")" ||
+  exit 77
 sleep 300 >/dev/null 2>&1 &
 BC=$!
 echo "$BC" > "$SBX/basecamp.pid"

@@ -230,7 +230,10 @@ marks LEZ Core's own wallet directory in that profile
 default and named wallets) as the disposable wallet root, and sets
 the activation variables for Basecamp only. Activation initializes the
 disposable marker and monitor file using confined, owner-only atomic
-replacement and refuses preexisting symlinks or hardlinks. It refuses to start unless the
+replacement and refuses preexisting symlinks or hardlinks. Subsequent
+monitor-file access verifies the initialized file identity, ownership
+and permissions without following links. A replaced monitor file
+cannot support authorization renewal or trusted session reporting. It refuses to start unless the
 access policy is exactly `policies/lez-core-field-only.json` and no operator
 client (`logosctl`) is running. In every other sandbox session these
 variables, and any `LOGOS_ACCESS_POLICY` from the caller, are removed from

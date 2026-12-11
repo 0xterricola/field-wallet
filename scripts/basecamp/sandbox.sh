@@ -443,7 +443,7 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   [ "$(canon "$DROOT")" = "$DROOT" ] || die "disposable root does not resolve to itself: $DROOT"
   # Initialize .field-wallet-v04-disposable and testnet-monitor.txt
   # without following existing symlinks or truncating linked files.
-  python3 "$CHECKS" activation-files "$SBX" "$DROOT" ||
+  MONITOR_ID="$(python3 "$CHECKS" activation-files "$SBX" "$DROOT")" ||
     die "could not safely initialize testnet activation files"
   # Live isolation checkpoint (src/testnet_activation.h): a fresh nonce binds
   # authorization to this Basecamp launch; any earlier checkpoint is removed,
@@ -472,11 +472,28 @@ tree() {
     return 1
   tree_from_snapshot "$1" <<< "$snapshot"
 }
+
+# --- monitor file access (begin) ---
+monitor_access() {
+  python3 "$CHECKS" monitor-file "$SBX" "${MONITOR_ID:-}" "$@"
+}
+
+monitor_log() {
+  monitor_access append "$*" || {
+    echo "FAIL: cannot access verified testnet monitor file" >&2
+    return 1
+  }
+}
+# --- monitor file access (end) ---
+
 auth_write() {  # STATE CHECK; returns nonzero if the state was not written
   [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
   local rc=0
+  if [ "$1" = authorized ]; then
+    monitor_access verify || return 2
+  fi
   python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" || rc=$?
-  [ $rc = 0 ] || echo "$(date +%T) could not write authorization state $1 (status $rc)" >> "$SBX/testnet-monitor.txt"
+  [ $rc = 0 ] || monitor_log "$(date +%T) could not write authorization state $1 (status $rc)" || :
   return $rc
 }
 session_kill_now() {  # end Basecamp and every process it started, at once
@@ -497,7 +514,7 @@ auth_fail_closed() {  # REASON: a revocation could not be persisted
   # Kill first, report afterwards: the monitor must not outlive this point by
   # more than the time it takes to log and exit.
   session_kill_now
-  echo "$(date +%T) FAIL-CLOSED: revocation not persisted ($1); Basecamp killed, monitor exiting" >> "$SBX/testnet-monitor.txt" 2>/dev/null
+  monitor_log "$(date +%T) FAIL-CLOSED: revocation not persisted ($1); Basecamp killed, monitor exiting" || :
   echo "FAIL  testnet: revocation could not be written ($1); Basecamp killed and the monitor exits so Field's core refuses at once" >&2
   exit 3
 }
@@ -506,7 +523,8 @@ auth_revoke() {  # REASON
   [ $AUTH_FAILED = 0 ] || return 0
   auth_write revoked "${checks:-0}" || auth_fail_closed "$1"
   if [ $AUTH_REVOKED = 0 ]; then
-    AUTH_REVOKED=1; echo "$(date +%T) REVOKED: $1" >> "$SBX/testnet-monitor.txt"
+    AUTH_REVOKED=1
+    monitor_log "$(date +%T) REVOKED: $1" || :
   fi
 }
 if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
@@ -767,13 +785,18 @@ while kill -0 $BC 2>/dev/null; do
       if ! kill -0 "$BC" 2>/dev/null; then
         auth_revoke "check $checks: Basecamp ended before authorization renewal"
       elif auth_write authorized "$checks"; then
-        [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
+        if [ $AUTH_ISSUED = 0 ]; then
+          AUTH_ISSUED=1; AUTH_FIRST=$checks
+          monitor_log "$(date +%T) AUTHORIZED at check $checks" ||
+            auth_revoke "check $checks: monitor log unavailable"
+        fi
         AUTH_LAST=$checks
       else
         auth_revoke "check $checks: authorization renewal not written"
       fi
     else
-      echo "$(date +%T) waiting at check $checks:$soft" >> "$SBX/testnet-monitor.txt"
+      monitor_log "$(date +%T) waiting at check $checks:$soft" ||
+        auth_revoke "check $checks: monitor log unavailable"
     fi
   fi
   # Interruptible wait: a signal reaches the EXIT handler (revocation) at
@@ -945,10 +968,14 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   else
     fail "testnet: the live isolation checkpoint never passed; submission was never authorized"
   fi
-  if grep -q 'REVOKED: check' "$SBX/testnet-monitor.txt" 2>/dev/null; then
-    fail "testnet: authorization revoked during the session: $(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt")"
+  if ! monitor_history="$(monitor_access read)"; then
+    fail "testnet: verified monitor history unavailable"
+  elif printf '%s\n' "$monitor_history" | grep -q 'REVOKED: check'; then
+    fail "testnet: authorization revoked during the session: $(printf '%s\n' "$monitor_history" | grep -m1 'REVOKED')"
+  elif printf '%s\n' "$monitor_history" | grep -q 'REVOKED:'; then
+    pass "testnet: authorization revoked only at the end of the session ($(printf '%s\n' "$monitor_history" | grep -m1 'REVOKED' | cut -d' ' -f3-))"
   else
-    pass "testnet: authorization revoked only at the end of the session ($(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt" | cut -d' ' -f3-))"
+    fail "testnet: monitor history lacks revocation evidence"
   fi
   wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$DROOT/*" 2>/dev/null | sed "s#^$SBX/##")"
   [ -z "$wallets_outside" ] && pass "testnet: every wallet in the sandbox is inside the disposable root" ||

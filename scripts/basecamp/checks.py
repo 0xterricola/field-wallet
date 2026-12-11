@@ -330,6 +330,23 @@ def foreign_holders(lsof_output, allowed):
 
 
 
+def open_activation_directory(path):
+    import os
+    # Open each component relative to a pinned parent descriptor.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.split("/"):
+            if not component:
+                continue
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
 def prepare_activation_files(sandbox, disposable):
     """Replace activation files without following symlinks or hardlinks."""
     import os
@@ -342,22 +359,6 @@ def prepare_activation_files(sandbox, disposable):
     if (sandbox == disposable or
             os.path.commonpath([sandbox, disposable]) != sandbox):
         raise ValueError("disposable root is outside sandbox")
-
-    def open_directory(path):
-        # Open each component relative to a pinned parent descriptor.
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open("/", flags)
-        try:
-            for component in path.split("/"):
-                if not component:
-                    continue
-                child = os.open(component, flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
 
     def validate_leaf(fd, name):
         try:
@@ -382,19 +383,22 @@ def prepare_activation_files(sandbox, disposable):
                 f.write(contents)
                 f.flush()
                 os.fsync(f.fileno())
+                info = os.fstat(f.fileno())
+                identity = "%d:%d" % (info.st_dev, info.st_ino)
 
             # Recheck the destination immediately before replacement.
             validate_leaf(fd, name)
             os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            return identity
         finally:
             try:
                 os.unlink(temp, dir_fd=fd)
             except FileNotFoundError:
                 pass
 
-    sandbox_fd = open_directory(sandbox)
+    sandbox_fd = open_activation_directory(sandbox)
     try:
-        disposable_fd = open_directory(disposable)
+        disposable_fd = open_activation_directory(disposable)
         try:
             entries = (
                 (disposable_fd, ".field-wallet-v04-disposable",
@@ -407,11 +411,62 @@ def prepare_activation_files(sandbox, disposable):
                 validate_leaf(fd, name)
 
             for fd, name, contents in entries:
-                atomic_replace(fd, name, contents)
+                identity = atomic_replace(fd, name, contents)
+
+            # The monitor file is the final entry.
+            return identity
         finally:
             os.close(disposable_fd)
     finally:
         os.close(sandbox_fd)
+
+
+
+def access_monitor_file(sandbox, expected, operation, message=None):
+    """Access only the regular file created for this activation session."""
+    import os
+    import stat
+    import sys
+    import shutil
+
+    if operation not in ("verify", "append", "read"):
+        raise ValueError("unsupported monitor operation")
+
+    if operation == "append" and message is None:
+        raise ValueError("missing monitor message")
+
+    directory = open_activation_directory(os.path.abspath(sandbox))
+
+    try:
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        flags |= (os.O_WRONLY | os.O_APPEND
+                  if operation == "append" else os.O_RDONLY)
+
+        # No creation or truncation on subsequent access.
+        fd = os.open("testnet-monitor.txt", flags, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            identity = "%d:%d" % (info.st_dev, info.st_ino)
+
+            if (not stat.S_ISREG(info.st_mode) or
+                    info.st_uid != os.geteuid() or
+                    info.st_nlink != 1 or
+                    stat.S_IMODE(info.st_mode) != 0o600 or
+                    identity != expected):
+                raise ValueError("monitor file identity changed")
+
+            if operation == "append":
+                with os.fdopen(os.dup(fd), "ab") as stream:
+                    stream.write((message + "\n").encode("utf-8"))
+                    stream.flush()
+            elif operation == "read":
+                with os.fdopen(os.dup(fd), "rb") as stream:
+                    shutil.copyfileobj(stream, sys.stdout.buffer)
+
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
 
 
 def main(argv):
@@ -482,9 +537,19 @@ def main(argv):
         return 1 if found else 0
     if cmd == "activation-files":
         try:
-            prepare_activation_files(argv[2], argv[3])
+            print(prepare_activation_files(argv[2], argv[3]))
         except (OSError, ValueError, IndexError) as e:
             print("activation-files: %s" % e, file=sys.stderr)
+            return 2
+        return 0
+    if cmd == "monitor-file":
+        try:
+            access_monitor_file(
+                argv[2], argv[3], argv[4],
+                argv[5] if len(argv) > 5 else None
+            )
+        except (OSError, ValueError, IndexError) as e:
+            print("monitor-file: %s" % e, file=sys.stderr)
             return 2
         return 0
     if cmd == "authorization-write":
