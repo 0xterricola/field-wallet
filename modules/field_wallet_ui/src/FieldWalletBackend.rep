@@ -167,6 +167,7 @@ class FieldWalletBackend
     SLOT(void bindWalletZone(QString zoneId))
     SLOT(void refreshPendingWalletTransactions())
     SLOT(void refreshApprovals())
+    SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(qulonglong requestId))
     SLOT(void executeTransaction(qulonglong requestId))
     SLOT(void executeKeycardTransaction(qulonglong requestId, QString pin))

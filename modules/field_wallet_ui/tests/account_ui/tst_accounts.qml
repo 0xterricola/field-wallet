@@ -105,6 +105,17 @@ Item {
         // provider approval path counted by executes.
         property bool walletExecutionAvailable: false
         property string walletExecutionBlocker: "submission_disabled"
+        property int executionAvailabilityRefreshes: 0
+        property var queuedExecutionStatus: null
+
+        function refreshExecutionAvailability() {
+            executionAvailabilityRefreshes++
+            if (queuedExecutionStatus !== null) {
+                walletExecutionAvailable = queuedExecutionStatus.available
+                walletExecutionBlocker = queuedExecutionStatus.blocker
+                queuedExecutionStatus = null
+            }
+        }
         property bool sendExecuteBusy: false
         property string sendExecuteOutcome: ""
         property bool sendReviewBusy: false
@@ -304,6 +315,8 @@ Item {
             fakeBackend.pendingOpens = []
             fakeBackend.openAttempts = 0
             fakeBackend.walletExecutionAvailable = false
+            fakeBackend.executionAvailabilityRefreshes = 0
+            fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
             fakeBackend.sendExecuteBusy = false
             fakeBackend.sendExecuteOutcome = ""
@@ -952,6 +965,47 @@ Item {
             send.confirmExecution()
             compare(fakeBackend.walletExecutes, 0)
         }
+
+        function test_liveRevocationDisablesOpenSendConfirmation() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+
+            var send = openReviewedSend()
+            var confirm = findChild(view, "sendConfirmButton")
+            var notice = findChild(view, "sendSubmissionNotice")
+
+            verify(confirm.enabled)
+            verify(!notice.visible)
+
+            tryVerify(function() {
+                return fakeBackend.executionAvailabilityRefreshes > 0
+            })
+
+            var before = fakeBackend.executionAvailabilityRefreshes
+
+            // Do not directly change the displayed properties.
+            // The real refresh timer must deliver the new status.
+            fakeBackend.queuedExecutionStatus = {
+                available: false,
+                blocker: "testnet_isolation_revoked"
+            }
+
+            tryVerify(function() {
+                return fakeBackend.executionAvailabilityRefreshes > before
+                    && !confirm.enabled && notice.visible
+            }, 5000)
+
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker")
+                    .text.indexOf("no longer confirms") >= 0
+            })
+
+            verify(send.feeReview !== null)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+        }
+
         function test_confirmationRequiresAWalletOwnedPublicSoftwareRoute() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""

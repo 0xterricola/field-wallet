@@ -645,6 +645,92 @@ private slots:
         QVERIFY(backend.walletExecutionBlocker().isEmpty());
     }
 
+
+    void executionAvailabilityRefreshesWithoutAccountReload() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+
+        QVERIFY(backend.walletExecutionAvailable());
+
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", false},
+            {"feePolicyApproved", true},
+            {"blocker", "testnet_isolation_revoked"}
+        };
+
+        backend.refreshExecutionAvailability();
+
+        QVERIFY(!backend.walletExecutionAvailable());
+        QCOMPARE(backend.walletExecutionBlocker(),
+                 QString("testnet_isolation_revoked"));
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+        QVERIFY(!backend.sendFeeReviewJson().isEmpty());
+
+        st.statusReply = "not json";
+        backend.refreshExecutionAvailability();
+
+        QVERIFY(!backend.walletExecutionAvailable());
+        QCOMPARE(backend.walletExecutionBlocker(),
+                 QString("execution_status_unavailable"));
+
+        st.statusReply.clear();
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"blocker", true}
+        };
+
+        backend.refreshExecutionAvailability();
+
+        QVERIFY(!backend.walletExecutionAvailable());
+        QCOMPARE(backend.walletExecutionBlocker(),
+                 QString("execution_status_unavailable"));
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
+    void walletExecutionRechecksLiveAvailabilityBeforeDispatch() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+
+        QVERIFY(backend.walletExecutionAvailable());
+
+        // Revoke after fee review without refreshing the UI's cached state.
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", false},
+            {"feePolicyApproved", true},
+            {"blocker", "testnet_isolation_revoked"}
+        };
+
+        backend.executeWalletSend("revoked", 42);
+
+        QVERIFY(!backend.walletExecutionAvailable());
+        QCOMPARE(executeOutcome(backend).value("state").toString(),
+                 QString("refused"));
+        QCOMPARE(executeOutcome(backend).value("code").toString(),
+                 QString("testnet_isolation_revoked"));
+
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.approvalExecutes, 0);
+        QVERIFY(!backend.sendExecuteBusy());
+
+        // A missing status response must also prevent dispatch.
+        st.statusReply = "not json";
+
+        backend.executeWalletSend("unreadable", 42);
+
+        QCOMPARE(executeOutcome(backend).value("state").toString(),
+                 QString("refused"));
+        QCOMPARE(executeOutcome(backend).value("code").toString(),
+                 QString("execution_status_unavailable"));
+        QCOMPARE(st.walletExecutes, 0);
+    }
+
     void walletExecutionNeverReachesTheCoreWhileGatesAreClosed() {
         FieldWalletBackend backend;
         prepareReviewedSend(backend);

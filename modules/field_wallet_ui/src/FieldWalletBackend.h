@@ -104,6 +104,7 @@ public slots:
         qulonglong requestId) override;
     void refreshPendingWalletTransactions() override;
     void refreshApprovals() override;
+    void refreshExecutionAvailability() override;
     void rejectTransaction(qulonglong requestId) override;
     void executeTransaction(qulonglong requestId) override;
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
@@ -188,7 +189,6 @@ private:
         qulonglong requestId, bool tokenOperation);
 
     void invalidateSendPreparation();
-    void refreshExecutionAvailability();
     void publishExecuteOutcome(
         const QString& attemptId,
         qulonglong requestId,
