@@ -446,6 +446,142 @@ pgrep() {
                                          result.stdout)
 
 
+
+class TestnetActivationFileSafety(unittest.TestCase):
+    """Exercise the actual prelaunch activation-file initialization."""
+
+    def setUp(self):
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        start = sandbox.index('  python3 "$CHECKS" activation-files')
+        end = sandbox.index("\n", sandbox.index(
+            'die "could not safely initialize testnet activation files"',
+            start
+        ))
+        self.block = sandbox[start:end]
+
+    def activate(self, sandbox, disposable):
+        script = (
+            'set -uo pipefail\n'
+            'die() { echo "REFUSED $*"; exit 77; }\n'
+            + self.block +
+            '\necho ACTIVATION_CONTINUES\n'
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            env=dict(
+                os.environ,
+                SBX=str(sandbox),
+                DROOT=str(disposable),
+                CHECKS=os.path.join(WT, "scripts/basecamp/checks.py"),
+            ),
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def fixture(self, tmp):
+        from pathlib import Path
+
+        root = Path(tmp).resolve()
+        sandbox = root / "sandbox"
+        disposable = sandbox / "profile" / "wallet"
+        disposable.mkdir(parents=True)
+
+        marker = disposable / ".field-wallet-v04-disposable"
+        monitor = sandbox / "testnet-monitor.txt"
+        return root, sandbox, disposable, marker, monitor
+
+    def test_resumed_sandbox_refuses_linked_activation_files(self):
+        for leaf in ("marker", "monitor"):
+            for kind in ("symlink", "dangling", "hardlink"):
+                with self.subTest(leaf=leaf, kind=kind):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root, sandbox, disposable, marker, monitor = (
+                            self.fixture(tmp)
+                        )
+                        outside = root / "outside-sentinel"
+                        if kind != "dangling":
+                            outside.write_bytes(b"DO NOT MODIFY\n")
+
+                        linked = marker if leaf == "marker" else monitor
+                        other = monitor if leaf == "marker" else marker
+                        other.write_bytes(b"previous evidence\n")
+
+                        if kind == "hardlink":
+                            os.link(outside, linked)
+                        else:
+                            linked.symlink_to(outside)
+
+                        result = self.activate(sandbox, disposable)
+
+                        self.assertEqual(
+                            result.returncode, 77,
+                            result.stdout + result.stderr
+                        )
+                        self.assertNotIn(
+                            "ACTIVATION_CONTINUES", result.stdout
+                        )
+                        self.assertEqual(
+                            other.read_bytes(), b"previous evidence\n"
+                        )
+
+                        if kind == "dangling":
+                            self.assertFalse(outside.exists())
+                        else:
+                            self.assertEqual(
+                                outside.read_bytes(), b"DO NOT MODIFY\n"
+                            )
+
+                        if kind != "hardlink":
+                            self.assertTrue(linked.is_symlink())
+
+    def test_fresh_and_resumed_regular_files_initialize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, sandbox, disposable, marker, monitor = (
+                self.fixture(tmp)
+            )
+
+            for resumed in (False, True):
+                with self.subTest(resumed=resumed):
+                    if resumed:
+                        marker.write_bytes(b"old marker")
+                        monitor.write_bytes(b"old monitor")
+
+                    result = self.activate(sandbox, disposable)
+
+                    self.assertEqual(
+                        result.returncode, 0,
+                        result.stdout + result.stderr
+                    )
+                    self.assertIn(
+                        "ACTIVATION_CONTINUES", result.stdout
+                    )
+                    self.assertEqual(
+                        marker.read_bytes(),
+                        b"field-wallet-v04-disposable\n"
+                    )
+                    self.assertEqual(monitor.read_bytes(), b"")
+
+                    for path in (marker, monitor):
+                        self.assertFalse(path.is_symlink())
+                        self.assertEqual(
+                            path.stat().st_mode & 0o777, 0o600
+                        )
+
+    def test_disposable_root_outside_sandbox_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, sandbox, disposable, marker, monitor = (
+                self.fixture(tmp)
+            )
+
+            outside = root / "outside-wallet"
+            outside.mkdir()
+
+            result = self.activate(sandbox, outside)
+
+            self.assertEqual(result.returncode, 77)
+            self.assertFalse(monitor.exists())
+            self.assertEqual(list(outside.iterdir()), [])
+
+
 SESSION = "0123456789abcdef0123456789abcdef"
 AUTH_NAME = ".field-wallet-testnet-authorization"
 

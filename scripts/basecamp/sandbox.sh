@@ -441,7 +441,10 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   done
   if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
   [ "$(canon "$DROOT")" = "$DROOT" ] || die "disposable root does not resolve to itself: $DROOT"
-  printf 'field-wallet-v04-disposable\n' > "$DROOT/.field-wallet-v04-disposable"
+  # Initialize .field-wallet-v04-disposable and testnet-monitor.txt
+  # without following existing symlinks or truncating linked files.
+  python3 "$CHECKS" activation-files "$SBX" "$DROOT" ||
+    die "could not safely initialize testnet activation files"
   # Live isolation checkpoint (src/testnet_activation.h): a fresh nonce binds
   # authorization to this Basecamp launch; any earlier checkpoint is removed,
   # and nothing authorizes submission until this session's live checks pass.
@@ -450,7 +453,6 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   AUTH="$DROOT/.field-wallet-testnet-authorization"
   rm -f "$AUTH" "$DROOT"/.field-wallet-testnet-authorization.* || die "cannot remove a previous checkpoint"
   [ -e "$AUTH" ] && die "a previous checkpoint could not be removed: $AUTH"
-  : > "$SBX/testnet-monitor.txt"
   TESTNET_ENV=(FIELD_WALLET_V04_DISPOSABLE_ROOT="$DROOT" FIELD_WALLET_TESTNET_SUBMISSION_ZONE="$TESTNET_ZONE"
                FIELD_WALLET_TESTNET_SESSION="$TESTNET_SESSION")
   note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…, session ${TESTNET_SESSION:0:8}…)"

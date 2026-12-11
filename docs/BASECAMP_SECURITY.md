@@ -228,7 +228,9 @@ installed), points `HOME` and `LEE_WALLET_HOME_DIR` into the sandbox,
 marks LEZ Core's own wallet directory in that profile
 (`profile/module_data/lez_core/<instance>/wallet`, where Field creates its
 default and named wallets) as the disposable wallet root, and sets
-the activation variables for Basecamp only. It refuses to start unless the
+the activation variables for Basecamp only. Activation initializes the
+disposable marker and monitor file using confined, owner-only atomic
+replacement and refuses preexisting symlinks or hardlinks. It refuses to start unless the
 access policy is exactly `policies/lez-core-field-only.json` and no operator
 client (`logosctl`) is running. In every other sandbox session these
 variables, and any `LOGOS_ACCESS_POLICY` from the caller, are removed from

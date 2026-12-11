@@ -329,6 +329,91 @@ def foreign_holders(lsof_output, allowed):
     return sorted(holders - allowed, key=int)
 
 
+
+def prepare_activation_files(sandbox, disposable):
+    """Replace activation files without following symlinks or hardlinks."""
+    import os
+    import secrets
+    import stat
+
+    sandbox = os.path.abspath(sandbox)
+    disposable = os.path.abspath(disposable)
+
+    if (sandbox == disposable or
+            os.path.commonpath([sandbox, disposable]) != sandbox):
+        raise ValueError("disposable root is outside sandbox")
+
+    def open_directory(path):
+        # Open each component relative to a pinned parent descriptor.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open("/", flags)
+        try:
+            for component in path.split("/"):
+                if not component:
+                    continue
+                child = os.open(component, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def validate_leaf(fd, name):
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+
+        if (not stat.S_ISREG(info.st_mode) or
+                info.st_uid != os.geteuid() or
+                info.st_nlink != 1):
+            raise ValueError("unsafe activation file: " + name)
+
+    def atomic_replace(fd, name, contents):
+        temp = "." + name + ".tmp-" + secrets.token_hex(16)
+        flags = (os.O_WRONLY | os.O_CREAT |
+                 os.O_EXCL | os.O_NOFOLLOW)
+
+        raw_fd = os.open(temp, flags, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(raw_fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(contents)
+                f.flush()
+                os.fsync(f.fileno())
+
+            # Recheck the destination immediately before replacement.
+            validate_leaf(fd, name)
+            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+    sandbox_fd = open_directory(sandbox)
+    try:
+        disposable_fd = open_directory(disposable)
+        try:
+            entries = (
+                (disposable_fd, ".field-wallet-v04-disposable",
+                 b"field-wallet-v04-disposable\n"),
+                (sandbox_fd, "testnet-monitor.txt", b""),
+            )
+
+            # Refuse either unsafe leaf before changing either file.
+            for fd, name, _ in entries:
+                validate_leaf(fd, name)
+
+            for fd, name, contents in entries:
+                atomic_replace(fd, name, contents)
+        finally:
+            os.close(disposable_fd)
+    finally:
+        os.close(sandbox_fd)
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__); return 2
@@ -395,6 +480,13 @@ def main(argv):
         for f in found:
             print("COMPETITOR  " + f)
         return 1 if found else 0
+    if cmd == "activation-files":
+        try:
+            prepare_activation_files(argv[2], argv[3])
+        except (OSError, ValueError, IndexError) as e:
+            print("activation-files: %s" % e, file=sys.stderr)
+            return 2
+        return 0
     if cmd == "authorization-write":
         try:
             write_authorization(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
