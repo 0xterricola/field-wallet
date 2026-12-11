@@ -151,6 +151,150 @@ class TestnetLiveCheckpoint(unittest.TestCase):
         self.assertIn("kTestnetAuthorizationMaxAgeSeconds = 15", core)
 
 
+
+class TestnetIsolationProbeFailures(unittest.TestCase):
+    """Exercise actual monitor decisions with deterministic probe results."""
+
+    def setUp(self):
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        start = sandbox.index("# --- isolation probe capture (begin) ---")
+        end = sandbox.index("# --- isolation probe capture (end) ---")
+        self.helper = sandbox[start:end]
+
+        start = sandbox.index("  it_listener_probe_ok=0\n")
+        end = sandbox.index("  # Interruptible wait:", start)
+        self.decision = sandbox[start:end]
+
+    def run_checkpoint(self, listener, holder, issued):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env.update(
+                SBX=tmp,
+                CHECKS=os.path.join(WT, "scripts/basecamp/checks.py"),
+                LISTENER_MODE=listener,
+                HOLDER_MODE=holder,
+                AUTH_ISSUED=str(issued),
+            )
+
+            script = r"""
+set -uo pipefail
+SANDBOX_TESTNET_SUBMISSION=1
+AUTH_REVOKED=0
+AUTH_FIRST=0
+AUTH_LAST=0
+checks=4
+BC=$$
+pids=$$
+it_visible=1
+it_insp=0
+PROFILE="$SBX/profile"
+DROOT="$PROFILE/wallet"
+LOG="$SBX/basecamp.log"
+
+mkdir -p "$DROOT"
+printf '%s\n' 'Installing inter-module access policy:' > "$LOG"
+
+tree() { echo "$$"; }
+ps() { return 0; }
+pgrep() { return 1; }
+find() { return 0; }
+
+python3() {
+  case "$2" in
+    policy-denials|lez-competitors) return 0 ;;
+    *) command python3 "$@" ;;
+  esac
+}
+
+auth_write() {
+  echo "AUTH_WRITE $*"
+  return 0
+}
+
+auth_revoke() {
+  AUTH_REVOKED=1
+  echo "AUTH_REVOKE $*"
+}
+
+mock_probe() {
+  case "$1" in
+    clean) return 1 ;;
+    error) return 2 ;;
+    diagnostic) echo "inspection error" >&2; return 1 ;;
+    warning) echo "incomplete inspection" >&2; return 0 ;;
+    partial) echo "p$$"; return 2 ;;
+    empty_success) return 0 ;;
+    allowed) echo "p$$"; return 0 ;;
+    malformed) echo "invalid evidence"; return 0 ;;
+    foreign) echo "p99999999"; return 0 ;;
+    listener)
+      printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n'
+      printf 'host 123 user 4u IPv4 device 0t0 TCP localhost:9999\n'
+      return 0 ;;
+    *) return 99 ;;
+  esac
+}
+
+lsof() {
+  case " $* " in
+    *" -iTCP "*) mock_probe "$LISTENER_MODE" ;;
+    *" +D "*) mock_probe "$HOLDER_MODE" ;;
+    *) return 1 ;;
+  esac
+}
+"""
+            result = subprocess.run(
+                ["bash", "-c", script + "\n" + self.helper +
+                 "\n" + self.decision +
+                 '\necho "REVOKED=$AUTH_REVOKED"\n'],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_probe_errors_prevent_initial_and_renewed_authorization(self):
+        errors = (
+            "error", "diagnostic", "warning",
+            "partial", "empty_success",
+        )
+        for issued in (0, 1):
+            for mode in errors:
+                for listener, holder in (
+                    (mode, "clean"), ("clean", mode)
+                ):
+                    with self.subTest(
+                        issued=issued, listener=listener, holder=holder
+                    ):
+                        out = self.run_checkpoint(listener, holder, issued)
+                        self.assertNotIn("AUTH_WRITE", out)
+                        self.assertIn("AUTH_REVOKE", out)
+                        self.assertIn("inspection failed", out)
+                        self.assertIn("REVOKED=1", out)
+
+    def test_unsafe_or_malformed_evidence_revokes(self):
+        for issued in (0, 1):
+            for listener, holder in (
+                ("listener", "clean"),
+                ("clean", "foreign"),
+                ("clean", "malformed"),
+            ):
+                with self.subTest(
+                    issued=issued, listener=listener, holder=holder
+                ):
+                    out = self.run_checkpoint(listener, holder, issued)
+                    self.assertNotIn("AUTH_WRITE", out)
+                    self.assertIn("AUTH_REVOKE", out)
+
+    def test_clean_evidence_still_authorizes(self):
+        for issued in (0, 1):
+            for holder in ("clean", "allowed"):
+                with self.subTest(issued=issued, holder=holder):
+                    out = self.run_checkpoint("clean", holder, issued)
+                    self.assertIn("AUTH_WRITE authorized 5", out)
+                    self.assertNotIn("AUTH_REVOKE", out)
+                    self.assertIn("REVOKED=0", out)
+
+
 SESSION = "0123456789abcdef0123456789abcdef"
 AUTH_NAME = ".field-wallet-testnet-authorization"
 

@@ -468,6 +468,37 @@ inspector_visibility_lost() {
 }
 # --- inspector visibility handling (end) ---
 
+
+# --- isolation probe capture (begin) ---
+capture_isolation_lsof() {
+  local output="$1" errors="$2" rc
+  shift 2
+
+  # Open both evidence files before running the command.
+  # A redirection failure is not an lsof no-match result.
+  if {
+    if lsof "$@" >&3 2>&4; then
+      rc=0
+    else
+      rc=$?
+    fi
+  } 3>"$output" 4>"$errors"; then
+    :
+  else
+    return 1
+  fi
+
+  [ -f "$output" ] && [ -f "$errors" ] &&
+    [ ! -s "$errors" ] || return 1
+
+  case "$rc" in
+    0) [ -s "$output" ] ;;
+    1) [ ! -s "$output" ] ;;
+    *) return 1 ;;
+  esac
+}
+# --- isolation probe capture (end) ---
+
 checks=0; insp_fail=0; visible=0
 # Evidence of this session only (later steps read these files even when no
 # listener or operator client was ever seen).
@@ -491,7 +522,19 @@ while kill -0 $BC 2>/dev/null; do
   for a in 127.0.0.1 ::1 $(ifaddrs); do
     r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; it_insp=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
   done
-  it_listeners="$(lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2)"
+  it_listener_probe_ok=0
+  it_listener_found=0
+  it_listeners=""
+  if capture_isolation_lsof \
+      "$SBX/listeners-live.txt" "$SBX/listeners-live.err" \
+      -nP -a -p "$pids" -iTCP -sTCP:LISTEN; then
+    it_listener_probe_ok=1
+    if [ -s "$SBX/listeners-live.txt" ]; then
+      it_listener_found=1
+      it_listeners="$(tail -n +2 "$SBX/listeners-live.txt")" ||
+        it_listener_probe_ok=0
+    fi
+  fi
   [ -n "$it_listeners" ] && printf '%s\n' "$it_listeners" >> "$SBX/listeners-seen.txt"
   ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
   it_operators="$(pgrep -fl logosctl 2>/dev/null)"
@@ -503,15 +546,25 @@ while kill -0 $BC 2>/dev/null; do
     # Live isolation checkpoint over this check's evidence only.
     hard=""; soft=""
     [ -n "$it_operators" ] && hard="$hard; operator client: $(echo $it_operators)"
-    [ -n "$it_listeners" ] && hard="$hard; TCP listener: $(printf '%s' "$it_listeners" | awk '{print $1, $9}' | tr '\n' ' ')"
+    [ "$it_listener_probe_ok" = 1 ] ||
+      hard="$hard; TCP listener inspection failed"
+    [ "$it_listener_found" = 0 ] ||
+      hard="$hard; TCP listener: $(printf '%s' "$it_listeners" | awk '{print $1, $9}' | tr '\n' ' ')"
     [ $it_insp = 1 ] && hard="$hard; inspector port check failed"
     python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials-live.txt" ||
       hard="$hard; access-policy denial: $(head -1 "$SBX/policy-denials-live.txt")"
     python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
       > "$SBX/lez-competitors-live.txt" || hard="$hard; $(head -1 "$SBX/lez-competitors-live.txt")"
-    lsof -nP -w -F p +D "$PROFILE" +D "$DROOT" 2>/dev/null > "$SBX/holders-live.txt"
-    python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $(tree $BC) $(tree $$) > "$SBX/foreign-live.txt" ||
-      hard="$hard; process outside Basecamp holds profile or wallet files: $(tr '\n' ' ' < "$SBX/foreign-live.txt")"
+    if capture_isolation_lsof \
+        "$SBX/holders-live.txt" "$SBX/holders-live.err" \
+        -nP -F p +D "$PROFILE" +D "$DROOT" &&
+        awk '/^p[1-9][0-9]*$/ {next} {bad=1} END {exit bad ? 1 : 0}' \
+          "$SBX/holders-live.txt"; then
+      python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $(tree $BC) $(tree $$) > "$SBX/foreign-live.txt" ||
+        hard="$hard; process outside Basecamp holds profile or wallet files: $(tr '\n' ' ' < "$SBX/foreign-live.txt")"
+    else
+      hard="$hard; file-holder inspection failed"
+    fi
     [ $it_visible = 1 ] || soft="$soft; Basecamp not fully visible to lsof"
     grep -q 'Installing inter-module access policy:' "$LOG" || soft="$soft; access policy installation not logged"
     # Before the first authorization, only visibility and startup may delay

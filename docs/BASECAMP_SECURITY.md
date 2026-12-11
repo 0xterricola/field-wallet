@@ -253,6 +253,9 @@ checkpoint of the running session passes, and only while it keeps passing
   - no `logosctl` process runs;
   - no process outside Basecamp and the monitor holds files in the profile
     or the disposable root.
+  - both listener and file-holder inspections must complete without
+    diagnostics; inspection errors revoke authorization rather than
+    being interpreted as empty results.
 - When all pass, it writes the owner-only
   `<disposable>/.field-wallet-testnet-authorization` (state `authorized`,
   the nonce, a heartbeat and its own process id) and renews it every check.
