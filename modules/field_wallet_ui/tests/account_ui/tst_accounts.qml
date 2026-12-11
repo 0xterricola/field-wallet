@@ -304,7 +304,7 @@ Item {
             fakeBackend.sharedWalletState = "absent"
             fakeBackend.preferredWalletKey = ""
             fakeBackend.configPath = "/test/config.json"
-            view.onboardingAdvancedVisible = false
+            view.existingWalletOptionsVisible = false
             view.createKind = ""
             view.advancedCreateOptions = false
             view.showCreateAnother = false
@@ -418,7 +418,7 @@ Item {
             password.text = "test-restore-pass"
             confirmField.text = "test-restore-pass"
 
-            mouseClick(button)
+            clickOnboardingAction(button)
 
             // Cleared synchronously, before the translucent overlay draws.
             compare(phrase.text, "")
@@ -769,46 +769,73 @@ Item {
             var create = findChild(view, "homeCreateWalletButton")
             var importButton = findChild(view, "homeOpenFilesButton")
             var restoreButton = findChild(view, "homeRestorePhraseButton")
-            // Visible is not laid out: the selection screen's layout positions
-            // the buttons on the next polish, and a click before that lands on
-            // whatever covers a zero-size item.
-            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
-            tryVerify(function() { return laidOut(create) && laidOut(importButton) && laidOut(restoreButton) })
-            verify(create.opacity < 1)
-            verify(importButton.opacity < 1)
-            verify(restoreButton.opacity < 1)
-            mouseClick(create)
+            function laidOut(item) {
+                return item.visible && item.width > 0 && item.height > 0
+            }
+
+            var explanation = findChild(view, "walletSwitchExplanation")
+            var notice = findChild(view, "walletHomeNotice")
+            var back = findChild(view, "returnToActiveWalletButton")
+
+            tryVerify(function() {
+                return !create.visible
+                    && !importButton.visible
+                    && !restoreButton.visible
+                    && laidOut(explanation)
+                    && laidOut(back)
+            })
+
+            verify(!create.enabled)
+            verify(!importButton.enabled)
+            verify(!restoreButton.enabled)
+            verify(!notice.visible)
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+
+            // Deliberately invoke hidden controls' signals to
+            // verify the retained handler-level lifecycle guards.
+            create.clicked()
             verify(!view.showCreateAnother)
             compare(view.createKind, "")
-            verify(!view.sharedCreationAllowed)
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             view.walletHomeNotice = ""
-            mouseClick(importButton)
+            importButton.clicked()
             compare(view.importMode, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             view.walletHomeNotice = ""
-            mouseClick(restoreButton)
+            restoreButton.clicked()
             compare(view.importMode, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             compare(fakeBackend.namedCreates, createsBefore)
             compare(fakeBackend.restores, restoresBefore)
+            verify(!notice.visible)
+
+            clickOnboardingAction(back)
+            tryCompare(view, "walletHomeVisible", false)
+            compare(view.walletState, "open")
+            compare(view.walletHomeNotice, "")
+            verify(!back.visible)
 
             // With no wallet open, both actions start as before.
             view.walletHomeNotice = ""
             view.walletHomeVisible = false
             fakeBackend.walletState = "configured"
-            enterAdvancedWalletOptions()
+            enterExistingWalletOptions()
+            verify(!back.visible)
             tryVerify(function() { return laidOut(create) })
             compare(create.opacity, 1)
-            mouseClick(create)
+            clickOnboardingAction(create)
             verify(view.showCreateAnother)
             view.resetCreateFlow()
             tryVerify(function() { return laidOut(importButton) })
-            mouseClick(importButton)
+            clickOnboardingAction(importButton)
             compare(view.importMode, "files")
             view.importMode = ""
             tryVerify(function() { return laidOut(restoreButton) })
-            mouseClick(restoreButton)
+            clickOnboardingAction(restoreButton)
             compare(view.importMode, "seed")
             view.importMode = ""
             fakeBackend.savedWalletsJson = "[]"
@@ -1985,13 +2012,149 @@ Item {
             return null
         }
 
-        function enterAdvancedWalletOptions() {
-            var button = findChild(view, "onboardingAdvancedButton")
-            tryVerify(function() { return laidOut(button) })
-            mouseClick(button)
-            tryCompare(view, "onboardingAdvancedVisible", true)
+        function clickOnboardingAction(item) {
+            var scroll = findChild(view, "onboardingScroll")
+            verify(scroll !== null)
+
+            tryVerify(function() {
+                return laidOut(item) && scroll.height > 0
+            })
+
+            verify(item.enabled)
+
+            // Allow the new page layout to finish polishing
+            // before deriving mouse coordinates.
+            wait(50)
+
+            var before = item.mapToItem(scroll, 0, 0)
+
+            console.log("onboarding action", item.objectName,
+                        "initial y", before.y,
+                        "height", item.height,
+                        "viewport", scroll.height)
+
+            tryVerify(function() {
+                var pos = item.mapToItem(scroll, 0, 0)
+
+                if (pos.y >= 0
+                        && pos.y + item.height <= scroll.height)
+                    return true
+
+                scroll.contentY = Math.max(
+                    0, Math.min(
+                        scroll.contentHeight - scroll.height,
+                        scroll.contentY + pos.y
+                            - (scroll.height - item.height) / 2))
+
+                return false
+            })
+
+            wait(50)
+
+            // Selection cards must occupy distinct hit regions.
+            // Do not conceal overlapping production controls.
+            if (item.objectName === "chooseSharedWallet"
+                    || item.objectName === "chooseNamedWallet") {
+                var shared = findChild(view, "chooseSharedWallet")
+                var named = findChild(view, "chooseNamedWallet")
+
+                if (shared.visible && named.visible) {
+                    var a = shared.mapToItem(scroll, 0, 0)
+                    var b = named.mapToItem(scroll, 0, 0)
+
+                    console.log("card geometry",
+                                "shared", a.y, shared.height,
+                                "named", b.y, named.height)
+
+                    verify(a.y + shared.height <= b.y + 1,
+                           "Wallet selection cards overlap")
+                }
+            }
+
+            var visiblePos = item.mapToItem(scroll, 0, 0)
+
+            verify(visiblePos.x >= 0)
+            verify(visiblePos.x + item.width <= scroll.width)
+            verify(visiblePos.y >= 0)
+            verify(visiblePos.y + item.height <= scroll.height)
+
+            mouseClick(item)
         }
 
+        function enterExistingWalletOptions() {
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+            var button = primary.text === "Choose wallet"
+                ? primary : secondary
+            clickOnboardingAction(button)
+            tryCompare(view, "existingWalletOptionsVisible", true)
+        }
+
+        function enterCreateWalletOptions() {
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+            var button = primary.text === "Create a wallet"
+                ? primary : secondary
+            compare(button.text, "Create a wallet")
+            clickOnboardingAction(button)
+            tryCompare(view, "createKind", "choose")
+            tryVerify(function() {
+                return findChild(view, "createChoice").visible
+            })
+        }
+
+
+        function test_landingRecoveryAndPersistentLabels() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            view.returnToWalletSetup()
+
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+
+            compare(primary.text, "Create a wallet")
+            compare(secondary.text, "I already have a wallet")
+            compare(primary.visualRole, "primary")
+            compare(secondary.visualRole, "secondary")
+            verify(secondary.enabled)
+
+            enterCreateWalletOptions()
+            verify(!findChild(view, "homeImportActions").visible)
+            clickOnboardingAction(findChild(view, "createChoiceBack"))
+            tryVerify(function() { return view.onboardingLanding })
+
+            enterExistingWalletOptions()
+            verify(!findChild(view, "createChoice").visible)
+            var restore = findChild(view, "homeRestorePhraseButton")
+            var before = fakeBackend.restores
+            clickOnboardingAction(restore)
+            tryCompare(view, "importMode", "seed")
+            compare(fakeBackend.restores, before)
+
+            var label = findChild(view, "label_seedPhrase")
+            var phrase = findChild(view, "seedPhrase")
+            tryVerify(function() { return label.visible })
+            compare(label.text, "Recovery phrase")
+            phrase.text = "test words only"
+            verify(label.visible)
+            phrase.text = ""
+
+            verify(!findChild(view, "label_seedSequencer").visible)
+
+            view.returnToWalletSetup()
+            fakeBackend.walletDiscoveryState = "error"
+            tryVerify(function() {
+                return !primary.visible && !secondary.visible
+                    && !restore.visible
+            })
+            verify(!view.walletMutationAllowed)
+            compare(fakeBackend.restores, before)
+
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.walletState = "open"
+        }
 
         function test_onboardingRecommendationPolicy() {
             var shared = {
@@ -2077,13 +2240,42 @@ Item {
             verify(!view.sharedCreationAllowed)
         }
 
+        function test_onboardingCardSupportsKeyboardNavigation() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            view.returnToWalletSetup()
+            enterCreateWalletOptions()
+
+            var shared = findChild(view, "chooseSharedWallet")
+            tryVerify(function() { return laidOut(shared) })
+            shared.forceActiveFocus()
+            verify(shared.activeFocus)
+            keyClick(Qt.Key_Space)
+
+            tryCompare(view, "createKind", "shared")
+
+            var back = findChild(view, "sharedCreateBack")
+            tryVerify(function() { return laidOut(back) })
+            var password = findChild(view, "sharedWalletPassword")
+            verify(back.mapToItem(view, 0, 0).y
+                < password.mapToItem(view, 0, 0).y)
+
+            password.text = "test-password"
+            mouseClick(back)
+            compare(password.text, "")
+            verify(!findChild(view, "sharedCreateForm").visible)
+            fakeBackend.walletState = "open"
+        }
+
         function test_firstLaunchExplainsBothTypesBeforeAskingForAPassword() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
             verify(view.recommendSharedCreation)
             verify(!findChild(view, "sharedCreateForm").visible)
             verify(!findChild(view, "namedCreateForm").visible)
-            enterAdvancedWalletOptions()
+            enterCreateWalletOptions()
             var choice = findChild(view, "createChoice")
             tryVerify(function() { return choice.visible })
             verify(findChild(view, "chooseSharedWallet").visible)
@@ -2093,23 +2285,24 @@ Item {
             verify(!findChild(view, "namedCreateForm").visible)
             verify(!findChild(view, "sharedWalletPassword").visible)
             verify(!findChild(view, "newWalletPassword").visible)
-            verify(!findChild(view, "createChoiceBack").visible)
+            verify(findChild(view, "createChoiceBack").visible)
+            verify(!findChild(view, "homeImportActions").visible)
 
             var shared = findChild(view, "chooseSharedWallet")
             tryVerify(function() { return laidOut(shared) })
-            mouseClick(shared)
+            clickOnboardingAction(shared)
             compare(view.createKind, "shared")
             tryVerify(function() { return findChild(view, "sharedCreateForm").visible })
             verify(!choice.visible)
             verify(!findChild(view, "sharedWalletSequencer").visible)
             var back = findChild(view, "sharedCreateBack")
             tryVerify(function() { return laidOut(back) })
-            mouseClick(back)
+            clickOnboardingAction(back)
             tryVerify(function() { return choice.visible })
 
             var named = findChild(view, "chooseNamedWallet")
             tryVerify(function() { return laidOut(named) })
-            mouseClick(named)
+            clickOnboardingAction(named)
             compare(view.createKind, "named")
             tryVerify(function() { return findChild(view, "namedCreateForm").visible })
             verify(!findChild(view, "newWalletSequencer").visible)
@@ -2127,18 +2320,18 @@ Item {
             var toggle = findChild(view, "sharedAdvancedToggle")
             verify(!sequencer.visible)
             tryVerify(function() { return laidOut(toggle) })
-            mouseClick(toggle)
+            clickOnboardingAction(toggle)
             tryVerify(function() { return sequencer.visible })
             sequencer.text = "http://127.0.0.1:1"
             // Collapsing discards the hidden value.
-            mouseClick(toggle)
+            clickOnboardingAction(toggle)
             tryVerify(function() { return !sequencer.visible })
             compare(sequencer.text, "")
             findChild(view, "sharedWalletPassword").text = "test-shared-pass"
             findChild(view, "sharedWalletPasswordConfirm").text = "test-shared-pass"
             var create = findChild(view, "createSharedWalletButton")
             tryVerify(function() { return laidOut(create) })
-            mouseClick(create)
+            clickOnboardingAction(create)
             compare(findChild(view, "sharedWalletPassword").text, "")
             compare(findChild(view, "sharedWalletPasswordConfirm").text, "")
             // Operation-specific progress, not a generic busy message.
@@ -2159,7 +2352,7 @@ Item {
                  accountId: "b2".repeat(32), accountKind: "public",
                  configPath: "/w/config.json", storagePath: "/w/storage.json"}])
             fakeBackend.sharedWalletState = "available"
-            enterAdvancedWalletOptions()
+            enterExistingWalletOptions()
             compare(view.sharedWallets.length, 1)
             compare(view.namedWallets.length, 1)
             var shared = findChild(view, "sharedWalletsHeading")
@@ -2213,25 +2406,25 @@ Item {
             verify(!findChild(view, "createChoice").visible)
             var create = findChild(view, "homeCreateWalletButton")
             tryVerify(function() { return laidOut(create) })
-            mouseClick(create)
+            clickOnboardingAction(create)
             compare(view.createKind, "choose")
             tryVerify(function() { return findChild(view, "createChoice").visible })
             verify(!chooser.visible)
             var back = findChild(view, "createChoiceBack")
             tryVerify(function() { return laidOut(back) })
-            mouseClick(back)
+            clickOnboardingAction(back)
             tryVerify(function() { return chooser.visible })
 
             // Configured named-only wallets must also offer shared creation.
             fakeBackend.walletState = "configured"
             verify(view.sharedCreationAllowed)
             tryVerify(function() { return laidOut(create) })
-            mouseClick(create)
+            clickOnboardingAction(create)
             compare(view.createKind, "choose")
             tryVerify(function() {
                 return laidOut(findChild(view, "chooseSharedWallet"))
             })
-            mouseClick(findChild(view, "chooseSharedWallet"))
+            clickOnboardingAction(findChild(view, "chooseSharedWallet"))
             compare(view.createKind, "shared")
             tryVerify(function() {
                 return laidOut(findChild(view, "sharedCreateForm"))
@@ -2244,20 +2437,24 @@ Item {
         function test_openingFilesAndRestoringAPhraseAreSeparate() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
-            enterAdvancedWalletOptions()
+            enterExistingWalletOptions()
             var open = findChild(view, "homeOpenFilesButton")
             var restore = findChild(view, "homeRestorePhraseButton")
             tryVerify(function() { return laidOut(open) && laidOut(restore) })
-            mouseClick(open)
+            clickOnboardingAction(open)
             compare(view.importMode, "files")
             verify(!findChild(view, "seedPhrase").visible)
-            view.importMode = ""
+            clickOnboardingAction(findChild(view, "fileImportBack"))
+            compare(view.importMode, "")
+            verify(view.existingWalletOptionsVisible)
             tryVerify(function() { return laidOut(restore) })
-            mouseClick(restore)
+            clickOnboardingAction(restore)
             compare(view.importMode, "seed")
             tryVerify(function() { return findChild(view, "seedPhrase").visible })
             verify(!findChild(view, "seedSequencer").visible)
-            view.importMode = ""
+            clickOnboardingAction(findChild(view, "seedImportBack"))
+            compare(view.importMode, "")
+            verify(view.existingWalletOptionsVisible)
             fakeBackend.walletState = "open"
         }
         // ---- Unlock against an asynchronous replica ----
@@ -2435,6 +2632,8 @@ Item {
             var opensBefore = fakeBackend.opens
             view.requestWalletOpen(view.namedWallets[0])
             verify(view.walletHomeNotice.indexOf("restart Basecamp") >= 0)
+            tryCompare(explanation, "text", view.walletHomeNotice)
+            verify(!findChild(view, "walletHomeNotice").visible)
             verify(!findChild(view, "unlockWalletDialog").opened)
             compare(fakeBackend.opens, opensBefore)
             fakeBackend.savedWalletsJson = "[]"
@@ -2445,7 +2644,7 @@ Item {
             compare(view.hostedInBasecamp, undefined)
             fakeBackend.walletState = "configured"
             fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
-            enterAdvancedWalletOptions()
+            enterExistingWalletOptions()
             var keycard = findChild(view, "keycardConnectButton")
             tryVerify(function() { return laidOut(findChild(view, "homeOpenFilesButton")) })
             verify(!keycard.visible)
