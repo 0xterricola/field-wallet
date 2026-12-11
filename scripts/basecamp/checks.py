@@ -469,6 +469,31 @@ def access_monitor_file(sandbox, expected, operation, message=None):
         os.close(directory)
 
 
+
+def write_guarded_authorization(path, session, monitor_pid,
+                                basecamp_pid, check, sandbox, expected):
+    """Issue authorization only with verified monitor identity."""
+    access_monitor_file(sandbox, expected, "verify")
+
+    doc = write_authorization(
+        path, session, "authorized", monitor_pid, basecamp_pid, check
+    )
+
+    try:
+        access_monitor_file(sandbox, expected, "verify")
+    except (OSError, ValueError):
+        # Do not return a successful renewal when the monitor changed
+        # during checkpoint publication. Revoke before returning failure.
+        # The shell also revokes, marks the session permanently revoked,
+        # and terminates Basecamp if revocation cannot be persisted.
+        write_authorization(
+            path, session, "revoked", monitor_pid, basecamp_pid, check
+        )
+        raise
+
+    return doc
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__); return 2
@@ -554,7 +579,17 @@ def main(argv):
         return 0
     if cmd == "authorization-write":
         try:
-            write_authorization(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
+            if len(argv) == 10 and argv[4] == "authorized":
+                write_guarded_authorization(
+                    argv[2], argv[3], argv[5], argv[6], argv[7],
+                    argv[8], argv[9]
+                )
+            elif len(argv) == 8:
+                write_authorization(
+                    argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]
+                )
+            else:
+                raise ValueError("invalid authorization-write arguments")
         except (OSError, ValueError, IndexError) as e:
             print("authorization-write: %s" % e, file=sys.stderr)
             return 2

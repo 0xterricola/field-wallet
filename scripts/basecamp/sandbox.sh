@@ -490,7 +490,10 @@ auth_write() {  # STATE CHECK; returns nonzero if the state was not written
   [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
   local rc=0
   if [ "$1" = authorized ]; then
-    monitor_access verify || return 2
+    python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" "$SBX" "${MONITOR_ID:-}" || rc=$?
+    # The caller immediately revokes on failure. Do not delay revocation
+    # by attempting to log through a potentially substituted file.
+    return $rc
   fi
   python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" || rc=$?
   [ $rc = 0 ] || monitor_log "$(date +%T) could not write authorization state $1 (status $rc)" || :

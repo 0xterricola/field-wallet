@@ -793,6 +793,98 @@ auth_revoke "check 2: injected violation"
         self.assertIn("FAIL-CLOSED: revocation not persisted (check 2: injected violation); Basecamp killed", log)
         self.assertNotIn("REVOKED: check 2", log)
 
+
+    def test_monitor_replacement_during_renewal_revokes_immediately(self):
+        from pathlib import Path
+
+        root = Path(self.dir)
+        injector = root / "inject-renewal.py"
+
+        injector.write_text("""
+import importlib.util
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("checks", args[0])
+checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checks)
+
+original_write = checks.write_authorization
+
+def replace_during_write(path, session, state, *rest):
+    if state == "authorized":
+        monitor = Path(args[8]) / "testnet-monitor.txt"
+        monitor.rename(monitor.with_name("original-monitor"))
+        monitor.write_text("substituted evidence")
+        monitor.chmod(0o600)
+
+    return original_write(path, session, state, *rest)
+
+checks.write_authorization = replace_during_write
+sys.exit(checks.main(args))
+""")
+
+        proc = self.harness("""
+auth_write authorized 1 || exit 9
+AUTH_ISSUED=1
+checks=2
+
+python3() {
+  if [ "${2:-}" = authorization-write ] &&
+     [ "${5:-}" = authorized ] &&
+     [ "${8:-}" = 2 ]; then
+    command python3 "$SBX/inject-renewal.py" "$@"
+  else
+    command python3 "$@"
+  fi
+}
+
+if auth_write authorized "$checks"; then
+  kill "$BC"
+  exit 8
+fi
+
+# Capture the result before the shell performs its fallback
+# revocation and before the EXIT trap can change the checkpoint.
+cp "$AUTH" "$SBX/renewal-result.json" || exit 10
+
+auth_revoke "check 2: authorization renewal not written"
+
+[ "$AUTH_REVOKED" = 1 ] || exit 11
+
+cp "$AUTH" "$SBX/revoked-result.json" || exit 12
+
+kill "$BC"
+""")
+
+        out, err = proc.communicate(timeout=20)
+
+        self.assertEqual(proc.returncode, 0, out + err)
+        self.assertIn("MONITOR_CONTINUES", out)
+
+        # The helper must already have revoked before returning.
+        renewal = json.loads(
+            (root / "renewal-result.json").read_text()
+        )
+        self.assertEqual(renewal["state"], "revoked")
+        self.assertEqual(renewal["checks"], 2)
+        self.assertEqual(renewal["session"], SESSION)
+
+        # The shell records permanent revocation in the same iteration.
+        revoked = json.loads(
+            (root / "revoked-result.json").read_text()
+        )
+        self.assertEqual(revoked["state"], "revoked")
+        self.assertEqual(revoked["checks"], 2)
+
+        self.assertTrue((root / "original-monitor").exists())
+        self.assertEqual(
+            (root / "testnet-monitor.txt").read_text(),
+            "substituted evidence"
+        )
+        self.assertEqual(self.authorization()["state"], "revoked")
+
     def test_failed_renewal_and_revocation_fail_closed(self):
         proc = self.harness("""
 auth_write authorized 1 || exit 9

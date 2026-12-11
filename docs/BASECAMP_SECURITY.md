@@ -232,9 +232,20 @@ the activation variables for Basecamp only. Activation initializes the
 disposable marker and monitor file using confined, owner-only atomic
 replacement and refuses preexisting symlinks or hardlinks. Subsequent
 monitor-file access verifies the initialized file identity, ownership
-and permissions without following links. A replaced monitor file
-cannot support authorization renewal or trusted session reporting. It refuses to start unless the
-access policy is exactly `policies/lez-core-field-only.json` and no operator
+and permissions without following links. Authorization issuance and
+renewal verify monitor identity immediately before and after writing the
+checkpoint. A detected replacement causes immediate revocation rather
+than a successful renewal; failed revocation terminates the session.
+Final reporting also refuses substituted monitor files.
+
+These checks are not an atomic security boundary against arbitrary
+concurrent writers operating with the same user privileges. A checkpoint
+may briefly be observable before post-write verification and revocation,
+and a replacement after verification may remain undetected until a
+subsequent check. Runtime isolation therefore assumes exclusive control
+of the disposable sandbox by the intended session.
+
+The script refuses to start unless the access policy is exactly `policies/lez-core-field-only.json` and no operator
 client (`logosctl`) is running. In every other sandbox session these
 variables, and any `LOGOS_ACCESS_POLICY` from the caller, are removed from
 Basecamp's environment.
