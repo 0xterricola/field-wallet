@@ -507,6 +507,13 @@ Rectangle {
             backend.refreshApprovals()
     }
 
+    function refreshExecutionAvailability() {
+        if (backend && walletState === "open"
+                && !backend.sendExecuteBusy
+                && backend.refreshExecutionAvailability)
+            backend.refreshExecutionAvailability()
+    }
+
     function runOperation(label, action, detail) {
         if (operationPending)
             return
@@ -694,9 +701,9 @@ Rectangle {
 
     // Mirrors the core's execution gates (the submission master switch in
     // submission_gate.h and the approved fee policy) as wallet_status reports
-    // them. Both are closed in this build, so the preview never offers a
-    // control that would try to send; the core re-checks both gates on every
-    // execution whatever the UI shows.
+    // them. Ordinary builds keep submission closed; a testnet session
+    // may lose authorization at any time. The core re-checks both gates
+    // on every execution whatever the UI shows.
     readonly property bool submissionEnabled:
         !!(backend && backend.walletExecutionAvailable === true)
     readonly property string executionBlocker:
@@ -912,6 +919,7 @@ Rectangle {
 
     Connections {
         target: sendDialog
+        function onOpened() { root.refreshExecutionAvailability() }
         function onClosed() { root.refreshActivity() }
     }
 
@@ -928,8 +936,11 @@ Rectangle {
         repeat: true
         running: root.walletState === "open" && !!root.backend
 
-        onTriggered:
+        onTriggered: {
             root.refreshApprovals()
+            if (sendDialog.visible)
+                root.refreshExecutionAvailability()
+        }
     }
 
     Connections {
@@ -4675,6 +4686,11 @@ Text {
             } catch (error) {
                 return null
             }
+        }
+
+        onFeeReviewChanged: {
+            if (visible && feeReview !== null)
+                root.refreshExecutionAvailability()
         }
 
         readonly property bool feeReviewBusy:

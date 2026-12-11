@@ -2622,8 +2622,8 @@ void FieldWalletBackend::reconcileWalletReview(
 
 void FieldWalletBackend::refreshExecutionAvailability()
 {
-    // Constant for the life of the core process, but read from the core
-    // rather than assumed: only explicit booleans true with no blocker count.
+    // Execution availability can change during a wallet session.
+    // Only explicit booleans true with no blocker permit confirmation.
     QJsonObject status;
     if (!parseObject(m_logos->field_wallet.wallet_status(), status)) {
         setWalletExecutionAvailable(false);
@@ -2635,9 +2635,11 @@ void FieldWalletBackend::refreshExecutionAvailability()
     const QJsonObject execution = value.toObject();
     const QJsonValue submission = execution.value(QStringLiteral("submissionEnabled"));
     const QJsonValue policy = execution.value(QStringLiteral("feePolicyApproved"));
-    const QString blocker = execution.value(QStringLiteral("blocker")).toString();
+    const QJsonValue blockerValue = execution.value(QStringLiteral("blocker"));
+    const QString blocker = blockerValue.toString();
 
-    if (!value.isObject() || !submission.isBool() || !policy.isBool()) {
+    if (!value.isObject() || !submission.isBool() || !policy.isBool() ||
+        (!blockerValue.isUndefined() && !blockerValue.isString())) {
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
@@ -2706,6 +2708,11 @@ void FieldWalletBackend::executeWalletSend(
         refuse(QStringLiteral("request_unresolved"));
         return;
     }
+
+    // The isolation checkpoint may have been revoked since the last
+    // UI refresh. Read current availability before dispatching either
+    // wallet Send or token holding initialization.
+    refreshExecutionAvailability();
 
     if (!walletExecutionAvailable()) {
         refuse(walletExecutionBlocker().isEmpty()
