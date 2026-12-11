@@ -52,15 +52,42 @@ Status key:
 | Prepare public transfer | Validated | Persisted as a pending request. |
 | Fee review (dry run, nothing broadcast) | Validated | Unfunded: `fee_review_insufficient_funds`. Funded (2026-12-03): maximum fee, fee at current state, tip 0, paid by the sender; nothing broadcast. |
 | Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
-| Transaction submission (any route) | Disabled | `kTransactionSubmissionEnabled = false`. |
+| Public native transaction submission | Validated on compatibility baseline | Ordinary testnet package submitted request #2 in Basecamp without activation variables or a monitor. On-chain inclusion remains unconfirmed. |
 | Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
 | Cancel pending request | Tested | |
+
+### Ordinary public Send validation — 2026-12-11
+
+Experimental testnet capability on PR #7, not a published release.
+
+- Core regression tests: 418 passed.
+- UI backend suite and 84 QML checks passed.
+- Native ARM64 Core and UI LGX packaging passed.
+- Existing pending request recovered and freshly fee-reviewed.
+- Request #2 submitted once through Field's native module interfaces.
+- Amount: 10,000 base units (self-transfer).
+- Estimated fee: 4,176; maximum fee: 6,786; tip: zero.
+- Transaction ID prefix: `698b8000ef`.
+- Restart retained the submitted request and enabled Send.
+- No duplicate execution or changes to regular wallet data.
+- Restart inspector verification: nine checks passed.
+
+The submission session had an inconclusive inspector sample when lsof
+lost process visibility. No inspector listener was reported. The
+subsequent restart passed the inspector checks.
+
+The transaction remains submitted, not confirmed on-chain. Execution
+success, actual charged fee and settlement are not established.
+
+Validation used the pinned v0.4.1 compatibility dependencies.
+Signed catalog installation and official upstream dependency alignment
+remain pending. The shared LEZ session trust boundary still applies.
 
 ## Sync after restore
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Incomplete-sync gate | Tested; validated live | Fee review and every transaction-preparation path are refused until a restored wallet has synced to a positive chain tip. Submission is disabled regardless of sync state. |
+| Incomplete-sync gate | Tested; validated live | Fee review and every transaction-preparation path are refused until a restored wallet has synced to a positive chain tip. Submission remains subject to the release and execution gates. |
 
 ## Activity and status
 
@@ -76,13 +103,13 @@ Status key:
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Approval controls are inert while submission is disabled. |
+| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Provider execution remains disabled by the eligibility policy. |
 | Wallet Provider SDK package | Unsupported | Not yet packaged or documented for third-party developers. |
 | dApp connection and approval interface | Unsupported | Not yet implemented beyond inert controls. |
 | Fungible tokens | Unsupported | Codec helpers exist but are not connected to balances, transfers or the interface. |
 | Wallet CLI | Unsupported | Not yet implemented. |
 | Basecamp runtime integration and catalog installation | Unsupported | Not verified. |
-| Provider and approval execution | Disabled | Same master switch. |
+| Provider and approval execution | Disabled | Execution eligibility explicitly refuses provider-originated requests. |
 
 ## Privacy and diagnostics
 

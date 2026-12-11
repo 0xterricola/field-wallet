@@ -24,15 +24,17 @@
 
       };
 
-      # TESTNET-ONLY submission build (src/testnet_activation.h). Every other
-      # output, including lib, lgx, lgx-portable and the UI flake's release,
-      # is built without this flag and keeps submission closed. Even this
-      # build refuses submission outside the disposable testnet environment.
-      # Never release, sign or catalog it.
+      # Ordinary packages use guarded public testnet release mode.
+      # Isolated validation packages explicitly disable release mode and
+      # require the live activation environment. Never catalog those packages.
       testnetSubmissionFlag = "-DFIELD_WALLET_TESTNET_SUBMISSION=ON";
+      disableReleaseFlag = "-DFIELD_WALLET_TESTNET_RELEASE=OFF";
       withTestnetSubmission = drv:
         (drv.overrideAttrs (old: {
-          cmakeFlags = (old.cmakeFlags or [ ]) ++ [ testnetSubmissionFlag ];
+          cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+            testnetSubmissionFlag
+            disableReleaseFlag
+          ];
         }))
         # Keep the LGX asset map the builder attaches to the plugin.
         // { lgxAssets = drv.lgxAssets or { }; };
@@ -50,6 +52,8 @@
         assert !(carriesFlag pkgs.lib);
         assert !(pkgs ? lib-portable) || !(carriesFlag pkgs.lib-portable);
         assert carriesFlag testnetLib;
+        assert builtins.elem disableReleaseFlag
+          (testnetLib.cmakeFlags or [ ]);
         pkgs // {
           testnet-submission-lib = testnetLib;
           testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
