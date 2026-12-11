@@ -731,6 +731,85 @@ private slots:
         QCOMPARE(st.walletExecutes, 0);
     }
 
+
+    void refusedOrIncompleteStatusCannotAuthorizeExecution() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+
+        const QJsonObject openExecution{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"blocker", ""}
+        };
+
+        const QJsonObject missingBlocker{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true}
+        };
+
+        const QList<QJsonObject> invalidStatuses = {
+            QJsonObject{
+                {"ok", false},
+                {"execution", openExecution}
+            },
+            QJsonObject{
+                {"execution", openExecution}
+            },
+            QJsonObject{
+                {"ok", "true"},
+                {"execution", openExecution}
+            },
+            QJsonObject{
+                {"ok", true},
+                {"execution", missingBlocker}
+            }
+        };
+
+        int attempt = 0;
+
+        for (const auto& status : invalidStatuses) {
+            st.statusReply.clear();
+            backend.refreshExecutionAvailability();
+
+            QVERIFY(backend.walletExecutionAvailable());
+
+            st.statusReply = account_test::encode(status);
+
+            backend.refreshExecutionAvailability();
+
+            QVERIFY(!backend.walletExecutionAvailable());
+            QCOMPARE(backend.walletExecutionBlocker(),
+                     QString("execution_status_unavailable"));
+
+            // Restore the cached open state, then inject the invalid
+            // status immediately before dispatch.
+            st.statusReply.clear();
+            backend.refreshExecutionAvailability();
+
+            QVERIFY(backend.walletExecutionAvailable());
+
+            st.statusReply = account_test::encode(status);
+
+            backend.executeWalletSend(
+                QString("invalid-status-%1").arg(++attempt), 42);
+
+            QVERIFY(!backend.walletExecutionAvailable());
+
+            QCOMPARE(executeOutcome(backend).value("state").toString(),
+                     QString("refused"));
+
+            QCOMPARE(executeOutcome(backend).value("code").toString(),
+                     QString("execution_status_unavailable"));
+
+            QCOMPARE(st.walletExecutes, 0);
+            QCOMPARE(st.approvalExecutes, 0);
+            QVERIFY(!backend.sendExecuteBusy());
+        }
+    }
+
     void walletExecutionNeverReachesTheCoreWhileGatesAreClosed() {
         FieldWalletBackend backend;
         prepareReviewedSend(backend);

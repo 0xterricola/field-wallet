@@ -4375,8 +4375,9 @@ void FieldWalletBackend::refreshExecutionAvailability()
     const QJsonValue blockerValue = execution.value(QStringLiteral("blocker"));
     const QString blocker = blockerValue.toString();
 
-    if (!value.isObject() || !submission.isBool() || !policy.isBool() ||
-        (!blockerValue.isUndefined() && !blockerValue.isString())) {
+    if (status.value(QStringLiteral("ok")) != QJsonValue(true) ||
+        !value.isObject() || !submission.isBool() || !policy.isBool() ||
+        !blockerValue.isString()) {
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
