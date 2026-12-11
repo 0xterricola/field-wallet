@@ -739,12 +739,69 @@ private slots:
         QTest::newRow("refresh-indeterminate") << enc({{"ok", false}, {"code", "fee_refresh_unverified"},
             {"status", "indeterminate"}}) << false << "indeterminate" << "fee_refresh_unverified";
         QTest::newRow("submitted-unjournaled") << enc({{"ok", false}, {"code", "persistence_failed"},
-            {"status", "submitted"}, {"txHash", QString(64, 'e')}}) << false << "submitted"
+            {"status", "submitted"}, {"requestId", 42},
+            {"txHash", QString(64, 'e')}}) << false << "submitted"
             << "persistence_failed";
+
+        QTest::newRow("submitted-unjournaled-missing-id")
+            << enc({{"ok", false}, {"code", "persistence_failed"},
+                    {"status", "submitted"}, {"txHash", QString(64, 'e')}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-missing-id")
+            << enc({{"ok", true}, {"status", "submitted"}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("rejected-missing-id")
+            << enc({{"ok", false}, {"status", "failed"}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-string-id")
+            << enc({{"ok", true}, {"status", "submitted"}, {"requestId", "42"}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-fractional-id")
+            << enc({{"ok", true}, {"status", "submitted"}, {"requestId", 42.5}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-null-id")
+            << enc({{"ok", true}, {"status", "submitted"},
+                    {"requestId", QJsonValue(QJsonValue::Null)}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-boolean-id")
+            << enc({{"ok", true}, {"status", "submitted"}, {"requestId", true}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("submitted-zero-id")
+            << enc({{"ok", true}, {"status", "submitted"}, {"requestId", 0}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("rejected-foreign-id")
+            << enc({{"ok", false}, {"status", "failed"}, {"requestId", 43}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("foreign-refusal")
+            << enc({{"ok", false}, {"requestId", 43}})
+            << false << "indeterminate" << "execution_response_mismatch";
+
+        QTest::newRow("missing-ok")
+            << enc({})
+            << false << "indeterminate" << "execution_indeterminate";
+
+        QTest::newRow("malformed-status")
+            << enc({{"ok", false}, {"status", true}})
+            << false << "indeterminate" << "execution_indeterminate";
+
+        QTest::newRow("malformed-terminal-ok")
+            << enc({{"ok", "true"}, {"status", "submitted"}, {"requestId", 42}})
+            << false << "indeterminate" << "execution_indeterminate";
         QTest::newRow("included-is-not-success") << enc({{"ok", true}, {"status", "included"}})
             << false << "indeterminate" << "execution_indeterminate";
         QTest::newRow("foreign-request") << enc({{"ok", true}, {"requestId", 43},
-            {"status", "submitted"}}) << false << "indeterminate" << "execution_response_mismatch";
+            {"status", "submitted"}, {"txHash", QString(64, 'f')},
+            {"reason", "foreign request"}})
+            << false << "indeterminate" << "execution_response_mismatch";
         QTest::newRow("malformed") << QString("not json") << false << "indeterminate"
             << "execution_response_lost";
         QTest::newRow("transport-lost") << QString() << true << "indeterminate"
@@ -767,7 +824,13 @@ private slots:
         const auto outcome = executeOutcome(backend);
         QCOMPARE(outcome.value("state").toString(), state);
         QCOMPARE(outcome.value("code").toString(), code);
+        QCOMPARE(outcome.value("requestId").toString(), QString("42"));
         QVERIFY(backend.sendFeeReviewJson().isEmpty());
+
+        if (code == "execution_response_mismatch") {
+            QVERIFY(outcome.value("txHash").toString().isEmpty());
+            QVERIFY(outcome.value("reason").toString().isEmpty());
+        }
 
         backend.executeWalletSend("again", 42);
         if (state == "refused") {

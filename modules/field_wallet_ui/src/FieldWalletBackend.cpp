@@ -4586,23 +4586,36 @@ void FieldWalletBackend::executePreparedTransaction(
                     code = QStringLiteral("execution_response_lost");
                 } else {
                     const QJsonValue id = result.value(QStringLiteral("requestId"));
+                    const qint64 returnedId = id.toInteger(-1);
+                    const bool correlated =
+                        id.isDouble() && returnedId > 0 &&
+                        static_cast<qulonglong>(returnedId) == requestId;
                     const QString status = result.value(QStringLiteral("status")).toString();
-                    const bool ok = result.value(QStringLiteral("ok")).toBool();
+                    const QJsonValue ok = result.value(QStringLiteral("ok"));
+                    const bool terminal =
+                        status == QStringLiteral("submitted") ||
+                        status == QStringLiteral("failed");
+
                     code = resultCode(result, QString());
                     reason = result.value(QStringLiteral("reason")).toString().left(120);
                     const QString hash = result.value(QStringLiteral("txHash")).toString();
-                    if (hash.size() <= 128)
+
+                    // Never associate another or unidentified request's hash
+                    // with this execution attempt.
+                    if (correlated && hash.size() <= 128)
                         txHash = hash;
 
-                    if (id.isDouble() && id.toDouble() != static_cast<double>(requestId)) {
+                    if ((!id.isUndefined() || terminal) && !correlated) {
                         state = QStringLiteral("indeterminate");
                         code = QStringLiteral("execution_response_mismatch");
-                    } else if (status == QStringLiteral("submitted")) {
+                        reason.clear();
+                    } else if (status == QStringLiteral("submitted") && ok.isBool()) {
                         state = QStringLiteral("submitted");
-                    } else if (status == QStringLiteral("failed") && !ok) {
+                    } else if (status == QStringLiteral("failed") &&
+                               ok == QJsonValue(false)) {
                         state = QStringLiteral("rejected");
-                    } else if (status == QStringLiteral("indeterminate") ||
-                               !status.isEmpty() || ok) {
+                    } else if (result.contains(QStringLiteral("status")) ||
+                               ok != QJsonValue(false)) {
                         // Anything else that is not a plain refusal is unknown.
                         state = QStringLiteral("indeterminate");
                         if (code.isEmpty())
