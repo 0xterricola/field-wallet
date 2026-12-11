@@ -2140,6 +2140,218 @@ private slots:
 
     }
 
+
+    void tokenTransferPreflightVerifiesResponseAndContext() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        readyReply(zerosId, zoneA);
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+
+        auto& s = account_test::state;
+
+        const QString sender = backend.accountId().toLower();
+        const QString recipient =
+            sender == zerosId ? sevensId : zerosId;
+
+        const QString definition(64, 'e');
+        const QString program(64, 'b');
+        const QString amountRaw =
+            "340282366920938463463374607431768211455";
+        const QString amountHex(32, 'f');
+
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", true},
+            {"accountId", sender},
+            {"definitionId", definition},
+            {"zoneId", zoneA},
+            {"programId", program},
+            {"name", "TEST"},
+            {"totalSupplyRaw", amountRaw},
+            {"mintable", false},
+            {"programVerified", true},
+            {"previewSupported", false},
+            {"executionSupported", false},
+            {"holdingStatus", "initialized"},
+            {"balanceRaw", amountRaw}
+        });
+
+        backend.discoverToken(sender, definition);
+
+        QCOMPARE(s.pendingTokenDiscoveries.size(), std::size_t(1));
+
+        auto discovery =
+            std::move(s.pendingTokenDiscoveries.front());
+
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        const auto discovered = QJsonDocument::fromJson(
+            backend.tokenDiscoveryJson().toUtf8()).object();
+
+        QCOMPARE(discovered.value("state").toString(),
+                 QString("ready"));
+
+        QCOMPARE(discovered.value("programVerified"),
+                 QJsonValue(true));
+
+        const auto result = [&]() {
+            return QJsonDocument::fromJson(
+                backend.tokenTransferPreflightJson().toUtf8()).object();
+        };
+
+        const QJsonObject valid{
+            {"ok", true},
+            {"accountId", sender},
+            {"destinationAccountId", recipient},
+            {"definitionId", definition},
+            {"programId", program},
+            {"zoneId", zoneA},
+            {"amountLe16Hex", amountHex},
+            {"previewSupported", false},
+            {"executionSupported", false}
+        };
+
+        const auto finish = [&]() {
+            QVERIFY(!s.pendingTokenPreflights.empty());
+
+            auto callback =
+                std::move(s.pendingTokenPreflights.front());
+
+            s.pendingTokenPreflights.erase(
+                s.pendingTokenPreflights.begin());
+
+            callback();
+        };
+
+        // Invalid inputs never reach the native endpoint.
+        backend.preflightTokenTransfer(recipient, "0");
+        backend.preflightTokenTransfer(recipient, "-1");
+        backend.preflightTokenTransfer(
+            recipient, "340282366920938463463374607431768211456");
+        backend.preflightTokenTransfer(sender, "1");
+        backend.preflightTokenTransfer("invalid", "1");
+
+        QVERIFY(s.tokenPreflightRequests.isEmpty());
+
+        // Maximum u128 is preserved exactly.
+        s.tokenPreflightReply = account_test::encode(valid);
+
+        backend.preflightTokenTransfer(recipient, amountRaw);
+
+        const QStringList expected{
+            sender, recipient, definition,
+            program, amountHex, zoneA
+        };
+
+        QCOMPARE(s.tokenPreflightRequests, expected);
+        QCOMPARE(result().value("state").toString(),
+                 QString("checking"));
+
+        finish();
+
+        QCOMPARE(result().value("state").toString(),
+                 QString("verified"));
+        QCOMPARE(result().value("amountLe16Hex").toString(),
+                 amountHex);
+        QCOMPARE(result().value("previewSupported"),
+                 QJsonValue(false));
+        QCOMPARE(result().value("executionSupported"),
+                 QJsonValue(false));
+
+        // Native refusal remains a refusal.
+        s.tokenPreflightReply = account_test::encode({
+            {"ok", false},
+            {"code", "token_balance_insufficient"}
+        });
+
+        backend.preflightTokenTransfer(recipient, amountRaw);
+        finish();
+
+        QCOMPARE(result().value("state").toString(),
+                 QString("refused"));
+        QCOMPARE(result().value("code").toString(),
+                 QString("token_balance_insufficient"));
+
+        // Every returned identity field must match.
+        const QStringList identityFields{
+            "accountId", "destinationAccountId",
+            "definitionId", "programId",
+            "zoneId", "amountLe16Hex"
+        };
+
+        for (const auto& field : identityFields) {
+            auto substituted = valid;
+            substituted.insert(field, QString("substituted"));
+
+            s.tokenPreflightReply =
+                account_test::encode(substituted);
+
+            backend.preflightTokenTransfer(recipient, amountRaw);
+            finish();
+
+            QCOMPARE(result().value("code").toString(),
+                     QString("preflight_identity_mismatch"));
+        }
+
+        // Preflight cannot claim additional capabilities.
+        for (const auto& capability : QStringList{
+                 "previewSupported", "executionSupported"}) {
+
+            auto invalid = valid;
+            invalid.insert(capability, true);
+
+            s.tokenPreflightReply =
+                account_test::encode(invalid);
+
+            backend.preflightTokenTransfer(recipient, amountRaw);
+            finish();
+
+            QCOMPARE(result().value("code").toString(),
+                     QString("preflight_invalid"));
+        }
+
+        s.tokenPreflightReply = "{invalid";
+        backend.preflightTokenTransfer(recipient, amountRaw);
+        finish();
+
+        QCOMPARE(result().value("code").toString(),
+                 QString("preflight_unavailable"));
+
+        // Transport failure must not produce a verified result.
+        s.tokenPreflightTransportFailure = true;
+        backend.preflightTokenTransfer(recipient, amountRaw);
+        finish();
+
+        QCOMPARE(result().value("code").toString(),
+                 QString("preflight_unavailable"));
+
+        s.tokenPreflightTransportFailure = false;
+        s.tokenPreflightReply = account_test::encode(valid);
+
+        // Explicit invalidation discards late responses.
+        backend.preflightTokenTransfer(recipient, amountRaw);
+        backend.clearTokenTransferPreflight();
+        finish();
+
+        QVERIFY(backend.tokenTransferPreflightJson().isEmpty());
+
+        // Switching accounts invalidates an outstanding request.
+        backend.preflightTokenTransfer(recipient, amountRaw);
+
+        QCOMPARE(s.pendingTokenPreflights.size(), std::size_t(1));
+
+        backend.selectAccount(recipient);
+        finish();
+
+        QVERIFY(backend.tokenTransferPreflightJson().isEmpty());
+
+        // Preflight never prepares a transaction.
+        QCOMPARE(s.sendPrepares, 0);
+    }
+
     void tokenDiscoveryRejectsStaleAndInvalidRequests() {
         useKeyAccounts();
         FieldWalletBackend backend;

@@ -50,8 +50,29 @@ Item {
         property string accountReadinessJson: ""
         property string recipientReadinessJson: ""
         property string tokenDiscoveryJson: ""
+        property string tokenTransferPreflightJson: ""
+        property int tokenPreflightCalls: 0
+        property int tokenTrackCalls: 0
+
+        function trackDiscoveredToken() {
+            tokenTrackCalls++
+        }
+        property string tokenPreflightRecipient: ""
+        property string tokenPreflightAmount: ""
+
+        function clearTokenTransferPreflight() {
+            tokenTransferPreflightJson = ""
+        }
+
+        function preflightTokenTransfer(recipient, amount) {
+            tokenPreflightCalls++
+            tokenPreflightRecipient = recipient
+            tokenPreflightAmount = amount
+            tokenTransferPreflightJson = '{"state":"checking"}'
+        }
 
         function clearTokenDiscovery() {
+            clearTokenTransferPreflight()
             tokenDiscoveryJson = ""
         }
 
@@ -1460,6 +1481,158 @@ Item {
             field.text = ""
             verify(!guidance.visible)
         }
+
+        function test_tokenTransferPreflightIsReadOnly() {
+            tryVerify(function() {
+                return view.accountControlsEnabled
+                    && view.liveAccountKind === "public"
+            })
+
+            var dialog = findChild(view, "tokenDiscoveryDialog")
+            verify(dialog !== null)
+
+            dialog.accountId = view.liveAccountId
+
+            fakeBackend.tokenPreflightCalls = 0
+            fakeBackend.tokenTrackCalls = 0
+            dialog.open()
+
+            try {
+                tryCompare(dialog, "opened", true)
+
+                var scroll = findChild(dialog, "tokenDialogScroll")
+                var track = findChild(dialog, "trackDiscoveredTokenButton")
+
+                verify(scroll !== null)
+                verify(track !== null)
+
+                var toggle = findChild(dialog, "tokenPreflightToggle")
+                var recipient = findChild(dialog, "tokenTransferRecipient")
+                var amount = findChild(dialog, "tokenTransferAmount")
+                var action = findChild(dialog, "tokenPreflightButton")
+                var status = findChild(dialog, "tokenPreflightStatus")
+
+                verify(toggle !== null)
+                verify(recipient !== null)
+                verify(amount !== null)
+                verify(action !== null)
+                verify(status !== null)
+
+                var token = {
+                    state: "ready",
+                    accountId: dialog.accountId.toLowerCase(),
+                    definitionId: Array(65).join("e"),
+                    programId: Array(65).join("b"),
+                    name: "TEST",
+                    totalSupplyRaw: "340282366920938463463374607431768211455",
+                    balanceRaw: "340282366920938463463374607431768211455",
+                    holdingStatus: "initialized",
+                    mintable: false,
+                    programVerified: false,
+                    previewSupported: false,
+                    executionSupported: false
+                }
+
+                // Unverified deployments cannot expose preflight.
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                tryCompare(toggle, "visible", false)
+
+                token.programVerified = true
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+
+                tryCompare(toggle, "visible", true)
+
+                // Wait until the newly visible controls have been laid out.
+                tryVerify(function() {
+                    return toggle.height > 0
+                        && track.height > 0
+                        && toggle.y + toggle.height <= track.y
+                })
+
+                mouseClick(toggle)
+
+                tryCompare(dialog, "preflightExpanded", true)
+                compare(fakeBackend.tokenTrackCalls, 0)
+
+                tryCompare(action, "visible", true)
+                compare(action.enabled, false)
+
+                var destination = Array(65).join("a")
+                var maximum = "340282366920938463463374607431768211455"
+
+                recipient.text = destination
+                amount.text = maximum
+
+                tryCompare(action, "enabled", true)
+
+                verify(dialog.height <= fixture.height - 40)
+
+                // Bring the expanded action into the visible viewport.
+                var position = action.mapToItem(scroll.contentItem, 0, 0)
+
+                scroll.contentY = Math.min(
+                    Math.max(0, scroll.contentHeight - scroll.height),
+                    Math.max(0, position.y + action.height
+                        - scroll.height + 8))
+
+                tryVerify(function() {
+                    var p = action.mapToItem(scroll, 0, 0)
+                    return p.y >= 0
+                        && p.y + action.height <= scroll.height + 1
+                })
+
+                mouseClick(action)
+                compare(fakeBackend.tokenTrackCalls, 0)
+
+                compare(fakeBackend.tokenPreflightCalls, 1)
+                compare(fakeBackend.tokenPreflightRecipient, destination)
+                compare(fakeBackend.tokenPreflightAmount, maximum)
+
+                tryCompare(action, "enabled", false)
+
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify({
+                    state: "verified",
+                    previewSupported: false,
+                    executionSupported: false
+                })
+
+                tryCompare(status, "text",
+                    "Preflight passed. Fee preview and execution unavailable.")
+
+                // Changing an amount invalidates the previous result.
+                amount.text = "1"
+                compare(fakeBackend.tokenTransferPreflightJson, "")
+
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify({
+                    state: "refused",
+                    code: "token_balance_insufficient"
+                })
+
+                tryCompare(status, "text",
+                    "Preflight refused: token_balance_insufficient")
+
+                // Changing the recipient also invalidates the result.
+                recipient.text = Array(65).join("c")
+                compare(fakeBackend.tokenTransferPreflightJson, "")
+
+                // Revoking deployment trust hides the controls.
+                token.programVerified = false
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+
+                tryCompare(toggle, "visible", false)
+                tryCompare(action, "visible", false)
+
+                compare(fakeBackend.tokenPreflightCalls, 1)
+                compare(fakeBackend.tokenTrackCalls, 0)
+            } finally {
+                dialog.close()
+                fakeBackend.clearTokenDiscovery()
+            }
+
+            tryCompare(dialog, "opened", false)
+            compare(fakeBackend.tokenTransferPreflightJson, "")
+        }
+
         function test_tokenAmountsAreExactAtFullWidth() {
             var max = "340282366920938463463374607431768211455"
             compare(view.formatTokenPlain(max), "340,282,366,920,938,463,463,374,607,431.768211455")

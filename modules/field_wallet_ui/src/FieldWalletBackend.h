@@ -114,6 +114,9 @@ public slots:
     void refreshRecipientReadiness(QString recipient) override;
     void discoverToken(QString accountId, QString definitionAddress) override;
     void clearTokenDiscovery() override;
+    void preflightTokenTransfer(
+        QString recipientAddress, QString amountRaw) override;
+    void clearTokenTransferPreflight() override;
     void refreshTrackedAssets() override;
     void trackDiscoveredToken() override;
     void removeTrackedAsset(
@@ -158,6 +161,7 @@ private:
     quint64 m_readinessGeneration = 0;
     quint64 m_recipientReadinessGeneration = 0;
     quint64 m_tokenDiscoveryGeneration = 0;
+    quint64 m_tokenPreflightGeneration = 0;
     QString m_readinessStorage;
     QString m_readinessZone;
     QJsonObject m_readinessAccounts;

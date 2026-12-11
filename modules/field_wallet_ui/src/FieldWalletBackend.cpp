@@ -2352,6 +2352,7 @@ void FieldWalletBackend::invalidateSendPreparation()
 
 void FieldWalletBackend::invalidateAccountReadiness()
 {
+    clearTokenTransferPreflight();
     ++m_assetRefreshGeneration;
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
@@ -2442,6 +2443,7 @@ void FieldWalletBackend::refreshAccountReadiness()
                         } else if (!m_readinessZone.isEmpty() && m_readinessZone != zone) {
                             // Answers from different zones: none can be trusted.
                             code = QStringLiteral("zone_changed");
+                            clearTokenTransferPreflight();
                             m_readinessZone = QStringLiteral("conflict");
                             for (auto it = m_readinessAccounts.begin();
                                  it != m_readinessAccounts.end(); ++it) {
@@ -2452,6 +2454,8 @@ void FieldWalletBackend::refreshAccountReadiness()
                                         {QStringLiteral("code"), QStringLiteral("zone_changed")}};
                             }
                         } else {
+                            if (m_readinessZone != zone)
+                                clearTokenTransferPreflight();
                             m_readinessZone = zone;
                             state = QStringLiteral("ready");
                         }
@@ -2573,6 +2577,7 @@ void FieldWalletBackend::refreshRecipientReadiness(QString recipient)
 
 void FieldWalletBackend::clearTokenDiscovery()
 {
+    clearTokenTransferPreflight();
     if (!m_tokenReviewKey.isEmpty()) {
         QJsonObject prepared;
 
@@ -3148,6 +3153,193 @@ void FieldWalletBackend::resolveNextTrackedAsset(
 
             resolveNextTrackedAsset(
                 generation, storage, account, zone, index + 1);
+        },
+        Timeout(60000));
+}
+
+
+void FieldWalletBackend::clearTokenTransferPreflight()
+{
+    ++m_tokenPreflightGeneration;
+    setTokenTransferPreflightJson(QString());
+}
+
+void FieldWalletBackend::preflightTokenTransfer(
+    QString recipientAddress, QString amountRaw)
+{
+    clearTokenTransferPreflight();
+
+    const quint64 generation = m_tokenPreflightGeneration;
+
+    const auto publish = [this](const QJsonObject& result) {
+        setTokenTransferPreflightJson(QString::fromUtf8(
+            QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    };
+
+    const auto fail = [publish](const QString& code) {
+        publish({
+            {"state", "refused"},
+            {"code", code},
+            {"previewSupported", false},
+            {"executionSupported", false}
+        });
+    };
+
+    if (walletState() != QStringLiteral("open") ||
+        !accountsLoaded() || walletBusy() ||
+        walletSwitchBusy() || accountBusy() ||
+        accountKind() != QStringLiteral("public") ||
+        storagePath().isEmpty()) {
+        fail(QStringLiteral("wallet_not_ready"));
+        return;
+    }
+
+    const QString snapshot = tokenDiscoveryJson();
+    const QString storage = storagePath();
+    const QString sender = accountId().toLower();
+    const QString zone = m_readinessZone;
+
+    QJsonObject token;
+
+    if (!parseObject(snapshot, token) ||
+        token.value("state").toString() != "ready" ||
+        token.value("programVerified") != QJsonValue(true) ||
+        token.value("holdingStatus").toString() != "initialized" ||
+        token.value("accountId").toString() != sender ||
+        token.value("zoneId").toString() != zone ||
+        !validAssetIdentity(sender) ||
+        !validAssetIdentity(zone)) {
+        fail(QStringLiteral("token_context_unverified"));
+        return;
+    }
+
+    const QString definition =
+        token.value("definitionId").toString();
+    const QString program =
+        token.value("programId").toString();
+
+    if (!validAssetIdentity(definition) ||
+        !validAssetIdentity(program)) {
+        fail(QStringLiteral("token_context_unverified"));
+        return;
+    }
+
+    const auto recipient =
+        field_wallet_ui::accountIdHexFromAddress(recipientAddress);
+
+    if (!recipient || *recipient == sender) {
+        fail(QStringLiteral("invalid_recipient"));
+        return;
+    }
+
+    const auto amount = field_wallet_ui::decimalToLe16Hex(amountRaw);
+
+    if (!amount || amount->size() != 32 ||
+        *amount == QString(32, QLatin1Char('0'))) {
+        fail(QStringLiteral("invalid_amount"));
+        return;
+    }
+
+    const QJsonObject identity{
+        {"accountId", sender},
+        {"destinationAccountId", *recipient},
+        {"definitionId", definition},
+        {"programId", program},
+        {"zoneId", zone},
+        {"amountLe16Hex", *amount}
+    };
+
+    auto pending = identity;
+    pending.insert("state", "checking");
+    pending.insert("previewSupported", false);
+    pending.insert("executionSupported", false);
+    publish(pending);
+
+    const auto current = [
+        this, generation, snapshot, storage, sender, zone
+    ]() {
+        return generation == m_tokenPreflightGeneration &&
+            tokenDiscoveryJson() == snapshot &&
+            storagePath() == storage &&
+            accountId().toLower() == sender &&
+            m_readinessZone == zone &&
+            walletState() == QStringLiteral("open") &&
+            accountsLoaded() &&
+            accountKind() == QStringLiteral("public") &&
+            !walletBusy() && !walletSwitchBusy() && !accountBusy();
+    };
+
+    m_logos->field_wallet.wallet_preflight_token_transferAsyncResult(
+        sender, *recipient, definition, program, *amount, zone,
+        [this, generation, current, identity, publish, fail](
+            logos::AsyncResult<QString> outcome) {
+
+            if (generation != m_tokenPreflightGeneration)
+                return;
+
+            if (!current()) {
+                clearTokenTransferPreflight();
+                return;
+            }
+
+            QJsonObject result;
+
+            if (!outcome.ok() ||
+                !parseObject(outcome.value, result) ||
+                !result.value("ok").isBool()) {
+                fail(QStringLiteral("preflight_unavailable"));
+                return;
+            }
+
+            if (!result.value("ok").toBool()) {
+                const QString code = result.value("code").toString();
+
+                const QStringList known{
+                    "permission_denied",
+                    "wallet_not_ready",
+                    "wallet_context_changed",
+                    "wallet_context_unverified",
+                    "token_zone_unverified",
+                    "token_transfer_invalid",
+                    "token_discovery_failed",
+                    "token_deployment_unverified",
+                    "software_signer_required",
+                    "token_sender_not_owned_public",
+                    "token_recipient_not_public",
+                    "token_sender_unverified",
+                    "token_recipient_unverified",
+                    "token_sender_holding_invalid",
+                    "token_recipient_holding_invalid",
+                    "token_amount_zero",
+                    "token_balance_insufficient",
+                    "token_recipient_balance_overflow"
+                };
+
+                fail(known.contains(code)
+                    ? code : QStringLiteral("preflight_refused"));
+                return;
+            }
+
+            for (auto it = identity.constBegin();
+                 it != identity.constEnd(); ++it) {
+                if (result.value(it.key()) != it.value()) {
+                    fail(QStringLiteral("preflight_identity_mismatch"));
+                    return;
+                }
+            }
+
+            if (result.value("previewSupported") != QJsonValue(false) ||
+                result.value("executionSupported") != QJsonValue(false)) {
+                fail(QStringLiteral("preflight_invalid"));
+                return;
+            }
+
+            auto verified = identity;
+            verified.insert("state", "verified");
+            verified.insert("previewSupported", false);
+            verified.insert("executionSupported", false);
+
+            publish(verified);
         },
         Timeout(60000));
 }
