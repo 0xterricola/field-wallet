@@ -2,8 +2,8 @@
 
 // Testnet-only submission activation (fail closed).
 //
-// Every ordinary build keeps the master switch closed (submission_gate.h).
-// Only the explicitly enabled testnet build configuration
+// This gate applies to the isolated activation build only.
+// The explicitly enabled isolated testnet build configuration
 // (CMake -DFIELD_WALLET_TESTNET_SUBMISSION=ON, which defines
 // FIELD_WALLET_TESTNET_SUBMISSION_BUILD) opens it, and even that build
 // refuses submission unless, at every execution:
@@ -28,7 +28,7 @@
 // duplicate-transfer safeguards all still apply after this gate.
 
 #include "wallet_lifecycle_gate.h"
-#include "zone_binding.h"
+#include "testnet_release_gate.h"
 
 #include <cerrno>
 #include <filesystem>
@@ -49,7 +49,6 @@ namespace field {
 
 inline constexpr const char* kTestnetSubmissionEnv =
     "FIELD_WALLET_TESTNET_SUBMISSION_ZONE";
-inline constexpr std::string_view kTestnetNetwork = "lez-testnet";
 inline constexpr const char* kTestnetSessionEnv = "FIELD_WALLET_TESTNET_SESSION";
 inline constexpr const char* kTestnetAuthorizationFile =
     ".field-wallet-testnet-authorization";
@@ -58,15 +57,6 @@ inline constexpr long long kTestnetAuthorizationMaxAgeSeconds = 15;
 // Tolerated clock difference for a heartbeat that appears to be in the future.
 inline constexpr long long kTestnetAuthorizationFutureSkewSeconds = 2;
 
-// The reviewed testnet pin, if it is present and valid.
-inline std::optional<ZonePin> testnetZonePin()
-{
-    for (const ZonePin& pin : kZonePins) {
-        if (pin.network == kTestnetNetwork && isValidZonePin(pin))
-            return pin;
-    }
-    return std::nullopt;
-}
 
 struct TestnetSubmissionEnvironment {
     const char* opt_in = nullptr;                        // kTestnetSubmissionEnv

@@ -41,13 +41,32 @@ inline ExecutionAvailability executionAvailability(
     return out;
 }
 
+// Shared authorization decision for execution and wallet_status.
+inline const char* configuredSubmissionRefusal(
+    bool build_enabled,
+    const TestnetSubmissionEnvironment& environment)
+{
+    if (!build_enabled || !kTransactionSubmissionEnabled)
+        return "submission_disabled";
+
+    if constexpr (kTestnetReleaseBuild) {
+        return testnetReleaseRefusal(
+            environment.wallet_open,
+            environment.config_path,
+            environment.storage_path,
+            environment.verified_zone_id);
+    }
+
+    return testnetSubmissionRefusal(build_enabled, environment);
+}
+
 inline ExecutionAvailability productionExecutionAvailability(
     const TestnetSubmissionEnvironment& environment)
 {
     return executionAvailability(
         kTransactionSubmissionEnabled, productionFeeSafetyPolicy(),
         kTransactionSubmissionEnabled
-            ? testnetSubmissionRefusal(kTransactionSubmissionEnabled, environment)
+            ? configuredSubmissionRefusal(kTransactionSubmissionEnabled, environment)
             : nullptr);
 }
 

@@ -455,14 +455,14 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     const std::string impl = functionBody(
         "std::string FieldWalletModule::approval_execute_transaction_impl(");
     const std::size_t master = impl.find("if (!field::kTransactionSubmissionEnabled)");
-    const std::size_t testnet = impl.find("field::testnetSubmissionRefusal(");
+    const std::size_t testnet = impl.find("field::configuredSubmissionRefusal(");
     const std::size_t zone = impl.find("if (verified_zone_id_.empty())");
     const std::size_t policy = impl.find("field::checkExecutionEligibility(");
     LOGOS_ASSERT_TRUE(master != std::string::npos && testnet != std::string::npos);
     LOGOS_ASSERT_TRUE(master < testnet);
     LOGOS_ASSERT_TRUE(testnet < zone);
     LOGOS_ASSERT_TRUE(testnet < policy);
-    LOGOS_ASSERT_EQ(countOf(impl, "field::testnetSubmissionRefusal("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(impl, "field::configuredSubmissionRefusal("), std::size_t(1));
     // The same gate, including the live isolation checkpoint, runs at entry,
     // right before the durable barrier and right before submission (sharing
     // the post-dry-run return-to-Pending path).

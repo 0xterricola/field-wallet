@@ -90,3 +90,21 @@ set_target_properties(
     field_wallet_testnet_build_tests
     PROPERTIES CXX_STANDARD 20
 )
+
+# Exercise ordinary-package submission independently of isolated activation.
+logos_test(
+    NAME field_wallet_testnet_release_tests
+    TEST_SOURCES
+        main.cpp
+        test_testnet_release.cpp
+    EXTRA_INCLUDES
+        ../src
+)
+
+target_compile_definitions(
+    field_wallet_testnet_release_tests PRIVATE FIELD_WALLET_TESTNET_RELEASE_BUILD=1)
+
+set_target_properties(
+    field_wallet_testnet_release_tests
+    PROPERTIES CXX_STANDARD 20
+)

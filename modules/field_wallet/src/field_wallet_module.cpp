@@ -833,6 +833,7 @@ std::optional<std::filesystem::path> configuredDisposableRoot()
 // Re-read on every call, like the disposable root: the testnet opt-in and
 // the disposable environment cannot outlive the operator's environment.
 field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
+    LogosModules& logos_modules,
     bool wallet_open,
     const std::string& config_path,
     const std::string& storage_path,
@@ -845,6 +846,28 @@ field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
     env.config_path = config_path;
     env.storage_path = storage_path;
     env.verified_zone_id = verified_zone_id;
+
+    if constexpr (field::kTestnetReleaseBuild) {
+        // Do not promote an unverified or pending-reopen wallet.
+        if (wallet_open && !verified_zone_id.empty() &&
+            !config_path.empty()) {
+            nlohmann::json config;
+            std::ifstream input(config_path);
+            if (input)
+                config = nlohmann::json::parse(input, nullptr, false);
+
+            logos::CallError error;
+            const auto loaded_sequencer =
+                logos_modules.lez_core.get_sequencer_addr(&error);
+
+            if (!error.ok() ||
+                !field::releaseZoneStillMatches(
+                    verified_zone_id, loaded_sequencer, config))
+                env.verified_zone_id.clear();
+        }
+        return env;
+    }
+
     // Live isolation checkpoint of this session (testnet_activation.h).
     const char* nonce = std::getenv(field::kTestnetSessionEnv);
     env.session_nonce = nonce ? nonce : "";
@@ -1030,7 +1053,7 @@ std::string FieldWalletModule::wallet_status()
     {
         const field::ExecutionAvailability availability =
             field::productionExecutionAvailability(testnetSubmissionEnvironment(
-                wallet_open_, current_config_path_, current_storage_path_,
+                modules(), wallet_open_, current_config_path_, current_storage_path_,
                 verified_zone_id_));
         out["execution"] = {
             {"testnetBuild", field::kTransactionSubmissionEnabled},
@@ -4998,10 +5021,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     // is checked here, again right before the durable Executing barrier and
     // again right before submission.
     const auto testnetGate = [this]() -> const char* {
-        return field::testnetSubmissionRefusal(
+        return field::configuredSubmissionRefusal(
             field::kTransactionSubmissionEnabled,
             testnetSubmissionEnvironment(
-                wallet_open_, current_config_path_, current_storage_path_,
+                modules(), wallet_open_, current_config_path_, current_storage_path_,
                 verified_zone_id_));
     };
     if (const char* refused = testnetGate()) {

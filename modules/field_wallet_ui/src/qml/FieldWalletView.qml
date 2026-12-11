@@ -1111,8 +1111,8 @@ Rectangle {
 
     // Mirrors the core's execution gates (the submission master switch in
     // submission_gate.h and the approved fee policy) as wallet_status reports
-    // them. Ordinary builds keep submission closed; a testnet session
-    // may lose authorization at any time. The core re-checks both gates
+    // them. Experimental testnet submission may become unavailable
+    // at any time. The core re-checks both gates
     // on every execution whatever the UI shows.
     readonly property bool submissionEnabled:
         !!(backend && backend.walletExecutionAvailable === true)
@@ -1133,7 +1133,7 @@ Rectangle {
         case "testnet_wallet_outside_disposable_root":
             text = "This testnet build sends only from a wallet inside the configured disposable test environment."; break
         case "testnet_wallet_not_open":
-            text = "Open a wallet in the disposable test environment to send."; break
+            text = "Open a wallet to send."; break
         case "testnet_session_unbound":
         case "testnet_isolation_unverified":
             text = "This testnet build sends only after the activation monitor has verified this session's isolation. Wait for its checkpoint, or start a new activation session."; break
@@ -8502,8 +8502,8 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.leftMargin: 14
         anchors.bottomMargin: 14
-        width: experimentalText.implicitWidth + 20
-        height: 26
+        width: Math.min(420, Math.max(0, parent.width - 28))
+        height: experimentalText.implicitHeight + 12
         radius: 13
         color: "#E61A1608"
         border.width: 1
@@ -8512,7 +8512,10 @@ Rectangle {
         Text {
             id: experimentalText
             anchors.centerIn: parent
-            text: "EXPERIMENTAL · TESTNET ONLY · no real funds"
+            text: "EXPERIMENTAL · TESTNET ONLY · No real funds\nTrust modules with LEZ Core access and operator capabilities. They can access wallet keys and bypass Field approvals."
+            width: Math.max(0, parent.width - 20)
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
             color: "#e6c46a"
             font.pixelSize: 10
             font.weight: Font.DemiBold

@@ -48,3 +48,28 @@ LOGOS_TEST(testnet_build_keeps_the_approved_fee_policy)
     LOGOS_ASSERT_TRUE(*policy.max_review_age_blocks == 2ULL);
     LOGOS_ASSERT_EQ(*policy.absolute_max_fee, std::string("20000"));
 }
+
+LOGOS_TEST(isolated_build_does_not_inherit_release_authorization)
+{
+    LOGOS_ASSERT_TRUE(field::kIsolatedTestnetSubmissionBuild);
+    LOGOS_ASSERT_FALSE(field::kTestnetReleaseBuild);
+
+    field::TestnetSubmissionEnvironment env;
+    const auto pin = field::testnetZonePin();
+
+    LOGOS_ASSERT_TRUE(pin.has_value());
+
+    env.wallet_open = true;
+    env.config_path = "/ordinary-wallet/config.json";
+    env.storage_path = "/ordinary-wallet/storage.json";
+    if (pin.has_value())
+        env.verified_zone_id = std::string(pin->zone_id);
+
+    const char* code = field::configuredSubmissionRefusal(true, env);
+
+    LOGOS_ASSERT_EQ(std::string(code ? code : ""),
+                    std::string("testnet_submission_not_requested"));
+
+    LOGOS_ASSERT_FALSE(
+        field::productionExecutionAvailability(env).submission_enabled);
+}

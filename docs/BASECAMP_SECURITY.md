@@ -180,16 +180,34 @@ configured to expose, and every request arrives as the bridge itself.
 Do not add either to the bridge's `expose.modules`. Field does not use the
 bridge.
 
-## Transaction submission is disabled
+## Experimental public testnet submission
 
-`kTransactionSubmissionEnabled = false` closes every send route in Field, and
-tests assert it. This limits Field only: as explained above, a module that
-calls LEZ Core directly is not affected by Field's switch.
+Ordinary packages enable wallet-owned, software-signed public native
+transfers on the reviewed LEZ testnet. Normal Basecamp launches require
+no activation environment, disposable root or external monitor.
+
+Field retains caller authorization, transaction review, fee limits,
+wallet scope, exclusive execution, durable journaling, quarantine and
+equivalent-transfer protection. Other execution routes remain disabled.
+
+This is not module-isolated wallet security. Modules with LEZ Core access
+and holders of operator capabilities must be trusted. They can access
+wallet keys and bypass Field's approvals and execution safeguards.
+Use disposable testnet funds only.
+
+The release gate requires the previously verified testnet binding,
+matching current wallet configuration and matching loaded sequencer
+address. These are consistency checks, not independent live chain
+authentication. The pinned LEZ Core does not expose a live zone getter;
+a network reset at the same endpoint is not independently detected.
+
+Preview-only builds remain available with
+`-DFIELD_WALLET_TESTNET_RELEASE=OFF`.
 
 ### Testnet-only activation build
 
-Every ordinary build keeps the switch closed. A separate, explicitly enabled
-build configuration exists for testnet validation only:
+A separate, explicitly enabled build configuration exists for isolated
+testnet validation only:
 `-DFIELD_WALLET_TESTNET_SUBMISSION=ON` on the `field_wallet` CMake build
 (default `OFF`). It opens the master switch, and nothing else. On every
 execution, that build still refuses unless all of the following hold
@@ -211,14 +229,13 @@ operator can see which build is loaded.
 
 **Packages.** The core module flake has two explicitly named testnet
 outputs, `testnet-submission-lib` and `testnet-submission-lgx-portable`.
-They are the ordinary portable plugin with this one CMake flag added, bundled
-by the same LGX bundler. Every other output (`lib`, `lgx`, `lgx-portable`,
-`install*`) and the UI flake's `release` are built without it, and evaluating
-the flake fails if an ordinary plugin build ever carries the flag. Never
-release, sign, catalog or share the testnet package. `nix build .#unit-tests`
-builds and runs both test binaries: `field_wallet_tests` (ordinary build,
-switch closed) and `field_wallet_testnet_build_tests` (compiled with the
-testnet definition, which still refuses without its environment).
+These outputs enable isolated activation and explicitly disable ordinary
+release mode. Ordinary outputs use the guarded testnet release gate instead.
+Never release, sign, catalog or share the isolated activation packages.
+
+`nix build .#unit-tests` exercises three configurations: preview-only,
+isolated activation and ordinary testnet release. The isolated build
+continues to require its activation environment and live monitor.
 
 **Activation session.** Only through `scripts/basecamp/sandbox.sh` with
 `SANDBOX_TESTNET_SUBMISSION=1`, never against the default Basecamp profile.
