@@ -192,3 +192,118 @@ LOGOS_TEST(account_storage_sync_refuses_a_symlinked_wallet_directory)
         box.anchor, box.anchor / "wallets" / "sentinel"));
     LOGOS_ASSERT_EQ(box.sentinel(), std::string("untouched"));
 }
+
+
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_reuse)
+{
+    Sandbox s;
+    const auto folder = s.anchor / "wallets" / "new";
+
+    LOGOS_ASSERT_TRUE(
+        field::createDirectoryExclusivelyUnder(s.anchor, folder));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_directory(folder));
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, folder));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_directory(folder));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_preserves_existing_file)
+{
+    Sandbox s;
+    const auto target = s.anchor / "existing";
+    std::ofstream(target) << "preserve";
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, target));
+
+    LOGOS_ASSERT_EQ(readAll(target), std::string("preserve"));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_dangling_symlink)
+{
+    Sandbox s;
+    const auto target = s.anchor / "existing";
+    const auto missing = s.anchor / "missing";
+
+    std::filesystem::create_symlink(missing, target);
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(s.anchor, target));
+
+    LOGOS_ASSERT_TRUE(std::filesystem::is_symlink(target));
+    LOGOS_ASSERT_FALSE(std::filesystem::exists(missing));
+}
+
+LOGOS_TEST(exclusive_directory_reservation_refuses_symlinked_parent)
+{
+    Sandbox s;
+    const auto real = s.anchor / "real";
+    const auto alias = s.anchor / "alias";
+
+    std::filesystem::create_directory(real);
+    std::filesystem::create_directory_symlink(real, alias);
+
+    LOGOS_ASSERT_FALSE(
+        field::createDirectoryExclusivelyUnder(
+            s.anchor, alias / "new"));
+
+    LOGOS_ASSERT_FALSE(std::filesystem::exists(real / "new"));
+}
+
+LOGOS_TEST(exclusive_creation_preserves_existing_file)
+{
+    Sandbox box;
+    const auto target = box.anchor / "config.json";
+
+    LOGOS_ASSERT_TRUE(field::createFileDurablyUnder(
+        box.anchor, target, "original"));
+    LOGOS_ASSERT_FALSE(field::createFileDurablyUnder(
+        box.anchor, target, "replacement"));
+    LOGOS_ASSERT_EQ(readAll(target), std::string("original"));
+    LOGOS_ASSERT_EQ(
+        static_cast<std::size_t>(std::distance(
+            fs::directory_iterator(box.anchor),
+            fs::directory_iterator())),
+        std::size_t(1));
+}
+
+LOGOS_TEST(exclusive_creation_preserves_dangling_symlink)
+{
+    Sandbox box;
+    const auto target = box.anchor / "config.json";
+
+    fs::create_symlink(box.outside / "missing", target);
+
+    LOGOS_ASSERT_FALSE(field::createFileDurablyUnder(
+        box.anchor, target, "replacement"));
+    LOGOS_ASSERT_TRUE(fs::is_symlink(fs::symlink_status(target)));
+    LOGOS_ASSERT_FALSE(fs::exists(box.outside / "missing"));
+}
+
+LOGOS_TEST(exclusive_creation_preserves_existing_directory)
+{
+    Sandbox box;
+    const auto target = box.anchor / "config.json";
+
+    fs::create_directory(target);
+
+    LOGOS_ASSERT_FALSE(field::createFileDurablyUnder(
+        box.anchor, target, "replacement"));
+    LOGOS_ASSERT_TRUE(fs::is_directory(target));
+}
+
+LOGOS_TEST(exclusive_creation_refuses_symlinked_parent)
+{
+    Sandbox box;
+
+    fs::create_symlink(box.outside, box.anchor / "linked");
+
+    LOGOS_ASSERT_FALSE(field::createFileDurablyUnder(
+        box.anchor, box.anchor / "linked" / "sentinel",
+        "replacement"));
+    LOGOS_ASSERT_EQ(box.sentinel(), std::string("untouched"));
+}

@@ -68,6 +68,38 @@ public:
     std::string wallet_get_balance(
         const std::string& account_id);
 
+    /// Prepare a wallet public transfer whose destination is also named by
+    /// its canonical initial public key (first-credit admission evidence).
+    std::string wallet_prepare_public_transfer_with_initial_key(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& destination_initial_key,
+        const std::string& amount_le16_hex);
+
+    /// Canonical initial public key (upstream SigningKeyState text) of one
+    /// public account owned by this wallet, for Field Wallet UI's Receive.
+    std::string wallet_get_public_account_initial_key(
+        const std::string& account_id);
+
+    /// Whether a public account (owned by this wallet, or a Send recipient)
+    /// exists in the LEZ public state of the verified zone
+    /// (account_readiness.h).
+    std::string wallet_get_public_account_readiness(
+        const std::string& account_id);
+
+    /// Read a supported fungible token definition in the verified zone.
+    std::string wallet_preflight_token_transfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount_le16_hex,
+        const std::string& expected_zone);
+
+    std::string wallet_discover_token(
+        const std::string& account_id,
+        const std::string& definition_id);
+
     /// Create one public account in the underlying LEZ wallet.
     std::string wallet_create_public_account();
 
@@ -84,6 +116,11 @@ public:
     std::string provider_get_balance(const std::string& account_id);
 
     /// Prepare a wallet-owned public native transfer without executing it.
+    /// Prepare a public fungible token holding initialization.
+    std::string wallet_prepare_token_initialization(
+        const std::string& account_id,
+        const std::string& definition_id);
+
     std::string wallet_prepare_public_transfer(
         const std::string& account_id,
         const std::string& destination_account_id,
@@ -192,6 +229,13 @@ protected:
     void onContextReady() override;
 
 private:
+    // Shared body of the two wallet public-transfer preparation entry points;
+    // destination_initial_key is empty for an address-only transfer.
+    std::string preparePublicTransferRequest(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& destination_initial_key,
+        const std::string& amount_le16_hex);
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
     std::string activeWalletScope() const;
     // Gate 2: re-evaluate zone binding for the open wallet's config.

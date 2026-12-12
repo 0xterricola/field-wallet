@@ -1,14 +1,29 @@
 #pragma once
 
-// Transaction submission master switch.
-//
-// Submission stays closed independently of zone binding, fee review and the
-// approval flow: a verified zone pin alone must never open broadcast. Flipping
-// this requires a reviewed commit after end-to-end execution validation, and
-// the matching unit test asserts it is still closed.
+// Mutually exclusive submission build modes.
+// Neither mode bypasses transaction execution safeguards.
+// Builds selecting neither mode remain preview-only.
+
+#if defined(FIELD_WALLET_TESTNET_SUBMISSION_BUILD) && \
+    defined(FIELD_WALLET_TESTNET_RELEASE_BUILD)
+#error "Conflicting Field Wallet submission modes"
+#endif
 
 namespace field {
 
-inline constexpr bool kTransactionSubmissionEnabled = false;
+#if defined(FIELD_WALLET_TESTNET_SUBMISSION_BUILD)
+inline constexpr bool kIsolatedTestnetSubmissionBuild = true;
+#else
+inline constexpr bool kIsolatedTestnetSubmissionBuild = false;
+#endif
+
+#if defined(FIELD_WALLET_TESTNET_RELEASE_BUILD)
+inline constexpr bool kTestnetReleaseBuild = true;
+#else
+inline constexpr bool kTestnetReleaseBuild = false;
+#endif
+
+inline constexpr bool kTransactionSubmissionEnabled =
+    kIsolatedTestnetSubmissionBuild || kTestnetReleaseBuild;
 
 } // namespace field

@@ -23,6 +23,10 @@ inline const char* transactionKindName(
         return "public_to_owned_private_native_transfer";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private_native_transfer";
+    case TransactionRequestKind::TokenInitializeHolding:
+        return "token_initialize_holding";
+    case TransactionRequestKind::TokenTransfer:
+        return "token_transfer";
     }
 
     return "";
@@ -31,6 +35,12 @@ inline const char* transactionKindName(
 inline std::optional<TransactionRequestKind>
 parseTransactionKind(const std::string& value)
 {
+    if (value == "token_transfer")
+        return TransactionRequestKind::TokenTransfer;
+
+    if (value == "token_initialize_holding")
+        return TransactionRequestKind::TokenInitializeHolding;
+
     if (value == "public_native_transfer")
         return TransactionRequestKind::PublicNativeTransfer;
 
@@ -152,7 +162,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 5;
+    root["version"] = 8;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -174,8 +184,12 @@ inline std::string transactionStoreToJsonString(
                  request.signing_source)},
             {"destinationAccountId",
              request.destination_account_id},
+            {"destinationInitialKey",
+             request.destination_initial_key},
             {"amountLe16Hex",
              request.amount_le16_hex},
+            {"tokenDefinitionId", request.token_definition_id},
+            {"tokenProgramId", request.token_program_id},
             {"status",
              transactionStatusName(
                  request.status)},
@@ -207,7 +221,10 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 2 &&
          root["version"].get<int>() != 3 &&
          root["version"].get<int>() != 4 &&
-         root["version"].get<int>() != 5) ||
+         root["version"].get<int>() != 5 &&
+         root["version"].get<int>() != 6 &&
+         root["version"].get<int>() != 7 &&
+         root["version"].get<int>() != 8) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -279,6 +296,10 @@ transactionStoreFromJsonString(
         if (!kind.has_value() ||
             !status.has_value() ||
             !account_kind.has_value() ||
+            (version < 8 &&
+             *kind == TransactionRequestKind::TokenTransfer) ||
+            (version < 7 &&
+             *kind == TransactionRequestKind::TokenInitializeHolding) ||
             (version < 5 &&
              *status == TransactionRequestStatus::Included)) {
             return std::nullopt;
@@ -331,6 +352,14 @@ transactionStoreFromJsonString(
             request.wallet_storage_path =
                 value["walletStoragePath"].get<std::string>();
         }
+        // v6: first-credit initial key (empty when absent); v1-v5 have none.
+        if (version >= 6) {
+            if (!value.contains("destinationInitialKey") ||
+                !value["destinationInitialKey"].is_string())
+                return std::nullopt;
+            request.destination_initial_key =
+                value["destinationInitialKey"].get<std::string>();
+        }
         if (version >= 5) {
             if (!value.contains("feeReview"))
                 return std::nullopt;
@@ -341,6 +370,19 @@ transactionStoreFromJsonString(
                 request.fee_review = std::move(*review);
             }
         }
+        if (version >= 7) {
+            if (!value.contains("tokenDefinitionId") ||
+                !value["tokenDefinitionId"].is_string() ||
+                !value.contains("tokenProgramId") ||
+                !value["tokenProgramId"].is_string())
+                return std::nullopt;
+
+            request.token_definition_id =
+                value["tokenDefinitionId"].get<std::string>();
+            request.token_program_id =
+                value["tokenProgramId"].get<std::string>();
+        }
+
         request.signing_source = signing_source;
         request.id = id;
         request.kind = *kind;

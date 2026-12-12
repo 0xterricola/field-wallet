@@ -173,6 +173,35 @@ inline bool splitUnder(const std::filesystem::path& anchor,
 
 } // namespace durable_detail
 
+// Reserve a new directory without reusing any existing destination.
+// A failed flush leaves the directory intact and refuses creation.
+inline bool createDirectoryExclusivelyUnder(
+    const std::filesystem::path& anchor,
+    const std::filesystem::path& target)
+{
+    using namespace durable_detail;
+
+    std::filesystem::path directory;
+    std::filesystem::path name;
+
+    if (!splitUnder(anchor, target, directory, name))
+        return false;
+
+    const auto root = openAnchor(anchor);
+    if (!root.ok())
+        return false;
+
+    const auto parent = walkNoFollow(root, directory, true);
+    if (!parent.ok())
+        return false;
+
+    // EEXIST is deliberately not accepted.
+    if (::mkdirat(parent.get(), name.c_str(), 0700) != 0)
+        return false;
+
+    return flushFd(parent.get());
+}
+
 // Flushes a file's (or directory's) contents to stable storage. On macOS,
 // fsync only reaches the drive cache, so F_FULLFSYNC is tried first.
 inline bool syncPathToDisk(const std::filesystem::path& path, bool directory)
@@ -227,7 +256,8 @@ inline bool syncFileAndParentUnder(const std::filesystem::path& anchor,
 inline bool writeFileDurablyUnder(const std::filesystem::path& anchor,
                                   const std::filesystem::path& target,
                                   const std::string& contents,
-                                  bool create_directories = true)
+                                  bool create_directories = true,
+                                  bool exclusive_create = false)
 {
     using namespace durable_detail;
     std::filesystem::path directory, name;
@@ -259,11 +289,37 @@ inline bool writeFileDurablyUnder(const std::filesystem::path& anchor,
         return false;
     }
 
+    if (exclusive_create) {
+        // Publish without replacing an existing directory entry.
+        if (::linkat(dir.get(), temporary.c_str(),
+                     dir.get(), name.c_str(), 0) != 0) {
+            ::unlinkat(dir.get(), temporary.c_str(), 0);
+            return false;
+        }
+        // Never remove the published destination on failure.
+        const bool cleaned =
+            ::unlinkat(dir.get(), temporary.c_str(), 0) == 0;
+        const bool synced = flushFd(dir.get());
+        return cleaned && synced;
+    }
+
     if (::renameat(dir.get(), temporary.c_str(), dir.get(), name.c_str()) != 0) {
         ::unlinkat(dir.get(), temporary.c_str(), 0);
         return false;
     }
     return flushFd(dir.get());
+}
+
+// Creates a file without replacing an existing entry.
+// Failure may leave the newly published file present.
+inline bool createFileDurablyUnder(
+    const std::filesystem::path& anchor,
+    const std::filesystem::path& target,
+    const std::string& contents,
+    bool create_directories = true)
+{
+    return writeFileDurablyUnder(
+        anchor, target, contents, create_directories, true);
 }
 
 // Removes a regular file strictly inside `anchor` (absent is fine), never

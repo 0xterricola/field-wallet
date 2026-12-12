@@ -19,6 +19,9 @@ Item {
         property string storagePath: "/test/storage.json"
         property string recoveryPhrase: ""
         property string savedWalletsJson: "[]"
+        property string walletDiscoveryState: "ready"
+        property string sharedWalletState: "absent"
+        property string preferredWalletKey: ""
         property string accountsJson: '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
         property bool accountsLoaded: true
         property bool accountBusy: false
@@ -43,6 +46,51 @@ Item {
         property string approvalResult: ""
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
+        property string receiveInitialKeyJson: ""
+        property string accountReadinessJson: ""
+        property string recipientReadinessJson: ""
+        property string tokenDiscoveryJson: ""
+        property string tokenTransferPreflightJson: ""
+        property int tokenPreflightCalls: 0
+        property int tokenTrackCalls: 0
+
+        function trackDiscoveredToken() {
+            tokenTrackCalls++
+        }
+        property string tokenPreflightRecipient: ""
+        property string tokenPreflightAmount: ""
+
+        function clearTokenTransferPreflight() {
+            tokenTransferPreflightJson = ""
+        }
+
+        function preflightTokenTransfer(recipient, amount) {
+            tokenPreflightCalls++
+            tokenPreflightRecipient = recipient
+            tokenPreflightAmount = amount
+            tokenTransferPreflightJson = '{"state":"checking"}'
+        }
+
+        function clearTokenDiscovery() {
+            clearTokenTransferPreflight()
+            tokenDiscoveryJson = ""
+        }
+
+        function discoverToken(accountId, definitionAddress) {
+            tokenDiscoveryJson = '{"state":"checking"}'
+        }
+        property var prepareCalls: []
+        function prepareWalletSend(a, r, amount) { prepareCalls = prepareCalls.concat([[a, r, "", amount]]) }
+        function prepareWalletSendWithInitialKey(a, r, k, amount) { prepareCalls = prepareCalls.concat([[a, r, k, amount]]) }
+        property var recipientRequests: []
+        function refreshRecipientReadiness(r) { recipientRequests = recipientRequests.concat([r]) }
+        property int readinessRefreshes: 0
+        function refreshAccountReadiness() { readinessRefreshes++ }
+        property var initialKeyRequests: []
+        function refreshReceiveInitialKey(id) {
+            initialKeyRequests = initialKeyRequests.concat([id])
+            receiveInitialKeyJson = JSON.stringify({accountId: id.toLowerCase(), state: "loading"})
+        }
         property string balanceRaw: "0"
         property string walletError: ""
         property string walletFolderSelection: ""
@@ -53,6 +101,51 @@ Item {
         property int namedCreates: 0
         property bool namedCreatePasswordForwarded: false
         property int executes: 0
+        // Wallet-owned execution (executeWalletSend), separate from the
+        // provider approval path counted by executes.
+        property bool walletExecutionAvailable: false
+        property string walletExecutionBlocker: "submission_disabled"
+        property int executionAvailabilityRefreshes: 0
+        property var queuedExecutionStatus: null
+
+        function refreshExecutionAvailability() {
+            executionAvailabilityRefreshes++
+            if (queuedExecutionStatus !== null) {
+                walletExecutionAvailable = queuedExecutionStatus.available
+                walletExecutionBlocker = queuedExecutionStatus.blocker
+                queuedExecutionStatus = null
+            }
+        }
+        property bool sendExecuteBusy: false
+        property string sendExecuteOutcome: ""
+        property bool sendReviewBusy: false
+        property string sendReviewError: ""
+        property string sendFeeReviewJson: ""
+        property int walletExecutes: 0
+        property string lastExecuteAttempt: ""
+        property string lastExecuteRequest: ""
+        property int reviews: 0
+        property string resumedRequest: ""
+        property string sendReviewUnresolvedJson: ""
+        property int reconciles: 0
+        property string reconciledRequest: ""
+        function reconcileWalletReview(id) { reconciles++; reconciledRequest = String(id) }
+        function executeWalletSend(attempt, id) {
+            walletExecutes++
+            lastExecuteAttempt = attempt
+            lastExecuteRequest = String(id)
+            sendExecuteBusy = true
+        }
+        function reviewWalletSend(id) { reviews++ }
+        function resumePendingWalletSend(id) { resumedRequest = String(id) }
+        function finishExecute(attempt, state, code) {
+            sendExecuteBusy = false
+            sendFeeReviewJson = ""
+            if (state !== "refused")
+                sendPreparedJson = ""
+            sendExecuteOutcome = JSON.stringify({attempt: attempt, requestId: "42",
+                state: state, code: code || "", reason: "", txHash: ""})
+        }
         property int sharedCreates: 0
         property bool sharedCreatePasswordForwarded: false
         property string sharedCreateSequencer: "unset"
@@ -66,6 +159,7 @@ Item {
             namedCreatePasswordForwarded = password === "test-create-pass"
         }
         function executeTransaction(id) { executes++ }
+        function executeKeycardTransaction(id, pin) { executes++ }
         function rejectTransaction(id) {}
         property int recoveryClears: 0
         function clearRecoveryPhrase() { recoveryClears++; recoveryPhrase = "" }
@@ -154,9 +248,32 @@ Item {
         }
     }
     Wallet.FieldWalletView { id: view; anchors.fill: parent }
+    // Reads back what the view put on the clipboard.
+    TextEdit { id: pasteTarget; visible: false }
     TestCase {
         name: "AccountControls"
         when: windowShown
+
+        function initTestCase() {
+            tryCompare(view, "startupComplete", true, 10000)
+        }
+
+        function test_startupRevealCompletesWithoutReplay() {
+            compare(view.startupStarted, true)
+            compare(view.startupComplete, true)
+            compare(view.startupBackgroundOpacity, 1)
+            compare(view.startupContentOpacity, 1)
+
+            view.returnToWalletSetup()
+            view.beginStartupReveal()
+
+            compare(view.startupComplete, true)
+            compare(view.startupBackgroundOpacity, 1)
+            compare(view.startupContentOpacity, 1)
+
+            view.walletHomeVisible = false
+        }
+
         function init() {
             view.privacyMode = false
             fakeBackend.accountBusy = false
@@ -181,6 +298,13 @@ Item {
             fakeBackend.polledRequest = ""
             fakeBackend.syncIncomplete = false
             fakeBackend.walletError = ""
+            fakeBackend.walletState = "open"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.preferredWalletKey = ""
+            fakeBackend.configPath = "/test/config.json"
+            view.existingWalletOptionsVisible = false
             view.createKind = ""
             view.advancedCreateOptions = false
             view.showCreateAnother = false
@@ -190,6 +314,33 @@ Item {
             view.keycardActionsEnabled = false
             fakeBackend.pendingOpens = []
             fakeBackend.openAttempts = 0
+            fakeBackend.walletExecutionAvailable = false
+            fakeBackend.executionAvailabilityRefreshes = 0
+            fakeBackend.queuedExecutionStatus = null
+            fakeBackend.walletExecutionBlocker = "submission_disabled"
+            fakeBackend.sendExecuteBusy = false
+            fakeBackend.sendExecuteOutcome = ""
+            fakeBackend.sendReviewBusy = false
+            fakeBackend.sendReviewError = ""
+            fakeBackend.sendError = ""
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            fakeBackend.walletExecutes = 0
+            fakeBackend.reviews = 0
+            fakeBackend.resumedRequest = ""
+            fakeBackend.sendReviewUnresolvedJson = ""
+            fakeBackend.reconciles = 0
+            fakeBackend.reconciledRequest = ""
+            fakeBackend.executes = 0
+            fakeBackend.accountKind = "public"
+            fakeBackend.receiveInitialKeyJson = ""
+            fakeBackend.initialKeyRequests = []
+            fakeBackend.accountReadinessJson = ""
+            fakeBackend.recipientReadinessJson = ""
+            fakeBackend.prepareCalls = []
+            fakeBackend.recipientRequests = []
+            fakeBackend.storagePath = "/test/storage.json"
         }
         function cleanup() {
             findChild(view, "accountMenu").close()
@@ -199,6 +350,12 @@ Item {
             findChild(view, "pendingBackupDialog").close()
             findChild(view, "restoreRecoveryDialog").close()
             findChild(view, "unlockWalletDialog").close()
+            findChild(view, "receiveDialog").close()
+            var send = findChild(view, "sendDialog")
+            fakeBackend.sendExecuteBusy = false
+            fakeBackend.sendExecuteOutcome = ""
+            send.executeAttempt = ""
+            send.close()
         }
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
@@ -261,7 +418,7 @@ Item {
             password.text = "test-restore-pass"
             confirmField.text = "test-restore-pass"
 
-            mouseClick(button)
+            clickOnboardingAction(button)
 
             // Cleared synchronously, before the translucent overlay draws.
             compare(phrase.text, "")
@@ -329,7 +486,7 @@ Item {
             // Newest first.
             compare(texts[0], "Not sent")
             compare(texts[1], "Unknown outcome · do not resend")
-            compare(texts[2], "Rejected")
+            compare(texts[2], "Canceled · never sent")
             compare(texts[3], "Reported included by sequencer · outcome not verified")
             compare(texts[4], "Submitted · waiting to appear on chain")
             compare(texts[5], "Prepared · not submitted")
@@ -485,7 +642,9 @@ Item {
             compare(view.compareDecimal("0005", "5"), 0)
             compare(view.compareDecimal("x", "5"), null)
             fakeBackend.balanceRaw = "5000000"
-            tryCompare(findChild(view, "balanceText"), "text", "5,000,000")
+            tryCompare(findChild(view, "balanceText"), "text", "0.005")
+            fakeBackend.balanceRaw = "1234567000000000"
+            tryCompare(findChild(view, "balanceText"), "text", "1,234,567")
             fakeBackend.balanceRaw = "0"
         }
         function test_pendingBackupIsConfirmedForThatWalletBeforeUnlock() {
@@ -604,48 +763,79 @@ Item {
             var createsBefore = fakeBackend.namedCreates
             var restoresBefore = fakeBackend.restores
             fakeBackend.walletState = "open"
-            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson = '[{"id":"default","walletId":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
             view.walletHomeVisible = true
             var create = findChild(view, "homeCreateWalletButton")
             var importButton = findChild(view, "homeOpenFilesButton")
             var restoreButton = findChild(view, "homeRestorePhraseButton")
-            // Visible is not laid out: the selection screen's layout positions
-            // the buttons on the next polish, and a click before that lands on
-            // whatever covers a zero-size item.
-            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
-            tryVerify(function() { return laidOut(create) && laidOut(importButton) && laidOut(restoreButton) })
-            verify(create.opacity < 1)
-            verify(importButton.opacity < 1)
-            verify(restoreButton.opacity < 1)
-            mouseClick(create)
+            function laidOut(item) {
+                return item.visible && item.width > 0 && item.height > 0
+            }
+
+            var explanation = findChild(view, "walletSwitchExplanation")
+            var notice = findChild(view, "walletHomeNotice")
+            var back = findChild(view, "returnToActiveWalletButton")
+
+            tryVerify(function() {
+                return !create.visible
+                    && !importButton.visible
+                    && !restoreButton.visible
+                    && laidOut(explanation)
+                    && laidOut(back)
+            })
+
+            verify(!create.enabled)
+            verify(!importButton.enabled)
+            verify(!restoreButton.enabled)
+            verify(!notice.visible)
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+
+            // Deliberately invoke hidden controls' signals to
+            // verify the retained handler-level lifecycle guards.
+            create.clicked()
             verify(!view.showCreateAnother)
+            compare(view.createKind, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             view.walletHomeNotice = ""
-            mouseClick(importButton)
+            importButton.clicked()
             compare(view.importMode, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             view.walletHomeNotice = ""
-            mouseClick(restoreButton)
+            restoreButton.clicked()
             compare(view.importMode, "")
             compare(view.walletHomeNotice, view.walletRestartNotice)
+
             compare(fakeBackend.namedCreates, createsBefore)
             compare(fakeBackend.restores, restoresBefore)
+            verify(!notice.visible)
+
+            clickOnboardingAction(back)
+            tryCompare(view, "walletHomeVisible", false)
+            compare(view.walletState, "open")
+            compare(view.walletHomeNotice, "")
+            verify(!back.visible)
 
             // With no wallet open, both actions start as before.
             view.walletHomeNotice = ""
             view.walletHomeVisible = false
             fakeBackend.walletState = "configured"
+            enterExistingWalletOptions()
+            verify(!back.visible)
             tryVerify(function() { return laidOut(create) })
             compare(create.opacity, 1)
-            mouseClick(create)
+            clickOnboardingAction(create)
             verify(view.showCreateAnother)
             view.resetCreateFlow()
             tryVerify(function() { return laidOut(importButton) })
-            mouseClick(importButton)
+            clickOnboardingAction(importButton)
             compare(view.importMode, "files")
             view.importMode = ""
             tryVerify(function() { return laidOut(restoreButton) })
-            mouseClick(restoreButton)
+            clickOnboardingAction(restoreButton)
             compare(view.importMode, "seed")
             view.importMode = ""
             fakeBackend.savedWalletsJson = "[]"
@@ -666,6 +856,1148 @@ Item {
             fakeBackend.approvalTransactionsJson = "[]"
             tryVerify(function() { return !view.approvalVisible })
         }
+        function test_executionCapabilityMirrorsTheCorePolicy() {
+            // Only wallet-originated, software-signed public transfers are
+            // ever executable, and nothing is while submission is disabled.
+            verify(view.executionPolicyAllows("wallet", "public", "software"))
+            verify(!view.executionPolicyAllows("provider", "public", "software"))
+            verify(!view.executionPolicyAllows("wallet", "public", "keycard"))
+            verify(!view.executionPolicyAllows("wallet", "public", "unknown"))
+            verify(!view.executionPolicyAllows("wallet", "private", "software"))
+            verify(!view.executionPolicyAllows("wallet", "deshielded", "software"))
+            verify(!view.executionPolicyAllows("wallet", "", "software"))
+            verify(!view.executionPolicyAllows("wallet", undefined, "software"))
+            verify(!view.submissionEnabled)
+            verify(!view.executionRouteSupported("wallet", "public", "software"))
+        }
+        function test_providerApprovalNeverOffersExecutionOrAPin() {
+            fakeBackend.keycardAccountId = "11".repeat(32)
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: "4", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
+                moduleName: "app_a", origin: "provider"}])
+            tryVerify(function() { return view.approvalVisible })
+            verify(view.approvalIsKeycard)
+            verify(!view.approvalExecutable)
+            verify(!findChild(view, "approvalPin").visible)
+            verify(!findChild(view, "approvalExecuteMouse").enabled)
+            // Enter in the (hidden) PIN field dispatches nothing either.
+            var pin = findChild(view, "approvalPin")
+            pin.text = "123456"
+            pin.accepted()
+            wait(50)
+            compare(fakeBackend.executes, 0)
+            pin.text = ""
+            fakeBackend.approvalTransactionsJson = "[]"
+            fakeBackend.keycardAccountId = ""
+            tryVerify(function() { return !view.approvalVisible })
+        }
+        // ---- Wallet-owned execution confirmation ----
+        readonly property string sendRecipientId: "dd".repeat(32)
+        // Canonical Base58 of sendRecipientId (Bitcoin alphabet).
+        readonly property string sendRecipientAddress: "Fw5KdYvFgue4q1HAQ264JTZax6VUr3jDVBJ1szuQ7dHE"
+        function openReviewedSend(kind) {
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
+                genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = kind || "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = sendRecipientId
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            return send
+        }
+        function test_confirmationShowsEveryAmountBeforeConfirming() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            var summary = findChild(view, "sendConfirmSummary")
+            verify(summary.visible)
+            verify(summary.text.indexOf("Recipient · " + sendRecipientAddress) >= 0)
+            verify(summary.text.indexOf("Amount · 0.000000256 TestToken") >= 0)
+            verify(summary.text.indexOf("Network · devnet") >= 0)
+            verify(summary.text.indexOf("Estimated fee · 0.0000009 TestToken") >= 0)
+            verify(summary.text.indexOf("Maximum fee · 0.0000012 TestToken") >= 0)
+            verify(summary.text.indexOf("Total maximum debit · 0.000001456 TestToken") >= 0)
+            // Closing the review is not cancelling the request.
+            compare(findChild(view, "sendCloseButton").text, "Close · request stays pending")
+            verify(!findChild(view, "sendSubmissionNotice").visible)
+
+            var confirm = findChild(view, "sendConfirmButton")
+            compare(confirm.text, "Confirm and send")
+            verify(confirm.enabled)
+            mouseClick(confirm)
+            compare(fakeBackend.walletExecutes, 1)
+            compare(fakeBackend.lastExecuteRequest, "42")
+            compare(fakeBackend.lastExecuteAttempt, send.executeAttempt)
+            // Never the provider approval endpoint.
+            compare(fakeBackend.executes, 0)
+
+            // No duplicate submission while waiting, by click or by call.
+            verify(send.executePending)
+            verify(!confirm.enabled)
+            compare(confirm.text, "Sending…")
+            send.confirmExecution()
+            mouseClick(confirm)
+            compare(fakeBackend.walletExecutes, 1)
+            verify(!findChild(view, "sendCloseButton").enabled)
+            verify(!findChild(view, "sendReviewFeeButton").enabled)
+            compare(send.closePolicy, 0)  // Popup.NoAutoClose
+        }
+        function test_confirmationStaysDisabledWhileCoreGatesAreClosed() {
+            var send = openReviewedSend()
+            verify(findChild(view, "sendConfirmSummary").visible)
+            var confirm = findChild(view, "sendConfirmButton")
+            compare(confirm.text, "Submission not enabled")
+            verify(!confirm.enabled)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            var notice = findChild(view, "sendSubmissionNotice")
+            verify(notice.visible)
+            verify(notice.text.indexOf("submission_disabled") >= 0)
+            verify(findChild(view, "sendConfirmBlocker").text.indexOf("turned off") >= 0)
+
+            fakeBackend.walletExecutionBlocker = "fee_policy_unapproved"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("fee limits") >= 0 })
+            verify(!confirm.enabled)
+
+            // Testnet-only build outside its environment: explained, disabled.
+            fakeBackend.walletExecutionBlocker = "testnet_wallet_outside_disposable_root"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("disposable test environment") >= 0 })
+            verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_isolation_unverified"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("verified this session's isolation") >= 0 })
+            verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_isolation_revoked"
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker").text.indexOf("no longer confirms") >= 0 })
+            verify(!confirm.enabled)
+            fakeBackend.walletExecutionBlocker = "testnet_submission_not_requested"
+            tryVerify(function() {
+                return findChild(view, "sendSubmissionNotice").text.indexOf("explicitly enables it") >= 0 })
+            verify(!confirm.enabled)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+        }
+
+        function test_liveRevocationDisablesOpenSendConfirmation() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+
+            var send = openReviewedSend()
+            var confirm = findChild(view, "sendConfirmButton")
+            var notice = findChild(view, "sendSubmissionNotice")
+
+            verify(confirm.enabled)
+            verify(!notice.visible)
+
+            tryVerify(function() {
+                return fakeBackend.executionAvailabilityRefreshes > 0
+            })
+
+            var before = fakeBackend.executionAvailabilityRefreshes
+
+            // Do not directly change the displayed properties.
+            // The real refresh timer must deliver the new status.
+            fakeBackend.queuedExecutionStatus = {
+                available: false,
+                blocker: "testnet_isolation_revoked"
+            }
+
+            tryVerify(function() {
+                return fakeBackend.executionAvailabilityRefreshes > before
+                    && !confirm.enabled && notice.visible
+            }, 5000)
+
+            tryVerify(function() {
+                return findChild(view, "sendConfirmBlocker")
+                    .text.indexOf("no longer confirms") >= 0
+            })
+
+            verify(send.feeReview !== null)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+        }
+
+        function test_confirmationRequiresAWalletOwnedPublicSoftwareRoute() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend("private")
+            verify(!send.canConfirm)
+            send.close()
+            send = openReviewedSend()
+            verify(send.canConfirm)
+            // A review of another request is not a valid review.
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "41", kind: "public",
+                maxCharge: "1", tip: "0", feeAtHead: "1", payer: "P", height: "5"})
+            tryVerify(function() { return !send.canConfirm })
+            compare(findChild(view, "sendConfirmSummary").text, "")
+            fakeBackend.sendFeeReviewJson = ""
+            tryVerify(function() { return !send.canConfirm })
+            fakeBackend.walletExecutionUnsafe = true
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            verify(!send.canConfirm)
+            compare(fakeBackend.walletExecutes, 0)
+        }
+        function test_outcomesAreCorrelatedAndInclusionIsNotSuccess() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            var attempt = send.executeAttempt
+            // Another attempt's outcome is ignored.
+            fakeBackend.finishExecute("other-attempt", "submitted")
+            wait(20)
+            verify(send.executePending)
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            verify(outcome.text.indexOf("Sending") === 0)
+
+            fakeBackend.finishExecute(attempt, "submitted")
+            tryVerify(function() { return !send.executePending })
+            verify(outcome.text.indexOf("Submitted to the sequencer") === 0)
+            verify(outcome.text.indexOf("Not yet confirmed on chain") >= 0)
+            verify(!/success|succeeded|completed/i.test(outcome.text))
+            verify(!findChild(view, "sendConfirmButton").visible)
+            compare(findChild(view, "sendCloseButton").text, "Close")
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 1)
+        }
+        function test_indeterminateOutcomeOffersNoRetryOrCancel() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "execution_response_lost")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
+            verify(outcome.text.indexOf("Do not resend") >= 0)
+            verify(outcome.text.indexOf("cannot be retried or cancelled") >= 0)
+            verify(!findChild(view, "sendConfirmButton").visible)
+            verify(!send.canConfirm)
+            // The prepared request is gone, so no review or cancel control.
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            // Only pending requests are listed for review; this one is not.
+            compare(send.recoveredPending.length, 0)
+        }
+        function test_refusedAndRejectedOutcomesAreExplained() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_review_stale")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+            verify(outcome.text.indexOf("too old") >= 0)
+            // Refused: still pending, but a new review is needed first.
+            var confirm = findChild(view, "sendConfirmButton")
+            verify(confirm.visible)
+            verify(!confirm.enabled)
+            mouseClick(findChild(view, "sendReviewFeeButton"))
+            compare(fakeBackend.reviews, 1)
+            compare(send.executeAttempt, "")
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            tryVerify(function() { return confirm.enabled })
+
+            mouseClick(confirm)
+            fakeBackend.finishExecute(send.executeAttempt, "rejected", "execution_failed")
+            tryVerify(function() { return outcome.text.indexOf("Rejected") === 0 })
+            verify(outcome.text.indexOf("not executed") >= 0)
+            verify(!findChild(view, "sendConfirmButton").visible)
+        }
+        function test_staleOutcomeIsNotShownAfterReopening() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            var attempt = send.executeAttempt
+            fakeBackend.finishExecute(attempt, "submitted")
+            tryVerify(function() { return !send.executePending })
+            send.close()
+            compare(send.executeAttempt, "")
+            send = openReviewedSend()
+            compare(findChild(view, "sendExecuteOutcomeText").text, "")
+            verify(send.canConfirm)
+        }
+        function test_feePreviewRefusalsAreExplained() {
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendReviewError = "review: fee_review_would_revert"
+            var refusal = findChild(view, "sendReviewRefusal")
+            tryVerify(function() { return refusal.visible })
+            verify(refusal.text.indexOf("would fail") >= 0)
+            verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
+            fakeBackend.sendReviewError = "review: fee_payer_mismatch"
+            tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
+            // Admission failure only for its explicit code; generic reverts stay generic.
+            fakeBackend.sendReviewError = "review: fee_review_public_actor_not_admitted"
+            tryVerify(function() { return refusal.text.indexOf("has not been admitted") >= 0 })
+            verify(refusal.text.indexOf("Nothing was sent") >= 0)
+            verify(refusal.text.indexOf("initial-key evidence") >= 0)
+            verify(refusal.text.indexOf("recipient") < 0)
+            fakeBackend.sendReviewError = "review: fee_review_would_revert"
+            tryVerify(function() { return refusal.text.indexOf("would fail") >= 0 })
+            verify(refusal.text.indexOf("initial-key") < 0)
+            // A low fee cap is not reported as a balance problem.
+            fakeBackend.sendReviewError = "review: fee_review_cap_below_reserve"
+            tryVerify(function() { return refusal.text.indexOf("fee reserve") >= 0 })
+            verify(refusal.text.indexOf("balance") < 0)
+        }
+        function test_indeterminateFeePreviewOffersNoRetry() {
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
+            var notice = findChild(view, "sendReviewIndeterminate")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("cannot be reviewed, confirmed, retried or cancelled") >= 0)
+            verify(!findChild(view, "sendReviewRefusal").visible)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        // ---- Base58 account addresses (LEZ v0.4.1 AccountId text) ----
+        function test_addressCodecMatchesUpstreamVectors() {
+            var pairs = [
+                ["00".repeat(32), "1".repeat(32)],
+                ["01".repeat(32), "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"],
+                ["05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809",
+                 "N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE"],
+                ["6060d0087b51759e8a0c646ad897664728f32dbc1acde8f339e64c81d085890b",
+                 "7VDm7YRPvimbZgCzuFqCGf6RwPsTV3XY5W9DzT71oain"],
+                ["aa".repeat(32), "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB"],
+                ["ff".repeat(32), "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG"],
+                ["00" + "ab".repeat(31), "13cpvoZKJ28f1CDBboEmfEXMVVMcSQzBhTEMtecGWQ6v"],
+                [sendRecipientId, sendRecipientAddress]]
+            for (var i = 0; i < pairs.length; ++i) {
+                compare(view.base58FromAccountHex(pairs[i][0]), pairs[i][1])
+                compare(view.accountIdFromAddress(pairs[i][1]), pairs[i][0])
+                compare(view.accountIdFromAddress(pairs[i][0].toUpperCase()), pairs[i][0])
+            }
+            var rejected = ["", "   ", "d".repeat(63), "d".repeat(65), "g" + "d".repeat(63),
+                "1".repeat(31), "1".repeat(33),
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK",
+                "14vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFH",
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK0",
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKl",
+                "Private/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "Public/", "Public/" + "01".repeat(32),
+                "Public/Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLK"]
+            for (var j = 0; j < rejected.length; ++j)
+                compare(view.accountIdFromAddress(rejected[j]), "", rejected[j])
+            // Upstream CLI public form.
+            compare(view.accountIdFromAddress("Public/4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"),
+                    "01".repeat(32))
+            compare(view.accountIdFromAddress(" Public/" + sendRecipientAddress + " "), sendRecipientId)
+            // Both account kinds display as canonical Base58.
+            compare(view.accountAddress(sendRecipientId, "private"), sendRecipientAddress)
+            compare(view.accountAddress(sendRecipientId, "public"), sendRecipientAddress)
+        }
+        function test_sendAcceptsBase58AndHexForTheSameRecipient() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            field.text = " " + sendRecipientAddress + " "
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = sendRecipientId.toUpperCase()
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = "4PDm6ZcB8EHZ8hqyWEPSfr4kwd8p6DrSV8mduLTpqB2"   // 31 bytes
+            verify(!send.recipientValid)
+            field.text = sendRecipientAddress.replace("F", "0")
+            verify(!send.recipientValid)
+            field.text = "Public/" + sendRecipientAddress
+            verify(send.recipientValid)
+            compare(send.recipientAccountId, sendRecipientId)
+            field.text = "Private/" + sendRecipientAddress
+            verify(!send.recipientValid)
+
+            // A request prepared from a Base58 entry is matched by its
+            // internal hex recipient and reviewed as canonical Base58.
+            field.text = sendRecipientAddress
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            tryVerify(function() { return send.preparedTransaction !== null })
+            // A different recipient never matches the prepared request.
+            field.text = "ee".repeat(32)
+            verify(send.preparedTransaction === null)
+        }
+        function test_receiveShowsAndCopiesCanonicalBase58() {
+            fakeBackend.accountId = sendRecipientId
+            fakeBackend.accountKind = "public"
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = sendRecipientId
+            dialog.addressKind = "public"
+            dialog.expanded = true
+            dialog.open()
+            compare(dialog.address, sendRecipientAddress)
+            compare(findChild(view, "receiveAddressText").text, sendRecipientAddress)
+            var copy = findChild(view, "receiveCopyButton")
+            tryVerify(function() { return copy.visible && copy.enabled })
+            mouseClick(copy)
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            compare(pasteTarget.text, sendRecipientAddress)
+            dialog.close()
+        }
+        function test_accountManagerShowsBase58ForPublicAndPrivateAccounts() {
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: sendRecipientId, accountKind: "public"},
+                {accountId: "ee".repeat(32), accountKind: "private"}])
+            compare(view.accountAddress(view.accounts[0].accountId, view.accounts[0].accountKind),
+                    sendRecipientAddress)
+            // Canonical Base58 of 0xee * 32.
+            compare(view.accountAddress(view.accounts[1].accountId, view.accounts[1].accountKind),
+                    "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+        }
+        function test_receiveShowsAndCopiesPrivateIdAsBase58() {
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = "ee".repeat(32)
+            dialog.addressKind = "private"
+            dialog.expanded = true
+            dialog.open()
+            compare(dialog.address, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+            compare(findChild(view, "receiveAddressText").text, dialog.address)
+            var copy = findChild(view, "receiveCopyButton")
+            tryVerify(function() { return copy.visible && copy.enabled })
+            mouseClick(copy)
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            compare(pasteTarget.text, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
+            dialog.close()
+        }
+        // ---- Receive: initial public key ----
+        // Upstream vector (account.rs): Schnorr commitment [7; 32] derives
+        // N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE.
+        readonly property string sevensId: "05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809"
+        readonly property string sevensKey: "00" + "07".repeat(32)
+        readonly property string zerosId: "e666cd3bcd05908ab5672ea9bfb3a9d9a8c6d9ddcee1df08911e85f97741a25d"
+        function openReceive(id, kind) {
+            fakeBackend.accountId = id
+            fakeBackend.accountKind = kind
+            var dialog = findChild(view, "receiveDialog")
+            dialog.accountId = id
+            dialog.addressKind = kind
+            dialog.open()
+            tryVerify(function() { return dialog.opened })
+            return dialog
+        }
+        function readClipboard() {
+            pasteTarget.text = ""
+            pasteTarget.paste()
+            return pasteTarget.text
+        }
+        function test_receiveShowsAndCopiesTheVerifiedInitialKey() {
+            var dialog = openReceive(sevensId, "public")
+            compare(fakeBackend.initialKeyRequests, [sevensId])
+            var copyKey = findChild(view, "receiveInitialKeyCopyButton")
+            verify(copyKey.visible)
+            verify(!copyKey.enabled)
+            verify(findChild(view, "receiveInitialKeyStatus").text.indexOf("Loading") === 0)
+
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            compare(dialog.initialKey, sevensKey)
+            compare(findChild(view, "receiveInitialKeyText").text, sevensKey)
+            verify(!findChild(view, "receiveInitialKeyStatus").visible)
+            verify(findChild(view, "receiveInitialKeyExplanation").visible)
+            tryVerify(function() { return copyKey.enabled })
+            // The key's appearance re-lays out the dialog; click after it settles.
+            waitForRendering(dialog.contentItem)
+            mouseClick(copyKey)
+            compare(readClipboard(), sevensKey)
+            // The address Copy is separate and still copies the Base58 address.
+            waitForRendering(dialog.contentItem)
+            mouseClick(findChild(view, "receiveCopyButton"))
+            compare(readClipboard(), "N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE")
+        }
+        function test_receiveNeverShowsAKeyForAnotherAccount() {
+            var dialog = openReceive(sevensId, "public")
+            // An answer naming another account is ignored.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: zerosId, state: "ready", initialKey: "0".repeat(66)})
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeyText").visible)
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            // A key for this account is dropped once another account is selected.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            compare(dialog.initialKey, sevensKey)
+            fakeBackend.accountId = zerosId
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            fakeBackend.accountId = sevensId
+            fakeBackend.accountKind = "private"
+            compare(dialog.initialKey, "")
+        }
+        function test_receiveUnavailableOrMalformedKeyIsNotShown() {
+            var dialog = openReceive(sevensId, "public")
+            var bad = [
+                {accountId: sevensId, state: "unavailable", code: "initial_key_unavailable"},
+                {accountId: sevensId, state: "ready", initialKey: sevensKey.substring(2)},
+                {accountId: sevensId, state: "ready", initialKey: "00" + "AB".repeat(32)},
+                {accountId: sevensId, state: "ready"},
+                {accountId: sevensId, state: "loading", initialKey: sevensKey}]
+            for (var i = 0; i < bad.length; ++i) {
+                fakeBackend.receiveInitialKeyJson = JSON.stringify(bad[i])
+                compare(dialog.initialKey, "", JSON.stringify(bad[i]))
+                verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+                verify(findChild(view, "receiveInitialKeyStatus").visible)
+            }
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(bad[0])
+            verify(findChild(view, "receiveInitialKeyStatus").text.indexOf("unavailable") > 0)
+            fakeBackend.receiveInitialKeyJson = "not json"
+            compare(dialog.initialKey, "")
+        }
+        function test_receivePrivateAccountHasNoInitialKey() {
+            var dialog = openReceive(zerosId, "private")
+            compare(fakeBackend.initialKeyRequests, [])
+            // Even a matching answer is not shown for a private account.
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: zerosId, state: "ready", initialKey: "0".repeat(66)})
+            compare(dialog.initialKey, "")
+            verify(!findChild(view, "receiveInitialKeySection").visible)
+            verify(!findChild(view, "receiveInitialKeyCopyButton").visible)
+        }
+        function test_receiveInitialKeyIsHiddenInPrivacyMode() {
+            var dialog = openReceive(sevensId, "public")
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            view.privacyMode = true
+            compare(findChild(view, "receiveInitialKeyText").text, "Hidden in Privacy Mode")
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            view.privacyMode = false
+        }
+        function test_receiveRequestsAFreshKeyOnEveryOpening() {
+            var dialog = openReceive(sevensId, "public")
+            dialog.close()
+            openReceive(sevensId, "public")
+            compare(fakeBackend.initialKeyRequests, [sevensId, sevensId])
+        }
+        // ---- Public account readiness ----
+        function readinessJson(accounts, storage) {
+            return JSON.stringify({storagePath: storage || "/test/storage.json",
+                                   zoneId: "ab".repeat(32), accounts: accounts})
+        }
+        function selectAccount(id, kind) {
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: sevensId, accountKind: "public"},
+                {accountId: zerosId, accountKind: "public"},
+                {accountId: "bb".repeat(32), accountKind: "private"}])
+            fakeBackend.accountId = id
+            fakeBackend.accountKind = kind
+        }
+        function test_readinessShowsReadyForTheSelectedAccount() {
+            selectAccount(sevensId, "public")
+            var label = findChild(view, "accountReadinessLabel")
+            var note = findChild(view, "accountReadinessNote")
+            verify(!label.visible)
+            var accounts = {}
+            accounts[sevensId] = {state: "checking"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(label.text, "On-chain · Checking…")
+            verify(label.visible)
+            accounts[sevensId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(label.text, "On-chain · Ready")
+            verify(!note.visible)
+        }
+        function test_readinessUnableToVerifyExplainsTheLimit() {
+            selectAccount(sevensId, "public")
+            var accounts = {}
+            accounts[sevensId] = {state: "unable_to_verify", code: "existence_ambiguous"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            compare(findChild(view, "accountReadinessLabel").text, "On-chain · Unable to verify")
+            var note = findChild(view, "accountReadinessNote")
+            verify(note.visible)
+            verify(note.text.indexOf("not received funds") > 0)
+        }
+        function test_readinessNeverShowsAnotherAccountOrWallet() {
+            selectAccount(sevensId, "public")
+            var label = findChild(view, "accountReadinessLabel")
+            var accounts = {}
+            accounts[zerosId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!label.visible)          // only another account's answer
+            fakeBackend.accountId = zerosId // switching shows that account's own
+            compare(label.text, "On-chain · Ready")
+            // An answer for another wallet is ignored.
+            fakeBackend.accountReadinessJson = readinessJson(accounts, "/test/other/storage.json")
+            verify(!label.visible)
+            // States outside the evidence are never shown.
+            accounts[zerosId] = {state: "awaiting_first_credit"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!label.visible)
+            fakeBackend.accountReadinessJson = "not json"
+            verify(!label.visible)
+        }
+        function test_readinessIsNotShownForPrivateAccounts() {
+            selectAccount("bb".repeat(32), "private")
+            var accounts = {}
+            accounts["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(!findChild(view, "accountReadinessLabel").visible)
+            verify(!findChild(view, "accountReadinessNote").visible)
+            compare(view.readinessFor("bb".repeat(32), "private"), null)
+        }
+        function test_accountManagerShowsReadinessBesidePublicAccounts() {
+            selectAccount(sevensId, "public")
+            var accounts = {}
+            accounts[sevensId] = {state: "ready"}
+            accounts[zerosId] = {state: "unable_to_verify", code: "lez_unreachable"}
+            accounts["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            var manager = findChild(view, "accountManager")
+            manager.open()
+            var list = findChild(view, "managedAccountList")
+            tryVerify(function() { return list.count === 3 })
+            var texts = []
+            for (var i = 0; i < 3; ++i) {
+                tryVerify(function() { return list.itemAtIndex(i) !== null })
+                var item = findChild(list.itemAtIndex(i), "managedAccountReadiness")
+                texts.push(item.visible ? item.text : "")
+            }
+            compare(texts, ["Ready", "Unable to verify", ""])
+            manager.close()
+        }
+        function test_receiveGuidanceFollowsVerifiedReadiness() {
+            selectAccount(sevensId, "public")
+            var dialog = openReceive(sevensId, "public")
+            var guidance = findChild(view, "receiveAdmissionGuidance")
+            verify(!guidance.visible)                      // no readiness yet
+            var accounts = {}
+            accounts[sevensId] = {state: "checking"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("Checking") === 0)
+            accounts[sevensId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("Base58 address is enough") > 0)
+            verify(guidance.text.indexOf("does not guarantee") > 0)
+            accounts[sevensId] = {state: "unable_to_verify", code: "existence_ambiguous"}
+            fakeBackend.accountReadinessJson = readinessJson(accounts)
+            verify(guidance.text.indexOf("may need the initial public key") > 0)
+            verify(findChild(view, "receiveInitialKeyExplanation").text
+                   .indexOf("supports initial-key evidence") > 0)
+            // Both copy actions remain.
+            verify(findChild(view, "receiveCopyButton").visible)
+            verify(findChild(view, "receiveInitialKeyCopyButton").visible)
+            // Another account's or wallet's readiness is never used.
+            var other = {}
+            other[zerosId] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(other)
+            verify(!guidance.visible)
+            fakeBackend.accountReadinessJson = readinessJson(accounts, "/test/other/storage.json")
+            verify(!guidance.visible)
+            dialog.close()
+            // Private accounts are unchanged: no guidance.
+            selectAccount("bb".repeat(32), "private")
+            var priv = {}
+            priv["bb".repeat(32)] = {state: "ready"}
+            fakeBackend.accountReadinessJson = readinessJson(priv)
+            openReceive("bb".repeat(32), "private")
+            verify(!guidance.visible)
+        }
+        function test_sendRecipientGuidanceIsCorrelatedAndNeverAGate() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            var guidance = findChild(view, "sendRecipientGuidance")
+            field.text = "Public/N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE"
+            compare(fakeBackend.recipientRequests, [sevensId])   // normalized
+            verify(!guidance.visible)
+            function answer(fields) {
+                var v = {recipient: sevensId, storagePath: "/test/storage.json",
+                         zoneId: "", owned: false, state: "checking"}
+                for (var k in fields) v[k] = fields[k]
+                fakeBackend.recipientReadinessJson = JSON.stringify(v)
+            }
+            answer({})
+            verify(guidance.text.indexOf("Checking") === 0)
+            answer({state: "ready", zoneId: "ab".repeat(32)})
+            verify(guidance.text.indexOf("ordinary address-based transfer") > 0)
+            verify(guidance.text.indexOf("fee review") > 0)
+            answer({state: "unable_to_verify", owned: true})
+            verify(guidance.text.indexOf("account in this wallet") > 0)
+            answer({state: "unable_to_verify", owned: false})
+            verify(guidance.text.indexOf("could not confirm") > 0)
+            verify(guidance.text.indexOf("initial public key") > 0)
+            verify(guidance.text.indexOf("does not exist") < 0)
+            // Guidance never changes whether review can start.
+            verify(send.recipientValid)
+            // Another recipient's or wallet's answer is never shown.
+            answer({state: "ready", recipient: zerosId})
+            verify(!guidance.visible)
+            answer({state: "ready", storagePath: "/test/other/storage.json"})
+            verify(!guidance.visible)
+            answer({state: "awaiting_first_credit"})
+            verify(!guidance.visible)
+            field.text = ""
+            verify(!guidance.visible)
+        }
+
+        function test_tokenTransferPreflightIsReadOnly() {
+            tryVerify(function() {
+                return view.accountControlsEnabled
+                    && view.liveAccountKind === "public"
+            })
+
+            var dialog = findChild(view, "tokenDiscoveryDialog")
+            verify(dialog !== null)
+
+            dialog.accountId = view.liveAccountId
+
+            fakeBackend.tokenPreflightCalls = 0
+            fakeBackend.tokenTrackCalls = 0
+            dialog.open()
+
+            try {
+                tryCompare(dialog, "opened", true)
+
+                var scroll = findChild(dialog, "tokenDialogScroll")
+                var track = findChild(dialog, "trackDiscoveredTokenButton")
+
+                verify(scroll !== null)
+                verify(track !== null)
+
+                var toggle = findChild(dialog, "tokenPreflightToggle")
+                var recipient = findChild(dialog, "tokenTransferRecipient")
+                var amount = findChild(dialog, "tokenTransferAmount")
+                var action = findChild(dialog, "tokenPreflightButton")
+                var status = findChild(dialog, "tokenPreflightStatus")
+
+                verify(toggle !== null)
+                verify(recipient !== null)
+                verify(amount !== null)
+                verify(action !== null)
+                verify(status !== null)
+
+                var token = {
+                    state: "ready",
+                    accountId: dialog.accountId.toLowerCase(),
+                    definitionId: Array(65).join("e"),
+                    programId: Array(65).join("b"),
+                    name: "TEST",
+                    totalSupplyRaw: "340282366920938463463374607431768211455",
+                    balanceRaw: "340282366920938463463374607431768211455",
+                    holdingStatus: "initialized",
+                    mintable: false,
+                    programVerified: false,
+                    previewSupported: false,
+                    executionSupported: false
+                }
+
+                // Unverified deployments cannot expose preflight.
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                tryCompare(toggle, "visible", false)
+
+                token.programVerified = true
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+
+                tryCompare(toggle, "visible", true)
+
+                // Wait until the newly visible controls have been laid out.
+                tryVerify(function() {
+                    return toggle.height > 0
+                        && track.height > 0
+                        && toggle.y + toggle.height <= track.y
+                })
+
+                mouseClick(toggle)
+
+                tryCompare(dialog, "preflightExpanded", true)
+                compare(fakeBackend.tokenTrackCalls, 0)
+
+                tryCompare(action, "visible", true)
+                compare(action.enabled, false)
+
+                var destination = Array(65).join("a")
+                var maximum = "340282366920938463463374607431768211455"
+
+                recipient.text = destination
+                amount.text = maximum
+
+                tryCompare(action, "enabled", true)
+
+                verify(dialog.height <= fixture.height - 40)
+
+                // Bring the expanded action into the visible viewport.
+                var position = action.mapToItem(scroll.contentItem, 0, 0)
+
+                scroll.contentY = Math.min(
+                    Math.max(0, scroll.contentHeight - scroll.height),
+                    Math.max(0, position.y + action.height
+                        - scroll.height + 8))
+
+                tryVerify(function() {
+                    var p = action.mapToItem(scroll, 0, 0)
+                    return p.y >= 0
+                        && p.y + action.height <= scroll.height + 1
+                })
+
+                mouseClick(action)
+                compare(fakeBackend.tokenTrackCalls, 0)
+
+                compare(fakeBackend.tokenPreflightCalls, 1)
+                compare(fakeBackend.tokenPreflightRecipient, destination)
+                compare(fakeBackend.tokenPreflightAmount, maximum)
+
+                tryCompare(action, "enabled", false)
+
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify({
+                    state: "verified",
+                    previewSupported: false,
+                    executionSupported: false
+                })
+
+                tryCompare(status, "text",
+                    "Preflight passed. Fee preview and execution unavailable.")
+
+                // Changing an amount invalidates the previous result.
+                amount.text = "1"
+                compare(fakeBackend.tokenTransferPreflightJson, "")
+
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify({
+                    state: "refused",
+                    code: "token_balance_insufficient"
+                })
+
+                tryCompare(status, "text",
+                    "Preflight refused: token_balance_insufficient")
+
+                // Changing the recipient also invalidates the result.
+                recipient.text = Array(65).join("c")
+                compare(fakeBackend.tokenTransferPreflightJson, "")
+
+                // Revoking deployment trust hides the controls.
+                token.programVerified = false
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+
+                tryCompare(toggle, "visible", false)
+                tryCompare(action, "visible", false)
+
+                compare(fakeBackend.tokenPreflightCalls, 1)
+                compare(fakeBackend.tokenTrackCalls, 0)
+            } finally {
+                dialog.close()
+                fakeBackend.clearTokenDiscovery()
+            }
+
+            tryCompare(dialog, "opened", false)
+            compare(fakeBackend.tokenTransferPreflightJson, "")
+        }
+
+        function test_tokenAmountsAreExactAtFullWidth() {
+            var max = "340282366920938463463374607431768211455"
+            compare(view.formatTokenPlain(max), "340,282,366,920,938,463,463,374,607,431.768211455")
+            compare(view.tokensToBaseUnits("340282366920938463463374607431.768211455"), max)
+            compare(view.baseUnitsToTokenText(max), "340282366920938463463374607431.768211455")
+            compare(view.formatBaseUnits("1"), "0.000000001 TestToken")
+            compare(view.formatBaseUnits("1500000000"), "1.5 TestToken")
+            compare(view.formatBaseUnits("0"), "0 TestToken")
+            compare(view.tokensToBaseUnits("1.5"), "1500000000")
+            compare(view.tokensToBaseUnits(".5"), "500000000")
+            compare(view.tokensToBaseUnits("5."), "5000000000")
+            compare(view.tokensToBaseUnits("0.000000001"), "1")
+            compare(view.tokensToBaseUnits("007"), "7000000000")
+            // Excess precision and malformed input are refused, never rounded.
+            var refused = ["1.0000000001", "0.0000000005", "1,5", "-1", "1e9", "", ".", " ", "1.2.3", "１"]
+            for (var i = 0; i < refused.length; ++i)
+                compare(view.tokensToBaseUnits(refused[i]), "", refused[i])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var amount = findChild(view, "sendAmountField")
+            amount.text = "340282366920938463463374607431.768211455"
+            verify(send.amountValid)
+            compare(send.amountBaseUnits, max)
+            amount.text = "340282366920938463463374607431.768211456"   // u128 + 1
+            verify(!send.amountValid)
+            amount.text = "0.0000000001"
+            verify(!send.amountValid)
+            amount.text = "0"
+            verify(!send.amountValid)
+            amount.text = "2.25"
+            verify(send.amountValid)
+            compare(findChild(view, "sendAmountPreview").text, "= 2,250,000,000 base units")
+            send.close()
+        }
+        function test_pendingRequestsShowTokensNotRawHex() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "002f6859000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var text = repeater.itemAt(0).children[0].text
+            verify(text.indexOf("Amount: 1.5 TestToken") >= 0, text)
+            verify(text.indexOf("002f6859") < 0)
+            verify(text.indexOf("LE16") < 0)
+            send.close()
+        }
+        function test_firstCreditKeyRoutesPreparationAndResetsOnClose() {
+            fakeBackend.walletState = "open"
+            fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
+            fakeBackend.accountKind = "public"
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var key = findChild(view, "sendInitialKeyField")
+            findChild(view, "sendRecipientField").text = zerosId
+            findChild(view, "sendAmountField").text = "1"
+            // Malformed key: preparation is blocked, never sent address-only.
+            key.text = "00" + "AB".repeat(32)
+            verify(!send.initialKeyValid)
+            verify(findChild(view, "sendInitialKeyError").visible)
+            send.reviewing = true
+            verify(!findChild(view, "sendPrepareButton").enabled)
+            // Keyed preparation uses the initial-key API.
+            key.text = "0".repeat(66)
+            verify(send.initialKeyValid)
+            verify(findChild(view, "sendReviewRecipient").text.indexOf("initial public key") > 0)
+            tryVerify(function() { return findChild(view, "sendPrepareButton").enabled })
+            findChild(view, "sendPrepareButton").clicked()
+            compare(fakeBackend.prepareCalls.length, 1)
+            compare(fakeBackend.prepareCalls[0][2], "0".repeat(66))
+            compare(fakeBackend.prepareCalls[0][3], "1000000000")
+            // The prepared request must carry the same key.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
+                destinationInitialKey: "", amountLe16Hex: "00ca9a3b000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            verify(send.preparedTransaction === null)
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
+                destinationInitialKey: "0".repeat(66), amountLe16Hex: "00ca9a3b000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            verify(send.preparedTransaction !== null)
+            fakeBackend.sendPreparedJson = ""
+            // Closing resets the key.
+            send.close()
+            compare(key.text, "")
+            // Without a key the address-only API is used.
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = zerosId
+            findChild(view, "sendAmountField").text = "1"
+            send.reviewing = true
+            send.preparationRequested = false
+            tryVerify(function() { return findChild(view, "sendPrepareButton").enabled })
+            findChild(view, "sendPrepareButton").clicked()
+            compare(fakeBackend.prepareCalls.length, 2)
+            compare(fakeBackend.prepareCalls[1][2], "")
+            send.close()
+        }
+        function test_recoveredPendingRequestResumesWithAFreshReview() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            // Repeater delegates are reached through the repeater.
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var resume = findChild(repeater.itemAt(0), "resumePendingButton")
+            verify(resume !== null)
+            verify(resume.visible)
+            verify(resume.enabled)
+            mouseClick(resume)
+            compare(fakeBackend.resumedRequest, "42")
+            verify(send.reviewing)
+            compare(findChild(view, "sendRecipientField").text, sendRecipientAddress)
+            compare(findChild(view, "sendAmountField").text, "0.000000256")
+            // Nothing can be confirmed until the resumed request is reviewed.
+            verify(!send.canConfirm)
+            compare(fakeBackend.walletExecutes, 0)
+        }
+        function unresolved(state, code) {
+            fakeBackend.sendReviewUnresolvedJson = JSON.stringify({requestId: "42",
+                state: state, code: code || "fee_review_response_lost"})
+        }
+        function test_lostFeePreviewIsAnUnknownOutcomeWithoutRetry() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            verify(send.canConfirm)
+            // The backend withdraws the confirmation state and reports it.
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("checking")
+            var notice = findChild(view, "sendReviewUnresolved")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("Unknown outcome") === 0)
+            verify(send.reviewBlocked)
+            verify(!send.canConfirm)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!findChild(view, "sendReviewRefusal").visible)
+            var check = findChild(view, "sendReviewReconcileButton")
+            verify(!check.visible)
+            // Even if a stale review value arrived, nothing can be confirmed.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview !== null })
+            verify(!send.canConfirm)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+
+            // Unreadable records or a request still processing: only a
+            // status check is offered, never a new preview.
+            unresolved("unresolved")
+            tryVerify(function() { return check.visible })
+            verify(notice.text.indexOf("cannot be reviewed, confirmed or cancelled") >= 0)
+            mouseClick(check)
+            compare(fakeBackend.reconciles, 1)
+            compare(fakeBackend.reconciledRequest, "42")
+            compare(fakeBackend.reviews, 0)
+            unresolved("executing")
+            tryVerify(function() { return notice.text.indexOf("still being processed") >= 0 })
+            verify(check.visible)
+
+            unresolved("indeterminate")
+            tryVerify(function() { return notice.text.indexOf("Do not resend") >= 0 })
+            verify(!check.visible)
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        function test_reviewControlsReturnOnlyAfterTheJournalShowsNotSent() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("checking")
+            tryVerify(function() { return send.reviewBlocked })
+
+            // Pending in the journal: the backend restores the prepared
+            // request; confirmation still needs a fresh review.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            unresolved("restored")
+            var review = findChild(view, "sendReviewFeeButton")
+            tryVerify(function() { return review.visible })
+            verify(review.enabled)
+            verify(findChild(view, "sendReviewUnresolved").text.indexOf("sent nothing") >= 0)
+            verify(!send.canConfirm)
+            mouseClick(review)
+            compare(fakeBackend.reviews, 1)
+            fakeBackend.sendReviewUnresolvedJson = ""
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            tryVerify(function() { return send.canConfirm })
+
+            // Not sent but no longer the same request: nothing to review.
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            unresolved("ineligible")
+            tryVerify(function() {
+                return findChild(view, "sendReviewUnresolved").text.indexOf("Prepare it again") >= 0 })
+            verify(!findChild(view, "sendReviewFeeButton").visible)
+            verify(!send.canConfirm)
+        }
+        function test_unresolvedRequestOffersNoCancelOrResume() {
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "42",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"}])
+            unresolved("unresolved")
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var repeater = findChild(view, "recoveredPendingRepeater")
+            tryVerify(function() { return repeater.count === 1 })
+            var item = repeater.itemAt(0)
+            verify(!findChild(item, "resumePendingButton").visible)
+            verify(!findChild(item, "cancelPendingButton").visible)
+            unresolved("restored")
+            tryVerify(function() { return findChild(item, "cancelPendingButton").visible })
+            verify(findChild(item, "resumePendingButton").visible)
+        }
+        function test_equivalentTransferRefusalIsExplained() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            findChild(view, "sendRecipientField").text = sendRecipientId
+            findChild(view, "sendAmountField").text = "256"
+            send.reviewing = true
+            send.preparationRequested = true
+            fakeBackend.sendError = "An identical transfer from this wallet (same sender, recipient and amount) (request 7) was already submitted or has an unknown outcome. Sending it again could pay twice."
+            var error = findChild(view, "sendPreparationError")
+            tryVerify(function() { return error.visible })
+            verify(error.text.indexOf("could pay twice") >= 0)
+            verify(send.preparedTransaction === null)
+            verify(!send.canConfirm)
+            fakeBackend.sendError = ""
+
+            // At review or execution the code is explained, with no override.
+            verify(view.executionCodeText("equivalent_transfer_unresolved")
+                       .indexOf("could pay twice") >= 0)
+            verify(view.executionCodeText("equivalent_transfer_unresolved")
+                       .indexOf("stays blocked") >= 0)
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            send.close()
+            send = openReviewedSend()
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "equivalent_transfer_unresolved")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+            verify(outcome.text.indexOf("could pay twice") >= 0)
+            verify(outcome.text.indexOf("equivalent_transfer_unresolved") >= 0)
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendReviewError = "review: equivalent_transfer_unresolved"
+            var refusal = findChild(view, "sendReviewRefusal")
+            tryVerify(function() { return refusal.visible })
+            verify(refusal.text.indexOf("could pay twice") >= 0)
+            verify(!send.canConfirm)
+        }
         // ---- Onboarding and usability (discovery first) ----
         function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
         function findText(item, wanted) {
@@ -679,9 +2011,271 @@ Item {
             }
             return null
         }
+
+        function clickOnboardingAction(item) {
+            var scroll = findChild(view, "onboardingScroll")
+            verify(scroll !== null)
+
+            tryVerify(function() {
+                return laidOut(item) && scroll.height > 0
+            })
+
+            verify(item.enabled)
+
+            // Allow the new page layout to finish polishing
+            // before deriving mouse coordinates.
+            wait(50)
+
+            var before = item.mapToItem(scroll, 0, 0)
+
+            console.log("onboarding action", item.objectName,
+                        "initial y", before.y,
+                        "height", item.height,
+                        "viewport", scroll.height)
+
+            tryVerify(function() {
+                var pos = item.mapToItem(scroll, 0, 0)
+
+                if (pos.y >= 0
+                        && pos.y + item.height <= scroll.height)
+                    return true
+
+                scroll.contentY = Math.max(
+                    0, Math.min(
+                        scroll.contentHeight - scroll.height,
+                        scroll.contentY + pos.y
+                            - (scroll.height - item.height) / 2))
+
+                return false
+            })
+
+            wait(50)
+
+            // Selection cards must occupy distinct hit regions.
+            // Do not conceal overlapping production controls.
+            if (item.objectName === "chooseSharedWallet"
+                    || item.objectName === "chooseNamedWallet") {
+                var shared = findChild(view, "chooseSharedWallet")
+                var named = findChild(view, "chooseNamedWallet")
+
+                if (shared.visible && named.visible) {
+                    var a = shared.mapToItem(scroll, 0, 0)
+                    var b = named.mapToItem(scroll, 0, 0)
+
+                    console.log("card geometry",
+                                "shared", a.y, shared.height,
+                                "named", b.y, named.height)
+
+                    verify(a.y + shared.height <= b.y + 1,
+                           "Wallet selection cards overlap")
+                }
+            }
+
+            var visiblePos = item.mapToItem(scroll, 0, 0)
+
+            verify(visiblePos.x >= 0)
+            verify(visiblePos.x + item.width <= scroll.width)
+            verify(visiblePos.y >= 0)
+            verify(visiblePos.y + item.height <= scroll.height)
+
+            mouseClick(item)
+        }
+
+        function enterExistingWalletOptions() {
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+            var button = primary.text === "Choose wallet"
+                ? primary : secondary
+            clickOnboardingAction(button)
+            tryCompare(view, "existingWalletOptionsVisible", true)
+        }
+
+        function enterCreateWalletOptions() {
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+            var button = primary.text === "Create a wallet"
+                ? primary : secondary
+            compare(button.text, "Create a wallet")
+            clickOnboardingAction(button)
+            tryCompare(view, "createKind", "choose")
+            tryVerify(function() {
+                return findChild(view, "createChoice").visible
+            })
+        }
+
+
+        function test_landingRecoveryAndPersistentLabels() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            view.returnToWalletSetup()
+
+            var primary = findChild(view, "recommendedWalletAction")
+            var secondary = findChild(view, "landingSecondaryAction")
+
+            compare(primary.text, "Create a wallet")
+            compare(secondary.text, "I already have a wallet")
+            compare(primary.visualRole, "primary")
+            compare(secondary.visualRole, "secondary")
+            verify(secondary.enabled)
+
+            enterCreateWalletOptions()
+            verify(!findChild(view, "homeImportActions").visible)
+            clickOnboardingAction(findChild(view, "createChoiceBack"))
+            tryVerify(function() { return view.onboardingLanding })
+
+            enterExistingWalletOptions()
+            verify(!findChild(view, "createChoice").visible)
+            var restore = findChild(view, "homeRestorePhraseButton")
+            var before = fakeBackend.restores
+            clickOnboardingAction(restore)
+            tryCompare(view, "importMode", "seed")
+            compare(fakeBackend.restores, before)
+
+            var label = findChild(view, "label_seedPhrase")
+            var phrase = findChild(view, "seedPhrase")
+            tryVerify(function() { return label.visible })
+            compare(label.text, "Recovery phrase")
+            phrase.text = "test words only"
+            verify(label.visible)
+            phrase.text = ""
+
+            verify(!findChild(view, "label_seedSequencer").visible)
+
+            view.returnToWalletSetup()
+            fakeBackend.walletDiscoveryState = "error"
+            tryVerify(function() {
+                return !primary.visible && !secondary.visible
+                    && !restore.visible
+            })
+            verify(!view.walletMutationAllowed)
+            compare(fakeBackend.restores, before)
+
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.walletState = "open"
+        }
+
+        function test_onboardingRecommendationPolicy() {
+            var shared = {
+                id: "default", walletId: "default",
+                name: "LEZ Wallet", shared: true,
+                walletKey: "a".repeat(64),
+                configPath: "/w/config.json",
+                storagePath: "/w/storage.json",
+                recoveryPending: false
+            }
+
+            var named = {
+                id: "trip", walletId: "trip",
+                name: "Trip", shared: false,
+                walletKey: "b".repeat(64),
+                configPath: "/w/wallets/trip/config.json",
+                storagePath: "/w/wallets/trip/storage.json",
+                recoveryPending: false
+            }
+
+            fakeBackend.walletState = "configured"
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson =
+                JSON.stringify([named, shared])
+
+            // First launch recommends the shared wallet.
+            compare(view.recommendedWallet.walletId, "default")
+            verify(!view.recommendSharedCreation)
+
+            // Returning users retain their chosen wallet.
+            fakeBackend.preferredWalletKey = named.walletKey
+            compare(view.recommendedWallet.walletId, "trip")
+
+            // A missing preference must never select a replacement.
+            fakeBackend.savedWalletsJson = JSON.stringify([shared])
+            verify(view.preferredWalletMissing)
+            compare(view.recommendedWallet, null)
+            verify(!view.recommendSharedCreation)
+
+            // Named wallets alone do not displace shared-first setup.
+            fakeBackend.preferredWalletKey = ""
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.savedWalletsJson = JSON.stringify([named])
+            compare(view.recommendedWallet, null)
+            verify(view.recommendSharedCreation)
+
+            // Incomplete shared storage must never be overwritten.
+            fakeBackend.sharedWalletState = "incomplete"
+            verify(!view.sharedCreationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Discovery failure blocks all creation and restore actions.
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.walletDiscoveryState = "error"
+            compare(view.recommendedWallet, null)
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Loading is not equivalent to an empty inventory.
+            fakeBackend.walletDiscoveryState = "loading"
+            verify(!view.walletMutationAllowed)
+            verify(!view.recommendSharedCreation)
+
+            // Pending recovery is not a normal unlock recommendation.
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "available"
+            shared.recoveryPending = true
+            fakeBackend.savedWalletsJson = JSON.stringify([shared])
+            compare(view.recommendedWallet, null)
+            verify(!view.recommendSharedCreation)
+
+            // Quarantined wallets are never recommended.
+            named.restoreState = "incomplete"
+            fakeBackend.savedWalletsJson = JSON.stringify([shared, named])
+            fakeBackend.preferredWalletKey = named.walletKey
+            verify(view.preferredWalletMissing)
+            compare(view.recommendedWallet, null)
+
+            // An open session prohibits creation.
+            fakeBackend.walletState = "open"
+            verify(!view.walletMutationAllowed)
+            verify(!view.sharedCreationAllowed)
+        }
+
+        function test_onboardingCardSupportsKeyboardNavigation() {
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            view.returnToWalletSetup()
+            enterCreateWalletOptions()
+
+            var shared = findChild(view, "chooseSharedWallet")
+            tryVerify(function() { return laidOut(shared) })
+            shared.forceActiveFocus()
+            verify(shared.activeFocus)
+            keyClick(Qt.Key_Space)
+
+            tryCompare(view, "createKind", "shared")
+
+            var back = findChild(view, "sharedCreateBack")
+            tryVerify(function() { return laidOut(back) })
+            var password = findChild(view, "sharedWalletPassword")
+            verify(back.mapToItem(view, 0, 0).y
+                < password.mapToItem(view, 0, 0).y)
+
+            password.text = "test-password"
+            mouseClick(back)
+            compare(password.text, "")
+            verify(!findChild(view, "sharedCreateForm").visible)
+            fakeBackend.walletState = "open"
+        }
+
         function test_firstLaunchExplainsBothTypesBeforeAskingForAPassword() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
+            verify(view.recommendSharedCreation)
+            verify(!findChild(view, "sharedCreateForm").visible)
+            verify(!findChild(view, "namedCreateForm").visible)
+            enterCreateWalletOptions()
             var choice = findChild(view, "createChoice")
             tryVerify(function() { return choice.visible })
             verify(findChild(view, "chooseSharedWallet").visible)
@@ -691,23 +2285,24 @@ Item {
             verify(!findChild(view, "namedCreateForm").visible)
             verify(!findChild(view, "sharedWalletPassword").visible)
             verify(!findChild(view, "newWalletPassword").visible)
-            verify(!findChild(view, "createChoiceBack").visible)
+            verify(findChild(view, "createChoiceBack").visible)
+            verify(!findChild(view, "homeImportActions").visible)
 
             var shared = findChild(view, "chooseSharedWallet")
             tryVerify(function() { return laidOut(shared) })
-            mouseClick(shared)
+            clickOnboardingAction(shared)
             compare(view.createKind, "shared")
             tryVerify(function() { return findChild(view, "sharedCreateForm").visible })
             verify(!choice.visible)
             verify(!findChild(view, "sharedWalletSequencer").visible)
             var back = findChild(view, "sharedCreateBack")
             tryVerify(function() { return laidOut(back) })
-            mouseClick(back)
+            clickOnboardingAction(back)
             tryVerify(function() { return choice.visible })
 
             var named = findChild(view, "chooseNamedWallet")
             tryVerify(function() { return laidOut(named) })
-            mouseClick(named)
+            clickOnboardingAction(named)
             compare(view.createKind, "named")
             tryVerify(function() { return findChild(view, "namedCreateForm").visible })
             verify(!findChild(view, "newWalletSequencer").visible)
@@ -725,18 +2320,18 @@ Item {
             var toggle = findChild(view, "sharedAdvancedToggle")
             verify(!sequencer.visible)
             tryVerify(function() { return laidOut(toggle) })
-            mouseClick(toggle)
+            clickOnboardingAction(toggle)
             tryVerify(function() { return sequencer.visible })
             sequencer.text = "http://127.0.0.1:1"
             // Collapsing discards the hidden value.
-            mouseClick(toggle)
+            clickOnboardingAction(toggle)
             tryVerify(function() { return !sequencer.visible })
             compare(sequencer.text, "")
             findChild(view, "sharedWalletPassword").text = "test-shared-pass"
             findChild(view, "sharedWalletPasswordConfirm").text = "test-shared-pass"
             var create = findChild(view, "createSharedWalletButton")
             tryVerify(function() { return laidOut(create) })
-            mouseClick(create)
+            clickOnboardingAction(create)
             compare(findChild(view, "sharedWalletPassword").text, "")
             compare(findChild(view, "sharedWalletPasswordConfirm").text, "")
             // Operation-specific progress, not a generic busy message.
@@ -751,9 +2346,13 @@ Item {
             fakeBackend.walletState = "configured"
             fakeBackend.savedWalletsJson = JSON.stringify([
                 {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 accountId: "a1".repeat(32), accountKind: "private",
                  configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"},
                 {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 accountId: "b2".repeat(32), accountKind: "public",
                  configPath: "/w/config.json", storagePath: "/w/storage.json"}])
+            fakeBackend.sharedWalletState = "available"
+            enterExistingWalletOptions()
             compare(view.sharedWallets.length, 1)
             compare(view.namedWallets.length, 1)
             var shared = findChild(view, "sharedWalletsHeading")
@@ -771,11 +2370,33 @@ Item {
             tryVerify(function() {
                 return y(shared) < y(sharedRow) && y(sharedRow) < y(named) && y(named) < y(namedRow)
             })
+            function verifyWalletPrivacy(item) {
+                if (typeof item.text === "string") {
+                    verify(item.text.indexOf("a1a1a1a1") === -1)
+                    verify(item.text.indexOf("b2b2b2b2") === -1)
+                    verify(item.text.indexOf(" account · ") === -1)
+                    verify(item.text.indexOf("Copy") === -1)
+                }
+                var children = item.children || []
+                for (var i = 0; i < children.length; ++i)
+                    verifyWalletPrivacy(children[i])
+            }
+
+            var sharedInfo = findChild(view, "walletInfo_default")
+            var namedInfo = findChild(view, "walletInfo_trip")
+            verify(sharedInfo !== null)
+            verify(namedInfo !== null)
+            compare(view.sharedWallets[0].accountId, "b2".repeat(32))
+            compare(view.namedWallets[0].accountId, "a1".repeat(32))
+            verifyWalletPrivacy(sharedInfo)
+            verifyWalletPrivacy(namedInfo)
+
             verify(!findChild(view, "createChoice").visible)
 
             // Separate wallets only, no shared wallet yet: the list still comes
             // first, and creating offers both types.
             fakeBackend.walletState = "uninitialized"
+            fakeBackend.sharedWalletState = "absent"
             fakeBackend.savedWalletsJson = JSON.stringify([
                 {walletId: "trip", id: "trip", name: "trip", shared: false,
                  configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
@@ -785,33 +2406,55 @@ Item {
             verify(!findChild(view, "createChoice").visible)
             var create = findChild(view, "homeCreateWalletButton")
             tryVerify(function() { return laidOut(create) })
-            mouseClick(create)
+            clickOnboardingAction(create)
             compare(view.createKind, "choose")
             tryVerify(function() { return findChild(view, "createChoice").visible })
             verify(!chooser.visible)
             var back = findChild(view, "createChoiceBack")
             tryVerify(function() { return laidOut(back) })
-            mouseClick(back)
+            clickOnboardingAction(back)
             tryVerify(function() { return chooser.visible })
+
+            // Configured named-only wallets must also offer shared creation.
+            fakeBackend.walletState = "configured"
+            verify(view.sharedCreationAllowed)
+            tryVerify(function() { return laidOut(create) })
+            clickOnboardingAction(create)
+            compare(view.createKind, "choose")
+            tryVerify(function() {
+                return laidOut(findChild(view, "chooseSharedWallet"))
+            })
+            clickOnboardingAction(findChild(view, "chooseSharedWallet"))
+            compare(view.createKind, "shared")
+            tryVerify(function() {
+                return laidOut(findChild(view, "sharedCreateForm"))
+            })
+            view.resetCreateFlow()
+
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }
         function test_openingFilesAndRestoringAPhraseAreSeparate() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"
+            enterExistingWalletOptions()
             var open = findChild(view, "homeOpenFilesButton")
             var restore = findChild(view, "homeRestorePhraseButton")
             tryVerify(function() { return laidOut(open) && laidOut(restore) })
-            mouseClick(open)
+            clickOnboardingAction(open)
             compare(view.importMode, "files")
             verify(!findChild(view, "seedPhrase").visible)
-            view.importMode = ""
+            clickOnboardingAction(findChild(view, "fileImportBack"))
+            compare(view.importMode, "")
+            verify(view.existingWalletOptionsVisible)
             tryVerify(function() { return laidOut(restore) })
-            mouseClick(restore)
+            clickOnboardingAction(restore)
             compare(view.importMode, "seed")
             tryVerify(function() { return findChild(view, "seedPhrase").visible })
             verify(!findChild(view, "seedSequencer").visible)
-            view.importMode = ""
+            clickOnboardingAction(findChild(view, "seedImportBack"))
+            compare(view.importMode, "")
+            verify(view.existingWalletOptionsVisible)
             fakeBackend.walletState = "open"
         }
         // ---- Unlock against an asynchronous replica ----
@@ -989,6 +2632,8 @@ Item {
             var opensBefore = fakeBackend.opens
             view.requestWalletOpen(view.namedWallets[0])
             verify(view.walletHomeNotice.indexOf("restart Basecamp") >= 0)
+            tryCompare(explanation, "text", view.walletHomeNotice)
+            verify(!findChild(view, "walletHomeNotice").visible)
             verify(!findChild(view, "unlockWalletDialog").opened)
             compare(fakeBackend.opens, opensBefore)
             fakeBackend.savedWalletsJson = "[]"
@@ -999,6 +2644,7 @@ Item {
             compare(view.hostedInBasecamp, undefined)
             fakeBackend.walletState = "configured"
             fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
+            enterExistingWalletOptions()
             var keycard = findChild(view, "keycardConnectButton")
             tryVerify(function() { return laidOut(findChild(view, "homeOpenFilesButton")) })
             verify(!keycard.visible)

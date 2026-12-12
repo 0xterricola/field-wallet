@@ -43,7 +43,7 @@ inline bool recoveryBackupPendingAt(const std::string& storage_path)
 inline bool writeRecoveryMarker(const std::filesystem::path& anchor,
                                 const std::string& storage_path)
 {
-    return writeFileDurablyUnder(anchor, recoveryMarkerPath(storage_path), "pending\n");
+    return createFileDurablyUnder(anchor, recoveryMarkerPath(storage_path), "pending\n");
 }
 
 // Removes the marker if it is a regular file (absent is fine) and makes the

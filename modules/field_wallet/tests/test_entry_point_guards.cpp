@@ -185,3 +185,306 @@ LOGOS_TEST(display_metadata_location_is_restricted_to_the_field_ui)
     LOGOS_ASSERT_TRUE(body.find("QStandardPaths") == std::string::npos);
     LOGOS_ASSERT_TRUE(body.find("getenv") == std::string::npos);
 }
+
+namespace {
+
+std::string functionBody(const std::string& signature)
+{
+    const std::size_t at = kModuleSource.find(signature);
+    if (at == std::string::npos)
+        return {};
+    const std::size_t open = kModuleSource.find("\n{\n", at);
+    const std::size_t close = kModuleSource.find("\n}\n", open);
+    return kModuleSource.substr(open, close - open);
+}
+
+std::size_t countOf(const std::string& text, const std::string& needle)
+{
+    std::size_t n = 0;
+    for (std::size_t at = text.find(needle); at != std::string::npos;
+         at = text.find(needle, at + needle.size()))
+        ++n;
+    return n;
+}
+
+} // namespace
+
+LOGOS_TEST(execution_reaches_lez_only_through_the_eligibility_policy)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+
+    const std::size_t gate = impl.find("if (!field::kTransactionSubmissionEnabled)");
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    const std::size_t first_lez = impl.find("modules().lez_core.");
+    const std::size_t first_transfer = impl.find("runEligibleTransfer(");
+    LOGOS_ASSERT_TRUE(gate != std::string::npos);
+    LOGOS_ASSERT_TRUE(policy != std::string::npos);
+    LOGOS_ASSERT_TRUE(first_lez != std::string::npos);
+    LOGOS_ASSERT_TRUE(first_transfer != std::string::npos);
+    // The closed master switch comes first; the policy precedes every LEZ
+    // call of the execution path, including the fee re-check dry run.
+    LOGOS_ASSERT_TRUE(gate < policy);
+    LOGOS_ASSERT_TRUE(policy < first_lez);
+    LOGOS_ASSERT_TRUE(policy < first_transfer);
+    // The execution path never uses the any-route preview simulation and
+    // never calls a LEZ transfer directly.
+    LOGOS_ASSERT_EQ(countOf(impl, "simulateLezTransfer("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(impl, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer("), std::size_t(2));
+}
+
+LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
+{
+    // Every LEZ transfer call in the module is in one of the two helpers.
+    // (Wallet public transfers go through publicTransferCall, which picks
+    // transfer_public or, for a verified first-credit key,
+    // transfer_public_with_initial_key.)
+    const std::string eligible = functionBody("std::string runEligibleTransfer(");
+    const std::string simulate = functionBody("std::string simulateLezTransfer(");
+    const std::string publicCall = functionBody("std::string publicTransferCall(");
+    LOGOS_ASSERT_FALSE(eligible.empty());
+    LOGOS_ASSERT_FALSE(simulate.empty());
+    LOGOS_ASSERT_FALSE(publicCall.empty());
+    const std::size_t total = countOf(kModuleSource, "lez_core.transfer_");
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_") +
+                        countOf(simulate, "lez_core.transfer_") +
+                        countOf(publicCall, "lez_core.transfer_"),
+                    total);
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_"), std::size_t(2));
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public_with_initial_key("), std::size_t(1));
+    // The eligible path takes the policy's token and only reaches public transfers.
+    LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
+                      kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(eligible, "publicTransferCall("), std::size_t(1));
+    // The preview simulation is always a dry run.
+    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(3));
+    LOGOS_ASSERT_EQ(countOf(simulate, "publicTransferCall(logos_modules, request, fee_params_json, true, error)"),
+                    std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
+}
+
+LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t first_lez = impl.find("modules().lez_core.");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t first_transfer = impl.find("runEligibleTransfer(");
+    LOGOS_ASSERT_TRUE(slot != std::string::npos);
+    LOGOS_ASSERT_TRUE(barrier != std::string::npos);
+    // Policy, then the exclusive slot, before any LEZ call.
+    LOGOS_ASSERT_TRUE(policy < slot);
+    LOGOS_ASSERT_TRUE(slot < first_lez);
+    LOGOS_ASSERT_TRUE(slot < first_transfer);
+    // The request is durably Executing before the final fee re-check (the
+    // first call that could broadcast), and is begun exactly once.
+    LOGOS_ASSERT_TRUE(barrier < first_transfer);
+    LOGOS_ASSERT_EQ(countOf(impl, "beginExecution("), std::size_t(1));
+    // The re-check outcome uses the conservative classifier; a provably
+    // unsent result is the only way back to Pending.
+    LOGOS_ASSERT_TRUE(impl.find("field::classifyRefreshOutcome(") != std::string::npos);
+    // Back to Pending only after a proven dry run: on its NotSent outcome,
+    // or when a check after it (balance, fee safety) refuses before submit.
+    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(2));
+    const std::size_t not_sent = impl.find("field::RefreshOutcome::NotSent");
+    const std::size_t first_abort = impl.find("abortUnsentExecution(");
+    const std::size_t second_abort = impl.find("abortUnsentExecution(", first_abort + 1);
+    LOGOS_ASSERT_TRUE(first_abort > not_sent);
+    LOGOS_ASSERT_TRUE(second_abort > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(second_abort < impl.find("pinned_fee_params,\n        false, error, token_plan);"));
+}
+
+LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
+{
+    // No wallet, zone or fee review change can interleave with an execution.
+    for (const char* name : {"wallet_open", "wallet_switch", "wallet_create",
+                             "wallet_create_named", "wallet_restore_named",
+                             "wallet_bind_zone", "wallet_review_transfer"}) {
+        const std::string body = functionBody(
+            std::string("std::string FieldWalletModule::") + name + "(");
+        const std::size_t guard = body.find("refuseIfNotOperational(");
+        const std::size_t caller = body.find("isTrustedApprovalCaller(");
+        const std::size_t slot = body.find("field::ExclusiveOperation exclusive(transaction_state_);");
+        const std::size_t first_lez = body.find("lez_core.");
+        // Taken only by an authorized caller, so others cannot hold it.
+        if (body.empty() || slot == std::string::npos || guard > slot ||
+            caller == std::string::npos || caller > slot ||
+            (first_lez != std::string::npos && slot > first_lez) ||
+            body.find("if (!exclusive.acquired())") == std::string::npos) {
+            std::fprintf(stderr, "entry point without the exclusive slot: %s\n", name);
+            LOGOS_ASSERT_TRUE(false);
+        }
+    }
+}
+
+LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    // The final dry run and the submission pass the same pinned parameters.
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer(modules(), *eligible, pinned_fee_params,\n                                true,"),
+                    std::size_t(1));
+    LOGOS_ASSERT_TRUE(impl.find("modules(), *eligible,\n        pinned_fee_params,\n        false, error, token_plan);") !=
+                      std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(impl, "pinnedFeeParamsJson("), std::size_t(1));
+
+    const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t revalidate = impl.find("field::executionRequestUnchanged(");
+    const std::size_t reviewed_check = impl.find("field::reviewedFeeSafetyError(");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params,\n                                true,");
+    const std::size_t full_check = impl.find("field::publicFeeSafetyError(");
+    const std::size_t submit = impl.find("pinned_fee_params,\n        false, error, token_plan);");
+    LOGOS_ASSERT_TRUE(slot < revalidate);
+    LOGOS_ASSERT_TRUE(revalidate < reviewed_check);
+    LOGOS_ASSERT_TRUE(reviewed_check < barrier);
+    LOGOS_ASSERT_TRUE(barrier < dry_run);
+    LOGOS_ASSERT_TRUE(dry_run < full_check);
+    LOGOS_ASSERT_TRUE(full_check < submit);
+    // The production policy is the only one used.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::productionFeeSafetyPolicy()"), std::size_t(1));
+}
+
+LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
+{
+    for (const char* name : {"wallet_create_public_account", "wallet_create_private_account"}) {
+        const std::string body = functionBody(
+            std::string("std::string FieldWalletModule::") + name + "(");
+        const std::size_t caller = body.find("isTrustedApprovalCaller(");
+        const std::size_t slot = body.find("field::ExclusiveOperation exclusive(transaction_state_);");
+        const std::size_t wallet_check = body.find("if (!wallet_open_)");
+        const std::size_t first_lez = body.find("lez_core.");
+        if (body.empty() || slot == std::string::npos || caller > slot ||
+            wallet_check == std::string::npos || slot > wallet_check ||
+            first_lez == std::string::npos || slot > first_lez) {
+            std::fprintf(stderr, "account creation without the exclusive slot: %s\n", name);
+            LOGOS_ASSERT_TRUE(false);
+        }
+    }
+}
+
+LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
+{
+    const std::string review = functionBody(
+        "std::string FieldWalletModule::wallet_review_transfer(");
+    LOGOS_ASSERT_FALSE(review.empty());
+    const std::size_t slot = review.find("field::ExclusiveOperation exclusive(transaction_state_);");
+    const std::size_t route = review.find("fee_preview_route_unsupported");
+    const std::size_t barrier = review.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t simulate = review.find("simulateLezTransfer(");
+    const std::size_t classify = review.find("field::classifyPreviewOutcome(");
+    const std::size_t validate = review.find("field::previewFeeSafetyError(");
+    const std::size_t persist = review.find("completeUnsentPreview(");
+    LOGOS_ASSERT_TRUE(slot < route);
+    LOGOS_ASSERT_TRUE(route < barrier);
+    // The barrier is durable before the simulation, never after it.
+    LOGOS_ASSERT_TRUE(barrier < simulate);
+    LOGOS_ASSERT_EQ(countOf(review, "beginExecution("), std::size_t(1));
+    LOGOS_ASSERT_TRUE(simulate < classify);
+    LOGOS_ASSERT_TRUE(classify < validate);
+    LOGOS_ASSERT_TRUE(validate < persist);
+    // An explicit zero tip, never wallet defaults; the review is persisted
+    // only through the validated, atomic completion.
+    LOGOS_ASSERT_TRUE(review.find("simulateLezTransfer(\n        modules(), *request, field::publicPreviewFeeParamsJson(), error, token_plan);") !=
+                      std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
+    // The fee policy (unapproved) does not gate previews.
+    LOGOS_ASSERT_EQ(countOf(review, "FeeSafetyPolicy"), std::size_t(0));
+    // simulateLezTransfer has no other caller.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "simulateLezTransfer("), std::size_t(2));
+}
+
+LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
+{
+    const std::string status = functionBody(
+        "std::string FieldWalletModule::wallet_status(");
+    LOGOS_ASSERT_FALSE(status.empty());
+    const std::size_t caller = status.find("field::isTrustedApprovalCaller(caller)");
+    const std::size_t mirror = status.find("field::productionExecutionAvailability(testnetSubmissionEnvironment(");
+    LOGOS_ASSERT_TRUE(caller != std::string::npos);
+    LOGOS_ASSERT_TRUE(mirror != std::string::npos);
+    // Published only to the trusted UI caller.
+    LOGOS_ASSERT_TRUE(caller < mirror);
+    // Read-only: status never reaches an execution or transfer path.
+    LOGOS_ASSERT_EQ(countOf(status, "approval_execute_transaction_impl("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(status, "runEligibleTransfer("), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(status, "beginExecution("), std::size_t(0));
+
+    // The wallet-owned confirmation enters execution with the Wallet origin
+    // and no PIN; the provider entry stays a separate origin.
+    const std::string wallet = functionBody(
+        "std::string FieldWalletModule::wallet_execute_transaction(");
+    LOGOS_ASSERT_TRUE(wallet.find(
+        "approval_execute_transaction_impl(\n        request_id,\n        nullptr,\n"
+        "        field::TransactionOrigin::Wallet);") != std::string::npos);
+}
+
+LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_execution)
+{
+    const std::string prepare = functionBody(
+        "std::string FieldWalletModule::preparePublicTransferRequest(");
+    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent,\n            destination_initial_key);") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
+
+    for (const char* signature : {
+             "std::string FieldWalletModule::wallet_review_transfer(",
+             "std::string FieldWalletModule::approval_execute_transaction_impl("}) {
+        const std::string body = functionBody(signature);
+        LOGOS_ASSERT_FALSE(body.empty());
+        const std::size_t check = body.find("transaction_state_.equivalentUnresolvedTransfer(request_id)");
+        const std::size_t barrier = body.find("transaction_state_.beginExecution(request_id)");
+        LOGOS_ASSERT_TRUE(check != std::string::npos);
+        LOGOS_ASSERT_TRUE(barrier != std::string::npos);
+        // Reported before the barrier; the barrier itself re-checks atomically.
+        LOGOS_ASSERT_TRUE(check < barrier);
+        LOGOS_ASSERT_TRUE(countOf(body, "\"equivalent_transfer_unresolved\"") >= 2);
+    }
+}
+
+LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    const std::size_t master = impl.find("if (!field::kTransactionSubmissionEnabled)");
+    const std::size_t testnet = impl.find("field::configuredSubmissionRefusal(");
+    const std::size_t zone = impl.find("if (verified_zone_id_.empty())");
+    const std::size_t policy = impl.find("field::checkExecutionEligibility(");
+    LOGOS_ASSERT_TRUE(master != std::string::npos && testnet != std::string::npos);
+    LOGOS_ASSERT_TRUE(master < testnet);
+    LOGOS_ASSERT_TRUE(testnet < zone);
+    LOGOS_ASSERT_TRUE(testnet < policy);
+    LOGOS_ASSERT_EQ(countOf(impl, "field::configuredSubmissionRefusal("), std::size_t(1));
+    // The same gate, including the live isolation checkpoint, runs at entry,
+    // right before the durable barrier and right before submission (sharing
+    // the post-dry-run return-to-Pending path).
+    LOGOS_ASSERT_EQ(countOf(impl, "testnetGate()"), std::size_t(3));
+    const std::size_t first_gate = impl.find("testnetGate()");
+    const std::size_t second_gate = impl.find("testnetGate()", first_gate + 1);
+    const std::size_t third_gate = impl.find("testnetGate()", second_gate + 1);
+    LOGOS_ASSERT_TRUE(first_gate < zone);
+    LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(second_gate > impl.find("field::reviewedFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(third_gate > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error, token_plan);"));
+    LOGOS_ASSERT_TRUE(impl.find("if (!fee_error)\n            fee_error = testnetGate();") != std::string::npos);
+    // The environment is read afresh, never cached in the module.
+    const std::string env = functionBody(
+        "field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(");
+    LOGOS_ASSERT_TRUE(env.find("std::getenv(field::kTestnetSubmissionEnv)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("configuredDisposableRoot()") != std::string::npos);
+    // The checkpoint is read from this session's environment and file.
+    LOGOS_ASSERT_TRUE(env.find("std::getenv(field::kTestnetSessionEnv)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("field::readTestnetAuthorization(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(env.find("field::processAlive") != std::string::npos);
+    // Only the build definition can open the master switch.
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "FIELD_WALLET_TESTNET_SUBMISSION_BUILD"), std::size_t(0));
+}

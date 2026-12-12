@@ -26,6 +26,8 @@ logos_test(
         test_lez_transfer_result.cpp
         test_token_transfer_codec.cpp
         test_token_holding_codec.cpp
+        test_token_definition_codec.cpp
+        test_token_discovery.cpp
         test_owned_account.cpp
         test_approval_authorization.cpp
         test_wallet_preparation_policy.cpp
@@ -47,6 +49,16 @@ logos_test(
         test_access_request_store.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
+        test_execution_eligibility.cpp
+        test_execution_serialization.cpp
+        test_public_fee_safety.cpp
+        test_fee_preview_safety.cpp
+        test_execution_availability.cpp
+        test_equivalent_transfer.cpp
+        test_testnet_activation.cpp
+        test_public_initial_key.cpp
+        test_account_readiness.cpp
+        test_initial_key_transfer.cpp
     EXTRA_INCLUDES
         ../src
 )
@@ -56,5 +68,43 @@ target_include_directories(
 
 set_target_properties(
     field_wallet_tests
+    PROPERTIES CXX_STANDARD 20
+)
+
+# The testnet-only build configuration, compiled as the module is with
+# -DFIELD_WALLET_TESTNET_SUBMISSION=ON: the master switch is open, and the
+# environment gate still refuses outside the intended environment.
+logos_test(
+    NAME field_wallet_testnet_build_tests
+    TEST_SOURCES
+        main.cpp
+        test_testnet_build.cpp
+    EXTRA_INCLUDES
+        ../src
+)
+
+target_compile_definitions(
+    field_wallet_testnet_build_tests PRIVATE FIELD_WALLET_TESTNET_SUBMISSION_BUILD=1)
+
+set_target_properties(
+    field_wallet_testnet_build_tests
+    PROPERTIES CXX_STANDARD 20
+)
+
+# Exercise ordinary-package submission independently of isolated activation.
+logos_test(
+    NAME field_wallet_testnet_release_tests
+    TEST_SOURCES
+        main.cpp
+        test_testnet_release.cpp
+    EXTRA_INCLUDES
+        ../src
+)
+
+target_compile_definitions(
+    field_wallet_testnet_release_tests PRIVATE FIELD_WALLET_TESTNET_RELEASE_BUILD=1)
+
+set_target_properties(
+    field_wallet_testnet_release_tests
     PROPERTIES CXX_STANDARD 20
 )

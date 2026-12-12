@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QStringList>
 #include <functional>
 #include <vector>
 #include <string>
@@ -63,8 +64,21 @@ struct State {
     qulonglong lastPollId = 0;
     std::function<void()> pendingPoll;
     int reviews = 0;
+    bool reviewTransportFailure = false;
     qulonglong lastReviewId = 0;
     std::function<void()> pendingReview;
+    // Wallet-owned execution (wallet_execute_transaction).
+    QString walletExecuteReply;
+    bool walletExecuteTransportFailure = false;
+    int walletExecutes = 0;
+    qulonglong lastWalletExecuteId = 0;
+    std::function<void()> pendingWalletExecute;
+    // Test-only: report the core execution gates as open in wallet_status.
+    // The real gates stay closed; this exercises the UI path only.
+    bool executionGatesOpen = false;
+    // Replaces the wallet_status "execution" object; Null = core default.
+    QJsonValue executionStatusOverride;
+
     QString approvalListReply;
     QString approvalRejectReply;
     QString approvalExecuteReply;
@@ -89,6 +103,8 @@ struct State {
 
     QString sendSender;
     QString sendRecipient;
+    QString sendInitialKey;
+    int keyedSendPrepares = 0;
     QString sendAmount;
 
     QString sendPrepareReply;
@@ -101,8 +117,70 @@ struct State {
     std::function<void()> pendingSendStatus;
 
     std::function<void()> pending;
+
+    // wallet_get_public_account_initial_key: replies keyed by account id
+    // (default: initial_key_unavailable), delivered when the test chooses.
+    QMap<QString, QString> initialKeyReplies;
+    bool initialKeyTransportFailure = false;
+    QStringList initialKeyRequests;
+    std::vector<std::function<void()>> pendingInitialKeys;
+
+    // wallet_get_public_account_readiness: replies keyed by account id
+    // (default: unable_to_verify / existence_ambiguous, as LEZ Core 0.8.0
+    // answers for an account it cannot confirm), delivered when the test
+    // chooses.
+    QMap<QString, QString> readinessReplies;
+    QStringList readinessTransportFailures;
+    QStringList readinessRequests;
+
+    QString tokenPreflightReply;
+    QStringList tokenPreflightRequests;
+    bool tokenPreflightTransportFailure = false;
+    std::vector<std::function<void()>> pendingTokenPreflights;
+    QString tokenDiscoveryReply;
+    QString tokenInitializationReply;
+    QStringList tokenInitializationRequests;
+    bool tokenInitializationTransportFailure = false;
+    std::vector<std::function<void()>> pendingTokenInitializations;
+
+    bool tokenDiscoveryTransportFailure = false;
+    QStringList tokenDiscoveryRequests;
+    std::vector<std::function<void()>> pendingTokenDiscoveries;
+    std::vector<std::pair<QString, std::function<void()>>> pendingReadiness;
 };
 inline State state;
+
+// Delivers the oldest pending readiness answer for `id`; false if none.
+inline bool finishReadiness(const QString& id) {
+    for (auto it = state.pendingReadiness.begin(); it != state.pendingReadiness.end(); ++it) {
+        if (it->first != id)
+            continue;
+        auto callback = std::move(it->second);
+        state.pendingReadiness.erase(it);
+        if (callback)
+            callback();
+        return true;
+    }
+    return false;
+}
+
+inline void finishAllReadiness() {
+    while (!state.pendingReadiness.empty()) {
+        auto callback = std::move(state.pendingReadiness.front().second);
+        state.pendingReadiness.erase(state.pendingReadiness.begin());
+        if (callback)
+            callback();
+    }
+}
+
+inline void finishInitialKeyAt(std::size_t index) {
+    if (index >= state.pendingInitialKeys.size())
+        return;
+    auto callback = std::move(state.pendingInitialKeys[index]);
+    state.pendingInitialKeys.erase(state.pendingInitialKeys.begin() + index);
+    if (callback)
+        callback();
+}
 
 inline void finishSendPrepareAt(std::size_t index) {
     if (index >= state.pendingSendPrepares.size())
@@ -190,9 +268,24 @@ struct TestFieldWallet {
                     {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
                     {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"}}}})
             : st.reviewReply;
-        st.pendingReview = [cb, reply]() {
+        const bool fail = st.reviewTransportFailure;
+        st.pendingReview = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
             cb(logos::AsyncResult<QString>{reply, {}});
         };
+    }
+
+    template<class Callback>
+    void wallet_prepare_public_transfer_with_initial_keyAsyncResult(
+        const QString& sender, const QString& recipient, const QString& key,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        ++account_test::state.keyedSendPrepares;
+        wallet_prepare_public_transferAsyncResult(sender, recipient, amount, cb, t);
+        account_test::state.sendInitialKey = key;
     }
 
     template<class Callback>
@@ -208,6 +301,7 @@ struct TestFieldWallet {
         ++st.sendPrepares;
         st.sendSender = sender;
         st.sendRecipient = recipient;
+        st.sendInitialKey.clear();
         st.sendAmount = amount;
 
         const QString reply = st.sendPrepareReply.isEmpty()
@@ -276,7 +370,7 @@ struct TestFieldWallet {
                 {"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"accountId", st.sendSender},
-                {"destinationAccountId", st.sendRecipient},
+                {"destinationAccountId", st.sendRecipient}, {"destinationInitialKey", st.sendInitialKey},
                 {"amountLe16Hex", st.sendAmount},
                 {"signingSource", "software"},
                 {"status", "pending"}
@@ -296,16 +390,53 @@ struct TestFieldWallet {
     }
 
     QString wallet_status() {
-        if (!account_test::state.statusReply.isEmpty())
-            return account_test::state.statusReply;
-        return account_test::encode({{"ok", true}, {"state", "open"},
-            {"configPath", account_test::state.storage + ".config"},
-            {"storagePath", account_test::state.storage}, {"syncComplete", true}});
+        const auto& st = account_test::state;
+        if (!st.statusReply.isEmpty())
+            return st.statusReply;
+        QJsonObject status{{"ok", true}, {"state", "open"},
+            {"configPath", st.storage + ".config"},
+            {"storagePath", st.storage}, {"syncComplete", true}};
+        // Mirrors the core: both gates closed unless a test opens them.
+        if (st.executionStatusOverride.isUndefined()) {
+            // Field omitted entirely.
+        } else if (!st.executionStatusOverride.isNull()) {
+            status.insert("execution", st.executionStatusOverride);
+        } else if (st.executionGatesOpen) {
+            status.insert("execution", QJsonObject{
+                {"submissionEnabled", true}, {"feePolicyApproved", true}, {"blocker", ""}});
+        } else {
+            status.insert("execution", QJsonObject{
+                {"submissionEnabled", false}, {"feePolicyApproved", false},
+                {"blocker", "submission_disabled"}});
+        }
+        return account_test::encode(status);
+    }
+
+    template<class Callback>
+    void wallet_execute_transactionAsyncResult(
+        qulonglong requestId, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.walletExecutes;
+        st.lastWalletExecuteId = requestId;
+        const QString reply = st.walletExecuteReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"status", "submitted"}, {"txHash", QString(64, 'e')}})
+            : st.walletExecuteReply;
+        const bool fail = st.walletExecuteTransportFailure;
+        st.pendingWalletExecute = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
     }
     QString wallet_list_saved() {
         if (!account_test::state.savedWalletsReply.isEmpty())
             return account_test::state.savedWalletsReply;
-        return QStringLiteral("{\"ok\":true,\"wallets\":[]}");
+        return QStringLiteral("{\"ok\":true,\"sharedWalletState\":\"absent\",\"wallets\":[]}");
     }
     QString wallet_display_metadata_location() {
         auto& s = account_test::state;
@@ -320,6 +451,111 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         if (!s.inventoryReply.isEmpty()) return s.inventoryReply;
         return account_test::encode({{"ok", true}, {"accounts", s.inventories.value(s.storage)}});
+    }
+    template<class Callback>
+    void wallet_prepare_token_initializationAsyncResult(
+        const QString& account, const QString& definition,
+        Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.tokenInitializationRequests << account << definition;
+
+        const QString reply = s.tokenInitializationReply;
+        const bool fail = s.tokenInitializationTransportFailure;
+
+        s.pendingTokenInitializations.emplace_back(
+            [cb, reply, fail]() mutable {
+                if (fail) {
+                    cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                    return;
+                }
+                cb(logos::AsyncResult<QString>{reply, {}});
+            });
+    }
+
+    template<class Callback>
+    void wallet_preflight_token_transferAsyncResult(
+        const QString& sender,
+        const QString& recipient,
+        const QString& definition,
+        const QString& program,
+        const QString& amount,
+        const QString& zone,
+        Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+
+        s.tokenPreflightRequests
+            << sender << recipient << definition
+            << program << amount << zone;
+
+        const QString reply = s.tokenPreflightReply;
+        const bool fail = s.tokenPreflightTransportFailure;
+
+        s.pendingTokenPreflights.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
+    void wallet_discover_tokenAsyncResult(
+        const QString& id, const QString& definition,
+        Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.tokenDiscoveryRequests << id << definition;
+
+        const QString reply = s.tokenDiscoveryReply;
+        const bool fail = s.tokenDiscoveryTransportFailure;
+
+        s.pendingTokenDiscoveries.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
+    void wallet_get_public_account_readinessAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.readinessRequests << id;
+        const QString reply = s.readinessReplies.value(
+            id, account_test::encode({{"ok", true}, {"accountId", id}, {"owned", false}, {"zoneId", ""},
+                                      {"readiness", "unable_to_verify"},
+                                      {"code", "existence_ambiguous"}}));
+        const bool fail = s.readinessTransportFailures.contains(id);
+        s.pendingReadiness.emplace_back(id, [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+    template<class Callback>
+    void wallet_get_public_account_initial_keyAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.initialKeyRequests << id;
+        const QString reply = s.initialKeyReplies.value(
+            id, QStringLiteral("{\"ok\":false,\"code\":\"initial_key_unavailable\"}"));
+        const bool fail = s.initialKeyTransportFailure;
+        s.pendingInitialKeys.emplace_back([cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
     }
     QString wallet_get_balance(const QString& id) {
         auto& s = account_test::state;

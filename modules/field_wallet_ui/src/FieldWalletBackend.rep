@@ -8,6 +8,12 @@ class FieldWalletBackend
     PROP(QString storagePath READONLY)
     PROP(QString recoveryPhrase READONLY)
     PROP(QString savedWalletsJson READONLY)
+    // Inventory discovery: loading | ready | error.
+    PROP(QString walletDiscoveryState READONLY)
+    // Shared storage: absent | available | incomplete | error.
+    PROP(QString sharedWalletState READONLY)
+    // Navigation preference only; never grants wallet access.
+    PROP(QString preferredWalletKey READONLY)
 
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)
@@ -55,6 +61,49 @@ class FieldWalletBackend
     PROP(bool sendRecoveryBusy READONLY)
     PROP(QString sendRecoveryError READONLY)
     PROP(QString sendPendingTransactionsJson READONLY)
+    // Read-only mirror of the core execution gates from wallet_status
+    // (submission master switch, approved fee policy). Execution re-checks
+    // every gate in the core; this only explains why confirmation is off.
+    PROP(bool walletExecutionAvailable READONLY)
+    PROP(QString walletExecutionBlocker READONLY)
+    // Wallet-owned execution of the prepared, fee-reviewed request through
+    // wallet_execute_transaction (never the provider approval endpoint).
+    // Outcome of the latest executeWalletSend, as compact JSON
+    // {"attempt", "requestId", "state", "code", "reason", "txHash"} where
+    // state is refused | submitted | rejected | indeterminate. Set once per
+    // attempt so the caller can match its own confirmation.
+    PROP(bool sendExecuteBusy READONLY)
+    // A dispatched fee preview without a verified answer (lost, malformed or
+    // naming another request), as compact JSON {"requestId", "state", "code"}
+    // where state is checking | unresolved | executing | indeterminate |
+    // closed | ineligible | restored. Until the core journal shows the
+    // request Pending, it is blocked for review, confirmation and cancel.
+    PROP(QString sendReviewUnresolvedJson READONLY)
+    PROP(QString sendExecuteOutcome READONLY)
+    // Receive: initial public key of the selected public account, as compact
+    // JSON {"accountId", "state", "initialKey", "code"} where state is
+    // loading | ready | unavailable. "initialKey" is set only when ready and
+    // verified to derive "accountId". Cleared whenever the account or wallet
+    // changes, so it is never shown for another account.
+    PROP(QString receiveInitialKeyJson READONLY)
+    // Readiness of the open wallet's public accounts, as compact JSON
+    // {"storagePath", "zoneId", "accounts": {<account id>: {"state", "code"}}}
+    // where state is checking | ready | unable_to_verify. Ready only when the
+    // core verified the account in the public state of the verified zone;
+    // LEZ Core 0.8.0 cannot prove absence, so there is no "awaiting first
+    // credit" state. Cleared on every account or wallet change.
+    PROP(QString accountReadinessJson READONLY)
+    // Send guidance for one normalized public recipient, as compact JSON
+    // {"recipient", "storagePath", "zoneId", "owned", "state", "code"} with
+    // state checking | ready | unable_to_verify. Guidance only: fee review,
+    // the final dry run and the execution gates still decide. Cleared on
+    // every account or wallet change.
+    PROP(QString recipientReadinessJson READONLY)
+    PROP(QString tokenDiscoveryJson READONLY)
+    PROP(QString tokenTransferPreflightJson READONLY)
+    PROP(QString trackedAssetsJson READONLY)
+    PROP(QString trackedAssetsError READONLY)
+    PROP(QString tokenPendingTransactionsJson READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
@@ -77,6 +126,21 @@ class FieldWalletBackend
     SLOT(void renameAccount(QString accountId, QString displayName))
     SLOT(void createPublicAccount())
     SLOT(void createPrivateAccount())
+    SLOT(void refreshReceiveInitialKey(QString accountId))
+    SLOT(void refreshAccountReadiness())
+    SLOT(void refreshRecipientReadiness(QString recipient))
+    SLOT(void discoverToken(QString accountId, QString definitionAddress))
+    SLOT(void clearTokenDiscovery())
+    SLOT(void preflightTokenTransfer(QString recipientAddress, QString amountRaw))
+    SLOT(void clearTokenTransferPreflight())
+    SLOT(void refreshTrackedAssets())
+    SLOT(void trackDiscoveredToken())
+    SLOT(void removeTrackedAsset(QString account, QString zone, QString program, QString definition))
+    SLOT(void prepareTokenInitialization())
+    SLOT(void reviewTokenInitialization())
+    SLOT(void executeTokenInitialization(QString attemptId))
+    SLOT(void cancelPendingTokenInitialization(qulonglong requestId))
+    SLOT(void resumePendingTokenInitialization(qulonglong requestId))
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))
@@ -86,14 +150,24 @@ class FieldWalletBackend
         QString recipient,
         QString amountBaseUnits))
 
+    SLOT(void prepareWalletSendWithInitialKey(
+        QString sender,
+        QString recipient,
+        QString initialKey,
+        QString amountBaseUnits))
+
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))
+    SLOT(void resumePendingWalletSend(qulonglong requestId))
+    SLOT(void reconcileWalletReview(qulonglong requestId))
     SLOT(void refreshWalletTransactions())
     SLOT(void pollWalletTransaction(qulonglong requestId))
     SLOT(void refreshZoneBinding())
     SLOT(void bindWalletZone(QString zoneId))
     SLOT(void refreshPendingWalletTransactions())
     SLOT(void refreshApprovals())
+    SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(qulonglong requestId))
     SLOT(void executeTransaction(qulonglong requestId))
     SLOT(void executeKeycardTransaction(qulonglong requestId, QString pin))

@@ -11,6 +11,35 @@ else()
     message(FATAL_ERROR "LogosModule.cmake not found. Set LOGOS_MODULE_BUILDER_ROOT.")
 endif()
 
+# Isolated testnet submission build. Intended for controlled validation
+# with explicit activation and a live isolation monitor.
+# Never release or catalog this build mode.
+option(FIELD_WALLET_TESTNET_SUBMISSION
+       "Testnet-only build: allow submission in the disposable testnet environment" OFF)
+if(FIELD_WALLET_TESTNET_SUBMISSION)
+    message(WARNING
+        "Field Wallet: TESTNET-ONLY submission build. Not for release or distribution.")
+    add_compile_definitions(FIELD_WALLET_TESTNET_SUBMISSION_BUILD=1)
+endif()
+
+# Ordinary-package experimental public testnet submission.
+set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT ON)
+if(FIELD_WALLET_TESTNET_SUBMISSION)
+    set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT OFF)
+endif()
+
+option(FIELD_WALLET_TESTNET_RELEASE
+       "Enable guarded public testnet submission in ordinary packages"
+       ${FIELD_WALLET_TESTNET_RELEASE_DEFAULT})
+
+if(FIELD_WALLET_TESTNET_RELEASE AND FIELD_WALLET_TESTNET_SUBMISSION)
+    message(FATAL_ERROR "Field Wallet submission modes are mutually exclusive")
+endif()
+
+if(FIELD_WALLET_TESTNET_RELEASE)
+    add_compile_definitions(FIELD_WALLET_TESTNET_RELEASE_BUILD=1)
+endif()
+
 logos_module(
     NAME field_wallet
     SOURCES

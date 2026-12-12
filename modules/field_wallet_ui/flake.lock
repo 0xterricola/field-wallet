@@ -404,17 +404,17 @@
         "nix-bundle-lgx": "nix-bundle-lgx_2"
       },
       "locked": {
-        "lastModified": 1796048678,
-        "narHash": "sha256-mqXzAYaVXGO4HDMXgf4eCYkv50aQWepwYo0vroyYfbw=",
-        "owner": "logos-blockchain",
+        "lastModified": 1796717841,
+        "narHash": "sha256-VbnR7H6jYxe+zcYwjvtqbuz1vgT8zuZ2rSQtjqAPBqs=",
+        "owner": "0xterricola",
         "repo": "logos-execution-zone-module",
-        "rev": "bffb7082b15a942055e7f0e0f4f847baa3d37396",
+        "rev": "691c504d2d148b5759030aaf6c4b225725a64f8f",
         "type": "github"
       },
       "original": {
-        "owner": "logos-blockchain",
+        "owner": "0xterricola",
         "repo": "logos-execution-zone-module",
-        "rev": "bffb7082b15a942055e7f0e0f4f847baa3d37396",
+        "rev": "691c504d2d148b5759030aaf6c4b225725a64f8f",
         "type": "github"
       }
     },
@@ -2505,17 +2505,17 @@
         "rust-rapidsnark": "rust-rapidsnark"
       },
       "locked": {
-        "lastModified": 1796042513,
-        "narHash": "sha256-mA9stV3aha0PIpnEsltpwwT9ccGvqa42kFpXbw1F0QU=",
-        "owner": "logos-blockchain",
+        "lastModified": 1796717056,
+        "narHash": "sha256-ume3Op7aFSnt1XEwbT2FnGuknPvyl6BbQ4tXYuWLNvA=",
+        "owner": "0xterricola",
         "repo": "logos-execution-zone",
-        "rev": "347821138182b9daf09b5a8472ef003d959f51b2",
+        "rev": "54e5ce95be4845068a22d6fdeeaf1701cd45ae9b",
         "type": "github"
       },
       "original": {
-        "owner": "logos-blockchain",
-        "ref": "v0.4.1",
+        "owner": "0xterricola",
         "repo": "logos-execution-zone",
+        "rev": "54e5ce95be4845068a22d6fdeeaf1701cd45ae9b",
         "type": "github"
       }
     },

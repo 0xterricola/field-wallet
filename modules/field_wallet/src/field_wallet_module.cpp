@@ -11,11 +11,20 @@
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
+#include "public_initial_key.h"
+#include "account_readiness.h"
+#include "token_discovery.h"
+#include "token_transfer_preflight.h"
+#include "token_initialization_plan.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
 #include "diagnostic_log.h"
 #include "submission_gate.h"
+#include "execution_eligibility.h"
+#include "execution_availability.h"
+#include "testnet_activation.h"
+#include "public_fee_safety.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
 #include "recovery_backup.h"
@@ -28,6 +37,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -264,6 +274,56 @@ WalletPaths namedWalletPaths(
     );
 }
 
+// Discovery only: never follow a symlink at a wallet file.
+enum class WalletEntryState {
+    Absent,
+    Regular,
+    Unsafe
+};
+
+WalletEntryState walletEntryState(const std::filesystem::path& file)
+{
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(file, ec);
+
+    if (ec == std::errc::no_such_file_or_directory)
+        return WalletEntryState::Absent;
+    if (ec)
+        return WalletEntryState::Unsafe;
+    if (status.type() == std::filesystem::file_type::not_found)
+        return WalletEntryState::Absent;
+    if (std::filesystem::is_regular_file(status))
+        return WalletEntryState::Regular;
+
+    return WalletEntryState::Unsafe;
+}
+
+std::string sharedWalletState(const WalletPaths& paths)
+{
+    const auto config = walletEntryState(paths.config);
+    const auto storage = walletEntryState(paths.storage);
+    auto nullifier_path = std::filesystem::path(paths.storage);
+    nullifier_path.replace_extension("nullifiers");
+    const auto nullifiers = walletEntryState(nullifier_path);
+
+    if (config == WalletEntryState::Unsafe ||
+        storage == WalletEntryState::Unsafe ||
+        nullifiers == WalletEntryState::Unsafe)
+        return "error";
+
+    if (config == WalletEntryState::Regular &&
+        storage == WalletEntryState::Regular)
+        return "available";
+
+    if (config == WalletEntryState::Absent &&
+        storage == WalletEntryState::Absent &&
+        nullifiers == WalletEntryState::Absent &&
+        !field::recoveryBackupPendingAt(paths.storage))
+        return "absent";
+
+    return "incomplete";
+}
+
 struct ManagedWallet {
     std::string id;
     std::string name;
@@ -277,14 +337,24 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
 {
     std::vector<ManagedWallet> wallets;
 
-    if (std::filesystem::exists(default_paths.config) &&
-        std::filesystem::exists(default_paths.storage))
+    const auto shared_state = sharedWalletState(default_paths);
+    if (shared_state == "error")
+        return std::nullopt;
+    if (shared_state == "available")
         wallets.push_back({field::kSharedDefaultWalletId, "LEZ Wallet", default_paths});
 
     const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
     std::error_code ec;
-    if (!std::filesystem::exists(wallets_root, ec) || ec)
+    const auto root_status =
+        std::filesystem::symlink_status(wallets_root, ec);
+    if (ec == std::errc::no_such_file_or_directory)
         return wallets;
+    if (ec)
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return wallets;
+    if (!std::filesystem::is_directory(root_status))
+        return std::nullopt;
 
     std::vector<std::filesystem::path> directories;
     std::filesystem::directory_iterator iterator(wallets_root, ec);
@@ -293,7 +363,9 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
         const std::filesystem::directory_entry entry = *iterator;
         std::error_code status_error;
         const std::filesystem::file_status status = entry.symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(entry.path());
         iterator.increment(ec);
@@ -433,8 +505,12 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     const std::filesystem::path root = managedWalletsRoot(defaults);
     std::error_code ec;
     const std::filesystem::file_status root_status = std::filesystem::symlink_status(root, ec);
+    if (ec == std::errc::no_such_file_or_directory)
+        return found;
     if (ec)
-        return found;  // no named wallets yet
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return found;
     if (!std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status))
         return std::nullopt;
     std::vector<std::filesystem::path> directories;
@@ -443,7 +519,9 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     while (!ec && iterator != end) {
         std::error_code status_error;
         const std::filesystem::file_status status = iterator->symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(iterator->path());
         iterator.increment(ec);
@@ -482,21 +560,6 @@ bool writeWalletConfig(
     nlohmann::json config =
         nlohmann::json::object();
 
-    {
-        std::ifstream input(config_path);
-
-        if (input) {
-            const nlohmann::json parsed =
-                nlohmann::json::parse(
-                    input,
-                    nullptr,
-                    false);
-
-            if (parsed.is_object())
-                config = parsed;
-        }
-    }
-
     const std::string effective_sequencer =
         sequencer_addr.empty()
             ? std::string(kDefaultSequencer)
@@ -517,7 +580,7 @@ bool writeWalletConfig(
     const auto anchored = anchoredWalletPath(config_path, defaults);
     if (!anchored.has_value())
         return false;
-    return field::writeFileDurablyUnder(
+    return field::createFileDurablyUnder(
         anchored->anchor, anchored->target, config.dump(2) + "\n");
 }
 
@@ -553,34 +616,117 @@ void removeWalletDirectoryAnchored(
         field::removeEmptyDirectoryUnder(anchored->anchor, anchored->target, removed);
 }
 
-// Calls the lez_core transfer for a request's route. `dry_run` simulates;
-// `fee_params_json` is "" for wallet defaults or pinned review parameters.
-std::string runLezTransfer(
+// The one place a wallet public transfer reaches LEZ Core. With a verified
+// first-credit initial key it goes through transfer_public_with_initial_key
+// with the 64-hex commitment (LEZ Core sets the Schnorr type), so the
+// recipient is admitted by that evidence; otherwise transfer_public by
+// address. A persisted key that no longer verifies is never sent.
+std::string publicTransferCall(
     LogosModules& logos_modules,
     const field::TransactionRequest& request,
     const std::string& fee_params_json,
     bool dry_run,
     logos::CallError& error)
 {
-    switch (request.kind) {
-    case field::TransactionRequestKind::PublicNativeTransfer:
+    if (request.destination_initial_key.empty())
         return logos_modules.lez_core.transfer_public(
             request.account_id, request.destination_account_id,
             request.amount_le16_hex, fee_params_json, dry_run, &error);
+    const auto commitment = field::verifiedInitialKeyCommitment(
+        request.destination_initial_key, request.destination_account_id);
+    if (!commitment.has_value())
+        return {};
+    return logos_modules.lez_core.transfer_public_with_initial_key(
+        request.account_id, *commitment,
+        request.amount_le16_hex, fee_params_json, dry_run, &error);
+}
+
+// Token previews remain closed until LEZ transaction isolation is verified.
+using field::kTokenInitializationPreviewEnabled;
+using field::kTokenInitializationSubmissionEnabled;
+
+std::string tokenInitializationCall(
+    LogosModules& logos_modules,
+    const field::TokenInitializationPlan& plan,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error)
+{
+    if (!kTokenInitializationPreviewEnabled ||
+        (!dry_run && !kTokenInitializationSubmissionEnabled))
+        return {};
+
+    return logos_modules.lez_core.send_generic_public_transaction(
+        plan.account_ids,
+        plan.root_mention,
+        plan.signing_requirements,
+        plan.message,
+        plan.payer_account_id,
+        plan.actor_program_ids,
+        fee_params_json, dry_run, &error);
+}
+
+// Simulates the lez_core transfer for a request's route (always a dry run)
+// for the fee review shown before execution. Never submits. The caller
+// passes explicit fee parameters (a public preview pins a zero tip).
+std::string simulateLezTransfer(
+    LogosModules& logos_modules,
+    const field::TransactionRequest& request,
+    const std::string& fee_params_json,
+    logos::CallError& error,
+    const std::optional<field::TokenInitializationPlan>& token_plan)
+{
+    switch (request.kind) {
+    case field::TransactionRequestKind::TokenTransfer:
+        return {};
+    case field::TransactionRequestKind::TokenInitializeHolding:
+        if (!kTokenInitializationPreviewEnabled || !token_plan)
+            return {};
+        return tokenInitializationCall(
+            logos_modules, *token_plan, fee_params_json, true, error);
+    case field::TransactionRequestKind::PublicNativeTransfer:
+        return publicTransferCall(logos_modules, request, fee_params_json, true, error);
     case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
         return logos_modules.lez_core.transfer_deshielded(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_shielded_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return logos_modules.lez_core.transfer_private_owned(
             request.account_id, request.destination_account_id,
-            request.amount_le16_hex, fee_params_json, dry_run, &error);
+            request.amount_le16_hex, fee_params_json, true, &error);
     }
     return {};
+}
+
+// The execution path's only LEZ transfer call: the fee re-check dry run and
+// the submission. It takes an EligibleExecution, so it can only be reached
+// for a request that passed the execution eligibility policy, and it calls
+// only the routes that policy supports (transfer_public). `fee_params_json`
+// is "" for wallet defaults or the pinned review parameters.
+std::string runEligibleTransfer(
+    LogosModules& logos_modules,
+    const field::EligibleExecution& eligible,
+    const std::string& fee_params_json,
+    bool dry_run,
+    logos::CallError& error,
+    const std::optional<field::TokenInitializationPlan>& token_plan = std::nullopt)
+{
+    const field::TransactionRequest& request = eligible.request();
+
+    if (request.kind == field::TransactionRequestKind::TokenInitializeHolding) {
+        if (!token_plan)
+            return {};
+        return tokenInitializationCall(
+            logos_modules, *token_plan, fee_params_json, dry_run, error);
+    }
+
+    if (request.kind != field::TransactionRequestKind::PublicNativeTransfer)
+        return {};
+    return publicTransferCall(logos_modules, request, fee_params_json, dry_run, error);
 }
 
 // True only when the config parses and has the LEZ 0.3 shape. An unreadable
@@ -650,6 +796,16 @@ std::optional<std::string> restoreRefusal(
     return diagnosticDump(operation, out);
 }
 
+// Another execution, fee review or wallet lifecycle change holds the
+// exclusive slot (TransactionState::tryEnterExclusive). Never waits.
+std::string operationInProgressRefusal(const char* operation)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = "operation_in_progress";
+    return diagnosticDump(operation, out);
+}
+
 std::string syncIncompleteRefusal(const char* operation)
 {
     nlohmann::json out;
@@ -672,6 +828,54 @@ std::optional<std::filesystem::path> configuredDisposableRoot()
 {
     return field::resolveDisposableValidationRoot(
         std::getenv(field::kDisposableRootEnv));
+}
+
+// Re-read on every call, like the disposable root: the testnet opt-in and
+// the disposable environment cannot outlive the operator's environment.
+field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
+    LogosModules& logos_modules,
+    bool wallet_open,
+    const std::string& config_path,
+    const std::string& storage_path,
+    const std::string& verified_zone_id)
+{
+    field::TestnetSubmissionEnvironment env;
+    env.opt_in = std::getenv(field::kTestnetSubmissionEnv);
+    env.disposable_root = configuredDisposableRoot();
+    env.wallet_open = wallet_open;
+    env.config_path = config_path;
+    env.storage_path = storage_path;
+    env.verified_zone_id = verified_zone_id;
+
+    if constexpr (field::kTestnetReleaseBuild) {
+        // Do not promote an unverified or pending-reopen wallet.
+        if (wallet_open && !verified_zone_id.empty() &&
+            !config_path.empty()) {
+            nlohmann::json config;
+            std::ifstream input(config_path);
+            if (input)
+                config = nlohmann::json::parse(input, nullptr, false);
+
+            logos::CallError error;
+            const auto loaded_sequencer =
+                logos_modules.lez_core.get_sequencer_addr(&error);
+
+            if (!error.ok() ||
+                !field::releaseZoneStillMatches(
+                    verified_zone_id, loaded_sequencer, config))
+                env.verified_zone_id.clear();
+        }
+        return env;
+    }
+
+    // Live isolation checkpoint of this session (testnet_activation.h).
+    const char* nonce = std::getenv(field::kTestnetSessionEnv);
+    env.session_nonce = nonce ? nonce : "";
+    if (env.disposable_root.has_value())
+        env.authorization = field::readTestnetAuthorization(*env.disposable_root);
+    env.now_epoch_seconds = static_cast<long long>(std::time(nullptr));
+    env.process_alive = field::processAlive;
+    return env;
 }
 
 } // namespace
@@ -842,6 +1046,20 @@ std::string FieldWalletModule::wallet_status()
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
         return diagnosticDump("status", out);
+    }
+
+    // Read-only mirror of the execution gates so the UI can explain why
+    // confirmation is unavailable. Execution re-checks every gate itself.
+    {
+        const field::ExecutionAvailability availability =
+            field::productionExecutionAvailability(testnetSubmissionEnvironment(
+                modules(), wallet_open_, current_config_path_, current_storage_path_,
+                verified_zone_id_));
+        out["execution"] = {
+            {"testnetBuild", field::kTransactionSubmissionEnabled},
+            {"submissionEnabled", availability.submission_enabled},
+            {"feePolicyApproved", availability.fee_policy_approved},
+            {"blocker", availability.blocker ? availability.blocker : ""}};
     }
 
     out["zoneBinding"] =
@@ -1084,6 +1302,7 @@ std::string FieldWalletModule::wallet_list_saved()
     }
 
     out["ok"] = true;
+    out["sharedWalletState"] = sharedWalletState(*paths);
     out["wallets"] = wallets;
 
     return out.dump();
@@ -1135,6 +1354,12 @@ std::string FieldWalletModule::wallet_create_named(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("create_named", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_named");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -1231,12 +1456,23 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
-    if (std::filesystem::exists(paths.config) ||
-        std::filesystem::exists(paths.storage)) {
+    if (walletEntryState(
+            std::filesystem::path(paths.storage).parent_path())
+            != WalletEntryState::Absent) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
+        return diagnosticDump("create_named", out);
+    }
+
+    const auto folder = anchoredWalletFolder(paths, *default_paths);
+
+    if (!folder.has_value() ||
+        !field::createDirectoryExclusivelyUnder(
+            folder->anchor, folder->target)) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_reservation_failed";
         return diagnosticDump("create_named", out);
     }
 
@@ -1252,9 +1488,6 @@ std::string FieldWalletModule::wallet_create_named(
     if (!writeRecoveryMarkerFor(
             paths.storage,
             *default_paths)) {
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
 
         out["ok"] = false;
         out["code"] =
@@ -1275,23 +1508,7 @@ std::string FieldWalletModule::wallet_create_named(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths.storage),
-                *default_paths);
-        }
-
-
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-
-        removeWalletFileAnchored(
-                paths.storage,
-                *default_paths);
-
-
+        // Preserve all artifacts after an ambiguous creation failure.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create_named", out);
@@ -1357,6 +1574,12 @@ std::string FieldWalletModule::wallet_restore_named(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("restore_named", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("restore_named");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -1591,6 +1814,12 @@ std::string FieldWalletModule::wallet_create(
         return diagnosticDump("create", out);
     }
 
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create");
+
     const auto disposable_root =
         configuredDisposableRoot();
 
@@ -1664,27 +1893,16 @@ std::string FieldWalletModule::wallet_create(
         return diagnosticDump("create", out);
     }
 
-    if (std::filesystem::exists(
-            paths->storage)) {
+    const auto shared_state = sharedWalletState(*paths);
+    if (shared_state != "absent") {
         out["ok"] = false;
-        out["code"] = "wallet_already_exists";
-        out["storagePath"] =
-            paths->storage;
-        return diagnosticDump("create", out);
-    }
-
-    const bool config_existed =
-        std::filesystem::exists(
-            paths->config);
-
-    // Never write over an existing config: a leftover legacy v0.3 config is
-    // refused as such, any other existing config as an existing wallet.
-    if (config_existed) {
-        out["ok"] = false;
-        out["code"] = walletConfigIsLegacyV03(paths->config)
-            ? "legacy_wallet_unsupported"
-            : "wallet_already_exists";
-        out["configPath"] = paths->config;
+        out["code"] =
+            shared_state == "error"
+                ? "wallet_storage_unsafe"
+                : walletEntryState(paths->config) == WalletEntryState::Regular &&
+                  walletConfigIsLegacyV03(paths->config)
+                    ? "legacy_wallet_unsupported"
+                    : "wallet_already_exists";
         return diagnosticDump("create", out);
     }
 
@@ -1700,11 +1918,6 @@ std::string FieldWalletModule::wallet_create(
     if (!writeRecoveryMarkerFor(
             paths->storage,
             *paths)) {
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
 
         out["ok"] = false;
         out["code"] =
@@ -1725,19 +1938,7 @@ std::string FieldWalletModule::wallet_create(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths->storage),
-                *paths);
-        }
-
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
-
+        // Preserve all artifacts after an ambiguous creation failure.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create", out);
@@ -1881,6 +2082,12 @@ std::string FieldWalletModule::wallet_open(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("open", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("open");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -2073,6 +2280,12 @@ std::string FieldWalletModule::wallet_switch(
         out["code"] = "approval_not_authorized";
         return diagnosticDump("switch", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("switch");
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -2384,6 +2597,491 @@ std::string FieldWalletModule::wallet_get_balance(
     return diagnosticDump("get_balance", out);
 }
 
+// The initial public key another wallet or a bridge deposit names to make
+// the first credit to this account (LEZ v0.4.1 admission evidence). Read
+// only: nothing is signed, stored or sent. LEZ Core returns the 32-byte
+// commitment; the key type is recovered by deriving this account's id from
+// it (public_initial_key.h), and anything that does not derive the id is
+// refused rather than shown.
+std::string FieldWalletModule::wallet_get_public_account_initial_key(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_public_account_initial_key"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_public_account_initial_key", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (!account.has_value()) {
+        out["ok"] = false;
+        out["code"] = "account_not_owned";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    // Private accounts have no initial public key.
+    if (account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    const std::string commitment =
+        modules().lez_core.get_public_account_initial_key(lower_id, &error);
+
+    if (!error.ok() || commitment.empty()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unavailable";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto key = field::canonicalInitialKey(commitment, lower_id);
+    if (!key.has_value()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unverified";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    out["ok"] = true;
+    out["accountId"] = lower_id;
+    out["initialKey"] = key->text;
+    out["keyType"] = key->key_type;
+    return diagnosticDump("get_public_account_initial_key", out);
+}
+
+// Read only. Ready only on a well-formed account object from LEZ Core for
+// the verified zone; every other outcome is unable_to_verify, never absence
+// (account_readiness.h explains why LEZ Core 0.8.0 cannot prove absence).
+std::string FieldWalletModule::wallet_get_public_account_readiness(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_public_account_readiness"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_public_account_readiness", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    // Also answers for a Send recipient this wallet does not own: existence
+    // in the public state is a read-only lookup of any account id. Only this
+    // wallet's private accounts are refused.
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (account.has_value() && account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    // The answer belongs to this wallet and this verified zone only.
+    const std::string scope_before = activeWalletScope();
+    const std::string zone_before = verified_zone_id_;
+
+    bool call_ok = false;
+    std::string raw;
+    if (!zone_before.empty()) {
+        logos::CallError query_error;
+        raw = modules().lez_core.get_account_public(lower_id, &query_error);
+        call_ok = query_error.ok();
+    }
+
+    const bool zone_verified = !zone_before.empty() &&
+        verified_zone_id_ == zone_before && activeWalletScope() == scope_before;
+
+    const field::AccountReadinessResult result =
+        field::classifyPublicAccountQuery(zone_verified, call_ok, raw);
+
+    out["ok"] = true;
+    out["accountId"] = lower_id;
+    out["owned"] = account.has_value();
+    out["zoneId"] = zone_verified ? zone_before : std::string();
+    out["readiness"] = field::accountReadinessName(result.readiness);
+    if (!result.code.empty())
+        out["code"] = result.code;
+    return diagnosticDump("get_public_account_readiness", out);
+}
+
+std::string FieldWalletModule::wallet_preflight_token_transfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount_le16_hex,
+        const std::string& expected_zone)
+{
+    if (auto refused = refuseIfNotOperational("wallet_preflight_token_transfer"))
+        return *refused;
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("preflight_token_transfer",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("preflight_token_transfer");
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    if (!wallet_open_ || scope.empty() || sync_incomplete_ ||
+        !transaction_state_.ready())
+        return fail("wallet_not_ready");
+
+    if (!field::detail::isLowerHexString(zone, 64) ||
+        expected_zone != zone)
+        return fail("token_zone_unverified");
+
+    if (!field::buildTokenTransferPlan(
+            sender, recipient, definition, program, amount_le16_hex))
+        return fail("token_transfer_invalid");
+
+    const auto same_context = [&]() {
+        return wallet_open_ && !sync_incomplete_ &&
+            activeWalletScope() == scope && verified_zone_id_ == zone;
+    };
+
+    const auto discovery = nlohmann::json::parse(
+        wallet_discover_token(sender, definition), nullptr, false);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!discovery.is_object() ||
+        discovery.value("ok", false) != true)
+        return fail("token_discovery_failed");
+
+    if (discovery["accountId"] != sender ||
+        discovery["definitionId"] != definition ||
+        discovery["programId"] != program ||
+        discovery["zoneId"] != zone ||
+        discovery["programVerified"] != true)
+        return fail("token_deployment_unverified");
+
+    const auto signer = resolveSigningSource(
+        modules(), sender, field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signer || *signer != field::SigningSource::Software)
+        return fail("software_signer_required");
+
+    logos::CallError owned_error;
+    const auto owned =
+        loadOwnedAccounts(modules(), owned_error, keycard_account_id_);
+
+    if (!owned_error.ok() || !owned || !same_context())
+        return fail("wallet_context_unverified");
+
+    const auto source = field::findOwnedAccount(*owned, sender);
+
+    if (!source || source->account_kind != field::AccountKind::Public)
+        return fail("token_sender_not_owned_public");
+
+    const auto destination = field::findOwnedAccount(*owned, recipient);
+
+    if (destination &&
+        destination->account_kind != field::AccountKind::Public)
+        return fail("token_recipient_not_public");
+
+    logos::CallError sender_error;
+    const auto sender_raw = modules().lez_core.get_account_public(
+        sender, &sender_error);
+
+    if (!sender_error.ok() || !same_context())
+        return fail("token_sender_unverified");
+
+    logos::CallError recipient_error;
+    const auto recipient_raw = modules().lez_core.get_account_public(
+        recipient, &recipient_error);
+
+    if (!recipient_error.ok() || !same_context())
+        return fail("token_recipient_unverified");
+
+    if (const auto error = field::tokenTransferAccountError(
+            sender_raw, recipient_raw, sender, recipient,
+            definition, program, amount_le16_hex))
+        return fail(error);
+
+    return diagnosticDump("preflight_token_transfer",
+        nlohmann::json{
+            {"ok", true},
+            {"accountId", sender},
+            {"destinationAccountId", recipient},
+            {"definitionId", definition},
+            {"programId", program},
+            {"zoneId", zone},
+            {"amountLe16Hex", amount_le16_hex},
+            {"previewSupported", false},
+            {"executionSupported", false}
+        });
+}
+
+std::string FieldWalletModule::wallet_discover_token(
+    const std::string& account_id,
+    const std::string& definition_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_discover_token"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("discover_token", account_read.status);
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("discover_token",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("approval_not_authorized");
+
+    if (!wallet_open_)
+        return fail("wallet_not_open");
+
+    if (!field::isAccountIdHex(account_id))
+        return fail("invalid_account_id");
+
+    if (!field::isAccountIdHex(definition_id))
+        return fail("invalid_definition_id");
+
+    if (!field::detail::isLowerHexString(verified_zone_id_, 64))
+        return fail("token_zone_unverified");
+
+    std::string lower_id = definition_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    std::string lower_account = account_id;
+    for (char& c : lower_account) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    const auto same_context = [&]() {
+        return wallet_open_ &&
+            verified_zone_id_ == zone &&
+            activeWalletScope() == scope;
+    };
+
+    logos::CallError error;
+    const auto owned =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok() || !owned.has_value())
+        return fail("lez_error");
+
+    const auto selected =
+        field::findOwnedAccount(*owned, lower_account);
+
+    if (!selected.has_value())
+        return fail("account_not_owned");
+
+    if (selected->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+
+    const auto definition_account =
+        field::findOwnedAccount(*owned, lower_id);
+
+    if (definition_account &&
+        definition_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    logos::CallError definition_error;
+    const auto raw = modules().lez_core.get_account_public(
+        lower_id, &definition_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!definition_error.ok())
+        return fail("lez_error");
+
+    if (!field::isLezPublicAccountJson(raw))
+        return fail("token_account_malformed");
+
+    const auto definition_state = nlohmann::json::parse(raw);
+
+    std::string program_id;
+    std::optional<field::FungibleTokenDefinition> definition;
+
+    for (const auto& actor : definition_state["actor_states"]) {
+        const auto candidate = actor["program"].get<std::string>();
+
+        const auto decoded =
+            field::discoverTokenDefinition(raw, candidate);
+
+        if (!decoded)
+            continue;
+
+        if (definition)
+            return fail("token_actor_ambiguous");
+
+        definition = decoded;
+        program_id = candidate;
+    }
+
+    if (!definition)
+        return fail("token_definition_invalid");
+
+    const auto program_account =
+        field::findOwnedAccount(*owned, program_id);
+
+    if (program_account &&
+        program_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+
+    logos::CallError program_error;
+    const auto program = modules().lez_core.get_account_public(
+        program_id, &program_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    if (!program_error.ok() ||
+        !field::hasCompatibleProgramHeader(program))
+        return fail("token_program_incompatible");
+
+    const auto registry =
+        field::loadTokenProgramRegistry(instancePersistencePath());
+
+    const bool program_verified = registry.has_value() &&
+        field::matchesTrustedTokenProgram(
+            *registry, zone, program_id, program);
+
+
+    logos::CallError holding_error;
+    const auto holding_raw = modules().lez_core.get_account_public(
+        lower_account, &holding_error);
+
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    const auto holding = field::inspectTokenHolding(
+        holding_error.ok() ? holding_raw : std::string(),
+        lower_id, program_id);
+
+    nlohmann::json out = {
+        {"accountId", lower_account},
+        {"holdingStatus", holding.status},
+        {"ok", true},
+        {"zoneId", zone},
+        {"definitionId", lower_id},
+        {"programId", program_id},
+        {"programVerified", program_verified},
+        {"previewSupported", program_verified &&
+            field::kTokenInitializationPreviewEnabled},
+        {"name", definition->name},
+        {"totalSupplyRaw",
+            field::tokenQuantityDecimal(definition->supply_le)},
+        {"mintable", definition->authority_known
+            ? nlohmann::json(definition->authority.has_value())
+            : nlohmann::json(nullptr)},
+        {"executionSupported", program_verified &&
+            field::kTokenInitializationPreviewEnabled &&
+            field::kTokenInitializationSubmissionEnabled}
+    };
+
+    if (holding.balance_raw)
+        out["balanceRaw"] = *holding.balance_raw;
+
+    return diagnosticDump("discover_token", out);
+}
+
 std::string FieldWalletModule::wallet_create_public_account()
 {
     if (auto refused = refuseIfNotOperational("wallet_create_public_account"))
@@ -2399,6 +3097,12 @@ std::string FieldWalletModule::wallet_create_public_account()
         out["code"] = "approval_not_authorized";
         return diagnosticDump("create_public_account", out);
     }
+
+    // Account creation writes the LEZ wallet: never alongside an execution,
+    // review or wallet change. The wallet checks below run under the slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_public_account");
 
     if (!wallet_open_) {
         out["ok"] = false;
@@ -2446,6 +3150,12 @@ std::string FieldWalletModule::wallet_create_private_account()
         out["code"] = "approval_not_authorized";
         return diagnosticDump("create_private_account", out);
     }
+
+    // Account creation writes the LEZ wallet: never alongside an execution,
+    // review or wallet change. The wallet checks below run under the slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("create_private_account");
 
     if (!wallet_open_) {
         out["ok"] = false;
@@ -2650,6 +3360,110 @@ std::string FieldWalletModule::provider_get_balance(
     return out.dump();
 }
 
+std::string FieldWalletModule::wallet_prepare_token_initialization(
+    const std::string& account_id,
+    const std::string& definition_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_token_initialization"))
+        return *refused;
+
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_token_initialization");
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("prepare_token_initialization",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("prepare_token_initialization");
+
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+
+    if (!wallet_open_ || scope.empty() ||
+        !provider_state_.ready() || !transaction_state_.ready())
+        return fail("wallet_not_ready");
+
+    field::TransactionRequest candidate;
+    candidate.origin = field::TransactionOrigin::Wallet;
+    candidate.kind = field::TransactionRequestKind::TokenInitializeHolding;
+    candidate.account_kind = field::AccountKind::Public;
+    candidate.signing_source = field::SigningSource::Software;
+    candidate.wallet_storage_path = scope;
+    candidate.account_id = account_id;
+    candidate.token_definition_id = definition_id;
+    const auto discovery = nlohmann::json::parse(
+        wallet_discover_token(account_id, definition_id),
+        nullptr, false);
+
+    if (!discovery.is_object() ||
+        discovery.value("ok", false) != true)
+        return fail("token_discovery_failed");
+
+    if (!discovery.contains("programId") ||
+        !discovery["programId"].is_string() ||
+        discovery.value("accountId", std::string()) != account_id ||
+        discovery.value("definitionId", std::string()) != definition_id ||
+        discovery.value("zoneId", std::string()) != zone)
+        return fail("token_discovery_mismatch");
+
+    candidate.token_program_id =
+        discovery["programId"].get<std::string>();
+
+    if (!field::buildTokenInitializationPlan(candidate, zone))
+        return fail("invalid_request");
+
+    if (!discovery.contains("programVerified") ||
+        discovery["programVerified"] != true)
+        return fail("token_program_unverified");
+
+    if (discovery.value("holdingStatus", std::string()) != "not_initialized")
+        return fail("holding_not_initializable");
+
+    const auto signer = resolveSigningSource(
+        modules(), account_id, field::AccountKind::Public,
+        keycard_account_id_);
+
+    if (!signer || *signer != field::SigningSource::Software)
+        return fail("software_signer_required");
+
+    if (!wallet_open_ || sync_incomplete_ ||
+        activeWalletScope() != scope || verified_zone_id_ != zone)
+        return fail("wallet_context_changed");
+
+    std::optional<std::uint64_t> blocking;
+
+    const auto id = transaction_state_.createWalletTokenInitializeHolding(
+        account_id, definition_id, candidate.token_program_id,
+        scope, &blocking);
+
+    if (!id) {
+        if (blocking)
+            return diagnosticDump("prepare_token_initialization",
+                nlohmann::json{
+                    {"ok", false},
+                    {"code", "holding_request_conflict"},
+                    {"equivalentRequestId", *blocking}
+                });
+        return fail("request_failed");
+    }
+
+    return diagnosticDump("prepare_token_initialization",
+        nlohmann::json{
+            {"ok", true},
+            {"requestId", *id},
+            {"kind", "token_initialize_holding"},
+            {"accountId", account_id},
+            {"tokenDefinitionId", definition_id},
+            {"tokenProgramId", candidate.token_program_id}
+        });
+}
+
 std::string FieldWalletModule::wallet_prepare_public_transfer(
     const std::string& account_id,
     const std::string& destination_account_id,
@@ -2659,7 +3473,42 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("wallet_prepare_public_transfer");
+    return preparePublicTransferRequest(
+        account_id, destination_account_id, std::string(), amount_le16_hex);
+}
 
+// First-credit variant: the destination is also named by its canonical
+// initial key (66 hex: type byte and commitment), which must derive
+// destination_account_id. Preview, final dry run and submission then carry
+// it as admission evidence. Duplicate protection is unchanged: the key is
+// not part of the transfer identity.
+std::string FieldWalletModule::wallet_prepare_public_transfer_with_initial_key(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& destination_initial_key,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_public_transfer_with_initial_key"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_public_transfer_with_initial_key");
+    if (!field::verifiedInitialKeyCommitment(destination_initial_key,
+                                             destination_account_id)) {
+        nlohmann::json out;
+        out["ok"] = false;
+        out["code"] = "initial_key_mismatch";
+        return diagnosticDump("prepare_public_transfer", out);
+    }
+    return preparePublicTransferRequest(
+        account_id, destination_account_id, destination_initial_key, amount_le16_hex);
+}
+
+std::string FieldWalletModule::preparePublicTransferRequest(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& destination_initial_key,
+    const std::string& amount_le16_hex)
+{
     nlohmann::json out;
 
     const logos::LogosCaller caller = logos::currentCaller();
@@ -2683,7 +3532,14 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
             caller,
             account_id,
             destination_account_id,
-            amount_le16_hex)) {
+            amount_le16_hex) ||
+        (!destination_initial_key.empty() &&
+         !field::mayPrepareWalletPublicTransferWithInitialKey(
+            caller,
+            account_id,
+            destination_account_id,
+            destination_initial_key,
+            amount_le16_hex))) {
         out["ok"] = false;
         out["code"] = "invalid_request";
         return diagnosticDump("prepare_public_transfer", out);
@@ -2701,17 +3557,29 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return diagnosticDump("prepare_public_transfer", out);
     }
 
+    // Refused, atomically with the creation, when an equivalent transfer
+    // (same wallet, sender, recipient, asset, route and amount) is
+    // executing, submitted or has an unknown outcome: a new request ID must
+    // not bypass the protection on the earlier one.
+    std::optional<std::uint64_t> equivalent;
     const auto request_id =
         transaction_state_.createWalletPublicTransfer(
             account_id,
             destination_account_id,
             amount_le16_hex,
             *signing_source,
-            wallet_scope);
+            wallet_scope,
+            &equivalent,
+            destination_initial_key);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
-        out["code"] = "request_failed";
+        if (equivalent.has_value()) {
+            out["code"] = "equivalent_transfer_unresolved";
+            out["equivalentRequestId"] = *equivalent;
+        } else {
+            out["code"] = "request_failed";
+        }
         return diagnosticDump("prepare_public_transfer", out);
     }
 
@@ -3320,6 +4188,9 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         std::string type;
 
         switch (request.kind) {
+        case field::TransactionRequestKind::TokenTransfer:
+        case field::TransactionRequestKind::TokenInitializeHolding:
+            continue;
         case field::TransactionRequestKind::PublicNativeTransfer:
             type = "public_native_transfer";
             break;
@@ -3459,8 +4330,12 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
 
         requests.push_back({
             {"requestId", request.id},
+            {"kind", field::transactionKindName(request.kind)},
+            {"tokenDefinitionId", request.token_definition_id},
+            {"tokenProgramId", request.token_program_id},
             {"accountId", request.account_id},
             {"destinationAccountId", request.destination_account_id},
+            {"destinationInitialKey", request.destination_initial_key},
             {"amountLe16Hex", request.amount_le16_hex},
             {"signingSource",
                 request.signing_source == field::SigningSource::Keycard
@@ -3511,10 +4386,14 @@ std::string FieldWalletModule::wallet_get_transaction_status(
 
     out["ok"] = true;
     out["requestId"] = request->id;
+    out["kind"] = field::transactionKindName(request->kind);
+    out["tokenDefinitionId"] = request->token_definition_id;
+    out["tokenProgramId"] = request->token_program_id;
     out["accountId"] = request->account_id;
     out["destinationAccountId"] =
         request->destination_account_id;
     out["amountLe16Hex"] = request->amount_le16_hex;
+    out["destinationInitialKey"] = request->destination_initial_key;
     out["signingSource"] =
         request->signing_source == field::SigningSource::Keycard
             ? "keycard"
@@ -3618,6 +4497,12 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("review_transfer");
+
     const std::string wallet_scope = activeWalletScope();
 
     if (!transaction_state_.ready() || wallet_scope.empty()) {
@@ -3647,6 +4532,25 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
+    if (const auto equivalent =
+            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+        out["ok"] = false;
+        out["code"] = "equivalent_transfer_unresolved";
+        out["equivalentRequestId"] = *equivalent;
+        return diagnosticDump("review_transfer", out);
+    }
+
+    const bool token_initialization =
+        request->kind == field::TransactionRequestKind::TokenInitializeHolding;
+
+    if ((!token_initialization &&
+         request->kind != field::TransactionRequestKind::PublicNativeTransfer) ||
+        request->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "fee_preview_route_unsupported";
+        return diagnosticDump("review_transfer", out);
+    }
+
     logos::CallError ready_error;
 
     if (!lezDependencyReady(modules(), ready_error)) {
@@ -3655,48 +4559,123 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Wallet defaults for the fee; dry_run = true. The pinned parameters
-    // come from this review at execution time.
-    logos::CallError error;
-    const std::string lez_result =
-        runLezTransfer(modules(), *request, "", true, error);
+    const auto token_zone = verified_zone_id_;
+    std::optional<field::TokenInitializationPlan> token_plan;
 
-    if (!error.ok() || lez_result.empty()) {
+    if (token_initialization) {
+        if (!kTokenInitializationPreviewEnabled) {
+            out["ok"] = false;
+            out["code"] = "token_preview_disabled";
+            return diagnosticDump("review_transfer", out);
+        }
+
+        token_plan = field::buildTokenInitializationPlan(
+            *request, verified_zone_id_);
+
+        if (!token_plan) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_invalid";
+            return diagnosticDump("review_transfer", out);
+        }
+
+        const auto discovered = nlohmann::json::parse(
+            wallet_discover_token(
+                request->account_id, request->token_definition_id),
+            nullptr, false);
+
+        if (!discovered.is_object() ||
+            !discovered.contains("ok") ||
+            discovered["ok"] != true ||
+            !discovered.contains("accountId") ||
+            discovered["accountId"] != request->account_id ||
+            !discovered.contains("definitionId") ||
+            discovered["definitionId"] != request->token_definition_id ||
+            !discovered.contains("programId") ||
+            discovered["programId"] != request->token_program_id ||
+            !discovered.contains("programVerified") ||
+            discovered["programVerified"] != true ||
+            !discovered.contains("zoneId") ||
+            discovered["zoneId"] != token_zone ||
+            !discovered.contains("holdingStatus") ||
+            discovered["holdingStatus"] != "not_initialized" ||
+            activeWalletScope() != wallet_scope ||
+            verified_zone_id_ != token_zone ||
+            sync_incomplete_) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_state_changed";
+            return diagnosticDump("review_transfer", out);
+        }
+    }
+
+    // Durable safety barrier before the simulation: a dry run must never
+    // broadcast, but if one did, or the call is interrupted, the request is
+    // already journaled as Executing and is recovered as Indeterminate; it
+    // is never executed afterwards. A failed save sends nothing.
+    if (!transaction_state_.beginExecution(request_id)) {
         out["ok"] = false;
-        out["code"] = "fee_review_unavailable";
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
+        out["code"] = transaction_state_.isQuarantined(request_id) ||
+                transaction_state_.executionUnsafe()
+            ? "request_quarantined"
+            : equivalent.has_value() ? "equivalent_transfer_unresolved"
+            : "persistence_failed";
+        if (equivalent.has_value())
+            out["equivalentRequestId"] = *equivalent;
         return diagnosticDump("review_transfer", out);
     }
 
-    const field::FeeReviewResult parsed = field::parseFeeReview(lez_result);
+    // Dry run with an explicit zero tip; gas limit and maximum fee are
+    // measured, then pinned from this review at execution.
+    logos::CallError error;
+    const std::string lez_result = simulateLezTransfer(
+        modules(), *request, field::publicPreviewFeeParamsJson(), error, token_plan);
 
-    if (parsed.error == field::FeeReviewError::CarriesTransactionHash) {
-        // A dry run must never yield a hash. Treat it as a possible
-        // broadcast: record the request as indeterminate, never retry.
-        if ((!transaction_state_.beginExecution(request_id) ||
-             !transaction_state_.markIndeterminate(request_id, lez_result)) &&
+    const field::RefreshClassification preview =
+        field::classifyPreviewOutcome(error.ok(), lez_result);
+
+    if (preview.outcome == field::RefreshOutcome::Indeterminate) {
+        // Transport failure, malformed reply, no proof of a dry run, or a
+        // transaction hash: possibly broadcast. The full reply (with any
+        // hash) is journaled; if that fails, the durable Executing record
+        // and the quarantine sidecar keep it blocked.
+        if (!transaction_state_.markIndeterminate(request_id, lez_result) &&
             !transaction_state_.quarantine(request_id, lez_result))
             out["quarantine"] = "not_durable";
         out["ok"] = false;
-        out["code"] = "dry_run_returned_tx_hash";
+        out["code"] = preview.code;
         out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    if (!parsed.review.has_value()) {
+    // A proven dry run: nothing was sent. Persist the review only if it is
+    // a public, zero-tip fee paid by the sender with a valid height and a
+    // consistent reserve; otherwise just return to Pending.
+    const char* invalid = preview.outcome == field::RefreshOutcome::NotSent
+        ? nullptr
+        : field::previewFeeSafetyError(*request, *preview.review);
+
+    if (preview.outcome == field::RefreshOutcome::NotSent || invalid) {
+        const bool restored = transaction_state_.abortUnsentExecution(request_id);
         out["ok"] = false;
-        out["code"] = parsed.detail_code.empty()
-            ? std::string(field::feeReviewErrorCode(parsed.error))
-            : parsed.detail_code;
+        out["code"] = !restored ? std::string("persistence_failed")
+            : invalid ? std::string(invalid) : preview.code;
+        if (!restored)
+            out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    if (!transaction_state_.attachFeeReview(request_id, wallet_scope, *parsed.review)) {
+    if (!transaction_state_.completeUnsentPreview(request_id, wallet_scope, *preview.review)) {
+        // Still Executing in memory and on disk: blocked, and recovered as
+        // Indeterminate after a restart. Try to return it to Pending.
+        const bool restored = transaction_state_.abortUnsentExecution(request_id);
         out["ok"] = false;
-        out["code"] = "fee_review_not_saved";
+        out["code"] = restored ? "fee_review_not_saved" : "persistence_failed";
+        if (!restored)
+            out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
     }
 
-    const field::FeeReview& review = *parsed.review;
+    const field::FeeReview& review = *preview.review;
     nlohmann::json shown = {
         {"kind", review.fee.kind == field::FeeKind::Public ? "public" : "private"},
         {"maxCharge", field::maxCharge(review)},
@@ -3754,6 +4733,12 @@ std::string FieldWalletModule::wallet_bind_zone(
         out["code"] = "permission_denied";
         return diagnosticDump("bind_zone", out);
     }
+
+    // Authorized callers only: no wallet, zone or fee review change while
+    // an execution or another review holds the exclusive slot.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("bind_zone");
 
     if (!wallet_open_ || current_config_path_.empty()) {
         out["ok"] = false;
@@ -4030,6 +5015,24 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // Testnet-only build: also refused outside its intended environment
+    // (explicit opt-in, disposable wallet, reviewed testnet zone, and the
+    // live isolation checkpoint of this session). Re-read on every call: it
+    // is checked here, again right before the durable Executing barrier and
+    // again right before submission.
+    const auto testnetGate = [this]() -> const char* {
+        return field::configuredSubmissionRefusal(
+            field::kTransactionSubmissionEnabled,
+            testnetSubmissionEnvironment(
+                modules(), wallet_open_, current_config_path_, current_storage_path_,
+                verified_zone_id_));
+    };
+    if (const char* refused = testnetGate()) {
+        out["ok"] = false;
+        out["code"] = refused;
+        return diagnosticDump("execute_transaction", out);
+    }
+
     // No submission without a reviewed zone pin that the wallet is bound to.
     if (verified_zone_id_.empty()) {
         out["ok"] = false;
@@ -4060,10 +5063,59 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    if (const auto equivalent =
+            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+        out["ok"] = false;
+        out["code"] = "equivalent_transfer_unresolved";
+        out["equivalentRequestId"] = *equivalent;
+        return diagnosticDump("execute_transaction", out);
+    }
+
     if (request->origin != required_origin) {
         out["ok"] = false;
         out["code"] = "transaction_origin_mismatch";
         return diagnosticDump("execute_transaction", out);
+    }
+
+    // Execution eligibility policy: wallet origin, persisted software
+    // signing authority and a supported public-to-public route only. Checked
+    // before any execution-related LEZ call; the checks below still apply.
+    const char* eligibility_error = nullptr;
+    const std::optional<field::EligibleExecution> eligible =
+        field::checkExecutionEligibility(
+            *request, required_origin, keycard_pin != nullptr,
+            &eligibility_error);
+
+    if (!eligible.has_value()) {
+        out["ok"] = false;
+        out["code"] = eligibility_error ? eligibility_error : "execution_route_unsupported";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Serialization: one execution (including its final fee re-check) at a
+    // time across all requests, never alongside a review dry run or a wallet
+    // lifecycle change. Held until the outcome is recorded. A re-entrant
+    // call while LEZ Core is busy is refused, not queued.
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired()) {
+        out["ok"] = false;
+        out["code"] = "operation_in_progress";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Revalidate after acquiring the slot: the request and the wallet may
+    // have changed between the first read and here.
+    {
+        const auto current = transaction_state_.find(request_id);
+        if (!current.has_value() ||
+            !field::executionRequestUnchanged(*request, *current) ||
+            current->status != field::TransactionRequestStatus::Pending ||
+            transaction_state_.isQuarantined(request_id) ||
+            !wallet_open_) {
+            out["ok"] = false;
+            out["code"] = "request_changed";
+            return diagnosticDump("execute_transaction", out);
+        }
     }
 
     if ((required_origin == field::TransactionOrigin::Wallet &&
@@ -4114,7 +5166,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     } else if (required_origin ==
                field::TransactionOrigin::Wallet) {
-        if (!field::isValidWalletExecutionRequest(*request)) {
+        if (!field::isValidWalletExecutionRequest(*request) &&
+            !field::isValidTokenInitializationRequest(*request)) {
             out["ok"] = false;
             out["code"] = "wallet_request_invalid";
             return diagnosticDump("execute_transaction", out);
@@ -4182,6 +5235,56 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     }
 
+    const auto token_zone = verified_zone_id_;
+    std::optional<field::TokenInitializationPlan> token_plan;
+
+    const auto tokenStateCurrent = [&]() {
+        if (!token_plan)
+            return false;
+
+        const auto discovered = nlohmann::json::parse(
+            wallet_discover_token(
+                request->account_id, request->token_definition_id),
+            nullptr, false);
+
+        return discovered.is_object() &&
+            discovered.contains("ok") &&
+            discovered["ok"] == true &&
+            discovered.contains("accountId") &&
+            discovered["accountId"] == request->account_id &&
+            discovered.contains("definitionId") &&
+            discovered["definitionId"] == request->token_definition_id &&
+            discovered.contains("programId") &&
+            discovered["programId"] == request->token_program_id &&
+            discovered.contains("programVerified") &&
+            discovered["programVerified"] == true &&
+            discovered.contains("zoneId") &&
+            discovered["zoneId"] == token_zone &&
+            discovered.contains("holdingStatus") &&
+            discovered["holdingStatus"] == "not_initialized" &&
+            activeWalletScope() == request->wallet_storage_path &&
+            verified_zone_id_ == token_zone &&
+            !sync_incomplete_;
+    };
+
+    if (request->kind == field::TransactionRequestKind::TokenInitializeHolding) {
+        if (!kTokenInitializationPreviewEnabled ||
+            !kTokenInitializationSubmissionEnabled) {
+            out["ok"] = false;
+            out["code"] = "token_submission_disabled";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        token_plan = field::buildTokenInitializationPlan(
+            *request, verified_zone_id_);
+
+        if (!token_plan || !tokenStateCurrent()) {
+            out["ok"] = false;
+            out["code"] = "token_initialization_state_changed";
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
     // Gate 4: execute only what was reviewed, at no more than the reviewed
     // fee. Unreachable while submission_disabled is enforced above.
     if (!request->fee_review.has_value()) {
@@ -4192,70 +5295,123 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
     const field::FeeReview& reviewed = *request->fee_review;
     const field::TransferRoute route = field::transferRouteFor(request->kind);
+    // The final dry run and the submission use these identical parameters.
+    const std::string pinned_fee_params =
+        field::pinnedFeeParamsJson(reviewed, route);
 
-    {
-        logos::CallError refresh_error;
-        const std::string refreshed =
-            runLezTransfer(modules(), *request, "", true, refresh_error);
-
-        if (!refresh_error.ok() || refreshed.empty()) {
-            out["ok"] = false;
-            out["code"] = "fee_review_refresh_failed";
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        const field::FeeReviewResult fresh = field::parseFeeReview(refreshed);
-
-        if (fresh.error == field::FeeReviewError::CarriesTransactionHash) {
-            if ((!transaction_state_.beginExecution(request_id) ||
-                 !transaction_state_.markIndeterminate(request_id, refreshed)) &&
-                !transaction_state_.quarantine(request_id, refreshed))
-                out["quarantine"] = "not_durable";
-            out["ok"] = false;
-            out["code"] = "dry_run_returned_tx_hash";
-            out["status"] = "indeterminate";
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        if (!fresh.review.has_value()) {
-            out["ok"] = false;
-            out["code"] = fresh.detail_code.empty()
-                ? std::string(field::feeReviewErrorCode(fresh.error))
-                : fresh.detail_code;
-            return diagnosticDump("execute_transaction", out);
-        }
-
-        const field::FeeCheck changed =
-            field::checkFreshReview(reviewed, *fresh.review);
-
-        if (changed != field::FeeCheck::Match) {
-            out["ok"] = false;
-            out["code"] = "fee_review_changed";
-            out["reason"] = field::feeCheckCode(changed);
-            return diagnosticDump("execute_transaction", out);
-        }
+    // Fee safety on the stored review, before the barrier: an approved fee
+    // policy, public fee, zero tip, the sender as payer, within the ceiling.
+    const field::FeeSafetyPolicy fee_policy = field::productionFeeSafetyPolicy();
+    if (const char* fee_error =
+            field::reviewedFeeSafetyError(*request, reviewed, fee_policy)) {
+        out["ok"] = false;
+        out["code"] = fee_error;
+        return diagnosticDump("execute_transaction", out);
     }
 
+    // The live isolation checkpoint may have been revoked while the request
+    // was being checked; nothing has been sent yet.
+    if (const char* refused = testnetGate()) {
+        out["ok"] = false;
+        out["code"] = refused;
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Durable safety barrier: journal the request as Executing before the
+    // first call that could broadcast it. From here on a crash, or a result
+    // that cannot be recorded, leaves it Executing on disk, and the next
+    // start recovers it as Indeterminate; it is never retried. Executing
+    // also blocks cancellation, rejection and re-review of this request.
     if (!transaction_state_.beginExecution(request_id)) {
         // Either the request changed state concurrently, it is quarantined,
         // or the Executing record could not be made durable. Nothing was
         // sent in any case.
         const auto now = transaction_state_.find(request_id);
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
         out["ok"] = false;
         out["code"] = transaction_state_.isQuarantined(request_id) ||
                 transaction_state_.executionUnsafe()
             ? "request_quarantined"
+            : equivalent.has_value() ? "equivalent_transfer_unresolved"
             : now.has_value() && now->status == field::TransactionRequestStatus::Pending
                 ? "persistence_failed"
                 : "request_not_pending";
+        if (equivalent.has_value())
+            out["equivalentRequestId"] = *equivalent;
         return diagnosticDump("execute_transaction", out);
     }
 
+    {
+        logos::CallError refresh_error;
+        const std::string refreshed =
+            runEligibleTransfer(modules(), *eligible, pinned_fee_params,
+                                true, refresh_error, token_plan);
+
+        const field::RefreshClassification fresh =
+            field::classifyRefreshOutcome(refresh_error.ok(), refreshed, reviewed);
+
+        if (fresh.outcome == field::RefreshOutcome::Indeterminate) {
+            // Unverified: possibly broadcast. Stays blocked; if even that
+            // cannot be journaled, the durable Executing record and the
+            // quarantine sidecar keep it blocked across a restart.
+            if (!transaction_state_.markIndeterminate(request_id, refreshed) &&
+                !transaction_state_.quarantine(request_id, refreshed))
+                out["quarantine"] = "not_durable";
+            out["ok"] = false;
+            out["code"] = fresh.code;
+            out["status"] = "indeterminate";
+            out["requestId"] = request_id;
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        if (fresh.outcome == field::RefreshOutcome::NotSent) {
+            // Provably nothing was sent: back to Pending for a new review.
+            const bool restored =
+                transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? fresh.code : "persistence_failed";
+            if (!fresh.reason.empty())
+                out["reason"] = fresh.reason;
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
+
+        // A proven dry run at the pinned fee: check freshness, reserve
+        // consistency, the ceiling and that the sender can pay amount plus
+        // maximum fee. A balance read sends nothing, so any refusal here
+        // returns the request to Pending.
+        logos::CallError balance_error;
+        const std::string sender_balance =
+            modules().lez_core.get_balance(request->account_id, true, &balance_error);
+        const char* fee_error = !balance_error.ok() || sender_balance.empty()
+            ? "balance_unavailable"
+            : field::publicFeeSafetyError(
+                  *request, reviewed, *fresh.review, sender_balance, fee_policy);
+        // Immediately before submission: the session must still hold its
+        // live isolation checkpoint. The final dry run sent nothing, so a
+        // revoked or stale authorization returns the request to Pending.
+        if (!fee_error && token_plan && !tokenStateCurrent())
+            fee_error = "token_initialization_state_changed";
+
+        if (!fee_error)
+            fee_error = testnetGate();
+        if (fee_error) {
+            const bool restored =
+                transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? fee_error : "persistence_failed";
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
+    }
+
     logos::CallError error;
-    const std::string lez_result = runLezTransfer(
-        modules(), *request,
-        field::pinnedFeeParamsJson(reviewed, route),
-        false, error);
+    const std::string lez_result = runEligibleTransfer(
+        modules(), *eligible,
+        pinned_fee_params,
+        false, error, token_plan);
 
     const field::ExecutionClassification outcome =
         field::classifyExecutionOutcome(error.ok(), lez_result);
