@@ -318,3 +318,142 @@ LOGOS_TEST(token_initialization_requires_only_native_fee)
         check(review(), review("1005"), "999999", policy(), malformed),
         std::string("wallet_request_invalid"));
 }
+
+
+LOGOS_TEST(shielding_fee_policy_preserves_public_ceiling) {
+    const auto ordinary = field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
+    const auto shielding = field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer);
+
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(ordinary));
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(shielding));
+
+    LOGOS_ASSERT_TRUE(*ordinary.absolute_max_fee == "20000");
+    LOGOS_ASSERT_TRUE(*shielding.absolute_max_fee == "10000000");
+    LOGOS_ASSERT_TRUE(*ordinary.max_review_age_blocks == 2);
+    LOGOS_ASSERT_TRUE(*shielding.max_review_age_blocks == 2);
+}
+
+LOGOS_TEST(shielding_fee_policy_refuses_unsupported_routes) {
+    using Kind = field::TransactionRequestKind;
+
+    for (const auto kind : {
+            Kind::PrivateToPublicNativeTransfer,
+            Kind::PrivateToOwnedPrivateNativeTransfer,
+            Kind::TokenTransfer,
+            static_cast<Kind>(999)}) {
+        LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(
+            field::executionFeeSafetyPolicy(kind)));
+    }
+}
+
+LOGOS_TEST(shielding_fee_policy_checks_live_preview_and_balance) {
+    field::TransactionRequest request;
+    request.kind =
+        field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+    request.account_id = std::string(64, 'a');
+    request.destination_account_id = std::string(64, 'b');
+    request.amount_le16_hex = "10270000000000000000000000000000";
+
+    field::FeeReview review;
+    review.fee.kind = field::FeeKind::Public;
+    review.fee.payer =
+        *field::detail::base58AccountId(request.account_id);
+    review.fee.tip = "0";
+    review.fee.gas_limit = "10000000";
+    review.fee.max_fee = "8390525";
+    review.report.fee_state_height = "100";
+    review.report.fee_at_head = "5163400";
+    review.report.reserve_at_head = "8390525";
+
+    const auto ordinary = field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
+    const auto shielding = field::executionFeeSafetyPolicy(request.kind);
+
+    LOGOS_ASSERT_TRUE(
+        field::reviewedFeeSafetyError(request, review, shielding) == nullptr);
+
+    LOGOS_ASSERT_TRUE(
+        std::string(field::reviewedFeeSafetyError(
+            request, review, ordinary)) == "fee_exceeds_ceiling");
+
+    LOGOS_ASSERT_TRUE(
+        std::string(field::publicFeeSafetyError(
+            request, review, review, "995824", shielding)) ==
+            "insufficient_balance_for_fee");
+
+    LOGOS_ASSERT_TRUE(
+        field::publicFeeSafetyError(
+            request, review, review, "8400525", shielding) == nullptr);
+
+    review.fee.max_fee = "10000001";
+
+    LOGOS_ASSERT_TRUE(
+        std::string(field::reviewedFeeSafetyError(
+            request, review, shielding)) == "fee_exceeds_ceiling");
+}
+
+LOGOS_TEST(publicly_paid_proof_pins_execution_gas_without_double_counting)
+{
+    field::FeeReview review;
+    review.fee.kind = field::FeeKind::Public;
+    review.fee.payer = std::string(32, '1');
+    review.fee.tip = "0";
+    review.fee.gas_limit =
+        std::to_string(field::kPrivateVerifyGas + 1234ULL);
+    review.fee.max_fee = "8390525";
+
+    const auto params = nlohmann::json::parse(
+        field::pinnedFeeParamsJson(
+            review, field::TransferRoute::PrivacyPreserving));
+
+    LOGOS_ASSERT_EQ(params.at("gas_limit").get<std::string>(),
+                    std::string("1234"));
+    LOGOS_ASSERT_EQ(params.at("max_fee").get<std::string>(),
+                    review.fee.max_fee);
+    LOGOS_ASSERT_EQ(params.at("payer").get<std::string>(),
+                    review.fee.payer);
+    LOGOS_ASSERT_TRUE(params.at("payer_is_public").get<bool>());
+
+    // LEZ reconstructs exactly the reviewed total.
+    LOGOS_ASSERT_EQ(
+        std::stoull(params.at("gas_limit").get<std::string>()) +
+            field::kPrivateVerifyGas,
+        std::stoull(review.fee.gas_limit));
+}
+
+LOGOS_TEST(publicly_paid_proof_rejects_invalid_reviewed_gas)
+{
+    field::FeeReview review;
+    review.fee.kind = field::FeeKind::Public;
+
+    for (const auto& invalid : {
+            std::string(""),
+            std::string("-1"),
+            std::string("18446744073709551616"),
+            std::to_string(field::kPrivateVerifyGas - 1ULL)}) {
+        review.fee.gas_limit = invalid;
+        LOGOS_ASSERT_TRUE(field::pinnedFeeParamsJson(
+            review, field::TransferRoute::PrivacyPreserving).empty());
+    }
+}
+
+LOGOS_TEST(ordinary_public_fee_pinning_preserves_full_gas_limit)
+{
+    field::FeeReview review;
+    review.fee.kind = field::FeeKind::Public;
+    review.fee.gas_limit = "1234";
+    review.fee.max_fee = "6786";
+    review.fee.tip = "0";
+
+    const auto params = nlohmann::json::parse(
+        field::pinnedFeeParamsJson(
+            review, field::TransferRoute::PublicTransaction));
+
+    LOGOS_ASSERT_EQ(params.at("gas_limit").get<std::string>(),
+                    review.fee.gas_limit);
+    LOGOS_ASSERT_EQ(params.at("max_fee").get<std::string>(),
+                    review.fee.max_fee);
+    LOGOS_ASSERT_FALSE(params.contains("payer"));
+}

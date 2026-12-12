@@ -65,6 +65,8 @@ public:
     std::string wallet_list_accounts();
 
     /// Read the balance of one account owned by this wallet for Field Wallet UI.
+    std::string wallet_sync(const std::string& expected_storage_path);
+
     std::string wallet_get_balance(
         const std::string& account_id);
 
@@ -120,6 +122,12 @@ public:
     std::string wallet_prepare_token_initialization(
         const std::string& account_id,
         const std::string& definition_id);
+
+    // Prepare a public-to-owned-private native transfer without submission.
+    std::string wallet_prepare_shielding_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
 
     std::string wallet_prepare_public_transfer(
         const std::string& account_id,

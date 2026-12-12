@@ -104,6 +104,7 @@ Item {
         // Wallet-owned execution (executeWalletSend), separate from the
         // provider approval path counted by executes.
         property bool walletExecutionAvailable: false
+        property bool walletShieldingAvailable: false
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -112,6 +113,8 @@ Item {
             executionAvailabilityRefreshes++
             if (queuedExecutionStatus !== null) {
                 walletExecutionAvailable = queuedExecutionStatus.available
+                walletShieldingAvailable =
+                    queuedExecutionStatus.shielding === true
                 walletExecutionBlocker = queuedExecutionStatus.blocker
                 queuedExecutionStatus = null
             }
@@ -197,6 +200,7 @@ Item {
             walletBusy = true
         }
         function refreshWallet() {}
+        function refreshAssets() { refreshWallet() }
         function refreshKeycard() {}
         function refreshApprovals() {}
         function refreshPendingWalletTransactions() {}
@@ -315,6 +319,7 @@ Item {
             fakeBackend.pendingOpens = []
             fakeBackend.openAttempts = 0
             fakeBackend.walletExecutionAvailable = false
+            fakeBackend.walletShieldingAvailable = false
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
@@ -909,6 +914,7 @@ Item {
             send.reviewing = true
             send.preparationRequested = true
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -917,6 +923,57 @@ Item {
             tryVerify(function() { return send.feeReview !== null })
             return send
         }
+        function test_shieldingConfirmationRequiresExplicitCapability() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            var originalAccounts = fakeBackend.accountsJson
+
+            try {
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({
+                    accountId: sendRecipientId,
+                    accountKind: "private"
+                })
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+
+                verify(send.ownedPrivateRecipient)
+                verify(!findChild(view, "sendInitialKeyField").visible)
+
+                // A public request must not match a private recipient.
+                verify(send.preparedTransaction === null)
+
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "public_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+
+                verify(send.preparedTransaction !== null)
+                verify(send.feeReview !== null)
+                verify(!send.canConfirm)
+
+                var executions = fakeBackend.walletExecutes
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions)
+
+                fakeBackend.walletShieldingAvailable = true
+                verify(send.canConfirm)
+
+                fakeBackend.walletShieldingAvailable = false
+                verify(!send.canConfirm)
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions)
+
+                fakeBackend.walletShieldingAvailable = true
+                verify(send.canConfirm)
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions + 1)
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
         function test_confirmationShowsEveryAmountBeforeConfirming() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
@@ -1240,6 +1297,7 @@ Item {
             send.reviewing = true
             send.preparationRequested = true
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -1795,11 +1853,13 @@ Item {
             compare(fakeBackend.prepareCalls[0][3], "1000000000")
             // The prepared request must carry the same key.
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
                 destinationInitialKey: "", amountLe16Hex: "00ca9a3b000000000000000000000000",
                 signingSource: "software", status: "pending"})
             verify(send.preparedTransaction === null)
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: zerosId,
                 destinationInitialKey: "0".repeat(66), amountLe16Hex: "00ca9a3b000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -1871,6 +1931,7 @@ Item {
             verify(!check.visible)
             // Even if a stale review value arrived, nothing can be confirmed.
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -1915,6 +1976,7 @@ Item {
             // Pending in the journal: the backend restores the prepared
             // request; confirmation still needs a fresh review.
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})

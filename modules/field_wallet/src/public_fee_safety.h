@@ -54,6 +54,29 @@ inline FeeSafetyPolicy productionFeeSafetyPolicy()
     return policy;
 }
 
+// Experimental testnet shielding ceiling: 0.01 TestToken.
+// Public transfer limits remain unchanged. Unsupported routes receive
+// an unapproved policy and cannot inherit either ceiling.
+inline constexpr const char* kTestnetShieldingMaxFee = "10000000";
+
+inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
+{
+    switch (kind) {
+    case TransactionRequestKind::PublicNativeTransfer:
+    case TransactionRequestKind::TokenInitializeHolding:
+        return productionFeeSafetyPolicy();
+
+    case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer: {
+        auto policy = productionFeeSafetyPolicy();
+        policy.absolute_max_fee = std::string(kTestnetShieldingMaxFee);
+        return policy;
+    }
+
+    default:
+        return {};
+    }
+}
+
 inline bool feeSafetyPolicyApproved(const FeeSafetyPolicy& policy)
 {
     return policy.max_review_age_blocks.has_value() &&

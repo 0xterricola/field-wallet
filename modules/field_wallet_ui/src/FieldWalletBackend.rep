@@ -65,6 +65,7 @@ class FieldWalletBackend
     // (submission master switch, approved fee policy). Execution re-checks
     // every gate in the core; this only explains why confirmation is off.
     PROP(bool walletExecutionAvailable READONLY)
+    PROP(bool walletShieldingAvailable READONLY)
     PROP(QString walletExecutionBlocker READONLY)
     // Wallet-owned execution of the prepared, fee-reviewed request through
     // wallet_execute_transaction (never the provider approval endpoint).
@@ -133,6 +134,7 @@ class FieldWalletBackend
     SLOT(void clearTokenDiscovery())
     SLOT(void preflightTokenTransfer(QString recipientAddress, QString amountRaw))
     SLOT(void clearTokenTransferPreflight())
+    SLOT(void refreshAssets())
     SLOT(void refreshTrackedAssets())
     SLOT(void trackDiscoveredToken())
     SLOT(void removeTrackedAsset(QString account, QString zone, QString program, QString definition))

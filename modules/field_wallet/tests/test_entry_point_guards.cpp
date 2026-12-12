@@ -92,6 +92,7 @@ LOGOS_TEST(account_inventory_endpoints_hold_a_verified_read_guard)
 {
     for (const std::string method : {
              "wallet_status", "wallet_list_accounts", "wallet_get_balance",
+             "wallet_sync",
              "provider_get_accounts", "provider_get_balance"}) {
         const auto start = kModuleSource.find("std::string FieldWalletModule::" + method + "(");
         LOGOS_ASSERT_TRUE(start != std::string::npos);
@@ -235,7 +236,7 @@ LOGOS_TEST(execution_reaches_lez_only_through_the_eligibility_policy)
     LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer("), std::size_t(2));
 }
 
-LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
+LOGOS_TEST(only_the_eligible_path_can_submit_supported_transfers)
 {
     // Every LEZ transfer call in the module is in one of the two helpers.
     // (Wallet public transfers go through publicTransferCall, which picks
@@ -255,16 +256,67 @@ LOGOS_TEST(only_the_eligible_path_can_submit_and_only_public_transfers)
     LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_"), std::size_t(2));
     LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public("), std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(publicCall, "lez_core.transfer_public_with_initial_key("), std::size_t(1));
-    // The eligible path takes the policy's token and only reaches public transfers.
+    // The eligible path takes the policy's token and permits only explicit routes.
     LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
                       kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
-    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_shielded_owned("),
+                    std::size_t(1));
+    LOGOS_ASSERT_TRUE(eligible.find("!field::kShieldingSubmissionEnabled") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletShieldingRequest(request)") !=
+                      std::string::npos);
+    LOGOS_ASSERT_EQ(countOf(eligible,
+                    "fee_params_json, dry_run, &error,\n"
+                    "            dry_run ? 0 : kShieldingProofTimeoutMs)"),
+                    std::size_t(1));
+    LOGOS_ASSERT_TRUE(eligible.find(
+        "constexpr int kShieldingProofTimeoutMs = 15 * 60 * 1000;") !=
+                      std::string::npos);
     LOGOS_ASSERT_EQ(countOf(eligible, "publicTransferCall("), std::size_t(1));
     // The preview simulation is always a dry run.
     LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(3));
     LOGOS_ASSERT_EQ(countOf(simulate, "publicTransferCall(logos_modules, request, fee_params_json, true, error)"),
                     std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
+}
+
+LOGOS_TEST(shielding_execution_revalidates_ownership_and_fee_policy)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+
+    const auto ownership =
+        impl.find("if (shielding && !shieldingStateCurrent())");
+    const auto policy =
+        impl.find("field::executionFeeSafetyPolicy(request->kind)");
+    const auto barrier =
+        impl.find("transaction_state_.beginExecution(request_id)");
+    const auto feeCheck =
+        impl.find("field::publicFeeSafetyError(");
+    const auto recheck =
+        impl.find("if (!fee_error && shielding && !shieldingStateCurrent())");
+    const auto submit =
+        impl.find("pinned_fee_params,\n        false, error, token_plan);");
+
+    LOGOS_ASSERT_TRUE(ownership != std::string::npos);
+    LOGOS_ASSERT_TRUE(policy != std::string::npos);
+    LOGOS_ASSERT_TRUE(barrier != std::string::npos);
+    LOGOS_ASSERT_TRUE(feeCheck != std::string::npos);
+    LOGOS_ASSERT_TRUE(recheck != std::string::npos);
+    LOGOS_ASSERT_TRUE(submit != std::string::npos);
+
+    LOGOS_ASSERT_TRUE(ownership < barrier);
+    LOGOS_ASSERT_TRUE(policy < barrier);
+    LOGOS_ASSERT_TRUE(barrier < feeCheck);
+    LOGOS_ASSERT_TRUE(feeCheck < recheck);
+    LOGOS_ASSERT_TRUE(recheck < submit);
+
+    LOGOS_ASSERT_TRUE(impl.find("recipient_route_mismatch") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(impl.find("destination->account_kind == field::AccountKind::Private") !=
+                      std::string::npos);
 }
 
 LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
@@ -350,7 +402,7 @@ LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
     LOGOS_ASSERT_TRUE(dry_run < full_check);
     LOGOS_ASSERT_TRUE(full_check < submit);
     // The production policy is the only one used.
-    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::productionFeeSafetyPolicy()"), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::executionFeeSafetyPolicy(request->kind)"), std::size_t(1));
 }
 
 LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
@@ -393,8 +445,14 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     LOGOS_ASSERT_TRUE(validate < persist);
     // An explicit zero tip, never wallet defaults; the review is persisted
     // only through the validated, atomic completion.
-    LOGOS_ASSERT_TRUE(review.find("simulateLezTransfer(\n        modules(), *request, field::publicPreviewFeeParamsJson(), error, token_plan);") !=
-                      std::string::npos);
+    LOGOS_ASSERT_TRUE(review.find("auto preview_params = field::publicPreviewFeeParamsJson();") != std::string::npos &&
+        review.find("params[\"payer\"] = request->account_id;") != std::string::npos &&
+        review.find("params[\"payer_is_public\"] = true;") != std::string::npos &&
+        review.find("simulateLezTransfer(\n        modules(), *request, preview_params, error, token_plan);") != std::string::npos &&
+        review.find("transaction_state_.beginExecution(request_id)") <
+            review.find("auto preview_params = field::publicPreviewFeeParamsJson();") &&
+        review.find("auto preview_params = field::publicPreviewFeeParamsJson();") <
+            review.find("simulateLezTransfer("));
     LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
     // The fee policy (unapproved) does not gate previews.
     LOGOS_ASSERT_EQ(countOf(review, "FeeSafetyPolicy"), std::size_t(0));
@@ -487,4 +545,43 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     LOGOS_ASSERT_TRUE(env.find("field::processAlive") != std::string::npos);
     // Only the build definition can open the master switch.
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "FIELD_WALLET_TESTNET_SUBMISSION_BUILD"), std::size_t(0));
+}
+
+
+LOGOS_TEST(wallet_sync_is_authorized_serialized_and_persisted)
+{
+    const std::string body = functionBody(
+        "std::string FieldWalletModule::wallet_sync(");
+    LOGOS_ASSERT_FALSE(body.empty());
+
+    const auto caller = body.find("field::isTrustedApprovalCaller(");
+    const auto slot = body.find("field::ExclusiveOperation exclusive(");
+    const auto scope = body.find("expected_storage_path != current_storage_path_");
+    const auto sync = body.find("syncWalletToChainTipInBatches(");
+    const auto save = body.find("modules().lez_core.save(");
+    const auto durable = body.find("syncSavedWalletStorage(");
+
+    for (const auto position : {caller, slot, scope, sync, save, durable})
+        LOGOS_ASSERT_TRUE(position != std::string::npos);
+
+    LOGOS_ASSERT_TRUE(caller < slot && slot < scope && scope < sync);
+    LOGOS_ASSERT_TRUE(sync < save && save < durable);
+    LOGOS_ASSERT_EQ(countOf(body, "lez_core.transfer_"), std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(body, "syncWalletToChainTipInBatches("), std::size_t(1));
+}
+
+
+LOGOS_TEST(wallet_sync_batches_are_bounded_and_verified)
+{
+    const std::string body = functionBody(
+        "bool syncWalletToChainTipInBatches(");
+    LOGOS_ASSERT_FALSE(body.empty());
+    LOGOS_ASSERT_TRUE(body.find("std::min(batch, tip - cursor)") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("batch / 2") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("batch == 1") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("observed < target") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("if (!error.ok())") != std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("return cursor == tip;") !=
+                      std::string::npos);
 }

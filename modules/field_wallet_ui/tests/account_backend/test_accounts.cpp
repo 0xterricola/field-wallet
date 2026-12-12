@@ -40,7 +40,7 @@ static QString mockPendingStatus(
     const QString& signer = QStringLiteral("software"))
 {
     return account_test::encode({
-        {"ok", true},
+        {"ok", true}, {"kind", "public_native_transfer"},
         {"requestId", 42},
         {"accountId", sender},
         {"destinationAccountId", recipient}, {"destinationInitialKey", ""},
@@ -810,6 +810,113 @@ private slots:
         }
     }
 
+    void ownedPrivateRecipientRequiresExplicitShieldingCapability() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        const QString recipient(64, 'd');
+
+        st.inventories[st.storage].append(
+            account_test::account(recipient, "private"));
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, recipient, "256");
+
+        QCOMPARE(st.shieldingPrepares, 1);
+        QCOMPARE(st.sendKind,
+                 QString("public_to_owned_private_native_transfer"));
+        QVERIFY(!st.pendingSendPrepares.empty());
+        st.pendingSendPrepares.back()();
+        QVERIFY(bool(st.pendingSendStatus));
+        st.pendingSendStatus();
+
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+        const auto prepared = QJsonDocument::fromJson(
+            backend.sendPreparedJson().toUtf8()).object();
+
+        QCOMPARE(prepared.value("kind").toString(),
+                 QString("public_to_owned_private_native_transfer"));
+
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 1);
+        st.pendingReview();
+
+        backend.executeWalletSend("shielding-preview-only", 42);
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.approvalExecutes, 0);
+        QCOMPARE(executeOutcome(backend).value("code").toString(),
+                 QString("execution_route_unsupported"));
+
+        // Missing, false and non-boolean capabilities must never
+        // authorize the privacy route.
+        for (const QJsonValue& capability : {
+                QJsonValue(false), QJsonValue(QString("true")),
+                QJsonValue(QJsonValue::Null)}) {
+            st.executionStatusOverride = QJsonObject{
+                {"submissionEnabled", true},
+                {"feePolicyApproved", true},
+                {"shieldingSubmissionEnabled", capability},
+                {"blocker", ""}};
+            backend.executeWalletSend("invalid-shielding-capability", 42);
+            QVERIFY(!backend.walletShieldingAvailable());
+            QCOMPARE(st.walletExecutes, 0);
+        }
+
+        // Positive capability followed by live revocation.
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"shieldingSubmissionEnabled", true},
+            {"blocker", ""}};
+        backend.refreshExecutionAvailability();
+        QVERIFY(backend.walletShieldingAvailable());
+
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"blocker", ""}};
+        backend.executeWalletSend("revoked-shielding-capability", 42);
+        QVERIFY(!backend.walletShieldingAvailable());
+        QCOMPARE(st.walletExecutes, 0);
+
+        // Only a current explicit boolean true admits the route.
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"shieldingSubmissionEnabled", true},
+            {"blocker", ""}};
+        backend.executeWalletSend("authorized-shielding", 42);
+        QVERIFY(backend.walletShieldingAvailable());
+        QCOMPARE(st.walletExecutes, 1);
+        QCOMPARE(st.approvalExecutes, 0);
+    }
+
+    void shieldingRefusesMismatchedPreparedRoute() {
+        auto& st = account_test::state;
+        const QString recipient(64, 'd');
+
+        st.inventories[st.storage].append(
+            account_test::account(recipient, "private"));
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, recipient, "256");
+
+        QCOMPARE(st.shieldingPrepares, 1);
+        QVERIFY(!st.pendingSendPrepares.empty());
+
+        // Simulate a core returning the wrong route for this request.
+        st.sendKind = "public_native_transfer";
+        st.pendingSendPrepares.back()();
+        QVERIFY(bool(st.pendingSendStatus));
+        st.pendingSendStatus();
+
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(!backend.sendError().isEmpty());
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.reviews, 0);
+    }
+
     void walletExecutionNeverReachesTheCoreWhileGatesAreClosed() {
         FieldWalletBackend backend;
         prepareReviewedSend(backend);
@@ -1264,6 +1371,68 @@ private slots:
         QCOMPARE(executeOutcome(second).value("state").toString(), QString("refused"));
         QCOMPARE(executeOutcome(second).value("code").toString(),
                  QString("equivalent_transfer_unresolved"));
+    }
+
+    void resumedShieldingPreservesRouteAndRequiresFreshReview() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        st.sendSender = publicId;
+        st.sendRecipient = QString(64, 'd');
+        st.sendAmount = "00010000000000000000000000000000";
+        st.sendKind = "public_to_owned_private_native_transfer";
+
+        st.inventories[st.storage].append(
+            account_test::account(st.sendRecipient, "private"));
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.resumePendingWalletSend(42);
+        account_test::finishSendStatus();
+
+        const auto prepared = QJsonDocument::fromJson(
+            backend.sendPreparedJson().toUtf8()).object();
+
+        QCOMPARE(prepared.value("requestId").toString(), QString("42"));
+        QCOMPARE(prepared.value("kind").toString(), st.sendKind);
+        QVERIFY(prepared.value("resumed").toBool());
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QCOMPARE(st.shieldingPrepares, 0);
+        QCOMPARE(st.reviews, 0);
+
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.reviews, 1);
+        st.pendingReview();
+
+        backend.executeWalletSend("resumed-shielding", 42);
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.approvalExecutes, 0);
+    }
+
+    void recoveryRefusesMismatchedPrivateRecipientRoutes() {
+        for (const bool shielding : {false, true}) {
+            init();
+            auto& st = account_test::state;
+            st.sendSender = publicId;
+            st.sendRecipient = QString(64, 'd');
+            st.sendAmount = "00010000000000000000000000000000";
+            st.sendKind = shielding
+                ? "public_to_owned_private_native_transfer"
+                : "public_native_transfer";
+
+            if (!shielding)
+                st.inventories[st.storage].append(
+                    account_test::account(st.sendRecipient, "private"));
+
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.resumePendingWalletSend(42);
+            account_test::finishSendStatus();
+
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            QVERIFY(!backend.sendError().isEmpty());
+            QCOMPARE(st.reviews, 0);
+            QCOMPARE(st.walletExecutes, 0);
+        }
     }
 
     void resumedPendingRequestIsVerifiedFromTheCore() {

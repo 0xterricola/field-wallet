@@ -104,6 +104,8 @@ struct State {
     QString sendSender;
     QString sendRecipient;
     QString sendInitialKey;
+    QString sendKind = "public_native_transfer";
+    int shieldingPrepares = 0;
     int keyedSendPrepares = 0;
     QString sendAmount;
 
@@ -279,6 +281,18 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_prepare_shielding_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        wallet_prepare_public_transferAsyncResult(
+            sender, recipient, amount, cb, t);
+        auto& st = account_test::state;
+        ++st.shieldingPrepares;
+        st.sendKind = "public_to_owned_private_native_transfer";
+    }
+
+    template<class Callback>
     void wallet_prepare_public_transfer_with_initial_keyAsyncResult(
         const QString& sender, const QString& recipient, const QString& key,
         const QString& amount, Callback cb, Timeout t)
@@ -302,6 +316,7 @@ struct TestFieldWallet {
         st.sendSender = sender;
         st.sendRecipient = recipient;
         st.sendInitialKey.clear();
+        st.sendKind = "public_native_transfer";
         st.sendAmount = amount;
 
         const QString reply = st.sendPrepareReply.isEmpty()
@@ -369,6 +384,7 @@ struct TestFieldWallet {
             ? account_test::encode({
                 {"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
+                {"kind", st.sendKind},
                 {"accountId", st.sendSender},
                 {"destinationAccountId", st.sendRecipient}, {"destinationInitialKey", st.sendInitialKey},
                 {"amountLe16Hex", st.sendAmount},
@@ -557,6 +573,12 @@ struct TestFieldWallet {
             cb(logos::AsyncResult<QString>{reply, {}});
         });
     }
+    template<class Callback>
+    void wallet_syncAsyncResult(const QString&, Callback cb, Timeout) {
+        cb(logos::AsyncResult<QString>{
+            account_test::encode({{"ok", true}, {"syncComplete", true}}), {}});
+    }
+
     QString wallet_get_balance(const QString& id) {
         auto& s = account_test::state;
         s.balanceAccount = id;

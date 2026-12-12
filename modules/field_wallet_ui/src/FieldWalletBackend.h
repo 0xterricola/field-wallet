@@ -118,6 +118,7 @@ public slots:
     void preflightTokenTransfer(
         QString recipientAddress, QString amountRaw) override;
     void clearTokenTransferPreflight() override;
+    void refreshAssets() override;
     void refreshTrackedAssets() override;
     void trackDiscoveredToken() override;
     void removeTrackedAsset(

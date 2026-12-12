@@ -321,14 +321,33 @@ inline const std::string& maxCharge(const FeeReview& review)
     return review.fee.kind == FeeKind::Public ? review.fee.max_fee : review.fee.reserve;
 }
 
+// LEZ FFI 54e5ce95b: publicly paid privacy transactions add
+// fee_core::market::PRIVATE_VERIFY_GAS to the supplied execution limit.
+// The reviewed declaration already includes that overhead.
+inline constexpr unsigned long long kPrivateVerifyGas = 409764ULL;
+
 // fee_params_json that pins the reviewed fee for submission.
+// Empty means the reviewed gas declaration cannot be pinned safely.
 inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute route)
 {
     const DeclaredFee& fee = review.fee;
     nlohmann::json params = {{"tip", fee.tip}};
 
     if (fee.kind == FeeKind::Public) {
-        params["gas_limit"] = fee.gas_limit;
+        if (route == TransferRoute::PrivacyPreserving) {
+            if (!isU64Decimal(fee.gas_limit))
+                return {};
+
+            const auto total = std::stoull(fee.gas_limit);
+            if (total < kPrivateVerifyGas)
+                return {};
+
+            params["gas_limit"] =
+                std::to_string(total - kPrivateVerifyGas);
+        } else {
+            params["gas_limit"] = fee.gas_limit;
+        }
+
         params["max_fee"] = fee.max_fee;
     } else {
         params["headroom_blocks"] = review.report.headroom_blocks;

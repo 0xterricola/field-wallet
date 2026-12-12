@@ -1116,6 +1116,9 @@ Rectangle {
     // on every execution whatever the UI shows.
     readonly property bool submissionEnabled:
         !!(backend && backend.walletExecutionAvailable === true)
+    readonly property bool shieldingSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletShieldingAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -2127,9 +2130,8 @@ Rectangle {
                                 verticalAlignment: Text.AlignVCenter
                                 opacity: refreshAssetsAction.enabled ? 1.0 : 0.5
                             }
-                            visible: root.liveAccountKind === "public"
                             enabled: root.accountControlsEnabled
-                            onClicked: root.backend.refreshTrackedAssets()
+                            onClicked: root.backend.refreshAssets()
                         }
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
@@ -6159,6 +6161,7 @@ Rectangle {
                 var result = JSON.parse(root.backend.sendPreparedJson)
                 return result.status === "pending"
                     && result.signingSource === "software"
+                    && result.kind === expectedTransferKind
                     && result.accountId === accountId.toLowerCase()
                     && recipientAccountId.length === 64
                     && result.destinationAccountId === recipientAccountId
@@ -6226,6 +6229,10 @@ Rectangle {
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
             && preparedTransaction !== null
+            && (preparedTransaction.kind === "public_native_transfer"
+                || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                    && ownedPrivateRecipient
+                    && root.shieldingSubmissionEnabled))
             && feeReview !== null
             && feeReview.kind === "public"
             && confirmationSummary.length > 0
@@ -6298,16 +6305,37 @@ Rectangle {
         readonly property bool recipientValid:
             recipientAccountId.length === 64
 
+        readonly property bool ownedPrivateRecipient: {
+            if (!recipientValid || !root.backend || !root.backend.accountsJson)
+                return false
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return Array.isArray(accounts) && accounts.some(function(account) {
+                    return account.accountId === recipientAccountId
+                        && account.accountKind === "private"
+                })
+            } catch (error) {
+                return false
+            }
+        }
+
+        readonly property string expectedTransferKind: ownedPrivateRecipient
+            ? "public_to_owned_private_native_transfer"
+            : "public_native_transfer"
+
+
         // Optional first-credit key: empty, or canonical 66 lowercase hex
         // (the backend verifies it derives the recipient).
         readonly property string initialKeyText: sendInitialKey.text.trim()
         readonly property bool initialKeyValid:
-            initialKeyText.length === 0 || /^[0-9a-f]{66}$/.test(initialKeyText)
+            initialKeyText.length === 0 ||
+            (!ownedPrivateRecipient && /^[0-9a-f]{66}$/.test(initialKeyText))
 
         // Recipient guidance (never a gate): asked once per normalized
         // recipient, shown only for that recipient and the open wallet.
         onRecipientAccountIdChanged: {
             if (recipientAccountId.length === 64 && accountKind === "public"
+                    && !ownedPrivateRecipient
                     && root.backend && root.backend.refreshRecipientReadiness)
                 root.backend.refreshRecipientReadiness(recipientAccountId)
         }
@@ -6326,6 +6354,10 @@ Rectangle {
             }
         }
         readonly property string recipientGuidance: {
+            if (ownedPrivateRecipient)
+                return root.shieldingSubmissionEnabled
+                    ? "Shield funds into your own private account. Review the fee before confirming."
+                    : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled yet."
             var r = recipientReadiness
             if (!r)
                 return ""
@@ -6499,8 +6531,10 @@ Rectangle {
 
                         Button {
                             objectName: "resumePendingButton"
-                            text: "Review and confirm"
+                            text: modelData.kind === "public_to_owned_private_native_transfer"
+                                ? "Review shielding" : "Review and confirm"
                             visible: modelData.signingSource === "software"
+                                && modelData.routeMismatch !== true
                                 && !sendDialog.requestReviewBlocked(modelData.requestId)
                             enabled: !!root.backend
                                 && !!root.backend.resumePendingWalletSend
@@ -6576,6 +6610,8 @@ Rectangle {
                     id: sendInitialKey
                     objectName: "sendInitialKeyField"
                     Layout.fillWidth: true
+                    visible: !sendDialog.ownedPrivateRecipient ||
+                        sendDialog.initialKeyText.length > 0
                     placeholderText: "Recipient initial public key (optional, for a first credit)"
                     selectByMouse: true
                     maximumLength: 66
@@ -6592,7 +6628,9 @@ Rectangle {
                     objectName: "sendInitialKeyError"
                     Layout.fillWidth: true
                     visible: !sendDialog.initialKeyValid
-                    text: "Enter the recipient's initial public key as 66 lowercase hexadecimal characters, or leave it empty."
+                    text: sendDialog.ownedPrivateRecipient
+                        ? "Remove the initial public key for this private recipient."
+                        : "Enter the recipient's initial public key as 66 lowercase hexadecimal characters, or leave it empty."
                     color: "#ff8b8b"
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
@@ -6679,7 +6717,9 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     objectName: "sendReviewRecipient"
-                    text: root.publicAddress(sendDialog.recipientAccountId)
+                    text: (sendDialog.ownedPrivateRecipient
+                        ? "Owned private account · " : "")
+                        + root.publicAddress(sendDialog.recipientAccountId)
                         + (sendDialog.initialKeyText.length
                             ? "\nFirst credit · identified by initial public key "
                               + sendDialog.initialKeyText

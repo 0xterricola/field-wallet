@@ -86,7 +86,6 @@ LOGOS_TEST(eligibility_requires_persisted_software_authority)
 LOGOS_TEST(eligibility_rejects_private_routes)
 {
     for (const auto kind : {TransactionRequestKind::PrivateToPublicNativeTransfer,
-                            TransactionRequestKind::PublicToOwnedPrivateNativeTransfer,
                             TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer}) {
         auto r = walletPublicTransfer();
         r.kind = kind;
@@ -120,4 +119,64 @@ LOGOS_TEST(eligibility_does_not_open_the_submission_gate)
     LOGOS_ASSERT_TRUE(field::checkExecutionEligibility(
         walletPublicTransfer(), TransactionOrigin::Wallet, false, nullptr).has_value());
     LOGOS_ASSERT_FALSE(field::kTransactionSubmissionEnabled);
+}
+
+LOGOS_TEST(eligibility_allows_valid_wallet_owned_shielding)
+{
+    auto r = walletPublicTransfer();
+    r.kind = TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+    r.wallet_storage_path = "/test/wallet";
+
+    LOGOS_ASSERT_TRUE(field::isValidWalletShieldingRequest(r));
+    LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(r.kind));
+
+    const char* error = nullptr;
+    const auto eligible = field::checkExecutionEligibility(
+        r, TransactionOrigin::Wallet, false, &error);
+
+    LOGOS_ASSERT_TRUE(eligible.has_value());
+    LOGOS_ASSERT_TRUE(error == nullptr);
+    LOGOS_ASSERT_TRUE(eligible->request().kind == r.kind);
+    LOGOS_ASSERT_EQ(eligible->request().destination_account_id,
+                    r.destination_account_id);
+}
+
+LOGOS_TEST(eligibility_refuses_invalid_shielding_authority)
+{
+    auto r = walletPublicTransfer();
+    r.kind = TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+    r.wallet_storage_path = "/test/wallet";
+
+    const auto denied = [](const TransactionRequest& request,
+                           TransactionOrigin origin, bool keycard) {
+        return !field::checkExecutionEligibility(
+            request, origin, keycard, nullptr).has_value();
+    };
+
+    LOGOS_ASSERT_TRUE(denied(r, TransactionOrigin::Provider, false));
+    LOGOS_ASSERT_TRUE(denied(r, TransactionOrigin::Wallet, true));
+
+    auto invalid = r;
+    invalid.signing_source = SigningSource::Keycard;
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
+
+    invalid = r;
+    invalid.account_kind = AccountKind::Private;
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
+
+    invalid = r;
+    invalid.wallet_storage_path.clear();
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
+
+    invalid = r;
+    invalid.destination_account_id = invalid.account_id;
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
+
+    invalid = r;
+    invalid.destination_initial_key = std::string(66, 'a');
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
+
+    invalid = r;
+    invalid.amount_le16_hex = std::string(32, '0');
+    LOGOS_ASSERT_TRUE(denied(invalid, TransactionOrigin::Wallet, false));
 }
