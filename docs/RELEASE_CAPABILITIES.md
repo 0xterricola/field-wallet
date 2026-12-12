@@ -128,3 +128,44 @@ remain pending. The shared LEZ session trust boundary still applies.
 3. Zone pin re-verified against the live chain.
 4. End-to-end execution validated on a disposable wallet, including
    indeterminate handling.
+
+## Ordinary-package transaction reconciliation (T29)
+
+Validated on December 11, 2026, using the existing installed
+ordinary-package build in Logos Basecamp 0.4.0 on macOS ARM64.
+
+This updates the pending-inclusion observation from T28.
+
+- Request: #2
+- Transaction ID prefix: `698b8000ef`
+- Route: public native testnet self-transfer
+- Transfer amount: 10,000 base units
+- Estimated fee: 4,176 base units
+- Balance before submission: 1,000,000 base units
+- Observed balance after submission: 995,824 base units
+
+T29.1 verified that the submitted request survived a Basecamp
+restart. Activity initially retained its submitted state.
+
+T29.2 verified explicit reconciliation through Check status.
+The core recorded `poll_transaction ok=true`, and Activity
+transitioned to:
+
+> Reported included by sequencer · outcome not verified
+
+The observed balance decrease of 4,176 base units is consistent
+with the estimated fee for a self-transfer.
+
+Both inspection sessions passed sandbox verification.
+Neither session dispatched transaction preparation or execution.
+Wallet storage remained unchanged during inspection, and real
+Logos and LEZ wallet data remained unmodified.
+
+This establishes sequencer-reported inclusion and successful
+manual reconciliation for the existing submission. It does not
+establish independently verified execution, finality, or the
+actual charged fee from an authoritative receipt.
+
+Persistence of the reconciled state across a further restart
+was not tested. Official upstream dependency alignment and
+distributed release validation remain separate milestones.
