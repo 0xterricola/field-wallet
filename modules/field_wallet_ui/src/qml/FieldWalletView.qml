@@ -1119,6 +1119,10 @@ Rectangle {
     readonly property bool shieldingSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletShieldingAvailable === true)
+    // Owned private -> owned private (fee paid privately inside the proof).
+    readonly property bool privateTransferSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletPrivateTransferAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -1176,6 +1180,10 @@ Rectangle {
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
         case "fee_exceeds_ceiling":
             text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "private_sync_stale":
+            text = "This wallet is not synchronized with the chain. Refresh balances, then review again. Nothing was sent."; break
+        case "private_accounts_unverified":
+            text = "The private accounts could not be verified in this wallet. Nothing was sent."; break
         case "insufficient_balance_for_fee":
         case "fee_review_insufficient_funds":
         case "fee_review_payer_cannot_fund":
@@ -1237,7 +1245,7 @@ Rectangle {
         case "execution_route_unsupported":
         case "account_kind_mismatch":
         case "transaction_origin_mismatch":
-            text = "Only public transfers prepared and signed by this wallet can be sent."; break
+            text = "Only supported transfers prepared and signed by this wallet can be sent."; break
         case "persistence_failed":
             text = "The wallet could not save this request's state. Do not resend. Restart Field Wallet and check Activity."; break
         case "execution_failed":
@@ -1269,12 +1277,13 @@ Rectangle {
 
     // Mirrors the core's execution eligibility policy
     // (execution_eligibility.h): only wallet-originated, software-signed
-    // public-to-public transfers can ever be executed, and only while
-    // submission is enabled. Provider (dApp) approvals, Keycard signing and
-    // private routes are never offered as executable.
+    // transfers from a public account, or from a private account to another
+    // owned private account, can be executed, and only while submission is
+    // enabled. Provider (dApp) approvals and Keycard signing never are; the
+    // route itself is checked per request (canConfirm) and again in the core.
     function executionPolicyAllows(origin, kind, signingSource) {
         return origin === "wallet"
-            && kind === "public"
+            && (kind === "public" || kind === "private")
             && signingSource === "software"
     }
 
@@ -2387,6 +2396,8 @@ Rectangle {
                                     text: root.activityLabel(modelData.outcome)
                                         + (modelData.outcome === "pending" && modelData.feeReviewed
                                             ? " · fee reviewed" : "")
+                                        + (modelData.feeDiscrepancy
+                                            ? " · fee differs from review" : "")
                                     color: root.activityColor(modelData.outcome)
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
@@ -6197,6 +6208,9 @@ Rectangle {
             !!(root.backend && root.backend.sendReviewBusy)
 
         // Exact: amount from the prepared request plus the reviewed maximum fee.
+        readonly property bool privateFeeReview:
+            !!feeReview && (feeReview.kind === "private")
+
         readonly property string maximumDebit:
             feeReview && preparedTransaction && preparedTransaction.amountLe16Hex
                 ? root.addDecimal(root.le16ToDecimal(preparedTransaction.amountLe16Hex),
@@ -6216,8 +6230,15 @@ Rectangle {
                     root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
                 + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
-                + "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge)
-                + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit)
+                + (feeReview.kind === "private"
+                    ? "\nFee reserve at review · " + root.formatBaseUnits(feeReview.maxCharge)
+                      + " (an estimate, not a guaranteed maximum: LEZ prices the reserve again"
+                      + " when it submits, so the fee charged can differ. It is paid privately"
+                      + " from your account; any unused part is returned to it.)"
+                      + "\nTotal at review · " + root.formatBaseUnits(maximumDebit)
+                      + " (not a maximum)"
+                    : "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge)
+                      + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit))
         }
 
         // Explicit confirmation is offered only for a wallet-owned,
@@ -6229,12 +6250,18 @@ Rectangle {
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
             && preparedTransaction !== null
-            && (preparedTransaction.kind === "public_native_transfer"
-                || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+            && ((accountKind === "public"
+                    && (preparedTransaction.kind === "public_native_transfer"
+                        || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                            && ownedPrivateRecipient
+                            && root.shieldingSubmissionEnabled)))
+                || (accountKind === "private"
+                    && preparedTransaction.kind === "private_to_owned_private_native_transfer"
                     && ownedPrivateRecipient
-                    && root.shieldingSubmissionEnabled))
+                    && root.privateTransferSubmissionEnabled))
             && feeReview !== null
-            && feeReview.kind === "public"
+            // The private route's fee is private (in-proof); others are public.
+            && feeReview.kind === (accountKind === "private" ? "private" : "public")
             && confirmationSummary.length > 0
             && !executePending
             && !executeFinished
@@ -6269,6 +6296,10 @@ Rectangle {
                     + ". Not yet confirmed on chain; track it in Activity."
                     + (o.code === "persistence_failed"
                         ? " The wallet could not save this result. Do not resend." : "")
+                    + (o.code === "submitted_fee_differs"
+                        ? " The fee LEZ declared at submission differs from your review ("
+                          + (o.reason || "fee changed") + "). It was sent; do not resend."
+                        : "")
             case "rejected":
                 return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
             case "indeterminate":
@@ -6319,7 +6350,9 @@ Rectangle {
             }
         }
 
-        readonly property string expectedTransferKind: ownedPrivateRecipient
+        readonly property string expectedTransferKind: accountKind === "private"
+            ? "private_to_owned_private_native_transfer"
+            : ownedPrivateRecipient
             ? "public_to_owned_private_native_transfer"
             : "public_native_transfer"
 
@@ -6354,6 +6387,8 @@ Rectangle {
             }
         }
         readonly property string recipientGuidance: {
+            if (ownedPrivateRecipient && accountKind === "private")
+                return "Transfer between your own private accounts. Review the fee reserve."
             if (ownedPrivateRecipient)
                 return root.shieldingSubmissionEnabled
                     ? "Shield funds into your own private account. Review the fee before confirming."
@@ -6532,7 +6567,9 @@ Rectangle {
                         Button {
                             objectName: "resumePendingButton"
                             text: modelData.kind === "public_to_owned_private_native_transfer"
-                                ? "Review shielding" : "Review and confirm"
+                                ? "Review shielding"
+                                : modelData.kind === "private_to_owned_private_native_transfer"
+                                ? "Review private transfer" : "Review and confirm"
                             visible: modelData.signingSource === "software"
                                 && modelData.routeMismatch !== true
                                 && !sendDialog.requestReviewBlocked(modelData.requestId)
@@ -6543,7 +6580,8 @@ Rectangle {
                                 && !root.backend.sendRecoveryBusy
                                 && !root.backend.sendExecuteBusy
                                 && root.walletState === "open"
-                                && sendDialog.accountKind === "public"
+                                && (sendDialog.accountKind === "public"
+                                    || sendDialog.accountKind === "private")
                                 && sendDialog.accountId.toLowerCase()
                                     === root.liveAccountId.toLowerCase()
 
@@ -6773,7 +6811,10 @@ Rectangle {
                         && !root.backend.walletSwitchBusy
                         && !root.backend.accountBusy
                         && root.walletState === "open"
-                        && sendDialog.accountKind === "public"
+                        && (sendDialog.accountKind === "public"
+                            || (sendDialog.accountKind === "private"
+                                && sendDialog.ownedPrivateRecipient
+                                && sendDialog.initialKeyText.length === 0))
                         && sendDialog.accountId.toLowerCase()
                             === root.liveAccountId.toLowerCase()
                         && sendDialog.recipientValid
@@ -6924,7 +6965,8 @@ Rectangle {
                         objectName: "sendFeeMaximum"
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? "Maximum fee · " + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
+                            ? (sendDialog.privateFeeReview ? "Fee reserve at review · " : "Maximum fee · ")
+                              + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
                             : ""
                         color: root.primary
                         font.pixelSize: 14
@@ -6937,7 +6979,8 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: text.length > 0
                         text: sendDialog.maximumDebit.length
-                            ? "Amount + maximum fee · " + root.formatBaseUnits(sendDialog.maximumDebit)
+                            ? (sendDialog.privateFeeReview ? "Total at review · " : "Amount + maximum fee · ")
+                              + root.formatBaseUnits(sendDialog.maximumDebit)
                             : ""
                         color: root.primary
                         font.pixelSize: 13
@@ -6950,7 +6993,9 @@ Rectangle {
                         visible: sendDialog.maximumDebit.length > 0
                             && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
                         text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
-                            + ") may not cover the amount plus the maximum fee."
+                            + (sendDialog.privateFeeReview
+                               ? ") may not cover the amount plus the reviewed fee reserve."
+                               : ") may not cover the amount plus the maximum fee.")
                         color: "#e0a458"
                         font.pixelSize: 12
                         wrapMode: Text.Wrap

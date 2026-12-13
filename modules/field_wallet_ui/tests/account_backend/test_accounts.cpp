@@ -891,6 +891,98 @@ private slots:
         QCOMPARE(st.approvalExecutes, 0);
     }
 
+    // ---- T30-B: owned private -> owned private ----
+    void privateSenderUsesOwnedPrivateRouteWithPrivateFee() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        const QString recipient(64, 'd');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.inventories[st.storage].append(account_test::account(recipient, "private"));
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountKind(), QString("private"));
+
+        backend.prepareWalletSend(privateId, recipient, "256");
+        QCOMPARE(st.privatePrepares, 1);
+        QCOMPARE(st.shieldingPrepares, 0);
+        QVERIFY(!st.pendingSendPrepares.empty());
+        st.pendingSendPrepares.back()();
+        st.pendingSendStatus();
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(),
+                 QString("private_to_owned_private_native_transfer"));
+
+        // A public fee review is never confirmed for the private route.
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true}, {"feePolicyApproved", true},
+            {"privateTransferSubmissionEnabled", true}, {"blocker", ""}};
+        backend.executeWalletSend("private-with-public-fee", 42);
+        QCOMPARE(st.walletExecutes, 0);
+
+        // A private fee review with the capability executes once.
+        st.reviewReply = account_test::encode({
+            {"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", "private"}, {"maxCharge", "5000"}, {"tip", "0"},
+                                      {"payer", "Payer2222"}, {"feeAtHead", "4000"}, {"height", "9"}}}});
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        backend.executeWalletSend("private-authorized", 42);
+        QVERIFY(backend.walletPrivateTransferAvailable());
+        QCOMPARE(st.walletExecutes, 1);
+    }
+
+    void privateRouteNeedsItsOwnCapability() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        const QString recipient(64, 'd');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.inventories[st.storage].append(account_test::account(recipient, "private"));
+        st.reviewReply = account_test::encode({
+            {"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", "private"}, {"maxCharge", "5000"}, {"tip", "0"},
+                                      {"payer", "Payer2222"}, {"feeAtHead", "4000"}, {"height", "9"}}}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        backend.prepareWalletSend(privateId, recipient, "256");
+        st.pendingSendPrepares.back()();
+        st.pendingSendStatus();
+        backend.reviewWalletSend(42);
+        st.pendingReview();
+        // Shielding capability alone, or a non-boolean value, never admits it.
+        for (const QJsonValue& capability : {QJsonValue(false), QJsonValue(QString("true")),
+                                             QJsonValue(QJsonValue::Null)}) {
+            st.executionStatusOverride = QJsonObject{
+                {"submissionEnabled", true}, {"feePolicyApproved", true},
+                {"shieldingSubmissionEnabled", true},
+                {"privateTransferSubmissionEnabled", capability}, {"blocker", ""}};
+            backend.executeWalletSend("private-not-enabled", 42);
+            QVERIFY(!backend.walletPrivateTransferAvailable());
+            QCOMPARE(st.walletExecutes, 0);
+            QCOMPARE(executeOutcome(backend).value("code").toString(),
+                     QString("execution_route_unsupported"));
+        }
+    }
+
+    void privateSenderRefusesNonOwnedPrivateRecipients() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        // A public account of this wallet, an unknown account, and itself.
+        for (const QString& recipient : {publicId, QString(64, 'e'), privateId}) {
+            backend.prepareWalletSend(privateId, recipient, "256");
+            QCOMPARE(st.privatePrepares, 0);
+            QCOMPARE(st.sendPrepares, 0);
+            QVERIFY(!backend.sendError().isEmpty());
+        }
+    }
+
     void shieldingRefusesMismatchedPreparedRoute() {
         auto& st = account_test::state;
         const QString recipient(64, 'd');

@@ -152,6 +152,33 @@ inline bool isProviderRequestForStorage(
 }
 
 
+// Wallet-owned, software-signed transfer between two distinct private
+// accounts of this wallet (LEZ Core transfer_private_owned; the fee is paid
+// inside the proof by the sender, see private_fee_safety in
+// public_fee_safety.h).
+inline bool isValidWalletPrivateTransferRequest(
+    const TransactionRequest& request)
+{
+    return request.origin == TransactionOrigin::Wallet &&
+           request.kind ==
+               TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer &&
+           request.account_kind == AccountKind::Private &&
+           request.signing_source == SigningSource::Software &&
+           !request.wallet_storage_path.empty() &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           request.destination_initial_key.empty() &&
+           request.token_definition_id.empty() &&
+           request.token_program_id.empty() &&
+           isAccountIdHex(request.account_id) &&
+           isAccountIdHex(request.destination_account_id) &&
+           request.account_id != request.destination_account_id &&
+           isAmountLe16Hex(request.amount_le16_hex) &&
+           request.amount_le16_hex.find_first_not_of('0') !=
+               std::string::npos;
+}
+
 inline bool isValidWalletShieldingRequest(
     const TransactionRequest& request)
 {
@@ -316,6 +343,30 @@ public:
         request.amount_le16_hex = amount_le16_hex;
 
         if (!isValidWalletShieldingRequest(request) || !restore(request))
+            return std::nullopt;
+
+        return request.id;
+    }
+
+    std::optional<std::uint64_t> createWalletPrivateTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path)
+    {
+        TransactionRequest request;
+        request.id = next_id_;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind =
+            TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+        request.account_kind = AccountKind::Private;
+        request.signing_source = SigningSource::Software;
+        request.wallet_storage_path = wallet_storage_path;
+        request.account_id = account_id;
+        request.destination_account_id = destination_account_id;
+        request.amount_le16_hex = amount_le16_hex;
+
+        if (!isValidWalletPrivateTransferRequest(request) || !restore(request))
             return std::nullopt;
 
         return request.id;
@@ -772,8 +823,10 @@ public:
               !request.module_instance.empty() ||
               (request.kind !=
                    TransactionRequestKind::PublicNativeTransfer &&
-               !isValidWalletShieldingRequest(request)) ||
-              request.account_kind != AccountKind::Public ||
+               !isValidWalletShieldingRequest(request) &&
+               !isValidWalletPrivateTransferRequest(request)) ||
+              (request.account_kind != AccountKind::Public &&
+               !isValidWalletPrivateTransferRequest(request)) ||
               !isAccountIdHex(request.account_id) ||
               !isAccountIdHex(request.destination_account_id) ||
               !isAmountLe16Hex(request.amount_le16_hex) ||

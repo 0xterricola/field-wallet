@@ -124,6 +124,12 @@ public:
         const std::string& definition_id);
 
     // Prepare a public-to-owned-private native transfer without submission.
+    /// Prepare a wallet-owned transfer between two owned private accounts.
+    std::string wallet_prepare_private_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
     std::string wallet_prepare_shielding_transfer(
         const std::string& account_id,
         const std::string& destination_account_id,
@@ -237,6 +243,8 @@ protected:
     void onContextReady() override;
 
 private:
+    bool privateTransferStateCurrent(const field::TransactionRequest& request);
+    bool privateStateSynced();
     // Shared body of the two wallet public-transfer preparation entry points;
     // destination_initial_key is empty for an address-only transfer.
     std::string preparePublicTransferRequest(

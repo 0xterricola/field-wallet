@@ -59,6 +59,7 @@ logos_test(
         test_public_initial_key.cpp
         test_account_readiness.cpp
         test_initial_key_transfer.cpp
+        test_private_transfer.cpp
     EXTRA_INCLUDES
         ../src
 )

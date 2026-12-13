@@ -85,8 +85,16 @@ LOGOS_TEST(eligibility_requires_persisted_software_authority)
 
 LOGOS_TEST(eligibility_rejects_private_routes)
 {
-    for (const auto kind : {TransactionRequestKind::PrivateToPublicNativeTransfer,
-                            TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer}) {
+    // T30-B opens only wallet-owned owned-private -> owned-private (see
+    // test_private_transfer.cpp); a public-shaped request of that kind is
+    // still refused, and deshielding stays unsupported.
+    {
+        auto r = walletPublicTransfer();
+        r.kind = TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+        LOGOS_ASSERT_EQ(refusal(r, TransactionOrigin::Wallet, false),
+                        std::string("wallet_request_invalid"));
+    }
+    for (const auto kind : {TransactionRequestKind::PrivateToPublicNativeTransfer}) {
         auto r = walletPublicTransfer();
         r.kind = kind;
         LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(kind));

@@ -185,7 +185,8 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
 
     def run_checkpoint(self, listener, holder, issued,
                        process="clean", operator="clean",
-                       manifests="clean", interfaces="clean"):
+                       manifests="clean", interfaces="clean",
+                       holder_platform="Linux"):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)
             env.update(
@@ -193,6 +194,7 @@ class TestnetIsolationProbeFailures(unittest.TestCase):
                 CHECKS=os.path.join(WT, "scripts/basecamp/checks.py"),
                 LISTENER_MODE=listener,
                 HOLDER_MODE=holder,
+                HOLDER_PLATFORM=holder_platform,
                 AUTH_ISSUED=str(issued),
                 PROCESS_MODE=process,
                 OPERATOR_MODE=operator,
@@ -324,6 +326,24 @@ lsof() {
 """
             result = subprocess.run(
                 ["bash", "-c", script + "\n" + self.helper +
+                 r"""
+uname() {
+  printf '%s\n' "$HOLDER_PLATFORM"
+}
+
+run_modern_holder_lsof() {
+  [ "$1" = "-Q" ] || return 99
+  shift
+  case "$HOLDER_MODE" in
+    clean) return 0 ;;
+    unavailable) return 127 ;;
+    no_match_failure) return 1 ;;
+    partial_failure) echo "p$$"; return 1 ;;
+    descriptor) printf 'p%s\nf9\n' "$$"; return 0 ;;
+    *) mock_probe "$HOLDER_MODE" ;;
+  esac
+}
+""" +
                  "\nfor iteration in 1; do\n" +
                  self.process_collection + "\n" +
                  self.interface_check + "\n" + self.decision +
@@ -376,6 +396,34 @@ lsof() {
                     self.assertIn("REVOKED=0", out)
 
 
+
+    def test_modern_holder_probe_failures_revoke(self):
+        for issued in (0, 1):
+            for holder in (
+                "error", "diagnostic", "warning", "partial",
+                "foreign", "malformed", "unavailable",
+                "no_match_failure", "partial_failure", "descriptor",
+            ):
+                with self.subTest(issued=issued, holder=holder):
+                    out = self.run_checkpoint(
+                        "clean", holder, issued,
+                        holder_platform="Darwin"
+                    )
+                    self.assertNotIn("AUTH_WRITE", out)
+                    self.assertIn("AUTH_REVOKE", out)
+                    self.assertIn("REVOKED=1", out)
+
+    def test_modern_holder_probe_clean_evidence_authorizes(self):
+        for issued in (0, 1):
+            for holder in ("clean", "empty_success", "allowed"):
+                with self.subTest(issued=issued, holder=holder):
+                    out = self.run_checkpoint(
+                        "clean", holder, issued,
+                        holder_platform="Darwin"
+                    )
+                    self.assertIn("AUTH_WRITE authorized 5", out)
+                    self.assertNotIn("AUTH_REVOKE", out)
+                    self.assertIn("REVOKED=0", out)
 
     def test_enumeration_failures_revoke_initial_and_renewed_authorization(self):
         scenarios = [

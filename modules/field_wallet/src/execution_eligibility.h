@@ -9,7 +9,8 @@
 //
 //   - provider (dApp) execution, from either execution entry point;
 //   - Keycard execution, by entry point or by persisted signing source;
-//   - private-source routes (deshielded, private-to-private);
+//   - deshielded routes, and private-to-private except a wallet-owned,
+//     software-signed transfer between two owned private accounts;
 //   - any transaction kind not listed in supportedExecutionRoute(),
 //     including values this build does not know.
 //
@@ -30,6 +31,10 @@ namespace field {
 // Wallet-owned shielding is eligible for guarded testnet execution.
 inline constexpr bool kShieldingSubmissionEnabled = true;
 
+// Wallet-owned owned-private-to-owned-private transfers (fee paid inside the
+// proof by the sender) are eligible for guarded testnet execution.
+inline constexpr bool kPrivateTransferSubmissionEnabled = true;
+
 inline constexpr bool kTokenInitializationPreviewEnabled = false;
 inline constexpr bool kTokenInitializationSubmissionEnabled = false;
 
@@ -45,8 +50,9 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
                kTokenInitializationSubmissionEnabled;
     case TransactionRequestKind::TokenTransfer:
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
-    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return false;
+    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+        return kPrivateTransferSubmissionEnabled;
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return kShieldingSubmissionEnabled;
     }
@@ -71,8 +77,15 @@ inline const char* executionEligibilityError(
     if (request.signing_source != SigningSource::Software)
         return "signing_source_unsupported";
 
-    if (!supportedExecutionRoute(request.kind) ||
-        request.account_kind != AccountKind::Public)
+    if (!supportedExecutionRoute(request.kind))
+        return "execution_route_unsupported";
+
+    // The only private-source route: both accounts owned and private.
+    if (request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)
+        return isValidWalletPrivateTransferRequest(request)
+            ? nullptr : "wallet_request_invalid";
+
+    if (request.account_kind != AccountKind::Public)
         return "execution_route_unsupported";
 
     if (request.kind == TransactionRequestKind::TokenInitializeHolding)
@@ -87,6 +100,31 @@ inline const char* executionEligibilityError(
     if (!destinationInitialKeyValid(request.destination_initial_key,
                                     request.destination_account_id))
         return "initial_key_unverified";
+
+    return nullptr;
+}
+
+// Validate account kinds against the current software wallet inventory.
+inline const char* softwareExecutionAccountKindError(
+    const TransactionRequest& request,
+    std::optional<AccountKind> source,
+    std::optional<AccountKind> destination)
+{
+    const bool private_route =
+        request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+
+    if (private_route && !isValidWalletPrivateTransferRequest(request))
+        return "wallet_request_invalid";
+
+    const auto expected = private_route
+        ? AccountKind::Private : AccountKind::Public;
+
+    if (!source || *source != expected || request.account_kind != expected)
+        return "account_kind_mismatch";
+
+    if (private_route &&
+        (!destination || *destination != AccountKind::Private))
+        return "recipient_route_mismatch";
 
     return nullptr;
 }

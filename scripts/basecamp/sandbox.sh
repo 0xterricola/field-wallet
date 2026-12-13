@@ -669,6 +669,39 @@ capture_isolation_lsof() {
     *) return 1 ;;
   esac
 }
+
+# macOS bundled lsof 4.91 emits descriptor records with -F p
+# and can return 1 even when holders were found.
+# Use a modern lsof with explicit no-match semantics.
+run_modern_holder_lsof() {
+  local modern="" candidate
+  for candidate in /opt/homebrew/opt/lsof/bin/lsof \
+                   /usr/local/opt/lsof/bin/lsof; do
+    if [ -x "$candidate" ]; then
+      modern="$candidate"
+      break
+    fi
+  done
+  [ -n "$modern" ] || return 1
+  "$modern" "$@"
+}
+
+capture_isolation_holders() {
+  local output="$1" errors="$2"
+  shift 2
+
+  if [ "$(uname -s)" != Darwin ]; then
+    capture_isolation_lsof "$output" "$errors" "$@"
+    return $?
+  fi
+
+  run_modern_holder_lsof -Q "$@" >"$output" 2>"$errors" ||
+    return 1
+
+  [ -f "$output" ] && [ -f "$errors" ] &&
+    [ ! -s "$errors" ] || return 1
+}
+
 # --- isolation probe capture (end) ---
 
 checks=0; insp_fail=0; visible=0
@@ -766,7 +799,7 @@ while kill -0 $BC 2>/dev/null; do
     else
       hard="$hard; manifest enumeration failed"
     fi
-    if capture_isolation_lsof \
+    if capture_isolation_holders \
         "$SBX/holders-live.txt" "$SBX/holders-live.err" \
         -nP -F p +D "$PROFILE" +D "$DROOT" &&
         awk '/^p[1-9][0-9]*$/ {next} {bad=1} END {exit bad ? 1 : 0}' \
