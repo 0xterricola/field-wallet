@@ -97,3 +97,43 @@ LOGOS_TEST(token_holding_codec_rejects_invalid_bool) {
     data[33] = 2;
     LOGOS_ASSERT_FALSE(field::decodeTokenHolding(data).has_value());
 }
+
+LOGOS_TEST(token_holding_actor_v04_decodes_fungible_state)
+{
+    auto data = std::vector<std::uint8_t>(49, 0);
+    data[0] = 1;
+    data[1] = 0xab;
+    data[33] = 7;
+
+    const auto holding = field::decodeTokenHolding(
+        data, field::TokenHoldingLayout::ActorV04);
+
+    LOGOS_ASSERT_TRUE(holding.has_value());
+    LOGOS_ASSERT_TRUE(holding->kind == field::TokenHoldingKind::Fungible);
+    LOGOS_ASSERT_EQ(holding->definition_id[0], std::uint8_t(0xab));
+    LOGOS_ASSERT_EQ(holding->quantity_le[0], std::uint8_t(7));
+
+    data[0] = 0;
+    LOGOS_ASSERT_FALSE(field::decodeTokenHolding(
+        data, field::TokenHoldingLayout::ActorV04).has_value());
+
+    data[0] = 1;
+    data.pop_back();
+    LOGOS_ASSERT_FALSE(field::decodeTokenHolding(
+        data, field::TokenHoldingLayout::ActorV04).has_value());
+}
+
+LOGOS_TEST(token_holding_actor_v04_encodes_initialization_message)
+{
+    std::array<std::uint8_t, 32> definition{};
+    for (std::size_t i = 0; i < definition.size(); ++i)
+        definition[i] = static_cast<std::uint8_t>(i);
+
+    const auto message = field::encodeActorInitializeHolding(definition);
+
+    LOGOS_ASSERT_EQ(message.size(), std::size_t(33));
+    LOGOS_ASSERT_EQ(message[0], std::uint8_t(1));
+
+    for (std::size_t i = 0; i < definition.size(); ++i)
+        LOGOS_ASSERT_EQ(message[i + 1], definition[i]);
+}

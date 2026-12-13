@@ -263,7 +263,7 @@ LOGOS_TEST(transaction_signing_source_keycard_round_trip) {
     const auto raw = field::transactionStoreToJsonString(store);
     const auto json = nlohmann::json::parse(raw);
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 5);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 8);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["signingSource"].get<std::string>(),
         std::string("keycard"));
@@ -461,7 +461,7 @@ LOGOS_TEST(transaction_origin_v3_defaults_to_provider) {
     auto json = nlohmann::json::parse(
         field::transactionStoreToJsonString(store));
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 5);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 8);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["origin"].get<std::string>(),
         std::string("provider"));

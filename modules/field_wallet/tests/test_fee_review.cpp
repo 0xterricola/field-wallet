@@ -139,6 +139,19 @@ LOGOS_TEST(fee_review_rejects_reverts_bad_reports_and_low_caps)
     json rep = report();
     rep["revert_reason"] = "program reverted";
     LOGOS_ASSERT_TRUE(errorOf(dryRunDoc(publicFee(), rep)) == field::FeeReviewError::WouldRevert);
+    // A generic revert never names a specific cause.
+    LOGOS_ASSERT_EQ(field::parseFeeReview(dryRunDoc(publicFee(), rep).dump()).detail_code, std::string());
+    for (const char* generic : {"not admitted", "account is declared public",
+                                "A delivery named X, which is neither a declared public actor nor private"}) {
+        rep["revert_reason"] = generic;
+        LOGOS_ASSERT_EQ(field::parseFeeReview(dryRunDoc(publicFee(), rep).dump()).detail_code, std::string());
+    }
+    // Upstream UnadmittedPublicActor text, as the wallet formats it.
+    rep["revert_reason"] = "Execution failed: A delivery named Actor { account_id: 7VDm, program_account_id: 4uQe }, "
+                           "whose account is declared public but not admitted";
+    const auto unadmitted = field::parseFeeReview(dryRunDoc(publicFee(), rep).dump());
+    LOGOS_ASSERT_TRUE(unadmitted.error == field::FeeReviewError::WouldRevert);
+    LOGOS_ASSERT_EQ(unadmitted.detail_code, std::string("fee_review_public_actor_not_admitted"));
 
     rep = report();
     rep.erase("revert_reason");
@@ -168,8 +181,15 @@ LOGOS_TEST(pinned_fee_params_follow_route_and_upstream_keys)
     LOGOS_ASSERT_FALSE(pubTx.contains("payer_is_public"));
     LOGOS_ASSERT_FALSE(pubTx.contains("allow_revert"));
 
+    auto proofReview = reviewOf(publicFee(), report());
+    proofReview.fee.gas_limit =
+        std::to_string(200000ULL + field::kPrivateVerifyGas);
+
     const auto ppPublicFee = json::parse(field::pinnedFeeParamsJson(
-        reviewOf(publicFee(), report()), field::TransferRoute::PrivacyPreserving));
+        proofReview, field::TransferRoute::PrivacyPreserving));
+    LOGOS_ASSERT_EQ(ppPublicFee["gas_limit"].get<std::string>(), std::string("200000"));
+    LOGOS_ASSERT_EQ(ppPublicFee["max_fee"].get<std::string>(), std::string("1200"));
+    LOGOS_ASSERT_EQ(ppPublicFee["tip"].get<std::string>(), std::string("5"));
     LOGOS_ASSERT_EQ(ppPublicFee["payer"].get<std::string>(), std::string("Payer1111"));
     LOGOS_ASSERT_TRUE(ppPublicFee["payer_is_public"].get<bool>());
 
@@ -284,12 +304,15 @@ LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
     LOGOS_ASSERT_TRUE(accepted.outcome == ExecutionOutcome::Accepted);
     LOGOS_ASSERT_EQ(accepted.tx_hash, std::string("ab12"));
 
-    // Only pre-send failures and explicit refusals count as not sent.
-    for (const char* code : {"10", "11", "12", "21", "25", "26"})
+    // Only failures lez_core raises locally, before signing or sending,
+    // count as not sent.
+    for (const char* code : {"10", "11", "25", "26"})
         LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", std::string("transfer_public: wallet FFI error ") + code,
                                               false)) == ExecutionOutcome::Rejected);
-    // Network, storage, internal and unrecognised errors may follow a send.
+    // Network, storage, internal, unrecognised and unverified sequencer-side
+    // errors (insufficient funds 12, payer cannot fund 21) may follow a send.
     for (const char* error : {"transfer_public: wallet FFI error 8", "transfer_public: wallet FFI error 99",
+                              "transfer_public: wallet FFI error 12", "transfer_public: wallet FFI error 21",
                               "transfer_public: wallet FFI error 24", "rejected", "wallet FFI error 12x"}) {
         const auto maybeSent = field::classifyExecutionOutcome(true, submit(false, "", error, false));
         LOGOS_ASSERT_TRUE(maybeSent.outcome == ExecutionOutcome::Indeterminate);

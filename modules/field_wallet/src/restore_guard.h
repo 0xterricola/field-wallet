@@ -133,6 +133,20 @@ inline bool chainSyncProven(bool height_call_ok, int64_t tip,
         last_call_ok && last_synced >= tip;
 }
 
+// Private-source sends prove notes against the wallet's synchronized private
+// state. That state is current only when LEZ Core reports a last synced block
+// within `max_lag` blocks of the chain tip it reports now; an unreachable
+// chain (no tip) or a cursor ahead of the tip never counts. This is separate
+// from the restore marker (sync_incomplete_), which only says whether a
+// restore has proven one sync.
+inline bool privateSyncCurrent(bool tip_call_ok, int64_t tip,
+                               bool last_call_ok, int64_t last_synced,
+                               int64_t max_lag)
+{
+    return tip_call_ok && tip > 0 && last_call_ok && last_synced >= 0 &&
+        last_synced <= tip && tip - last_synced <= max_lag;
+}
+
 enum class RestoreState {
     None,                  // no marker: a normal wallet
     Interrupted,           // stopped before LEZ was called; no encrypted storage

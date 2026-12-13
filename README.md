@@ -117,21 +117,24 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   Preview 4 inspector remediation at
   `aff581a15ddf20a3386b38d673965d03d95b3578`
   ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)).
-- **Submission is off in code.** `kTransactionSubmissionEnabled = false`
-  closes every send route, and a test asserts it.
+- **Experimental testnet submission.** Ordinary packages enable guarded
+  wallet-owned public native transfers on the reviewed LEZ testnet only.
+  Other execution routes remain disabled. Never use real funds.
 - **Nondestructive recovery.** Field never deletes wallet data to recover from
   a failed or interrupted restore. Such a wallet is quarantined: listed with
   its state, never opened, switched to or reused, and left for you to handle.
   After a restore, fee review and transaction preparation are refused until
-  the wallet has provably synced to the chain tip. Submission is disabled
-  regardless of sync state.
+  the wallet has provably synced to the chain tip. Execution remains
+  subject to the submission, eligibility and fee safeguards.
 - **Process isolation.** Cooperating Field processes hold exclusive locks, so
   only one can use a data folder or wallet at a time; programs that use
   `lez_core` directly are not covered. The release launcher loads only its
   packaged interface and refuses shared and Logos folders.
 - **Basecamp shares the LEZ wallet session.** In Basecamp, every module can
   reach the wallet open in LEZ Core and, by default, call it without Field's
-  approval. Basecamp can be started in a hardened mode that lets only Field
+  approval. Trust every module with LEZ Core access and every operator
+  capability holder. Field does not isolate wallet keys from these callers.
+  Basecamp can be started in a hardened mode that lets only Field
   call LEZ Core, at the cost of other LEZ apps. Never expose Field or LEZ Core
   through the JSON-RPC Bridge. See
   [Basecamp security boundaries](docs/BASECAMP_SECURITY.md).

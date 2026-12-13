@@ -34,6 +34,24 @@ inline const char* walletOutcomeLabel(TransactionRequestStatus status)
     return "indeterminate";
 }
 
+// For a submitted private-sender transfer (private transfer or deshielding): the fee code when the fee LEZ declared at
+// submission differs from the review (upstream re-prices private reserves at
+// submission), derived from the journal's review and result; otherwise "".
+// Tracked apart from the submission status, which stays submitted/included.
+inline std::string submittedFeeDiscrepancy(const TransactionRequest& request)
+{
+    if (!isValidWalletPrivateSourceRequest(request) ||
+        !request.fee_review.has_value() ||
+        (request.status != TransactionRequestStatus::Succeeded &&
+         request.status != TransactionRequestStatus::Included))
+        return {};
+    const auto doc = nlohmann::json::parse(request.result, nullptr, false);
+    const FeeCheck check = checkSubmittedFee(
+        *request.fee_review,
+        doc.is_object() && doc.contains("fee") ? doc["fee"] : nlohmann::json());
+    return check == FeeCheck::Match ? std::string() : std::string(feeCheckCode(check));
+}
+
 inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
 {
     const auto hash = pollableTxHash(request);
@@ -53,6 +71,7 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},
         {"feeReviewed", request.fee_review.has_value()},
+        {"feeDiscrepancy", submittedFeeDiscrepancy(request)},
     };
 }
 

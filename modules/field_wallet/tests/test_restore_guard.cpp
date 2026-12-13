@@ -697,12 +697,13 @@ LOGOS_TEST(chain_sync_is_proven_only_by_reaching_a_positive_tip)
     for (auto at = kModuleSource.find("lez_core.sync_to_block("); at != std::string::npos;
          at = kModuleSource.find("lez_core.sync_to_block(", at + 1))
         ++calls;
-    LOGOS_ASSERT_EQ(calls, std::size_t(1));
+    LOGOS_ASSERT_EQ(calls, std::size_t(2));
 }
 
 LOGOS_TEST(unproven_chain_sync_blocks_every_transaction_preparation_path)
 {
     for (const std::string method : {
+             "wallet_prepare_token_initialization",
              "wallet_prepare_public_transfer", "provider_propose_public_transfer",
              "provider_propose_private_to_public_transfer",
              "provider_propose_public_to_private_transfer",

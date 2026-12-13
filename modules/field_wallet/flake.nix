@@ -12,14 +12,51 @@
 
     # Software-only LEZ v0.4.1 runtime. Keycard signing stays disabled until
     # its old wallet_ffi integration has been ported to core_ffi.
-    lez_core.url = "github:logos-blockchain/logos-execution-zone-module?rev=bffb7082b15a942055e7f0e0f4f847baa3d37396";
+    lez_core.url = "github:0xterricola/logos-execution-zone-module?rev=691c504d2d148b5759030aaf6c4b225725a64f8f";
   };
 
   outputs = inputs@{ logos-module-builder, ... }:
-    logos-module-builder.lib.mkLogosModule {
-      src = ./.;
-      configFile = ./metadata.json;
-      flakeInputs = inputs;
+    let
+      module = logos-module-builder.lib.mkLogosModule {
+        src = ./.;
+        configFile = ./metadata.json;
+        flakeInputs = inputs;
 
+      };
+
+      # Ordinary packages use guarded public testnet release mode.
+      # Isolated validation packages explicitly disable release mode and
+      # require the live activation environment. Never catalog those packages.
+      testnetSubmissionFlag = "-DFIELD_WALLET_TESTNET_SUBMISSION=ON";
+      disableReleaseFlag = "-DFIELD_WALLET_TESTNET_RELEASE=OFF";
+      withTestnetSubmission = drv:
+        (drv.overrideAttrs (old: {
+          cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+            testnetSubmissionFlag
+            disableReleaseFlag
+          ];
+        }))
+        # Keep the LGX asset map the builder attaches to the plugin.
+        // { lgxAssets = drv.lgxAssets or { }; };
+
+      # Same bundler the builder uses for lgx-portable.
+      lgxBundlers = logos-module-builder.inputs.nix-bundle-lgx.bundlers;
+    in
+    module // {
+      packages = builtins.mapAttrs (system: pkgs:
+        let
+          testnetLib = withTestnetSubmission (pkgs.lib-portable or pkgs.lib);
+          carriesFlag = drv: builtins.elem testnetSubmissionFlag (drv.cmakeFlags or [ ]);
+        in
+        # Evaluation fails if an ordinary plugin build ever carries the flag.
+        assert !(carriesFlag pkgs.lib);
+        assert !(pkgs ? lib-portable) || !(carriesFlag pkgs.lib-portable);
+        assert carriesFlag testnetLib;
+        assert builtins.elem disableReleaseFlag
+          (testnetLib.cmakeFlags or [ ]);
+        pkgs // {
+          testnet-submission-lib = testnetLib;
+          testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
+        }) module.packages;
     };
 }

@@ -89,7 +89,7 @@ LOGOS_TEST(journal_v5_round_trips_fee_reviews)
 
     const std::string raw = field::transactionStoreToJsonString(store);
     const json doc = json::parse(raw);
-    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 5);
+    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 8);
 
     const auto restored = field::transactionStoreFromJsonString(raw);
     LOGOS_ASSERT_TRUE(restored.has_value());
@@ -141,7 +141,7 @@ LOGOS_TEST(journal_v5_rejects_missing_or_tampered_reviews)
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(wrongType.dump()).has_value());
 
     json future = good;
-    future["version"] = 6;
+    future["version"] = 9;
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(future.dump()).has_value());
 }
 
