@@ -2056,7 +2056,8 @@ void FieldWalletBackend::cancelVerifiedPendingRequest(
                               expectedProgram
                         : (expectedKind == "public_native_transfer" ||
                            expectedKind == "public_to_owned_private_native_transfer" ||
-                           expectedKind == "private_to_owned_private_native_transfer") &&
+                           expectedKind == "private_to_owned_private_native_transfer" ||
+                           expectedKind == "private_to_public_native_transfer") &&
                           status.value("kind").toString() == expectedKind &&
                           expectedKey.isString() &&
                           status.value("destinationInitialKey") == expectedKey;
@@ -2250,11 +2251,16 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                         kind == QStringLiteral("private_to_owned_private_native_transfer");
                     const bool shielding = privateRoute ||
                         kind == QStringLiteral("public_to_owned_private_native_transfer");
+                    // Deshielding: owned private -> owned public, no key.
+                    const bool deshielding =
+                        kind == QStringLiteral("private_to_public_native_transfer");
 
-                    if (!shielding && kind != QStringLiteral("public_native_transfer"))
+                    if (!shielding && !deshielding &&
+                        kind != QStringLiteral("public_native_transfer"))
                         continue;
                     // A route listed only for the matching sender kind.
-                    if (privateRoute != (accountKind() == QStringLiteral("private")))
+                    if ((privateRoute || deshielding) !=
+                        (accountKind() == QStringLiteral("private")))
                         continue;
 
                     const QString sender = request.value(
@@ -2293,7 +2299,7 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                         !isHex(sender, 64) ||
                         !isHex(recipient, 64) ||
                         !savedKey.isString() ||
-                        (shielding && (sender == recipient ||
+                        ((shielding || deshielding) && (sender == recipient ||
                             !savedKey.toString().isEmpty() ||
                             signer != QStringLiteral("software"))) ||
                         (!savedKey.toString().isEmpty() &&
@@ -2323,17 +2329,22 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                         QJsonDocument::fromJson(accountsJson().toUtf8());
 
                     bool ownedPrivate = false;
+                    bool ownedPublic = false;
                     for (const auto& value : inventory.array()) {
                         const auto account = value.toObject();
-                        if (account.value("accountId").toString().toLower() == recipient &&
-                            account.value("accountKind").toString() == QStringLiteral("private"))
+                        if (account.value("accountId").toString().toLower() != recipient)
+                            continue;
+                        if (account.value("accountKind").toString() == QStringLiteral("private"))
                             ownedPrivate = true;
+                        if (account.value("accountKind").toString() == QStringLiteral("public"))
+                            ownedPublic = true;
                     }
 
                     // Keep mismatched requests visible for cancellation,
                     // but do not offer them for review.
                     display.insert(QStringLiteral("routeMismatch"),
-                        !inventory.isArray() || shielding != ownedPrivate);
+                        !inventory.isArray() || shielding != ownedPrivate ||
+                        (deshielding && !ownedPublic));
                     selected.append(display);
                 }
 
@@ -3778,30 +3789,44 @@ void FieldWalletBackend::prepareWalletSendImpl(
             "Select an available software account."));
         return;
     }
-    // A private sender can only send to another private account of this
-    // wallet (owned private -> owned private); the core re-checks ownership.
+    // A private sender can send only to another account of this wallet:
+    // another private account (owned private -> owned private) or one of its
+    // public accounts (deshielding). The core re-checks ownership, the
+    // signer and that a public recipient is already admitted.
     const bool privateSender = accountKind() == QStringLiteral("private");
 
     const QString expectedSender = senderId.toLower();
     const QString expectedRecipient = *recipientId;
     const QString expectedAmount = *amount;
     bool shielding = false;
+    bool ownedPublicRecipient = false;
     for (const auto& value :
             QJsonDocument::fromJson(accountsJson().toUtf8()).array()) {
         const auto account = value.toObject();
-        if (account.value("accountId").toString().toLower() == expectedRecipient &&
-            account.value("accountKind").toString() == QStringLiteral("private"))
+        if (account.value("accountId").toString().toLower() != expectedRecipient)
+            continue;
+        if (account.value("accountKind").toString() == QStringLiteral("private"))
             shielding = true;
+        if (account.value("accountKind").toString() == QStringLiteral("public"))
+            ownedPublicRecipient = true;
     }
 
+    const bool deshielding = privateSender && !shielding && ownedPublicRecipient;
     if (privateSender &&
-        (!shielding || expectedRecipient == expectedSender)) {
+        ((!shielding && !deshielding) || expectedRecipient == expectedSender)) {
         setSendError(QStringLiteral(
-            "A private account can send only to another private account in this wallet."));
+            "A private account can send only to another account in this wallet."));
+        return;
+    }
+    if (deshielding && !initialKey.trimmed().isEmpty()) {
+        setSendError(QStringLiteral(
+            "Moving funds to a public account does not use an initial public key."));
         return;
     }
 
-    const QString expectedKind = privateSender
+    const QString expectedKind = deshielding
+        ? QStringLiteral("private_to_public_native_transfer")
+        : privateSender
         ? QStringLiteral("private_to_owned_private_native_transfer")
         : shielding
         ? QStringLiteral("public_to_owned_private_native_transfer")
@@ -3862,6 +3887,25 @@ void FieldWalletBackend::prepareWalletSendImpl(
                     fail(equivalentTransferMessage(
                         prepared.value(QStringLiteral("equivalentRequestId"))));
                     return;
+                }
+
+                // Deshielding refusals the user can act on; nothing was prepared.
+                if (outcome.ok() && parseObject(outcome.value, prepared) &&
+                    prepared.value(QStringLiteral("ok")) == QJsonValue(false)) {
+                    const QString code =
+                        prepared.value(QStringLiteral("code")).toString();
+                    if (code == QStringLiteral("recipient_not_admitted")) {
+                        fail(QStringLiteral(
+                            "This public account has not received funds on chain yet, so it "
+                            "cannot receive funds from a private account. Nothing was prepared."));
+                        return;
+                    }
+                    if (code == QStringLiteral("private_sync_stale")) {
+                        fail(QStringLiteral(
+                            "This wallet is not synchronized with the chain. Refresh balances, "
+                            "then try again. Nothing was prepared."));
+                        return;
+                    }
                 }
 
                 if (!outcome.ok() ||
@@ -4003,7 +4047,11 @@ void FieldWalletBackend::prepareWalletSendImpl(
                         Timeout(30000));
             };
 
-    if (privateSender)
+    if (deshielding)
+        m_logos->field_wallet.wallet_prepare_deshielding_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(30000));
+    else if (privateSender)
         m_logos->field_wallet.wallet_prepare_private_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(30000));
@@ -4021,6 +4069,13 @@ void FieldWalletBackend::prepareWalletSendImpl(
 }
 
 namespace {
+
+// The routes whose sender is a private account of this wallet.
+bool privateSenderRoute(const QString& kind)
+{
+    return kind == QStringLiteral("private_to_owned_private_native_transfer") ||
+           kind == QStringLiteral("private_to_public_native_transfer");
+}
 
 bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
 {
@@ -4486,7 +4541,13 @@ void FieldWalletBackend::reconcileWalletReview(
                         expected.value(QStringLiteral("amountLe16Hex")).toString() &&
                     accountId().compare(expected.value(QStringLiteral("accountId")).toString(),
                                         Qt::CaseInsensitive) == 0 &&
-                    accountKind() == QStringLiteral("public") &&
+                    // The sender kind must match the route: a private sender
+                    // for the private transfer and deshielding routes, a
+                    // public sender for every other route.
+                    accountKind() == (privateSenderRoute(
+                                          expected.value(QStringLiteral("kind")).toString())
+                                          ? QStringLiteral("private")
+                                          : QStringLiteral("public")) &&
                     walletState() == QStringLiteral("open");
 
                 // Not sent either way, so it may be cancelled from the list.
@@ -4514,6 +4575,7 @@ void FieldWalletBackend::refreshExecutionAvailability()
     if (!parseObject(m_logos->field_wallet.wallet_status(), status)) {
         setWalletShieldingAvailable(false);
         setWalletPrivateTransferAvailable(false);
+        setWalletDeshieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
@@ -4531,6 +4593,7 @@ void FieldWalletBackend::refreshExecutionAvailability()
         !blockerValue.isString()) {
         setWalletShieldingAvailable(false);
         setWalletPrivateTransferAvailable(false);
+        setWalletDeshieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
@@ -4545,6 +4608,9 @@ void FieldWalletBackend::refreshExecutionAvailability()
     setWalletPrivateTransferAvailable(
         available &&
         execution.value(QStringLiteral("privateTransferSubmissionEnabled")) == QJsonValue(true));
+    setWalletDeshieldingAvailable(
+        available &&
+        execution.value(QStringLiteral("deshieldingSubmissionEnabled")) == QJsonValue(true));
     setWalletExecutionAvailable(available);
     if (available)
         setWalletExecutionBlocker(QString());
@@ -4691,14 +4757,17 @@ void FieldWalletBackend::executePreparedTransaction(
         !(route == QStringLiteral("public_to_owned_private_native_transfer") &&
           walletShieldingAvailable()) &&
         !(route == QStringLiteral("private_to_owned_private_native_transfer") &&
-          walletPrivateTransferAvailable())) {
+          walletPrivateTransferAvailable()) &&
+        !(route == QStringLiteral("private_to_public_native_transfer") &&
+          walletDeshieldingAvailable())) {
         refuse(QStringLiteral("execution_route_unsupported"));
         return;
     }
-    // The private route's fee is private (paid inside the proof); every
-    // other route's is public.
+    // The private-sender routes' fee is private (paid inside the proof by
+    // the sender); every other route's is public.
     const QString expectedFeeKind =
-        route == QStringLiteral("private_to_owned_private_native_transfer")
+        route == QStringLiteral("private_to_owned_private_native_transfer") ||
+        route == QStringLiteral("private_to_public_native_transfer")
             ? QStringLiteral("private") : QStringLiteral("public");
 
     QJsonObject review;
@@ -4837,7 +4906,8 @@ void FieldWalletBackend::executePreparedTransaction(
             },
             Timeout(
                 route == QStringLiteral("public_to_owned_private_native_transfer") ||
-                route == QStringLiteral("private_to_owned_private_native_transfer")
+                route == QStringLiteral("private_to_owned_private_native_transfer") ||
+                route == QStringLiteral("private_to_public_native_transfer")
                     ? 20 * 60 * 1000
                     : 180000));
 }
@@ -4944,23 +5014,33 @@ void FieldWalletBackend::resumePendingWalletSend(
                     kind == QStringLiteral("private_to_owned_private_native_transfer");
                 const bool shielding = privateRoute ||
                     kind == QStringLiteral("public_to_owned_private_native_transfer");
+                const bool deshielding =
+                    kind == QStringLiteral("private_to_public_native_transfer");
 
                 const auto inventory =
                     QJsonDocument::fromJson(accountsJson().toUtf8());
 
                 bool ownedPrivate = false;
+                bool ownedPublic = false;
                 for (const auto& value : inventory.array()) {
                     const auto account = value.toObject();
-                    if (account.value("accountId").toString().toLower() == recipient &&
-                        account.value("accountKind").toString() == QStringLiteral("private"))
+                    if (account.value("accountId").toString().toLower() != recipient)
+                        continue;
+                    if (account.value("accountKind").toString() == QStringLiteral("private"))
                         ownedPrivate = true;
+                    if (account.value("accountKind").toString() == QStringLiteral("public"))
+                        ownedPublic = true;
                 }
 
                 if (!inventory.isArray() ||
-                    privateRoute != (accountKind() == QStringLiteral("private")) ||
-                    (!shielding && kind != QStringLiteral("public_native_transfer")) ||
+                    (privateRoute || deshielding) !=
+                        (accountKind() == QStringLiteral("private")) ||
+                    (!shielding && !deshielding &&
+                     kind != QStringLiteral("public_native_transfer")) ||
                     shielding != ownedPrivate ||
-                    (shielding && (sender == recipient || !savedKey.isEmpty())) ||
+                    (deshielding && !ownedPublic) ||
+                    ((shielding || deshielding) &&
+                     (sender == recipient || !savedKey.isEmpty())) ||
                     requestId == 0 || requestId > 9007199254740991ULL ||
                     !id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||

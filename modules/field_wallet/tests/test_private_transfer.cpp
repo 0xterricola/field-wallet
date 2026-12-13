@@ -94,7 +94,8 @@ LOGOS_TEST(private_route_is_eligible_only_for_owned_wallet_software_requests)
 {
     LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(
         TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer));
-    LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(
+    // Deshielding (T30-C) is a separate route with its own validation.
+    LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(
         TransactionRequestKind::PrivateToPublicNativeTransfer));
     const auto wallet = field::TransactionOrigin::Wallet;
     LOGOS_ASSERT_TRUE(field::executionEligibilityError(privateRequest(), wallet, false) == nullptr);
@@ -116,9 +117,9 @@ LOGOS_TEST(private_route_is_eligible_only_for_owned_wallet_software_requests)
     LOGOS_ASSERT_EQ(std::string(field::executionEligibilityError(r, wallet, false)),
                     std::string("provider_execution_unsupported"));
     r = privateRequest();
-    r.kind = TransactionRequestKind::PrivateToPublicNativeTransfer;   // deshielding stays off
-    LOGOS_ASSERT_EQ(std::string(field::executionEligibilityError(r, wallet, false)),
-                    std::string("execution_route_unsupported"));
+    r.kind = TransactionRequestKind::PrivateToPublicNativeTransfer;   // T30-C deshielding
+    LOGOS_ASSERT_FALSE(field::isValidWalletPrivateTransferRequest(r));
+    LOGOS_ASSERT_TRUE(field::isValidWalletDeshieldingRequest(r));
     r = privateRequest();
     r.wallet_storage_path.clear();
     LOGOS_ASSERT_FALSE(field::isValidWalletPrivateTransferRequest(r));

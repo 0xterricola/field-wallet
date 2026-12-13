@@ -9,8 +9,9 @@
 //
 //   - provider (dApp) execution, from either execution entry point;
 //   - Keycard execution, by entry point or by persisted signing source;
-//   - deshielded routes, and private-to-private except a wallet-owned,
-//     software-signed transfer between two owned private accounts;
+//   - private-source routes other than a wallet-owned, software-signed
+//     transfer from an owned private account to another owned private
+//     account or (deshielding) to an owned, already admitted public account;
 //   - any transaction kind not listed in supportedExecutionRoute(),
 //     including values this build does not know.
 //
@@ -35,6 +36,11 @@ inline constexpr bool kShieldingSubmissionEnabled = true;
 // proof by the sender) are eligible for guarded testnet execution.
 inline constexpr bool kPrivateTransferSubmissionEnabled = true;
 
+// Wallet-owned deshielding (owned private -> owned admitted public; fee paid
+// inside the proof by the sender) is eligible for guarded testnet execution.
+// Provider requests of the same kind stay refused by origin.
+inline constexpr bool kDeshieldingSubmissionEnabled = true;
+
 inline constexpr bool kTokenInitializationPreviewEnabled = false;
 inline constexpr bool kTokenInitializationSubmissionEnabled = false;
 
@@ -49,8 +55,9 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
         return kTokenInitializationPreviewEnabled &&
                kTokenInitializationSubmissionEnabled;
     case TransactionRequestKind::TokenTransfer:
-    case TransactionRequestKind::PrivateToPublicNativeTransfer:
         return false;
+    case TransactionRequestKind::PrivateToPublicNativeTransfer:
+        return kDeshieldingSubmissionEnabled;
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return kPrivateTransferSubmissionEnabled;
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
@@ -80,9 +87,13 @@ inline const char* executionEligibilityError(
     if (!supportedExecutionRoute(request.kind))
         return "execution_route_unsupported";
 
-    // The only private-source route: both accounts owned and private.
+    // The private-source routes: owned private to owned private, and
+    // owned private to owned public (deshielding).
     if (request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)
         return isValidWalletPrivateTransferRequest(request)
+            ? nullptr : "wallet_request_invalid";
+    if (request.kind == TransactionRequestKind::PrivateToPublicNativeTransfer)
+        return isValidWalletDeshieldingRequest(request)
             ? nullptr : "wallet_request_invalid";
 
     if (request.account_kind != AccountKind::Public)
@@ -112,11 +123,15 @@ inline const char* softwareExecutionAccountKindError(
 {
     const bool private_route =
         request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+    const bool deshielding =
+        request.kind == TransactionRequestKind::PrivateToPublicNativeTransfer;
 
     if (private_route && !isValidWalletPrivateTransferRequest(request))
         return "wallet_request_invalid";
+    if (deshielding && !isValidWalletDeshieldingRequest(request))
+        return "wallet_request_invalid";
 
-    const auto expected = private_route
+    const auto expected = (private_route || deshielding)
         ? AccountKind::Private : AccountKind::Public;
 
     if (!source || *source != expected || request.account_kind != expected)
@@ -124,6 +139,11 @@ inline const char* softwareExecutionAccountKindError(
 
     if (private_route &&
         (!destination || *destination != AccountKind::Private))
+        return "recipient_route_mismatch";
+
+    // Deshielding pays only an owned public account of this wallet.
+    if (deshielding &&
+        (!destination || *destination != AccountKind::Public))
         return "recipient_route_mismatch";
 
     return nullptr;

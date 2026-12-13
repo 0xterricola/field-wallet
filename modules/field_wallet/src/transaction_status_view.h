@@ -34,13 +34,13 @@ inline const char* walletOutcomeLabel(TransactionRequestStatus status)
     return "indeterminate";
 }
 
-// For a submitted private transfer: the fee code when the fee LEZ declared at
+// For a submitted private-sender transfer (private transfer or deshielding): the fee code when the fee LEZ declared at
 // submission differs from the review (upstream re-prices private reserves at
 // submission), derived from the journal's review and result; otherwise "".
 // Tracked apart from the submission status, which stays submitted/included.
 inline std::string submittedFeeDiscrepancy(const TransactionRequest& request)
 {
-    if (request.kind != TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer ||
+    if (!isValidWalletPrivateSourceRequest(request) ||
         !request.fee_review.has_value() ||
         (request.status != TransactionRequestStatus::Succeeded &&
          request.status != TransactionRequestStatus::Included))

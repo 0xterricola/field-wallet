@@ -1123,6 +1123,11 @@ Rectangle {
     readonly property bool privateTransferSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletPrivateTransferAvailable === true)
+    // Owned private -> owned public (deshielding; fee paid privately inside
+    // the proof, the recipient and amount become public).
+    readonly property bool deshieldingSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletDeshieldingAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -1180,6 +1185,8 @@ Rectangle {
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
         case "fee_exceeds_ceiling":
             text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "recipient_not_admitted":
+            text = "This public account has not received funds on chain yet, so it cannot receive funds from a private account. Nothing was sent."; break
         case "private_sync_stale":
             text = "This wallet is not synchronized with the chain. Refresh balances, then review again. Nothing was sent."; break
         case "private_accounts_unverified":
@@ -1278,7 +1285,8 @@ Rectangle {
     // Mirrors the core's execution eligibility policy
     // (execution_eligibility.h): only wallet-originated, software-signed
     // transfers from a public account, or from a private account to another
-    // owned private account, can be executed, and only while submission is
+    // owned private account or to an owned public account (deshielding), can
+    // be executed, and only while submission is
     // enabled. Provider (dApp) approvals and Keycard signing never are; the
     // route itself is checked per request (canConfirm) and again in the core.
     function executionPolicyAllows(origin, kind, signingSource) {
@@ -6222,7 +6230,11 @@ Rectangle {
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
-            return "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
+            return (preparedTransaction.kind === "private_to_public_native_transfer"
+                    ? "Leaving private state · The recipient address and the amount become"
+                      + " public on chain once this is sent.\n"
+                    : "")
+                + "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
                 + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
                     ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
                     : "address")
@@ -6258,9 +6270,13 @@ Rectangle {
                 || (accountKind === "private"
                     && preparedTransaction.kind === "private_to_owned_private_native_transfer"
                     && ownedPrivateRecipient
-                    && root.privateTransferSubmissionEnabled))
+                    && root.privateTransferSubmissionEnabled)
+                || (accountKind === "private"
+                    && preparedTransaction.kind === "private_to_public_native_transfer"
+                    && deshieldingTransfer
+                    && root.deshieldingSubmissionEnabled))
             && feeReview !== null
-            // The private route's fee is private (in-proof); others are public.
+            // Private-sender routes' fee is private (in-proof); others are public.
             && feeReview.kind === (accountKind === "private" ? "private" : "public")
             && confirmationSummary.length > 0
             && !executePending
@@ -6350,7 +6366,29 @@ Rectangle {
             }
         }
 
-        readonly property string expectedTransferKind: accountKind === "private"
+        // Another public account of this wallet (never the sender).
+        readonly property bool ownedPublicRecipient: {
+            if (!recipientValid || !root.backend || !root.backend.accountsJson
+                    || recipientAccountId === accountId.toLowerCase())
+                return false
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return Array.isArray(accounts) && accounts.some(function(account) {
+                    return account.accountId === recipientAccountId
+                        && account.accountKind === "public"
+                })
+            } catch (error) {
+                return false
+            }
+        }
+
+        // Deshielding: a private sender paying one of its own public accounts.
+        readonly property bool deshieldingTransfer:
+            accountKind === "private" && ownedPublicRecipient && !ownedPrivateRecipient
+
+        readonly property string expectedTransferKind: deshieldingTransfer
+            ? "private_to_public_native_transfer"
+            : accountKind === "private"
             ? "private_to_owned_private_native_transfer"
             : ownedPrivateRecipient
             ? "public_to_owned_private_native_transfer"
@@ -6362,7 +6400,8 @@ Rectangle {
         readonly property string initialKeyText: sendInitialKey.text.trim()
         readonly property bool initialKeyValid:
             initialKeyText.length === 0 ||
-            (!ownedPrivateRecipient && /^[0-9a-f]{66}$/.test(initialKeyText))
+            (!ownedPrivateRecipient && accountKind !== "private"
+                && /^[0-9a-f]{66}$/.test(initialKeyText))
 
         // Recipient guidance (never a gate): asked once per normalized
         // recipient, shown only for that recipient and the open wallet.
@@ -6389,6 +6428,14 @@ Rectangle {
         readonly property string recipientGuidance: {
             if (ownedPrivateRecipient && accountKind === "private")
                 return "Transfer between your own private accounts. Review the fee reserve."
+            if (deshieldingTransfer)
+                return (root.deshieldingSubmissionEnabled
+                    ? "Move funds to your own public account. "
+                    : "Move funds to your own public account. Submission is not enabled yet. ")
+                    + "The recipient address and the amount become public. "
+                    + "The fee is paid privately from this account."
+            if (accountKind === "private")
+                return "A private account can send only to another account in this wallet."
             if (ownedPrivateRecipient)
                 return root.shieldingSubmissionEnabled
                     ? "Shield funds into your own private account. Review the fee before confirming."
@@ -6569,7 +6616,9 @@ Rectangle {
                             text: modelData.kind === "public_to_owned_private_native_transfer"
                                 ? "Review shielding"
                                 : modelData.kind === "private_to_owned_private_native_transfer"
-                                ? "Review private transfer" : "Review and confirm"
+                                ? "Review private transfer"
+                                : modelData.kind === "private_to_public_native_transfer"
+                                ? "Review move to public" : "Review and confirm"
                             visible: modelData.signingSource === "software"
                                 && modelData.routeMismatch !== true
                                 && !sendDialog.requestReviewBlocked(modelData.requestId)
@@ -6648,7 +6697,8 @@ Rectangle {
                     id: sendInitialKey
                     objectName: "sendInitialKeyField"
                     Layout.fillWidth: true
-                    visible: !sendDialog.ownedPrivateRecipient ||
+                    visible: (!sendDialog.ownedPrivateRecipient &&
+                              sendDialog.accountKind !== "private") ||
                         sendDialog.initialKeyText.length > 0
                     placeholderText: "Recipient initial public key (optional, for a first credit)"
                     selectByMouse: true
@@ -6668,6 +6718,8 @@ Rectangle {
                     visible: !sendDialog.initialKeyValid
                     text: sendDialog.ownedPrivateRecipient
                         ? "Remove the initial public key for this private recipient."
+                        : sendDialog.accountKind === "private"
+                        ? "Remove the initial public key: a private account sends only to accounts in this wallet."
                         : "Enter the recipient's initial public key as 66 lowercase hexadecimal characters, or leave it empty."
                     color: "#ff8b8b"
                     font.pixelSize: 11
@@ -6756,7 +6808,9 @@ Rectangle {
                     Layout.fillWidth: true
                     objectName: "sendReviewRecipient"
                     text: (sendDialog.ownedPrivateRecipient
-                        ? "Owned private account · " : "")
+                        ? "Owned private account · "
+                        : sendDialog.deshieldingTransfer
+                        ? "Owned public account (address and amount become public) · " : "")
                         + root.publicAddress(sendDialog.recipientAccountId)
                         + (sendDialog.initialKeyText.length
                             ? "\nFirst credit · identified by initial public key "
@@ -6813,7 +6867,8 @@ Rectangle {
                         && root.walletState === "open"
                         && (sendDialog.accountKind === "public"
                             || (sendDialog.accountKind === "private"
-                                && sendDialog.ownedPrivateRecipient
+                                && (sendDialog.ownedPrivateRecipient
+                                    || sendDialog.deshieldingTransfer)
                                 && sendDialog.initialKeyText.length === 0))
                         && sendDialog.accountId.toLowerCase()
                             === root.liveAccountId.toLowerCase()

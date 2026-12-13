@@ -106,6 +106,7 @@ Item {
         property bool walletExecutionAvailable: false
         property bool walletShieldingAvailable: false
         property bool walletPrivateTransferAvailable: false
+        property bool walletDeshieldingAvailable: false
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -322,6 +323,7 @@ Item {
             fakeBackend.walletExecutionAvailable = false
             fakeBackend.walletShieldingAvailable = false
             fakeBackend.walletPrivateTransferAvailable = false
+            fakeBackend.walletDeshieldingAvailable = false
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
@@ -1012,6 +1014,99 @@ Item {
             } finally {
                 fakeBackend.walletShieldingAvailable = false
                 fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
+        function test_deshieldingConfirmationDisclosesPublicityAndNeedsItsCapability() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var originalAccounts = fakeBackend.accountsJson
+            // The recipient is one of this wallet's public accounts.
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: "aaaaaaaaaaaaaaaa", accountKind: "private"},
+                {accountId: sendRecipientId, accountKind: "public"}])
+            var send = openReviewedSend("private")
+            try {
+                verify(send.ownedPublicRecipient)
+                verify(send.deshieldingTransfer)
+                compare(send.expectedTransferKind, "private_to_public_native_transfer")
+                verify(send.preparedTransaction !== null)
+                verify(!findChild(view, "sendInitialKeyField").visible)
+                verify(send.recipientGuidance.indexOf("become public") >= 0)
+                verify(findChild(view, "sendReviewRecipient").text.indexOf("become public") >= 0)
+
+                // A public fee review never confirms deshielding.
+                fakeBackend.walletDeshieldingAvailable = true
+                verify(!send.canConfirm)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
+                verify(send.canConfirm)
+
+                // The confirmation discloses publicity and the variable reserve,
+                // never an enforceable maximum.
+                var summary = findChild(view, "sendConfirmSummary").text
+                verify(summary.indexOf("Leaving private state") === 0)
+                verify(summary.indexOf("recipient address and the amount become public") >= 0)
+                verify(summary.indexOf("Fee reserve at review") >= 0)
+                verify(summary.indexOf("not a guaranteed maximum") >= 0)
+                verify(summary.indexOf("Total at review") >= 0)
+                verify(summary.indexOf("Maximum fee") < 0)
+                verify(summary.indexOf("Total maximum debit") < 0)
+
+                // Neither the private-transfer nor the shielding capability admits it.
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.walletPrivateTransferAvailable = true
+                fakeBackend.walletShieldingAvailable = true
+                verify(!send.canConfirm)
+                var executions = fakeBackend.walletExecutes
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions)
+
+                // A foreign recipient is not deshielding and is never prepared.
+                fakeBackend.walletDeshieldingAvailable = true
+                fakeBackend.accountsJson = JSON.stringify([
+                    {accountId: "aaaaaaaaaaaaaaaa", accountKind: "private"}])
+                tryVerify(function() { return !send.ownedPublicRecipient })
+                verify(!send.deshieldingTransfer)
+                verify(!send.canConfirm)
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
+        function test_deshieldingPendingRequestResumesWithItsOwnLabel() {
+            var originalAccounts = fakeBackend.accountsJson
+            var originalPending = fakeBackend.sendPendingTransactionsJson
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: "aaaaaaaaaaaaaaaa", accountKind: "private"},
+                {accountId: sendRecipientId, accountKind: "public"}])
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "private"
+            send.open()
+            try {
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
+                    kind: "private_to_public_native_transfer", accountId: "aaaaaaaaaaaaaaaa",
+                    destinationAccountId: sendRecipientId,
+                    amountLe16Hex: "00010000000000000000000000000000",
+                    signingSource: "software", status: "pending", routeMismatch: false}])
+                tryVerify(function() { return send.recoveredPending.length === 1 })
+                // Repeater delegates are reached through the repeater.
+                var repeater = findChild(view, "recoveredPendingRepeater")
+                tryVerify(function() { return repeater.count === 1 })
+                var resume = findChild(repeater.itemAt(0), "resumePendingButton")
+                verify(resume !== null)
+                compare(resume.text, "Review move to public")
+                verify(resume.visible)
+            } finally {
+                fakeBackend.sendPendingTransactionsJson = originalPending
                 fakeBackend.accountsJson = originalAccounts
                 send.close()
             }

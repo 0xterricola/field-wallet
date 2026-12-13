@@ -60,6 +60,7 @@ logos_test(
         test_account_readiness.cpp
         test_initial_key_transfer.cpp
         test_private_transfer.cpp
+        test_deshielding_transfer.cpp
     EXTRA_INCLUDES
         ../src
 )

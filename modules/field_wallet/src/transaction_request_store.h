@@ -179,6 +179,45 @@ inline bool isValidWalletPrivateTransferRequest(
                std::string::npos;
 }
 
+// Wallet-owned, software-signed deshielding: from an owned private account
+// to an owned public account of this wallet (LEZ Core transfer_deshielded:
+// PrivateOwned -> PublicNoSign, CreditDelivery::Automatic). It reuses the
+// legacy PrivateToPublicNativeTransfer kind with wallet origin; provider
+// requests of that kind keep their legacy shape and are never executed.
+// No first-credit key: the recipient must already be in the public state.
+inline bool isValidWalletDeshieldingRequest(
+    const TransactionRequest& request)
+{
+    return request.origin == TransactionOrigin::Wallet &&
+           request.kind ==
+               TransactionRequestKind::PrivateToPublicNativeTransfer &&
+           request.account_kind == AccountKind::Private &&
+           request.signing_source == SigningSource::Software &&
+           !request.wallet_storage_path.empty() &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           request.destination_initial_key.empty() &&
+           request.token_definition_id.empty() &&
+           request.token_program_id.empty() &&
+           isAccountIdHex(request.account_id) &&
+           isAccountIdHex(request.destination_account_id) &&
+           request.account_id != request.destination_account_id &&
+           isAmountLe16Hex(request.amount_le16_hex) &&
+           request.amount_le16_hex.find_first_not_of('0') !=
+               std::string::npos;
+}
+
+// The wallet-owned routes whose source is a private account: the fee is a
+// private fee paid inside the proof by the sender, and the sender's private
+// state must be current and synchronized.
+inline bool isValidWalletPrivateSourceRequest(
+    const TransactionRequest& request)
+{
+    return isValidWalletPrivateTransferRequest(request) ||
+           isValidWalletDeshieldingRequest(request);
+}
+
 inline bool isValidWalletShieldingRequest(
     const TransactionRequest& request)
 {
@@ -367,6 +406,30 @@ public:
         request.amount_le16_hex = amount_le16_hex;
 
         if (!isValidWalletPrivateTransferRequest(request) || !restore(request))
+            return std::nullopt;
+
+        return request.id;
+    }
+
+    std::optional<std::uint64_t> createWalletDeshieldingTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path)
+    {
+        TransactionRequest request;
+        request.id = next_id_;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind =
+            TransactionRequestKind::PrivateToPublicNativeTransfer;
+        request.account_kind = AccountKind::Private;
+        request.signing_source = SigningSource::Software;
+        request.wallet_storage_path = wallet_storage_path;
+        request.account_id = account_id;
+        request.destination_account_id = destination_account_id;
+        request.amount_le16_hex = amount_le16_hex;
+
+        if (!isValidWalletDeshieldingRequest(request) || !restore(request))
             return std::nullopt;
 
         return request.id;
@@ -824,9 +887,9 @@ public:
               (request.kind !=
                    TransactionRequestKind::PublicNativeTransfer &&
                !isValidWalletShieldingRequest(request) &&
-               !isValidWalletPrivateTransferRequest(request)) ||
+               !isValidWalletPrivateSourceRequest(request)) ||
               (request.account_kind != AccountKind::Public &&
-               !isValidWalletPrivateTransferRequest(request)) ||
+               !isValidWalletPrivateSourceRequest(request)) ||
               !isAccountIdHex(request.account_id) ||
               !isAccountIdHex(request.destination_account_id) ||
               !isAmountLe16Hex(request.amount_le16_hex) ||

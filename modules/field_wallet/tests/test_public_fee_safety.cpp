@@ -339,7 +339,6 @@ LOGOS_TEST(shielding_fee_policy_refuses_unsupported_routes) {
     using Kind = field::TransactionRequestKind;
 
     for (const auto kind : {
-            Kind::PrivateToPublicNativeTransfer,
             Kind::TokenTransfer,
             static_cast<Kind>(999)}) {
         LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(

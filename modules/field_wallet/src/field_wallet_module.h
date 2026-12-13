@@ -130,6 +130,13 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
+    /// Prepare a wallet-owned deshielding transfer: owned private account to
+    /// an owned, already admitted public account.
+    std::string wallet_prepare_deshielding_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
     std::string wallet_prepare_shielding_transfer(
         const std::string& account_id,
         const std::string& destination_account_id,
@@ -244,6 +251,7 @@ protected:
 
 private:
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
+    bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
     bool privateStateSynced();
     // Shared body of the two wallet public-transfer preparation entry points;
     // destination_initial_key is empty for an address-only transfer.

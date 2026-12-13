@@ -107,6 +107,7 @@ struct State {
     QString sendKind = "public_native_transfer";
     int shieldingPrepares = 0;
     int privatePrepares = 0;
+    int deshieldingPrepares = 0;
     int keyedSendPrepares = 0;
     QString sendAmount;
 
@@ -303,6 +304,18 @@ struct TestFieldWallet {
         auto& st = account_test::state;
         ++st.privatePrepares;
         st.sendKind = "private_to_owned_private_native_transfer";
+    }
+
+    template<class Callback>
+    void wallet_prepare_deshielding_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        wallet_prepare_public_transferAsyncResult(
+            sender, recipient, amount, cb, t);
+        auto& st = account_test::state;
+        ++st.deshieldingPrepares;
+        st.sendKind = "private_to_public_native_transfer";
     }
 
     template<class Callback>

@@ -59,8 +59,18 @@ inline FeeSafetyPolicy productionFeeSafetyPolicy()
 // an unapproved policy and cannot inherit either ceiling.
 inline constexpr const char* kTestnetShieldingMaxFee = "10000000";
 
-// Experimental testnet preview policy for an owned private-to-owned private
-// transfer: 0.01 TestToken. Field refuses to submit when the reviewed or the
+// The routes whose fee is a private fee paid inside the proof by the private
+// sender: owned private -> owned private, and deshielding (owned private ->
+// owned public; LEZ FFI 54e5ce95 wallet_ffi_transfer_deshielded sends
+// PrivateOwned -> PublicNoSign through the same privacy-preserving path).
+inline bool usesPrivateSenderFee(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToPublicNativeTransfer;
+}
+
+// Experimental testnet preview policy for the private-sender routes
+// (private transfer and deshielding): 0.01 TestToken. Field refuses to submit when the reviewed or the
 // final dry run's reserve exceeds it. It is NOT a cap on what the submission
 // may hold or charge: upstream re-prices the reserve at submission and
 // accepts no maximum for private fees (see privatePreviewFeeSafetyError).
@@ -81,7 +91,8 @@ inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
 
     // The private route's preview limit applies to the reviewed and final
     // dry-run reserves only (an experimental policy, not a submission cap).
-    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer: {
+    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToPublicNativeTransfer: {
         auto policy = productionFeeSafetyPolicy();
         policy.absolute_max_fee = std::string(kTestnetPrivateTransferPreviewReserveLimit);
         return policy;
@@ -292,7 +303,7 @@ inline const char* previewFeeSafetyError(
     const TransactionRequest& request,
     const FeeReview& review)
 {
-    if (request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)
+    if (usesPrivateSenderFee(request.kind))
         return privatePreviewFeeSafetyError(request, review);
     if (review.fee.kind != FeeKind::Public)
         return "fee_kind_unsupported";
@@ -324,7 +335,7 @@ inline const char* reviewedFeeSafetyError(
     const FeeReview& reviewed,
     const FeeSafetyPolicy& policy)
 {
-    if (request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)
+    if (usesPrivateSenderFee(request.kind))
         return privateReviewedFeeSafetyError(request, reviewed, policy);
     if (!feeSafetyPolicyApproved(policy))
         return "fee_policy_unapproved";
@@ -351,7 +362,7 @@ inline const char* publicFeeSafetyError(
     const std::string& sender_balance,
     const FeeSafetyPolicy& policy)
 {
-    if (request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)
+    if (usesPrivateSenderFee(request.kind))
         return privateFeeSafetyError(request, reviewed, fresh, sender_balance, policy);
     if (const char* error = reviewedFeeSafetyError(request, reviewed, policy))
         return error;

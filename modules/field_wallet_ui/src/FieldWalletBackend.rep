@@ -67,6 +67,7 @@ class FieldWalletBackend
     PROP(bool walletExecutionAvailable READONLY)
     PROP(bool walletShieldingAvailable READONLY)
     PROP(bool walletPrivateTransferAvailable READONLY)
+    PROP(bool walletDeshieldingAvailable READONLY)
     PROP(QString walletExecutionBlocker READONLY)
     // Wallet-owned execution of the prepared, fee-reviewed request through
     // wallet_execute_transaction (never the provider approval endpoint).
