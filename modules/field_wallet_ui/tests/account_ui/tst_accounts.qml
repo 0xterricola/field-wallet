@@ -71,6 +71,11 @@ Item {
             tokenTransferPreflightJson = '{"state":"checking"}'
         }
 
+        property int tokenExecuteCalls: 0
+        function executeTokenInitialization(attempt) { tokenExecuteCalls += 1 }
+        function reviewTokenInitialization() {}
+        property string tokenReviewTip: ""
+        function reviewTokenInitializationWithTip(tip) { tokenReviewTip = tip }
         function clearTokenDiscovery() {
             clearTokenTransferPreflight()
             tokenDiscoveryJson = ""
@@ -141,7 +146,9 @@ Item {
             lastExecuteRequest = String(id)
             sendExecuteBusy = true
         }
-        function reviewWalletSend(id) { reviews++ }
+        function reviewWalletSend(id) { reviews++; lastReviewTip = "0" }
+        property string lastReviewTip: ""
+        function reviewWalletSendWithTip(id, tip) { reviews++; lastReviewTip = tip }
         function resumePendingWalletSend(id) { resumedRequest = String(id) }
         function finishExecute(attempt, state, code) {
             sendExecuteBusy = false
@@ -1003,7 +1010,7 @@ Item {
                     maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 verify(send.canConfirm)
-                verify(findChild(view, "sendConfirmSummary").text.indexOf("Fee reserve") >= 0)
+                verify(findChild(view, "sendConfirmSummary").text.indexOf("Temporary reserve") >= 0)
                 // Shielding capability alone does not admit it.
                 fakeBackend.walletPrivateTransferAvailable = false
                 fakeBackend.walletShieldingAvailable = true
@@ -1050,11 +1057,15 @@ Item {
                 var summary = findChild(view, "sendConfirmSummary").text
                 verify(summary.indexOf("Leaving private state") === 0)
                 verify(summary.indexOf("recipient address and the amount become public") >= 0)
-                verify(summary.indexOf("Fee reserve at review") >= 0)
-                verify(summary.indexOf("not a guaranteed maximum") >= 0)
-                verify(summary.indexOf("Total at review") >= 0)
-                verify(summary.indexOf("Maximum fee") < 0)
-                verify(summary.indexOf("Total maximum debit") < 0)
+                verify(summary.indexOf("Temporary reserve · 0.000005 TestToken") >= 0)
+                verify(summary.indexOf("not a maximum fee") >= 0)
+                verify(summary.indexOf("prices the reserve again") >= 0)
+                verify(summary.indexOf("Potential refund · about 0.000001 TestToken") >= 0)
+                verify(summary.indexOf("Amount plus reserve · 0.000005256 TestToken") >= 0)
+                verify(summary.indexOf("Maximum debit · not enforceable for private fees") >= 0)
+                verify(summary.indexOf("does not guarantee the fee charged") >= 0)
+                verify(summary.indexOf("reported after submission") >= 0)
+                verify(summary.indexOf("Enforceable maximum fee") < 0)
 
                 // Neither the private-transfer nor the shielding capability admits it.
                 fakeBackend.walletDeshieldingAvailable = false
@@ -1112,6 +1123,93 @@ Item {
             }
         }
 
+        function test_userTipIsReviewedAndPinnedBeforeConfirmation() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            try {
+                verify(send.canConfirm)
+                var tip = findChild(view, "sendTipField")
+                verify(tip !== null)
+                compare(tip.text, "")
+                compare(send.tipBaseUnits, "0")
+
+                // A different tip invalidates the review until it is reviewed.
+                tip.text = "0.000000005"
+                compare(send.tipBaseUnits, "5")
+                verify(send.tipChangedSinceReview)
+                verify(!send.canConfirm)
+                verify(findChild(view, "sendTipGuidance").text.indexOf("Review the fee again") >= 0)
+                fakeBackend.reviews = 0
+                mouseClick(findChild(view, "sendReviewFeeButton"))
+                compare(fakeBackend.reviews, 1)
+                compare(fakeBackend.lastReviewTip, "5")
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "1205", tip: "5", feeAtHead: "905", payer: "P", height: "6"})
+                tryVerify(function() { return send.feeReview !== null && send.feeReview.tip === "5" })
+                verify(!send.tipChangedSinceReview)
+                verify(send.canConfirm)
+                verify(findChild(view, "sendConfirmSummary").text
+                       .indexOf("Tip · 0.000000005 TestToken (paid to the block producer)") >= 0)
+
+                // Invalid tips cannot be reviewed.
+                for (var bad of ["abc", "0.0000000001", "-1", "18446744073.709551616"]) {
+                    tip.text = bad
+                    compare(send.tipBaseUnits, "")
+                    verify(!findChild(view, "sendReviewFeeButton").enabled)
+                    verify(!send.canConfirm)
+                }
+                tip.text = "18446744073.709551615"
+                compare(send.tipBaseUnits, "18446744073709551615")
+            } finally {
+                findChild(view, "sendTipField").text = ""
+                send.close()
+            }
+        }
+
+        function test_unknownOutcomesNeverSayNothingWasSent() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            // Every code, including refusal codes whose own text says nothing
+            // was sent, is worded as an unknown outcome.
+            var codes = ["execution_indeterminate", "submitted_fee_mismatch", "persistence_failed",
+                         "generic_result_secrets_unexpected", "generic_result_invalid",
+                         "fee_review_unverified", "fee_state_regressed", "fee_review_changed",
+                         "insufficient_balance_for_fee", "balance_unavailable", ""]
+            for (var i = 0; i < codes.length; ++i) {
+                var text = view.unknownOutcomeCodeText(codes[i]).toLowerCase()
+                verify(text.indexOf("nothing was sent") < 0, codes[i])
+                verify(text.indexOf("sent nothing") < 0, codes[i])
+                verify(text.indexOf("may or may not have been sent") >= 0, codes[i])
+            }
+            var send = openReviewedSend()
+            try {
+                mouseClick(findChild(view, "sendConfirmButton"))
+                fakeBackend.finishExecute(send.executeAttempt, "indeterminate",
+                                          "generic_result_secrets_unexpected")
+                var outcome = findChild(view, "sendExecuteOutcomeText")
+                tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
+                verify(outcome.text.toLowerCase().indexOf("nothing was sent") < 0)
+                verify(outcome.text.indexOf("could not be verified") >= 0)
+            } finally {
+                send.close()
+            }
+            // An indeterminate fee preview.
+            send = openReviewedSend()
+            try {
+                fakeBackend.sendFeeReviewJson = ""
+                fakeBackend.sendReviewError = "review: indeterminate: fee_state_regressed"
+                var notice = findChild(view, "sendReviewIndeterminate")
+                tryVerify(function() { return notice.visible })
+                verify(notice.text.toLowerCase().indexOf("nothing was sent") < 0)
+                verify(findChild(view, "sendReviewRefusal").text === ""
+                       || !findChild(view, "sendReviewRefusal").visible)
+            } finally {
+                fakeBackend.sendReviewError = ""
+                send.close()
+            }
+        }
+
         function test_confirmationShowsEveryAmountBeforeConfirming() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
@@ -1119,11 +1217,17 @@ Item {
             var summary = findChild(view, "sendConfirmSummary")
             verify(summary.visible)
             verify(summary.text.indexOf("Recipient · " + sendRecipientAddress) >= 0)
-            verify(summary.text.indexOf("Amount · 0.000000256 TestToken") >= 0)
+            verify(summary.text.indexOf("Transaction amount · 0.000000256 TestToken") >= 0)
             verify(summary.text.indexOf("Network · devnet") >= 0)
-            verify(summary.text.indexOf("Estimated fee · 0.0000009 TestToken") >= 0)
-            verify(summary.text.indexOf("Maximum fee · 0.0000012 TestToken") >= 0)
-            verify(summary.text.indexOf("Total maximum debit · 0.000001456 TestToken") >= 0)
+            verify(summary.text.indexOf("Estimated network fee · 0.0000009 TestToken (includes the tip") >= 0)
+            verify(summary.text.indexOf("Tip · 0 TestToken (none)") >= 0)
+            verify(summary.text.indexOf("Enforceable maximum fee · 0.0000012 TestToken") >= 0)
+            verify(summary.text.indexOf("Total estimated debit · 0.000001156 TestToken") >= 0)
+            verify(summary.text.indexOf("Maximum debit · 0.000001456 TestToken") >= 0)
+            verify(summary.text.indexOf("Available balance · ") >= 0)
+            verify(summary.text.indexOf("nothing is sent and you review again") >= 0)
+            // No arbitrary fee limit or high-fee warning is shown.
+            verify(summary.text.indexOf("limit") < 0)
             // Closing the review is not cancelling the request.
             compare(findChild(view, "sendCloseButton").text, "Close · request stays pending")
             verify(!findChild(view, "sendSubmissionNotice").visible)
@@ -1162,9 +1266,9 @@ Item {
             verify(notice.text.indexOf("submission_disabled") >= 0)
             verify(findChild(view, "sendConfirmBlocker").text.indexOf("turned off") >= 0)
 
-            fakeBackend.walletExecutionBlocker = "fee_policy_unapproved"
+            fakeBackend.walletExecutionBlocker = "testnet_isolation_stale"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("fee limits") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("no longer confirms") >= 0 })
             verify(!confirm.enabled)
 
             // Testnet-only build outside its environment: explained, disabled.
@@ -1295,10 +1399,10 @@ Item {
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             mouseClick(findChild(view, "sendConfirmButton"))
-            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_review_stale")
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_state_regressed")
             var outcome = findChild(view, "sendExecuteOutcomeText")
             tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
-            verify(outcome.text.indexOf("too old") >= 0)
+            verify(outcome.text.indexOf("behind the one you reviewed") >= 0)
             // Refused: still pending, but a new review is needed first.
             var confirm = findChild(view, "sendConfirmButton")
             verify(confirm.visible)
@@ -1339,7 +1443,7 @@ Item {
             verify(refusal.text.indexOf("would fail") >= 0)
             verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
             fakeBackend.sendReviewError = "review: fee_payer_mismatch"
-            tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
+            tryVerify(function() { return refusal.text.indexOf("exactly the tip you chose") >= 0 })
             // Admission failure only for its explicit code; generic reverts stay generic.
             fakeBackend.sendReviewError = "review: fee_review_public_actor_not_admitted"
             tryVerify(function() { return refusal.text.indexOf("has not been admitted") >= 0 })
@@ -1908,6 +2012,144 @@ Item {
 
             tryCompare(dialog, "opened", false)
             compare(fakeBackend.tokenTransferPreflightJson, "")
+        }
+
+        function test_tokenInitializationShowsTheCompleteFeeReviewWithoutConfirmation() {
+            tryVerify(function() {
+                return view.accountControlsEnabled
+                    && view.liveAccountKind === "public"
+            })
+            var dialog = findChild(view, "tokenDiscoveryDialog")
+            dialog.accountId = view.liveAccountId
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.tokenExecuteCalls = 0
+            dialog.open()
+            try {
+                tryCompare(dialog, "opened", true)
+                var token = {
+                    state: "ready", accountId: dialog.accountId.toLowerCase(),
+                    definitionId: "044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8",
+                    programId: "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
+                    zoneId: Array(65).join("d"),
+                    name: "Token A", totalSupplyRaw: "1000000000000000000000",
+                    holdingStatus: "not_initialized", mintable: true,
+                    programVerified: true, previewSupported: true, executionSupported: false,
+                    initializationState: "prepared", requestId: "42"
+                }
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                    kind: "token_initialize_holding", status: "pending", signingSource: "software",
+                    accountId: token.accountId, tokenDefinitionId: token.definitionId,
+                    tokenProgramId: token.programId, zoneId: token.zoneId})
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "400000", tip: "0", feeAtHead: "339720",
+                    payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16606"})
+
+                var summary = findChild(dialog, "tokenInitializationFeeSummary")
+                verify(summary !== null)
+                tryVerify(function() { return summary.text.length > 0 })
+                var text = summary.text
+                verify(text.indexOf("Token A (name is unverified token metadata)") >= 0)
+                verify(text.indexOf("Token definition · HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb") >= 0)
+                verify(text.indexOf("Token program · FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y") >= 0)
+                verify(text.indexOf("matches your local trusted registry") >= 0)
+                verify(text.indexOf("Fee paid in · TestToken (native)") >= 0)
+                verify(text.indexOf("Fee payer · CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB") >= 0)
+                verify(text.indexOf("Estimated network fee · 0.00033972 TestToken") >= 0)
+                verify(text.indexOf("block 16606") >= 0)
+                verify(text.indexOf("Enforceable maximum fee · 0.0004 TestToken") >= 0)
+                verify(text.indexOf("Tip · 0 TestToken") >= 0)
+                verify(text.indexOf("Token amount moved · none") >= 0)
+                verify(text.indexOf("Transaction amount · none") >= 0)
+                verify(text.indexOf("Total estimated debit · 0.00033972 TestToken") >= 0)
+                verify(text.indexOf("Maximum debit · 0.0004 TestToken") >= 0)
+                verify(text.indexOf("Available balance · ") >= 0)
+                // Never described as cryptographic verification.
+                verify(text.indexOf("cryptograph") < 0)
+
+                var notice = findChild(dialog, "tokenInitializationPreviewNotice")
+                verify(notice.visible)
+                verify(notice.text.indexOf("Preview only") === 0)
+
+                // Confirmation stays unavailable while submission is closed.
+                var confirm = findChild(dialog, "confirmTokenInitializationButton")
+                verify(confirm !== null)
+                verify(!confirm.enabled)
+                compare(fakeBackend.tokenExecuteCalls, 0)
+
+                // Submission open for this token: confirmation needs no fee
+                // limit, only the reviewed terms, including the reviewed tip.
+                token.executionSupported = true
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                tryVerify(function() { return confirm.enabled })
+                verify(!notice.visible)
+                var tokenTip = findChild(dialog, "tokenTipField")
+                verify(tokenTip !== null)
+                tokenTip.text = "0.000000001"
+                tryVerify(function() { return !confirm.enabled })
+                // A changed nonzero tip never traps the dialog: confirmation is
+                // disabled with the reason, and the fee can be reviewed again.
+                var reviewButton = findChild(dialog, "reviewTokenInitializationButton")
+                verify(reviewButton.enabled)
+                compare(reviewButton.text, "Review network fee again")
+                verify(findChild(dialog, "tokenConfirmBlocker").text.indexOf("tip changed") >= 0)
+                verify(findChild(dialog, "tokenTipGuidance").text.indexOf("Review the fee again") >= 0)
+                reviewButton.clicked()
+                compare(fakeBackend.tokenReviewTip, "1")
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "400001", tip: "1", feeAtHead: "339721",
+                    payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16607"})
+                tryVerify(function() { return confirm.enabled })
+                verify(!dialog.tipChangedSinceReview)
+                verify(summary.text.indexOf("Tip · 0.000000001 TestToken (paid to the block producer)") >= 0)
+                // Changing it again (back to zero) is the same: review again.
+                tokenTip.text = ""
+                tryVerify(function() { return !confirm.enabled })
+                verify(reviewButton.enabled)
+                reviewButton.clicked()
+                compare(fakeBackend.tokenReviewTip, "0")
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "400000", tip: "0", feeAtHead: "339720",
+                    payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16606"})
+                tryVerify(function() { return confirm.enabled })
+                // The dialog's actions are dark-styled, never the light default.
+                verify(confirm.background.color.toString() !== "#ffffff")
+                token.executionSupported = false
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                tryVerify(function() { return !confirm.enabled })
+
+                // A refused review (simulated revert) is shown with its reason,
+                // and the prepared request stays reviewable.
+                var refusal = findChild(dialog, "tokenInitializationReviewError")
+                verify(refusal !== null)
+                verify(!refusal.visible)
+                fakeBackend.sendReviewError = "review: fee_review_would_revert "
+                    + "(guest panicked: holding account must authorize its initialization)"
+                tryVerify(function() { return refusal.visible })
+                verify(refusal.text.indexOf("Fee review refused: fee_review_would_revert") === 0)
+                verify(refusal.text.indexOf("must authorize its initialization") > 0)
+                verify(refusal.text.indexOf("Nothing was sent") > 0)
+                fakeBackend.sendReviewError = ""
+
+                // An unknown review outcome never says nothing was sent.
+                fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
+                tryVerify(function() { return refusal.text.indexOf("Unknown outcome") === 0 })
+                verify(refusal.text.toLowerCase().indexOf("nothing was sent") < 0)
+                verify(refusal.text.indexOf("may or may not have been sent") >= 0)
+                fakeBackend.sendReviewError = ""
+
+                // A private (non-native) fee review is never shown for a holding.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "400000", tip: "0", feeAtHead: "339720", payer: "P", height: "1"})
+                tryVerify(function() { return summary.text.length === 0 })
+            } finally {
+                fakeBackend.sendReviewError = ""
+                fakeBackend.sendFeeReviewJson = ""
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.walletExecutionAvailable = false
+                dialog.close()
+                fakeBackend.clearTokenDiscovery()
+            }
         }
 
         function test_tokenAmountsAreExactAtFullWidth() {

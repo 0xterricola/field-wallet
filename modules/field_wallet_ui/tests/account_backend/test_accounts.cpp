@@ -479,9 +479,10 @@ private slots:
         FieldWalletBackend backend;
         prepareVerifiedSend(backend);
 
-        backend.reviewWalletSend(42);
+        backend.reviewWalletSendWithTip(42, "5");
         QVERIFY(backend.sendReviewBusy());
         QCOMPARE(account_test::state.lastReviewId, 42ULL);
+        QCOMPARE(account_test::state.lastReviewTip, QString("5"));
         account_test::state.pendingReview();
 
         QVERIFY(!backend.sendReviewBusy());
@@ -493,6 +494,35 @@ private slots:
         QCOMPARE(review.value("feeAtHead").toString(), QString("900"));
         QCOMPARE(review.value("tip").toString(), QString("5"));
         QCOMPARE(review.value("payer").toString(), QString("Payer1111"));
+        // Public fee: the enforceable maximum and the temporary hold at head.
+        QCOMPARE(review.value("reserveAtHead").toString(), QString("1000"));
+        QCOMPARE(review.value("maxChargeEnforceable").toBool(), true);
+    }
+
+    void sendFeeReviewDefaultsToZeroTipAndRefusesInvalidTips() {
+        {
+            FieldWalletBackend backend;
+            prepareVerifiedSend(backend);
+            backend.reviewWalletSend(42);
+            QCOMPARE(account_test::state.lastReviewTip, QString("0"));
+            account_test::state.pendingReview();
+            QCOMPARE(QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8())
+                         .object().value("tip").toString(), QString("0"));
+        }
+        for (const QString& bad : {QString(""), QString("-1"), QString("01"), QString("1.5"),
+                                   QString("18446744073709551616"), QString("1e3")}) {
+            init();
+            FieldWalletBackend backend;
+            prepareVerifiedSend(backend);
+            backend.reviewWalletSendWithTip(42, bad);
+            QCOMPARE(account_test::state.reviews, 0);
+            QCOMPARE(backend.sendReviewError(), QString("review: fee_tip_invalid"));
+        }
+        init();
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSendWithTip(42, "18446744073709551615");
+        QCOMPARE(account_test::state.reviews, 1);
     }
 
     void sendFeeReviewRefusesUnpreparedOrMismatchedRequests() {
@@ -523,6 +553,17 @@ private slots:
             {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
                 {"kind", "public"}, {"maxCharge", "1"}, {"tip", "5"},
                 {"payer", ""}, {"feeAtHead", "1"}}}},
+            // Well formed, but not the tip the user chose (zero).
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
+                {"payer", "P"}, {"feeAtHead", "900"}}}},
+            // A private reserve never comes with a public hold.
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "private"}, {"maxCharge", "1200"}, {"tip", "0"},
+                {"payer", "P"}, {"feeAtHead", "900"}, {"reserveAtHead", "1000"}}}},
+            {{"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
+                {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "0"},
+                {"payer", "P"}, {"feeAtHead", "900"}, {"reserveAtHead", "01"}}}},
         };
         // A malformed or foreign answer does not prove nothing was sent: it
         // is an unknown outcome, reconciled through the core journal.
@@ -599,14 +640,23 @@ private slots:
             QVERIFY(!backend.walletExecutionAvailable());
             QCOMPARE(backend.walletExecutionBlocker(), QString("execution_status_unavailable"));
         }
+        // Any blocker the core reports keeps confirmation closed.
         account_test::state.executionStatusOverride = QJsonObject{
-            {"submissionEnabled", true}, {"feePolicyApproved", false},
-            {"blocker", "fee_policy_unapproved"}};
+            {"submissionEnabled", true}, {"blocker", "testnet_isolation_stale"}};
         {
             FieldWalletBackend backend;
             backend.refreshWallet();
             QVERIFY(!backend.walletExecutionAvailable());
-            QCOMPARE(backend.walletExecutionBlocker(), QString("fee_policy_unapproved"));
+            QCOMPARE(backend.walletExecutionBlocker(), QString("testnet_isolation_stale"));
+        }
+        // Fees are not an availability gate: no fee policy flag is needed.
+        account_test::state.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true}, {"blocker", ""}};
+        {
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            QVERIFY(backend.walletExecutionAvailable());
+            QVERIFY(backend.walletExecutionBlocker().isEmpty());
         }
         // The testnet-only build names its unmet environment condition.
         account_test::state.executionStatusOverride = QJsonObject{
@@ -2652,26 +2702,67 @@ private slots:
                  QString("prepared"));
         QCOMPARE(result().value("requestId").toString(), QString("42"));
 
+        // A simulated revert is a plain refusal: nothing was sent, the
+        // reason is shown, and the same prepared request can be reviewed
+        // again without preparing another.
+        s.reviewReply = account_test::encode({
+            {"ok", false},
+            {"requestId", 42},
+            {"code", "fee_review_would_revert"},
+            {"reason", "guest panicked: holding account must authorize its initialization"}
+        });
+        {
+            const int reviewsAtRefusal = s.reviews;
+            const int preparesAtRefusal = s.pendingTokenInitializations.size();
+            backend.reviewTokenInitialization();
+            QCOMPARE(s.reviews, reviewsAtRefusal + 1);
+            auto refused = std::move(s.pendingReview);
+            s.pendingReview = {};
+            refused();
+            QVERIFY(backend.sendReviewError().contains("fee_review_would_revert"));
+            QVERIFY(backend.sendReviewError().contains(
+                "holding account must authorize its initialization"));
+            QVERIFY(backend.sendFeeReviewJson().isEmpty());
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            QVERIFY(backend.sendReviewUnresolvedJson().isEmpty());
+            QCOMPARE(result().value("initializationState").toString(), QString("prepared"));
+            QCOMPARE(result().value("requestId").toString(), QString("42"));
+            QCOMPARE(int(s.pendingTokenInitializations.size()), preparesAtRefusal);
+            QCOMPARE(s.walletExecutes, 0);
+        }
+
+        // T31.2: even if a reply carried secrets, only allowlisted review
+        // fields reach the UI.
+        const QString secret(64, '7');
         s.reviewReply = account_test::encode({
             {"ok", true},
             {"requestId", 42},
+            {"secrets", QJsonArray{secret}},
             {"feeReview", QJsonObject{
                 {"kind", "public"},
                 {"maxCharge", "1200"},
                 {"tip", "0"},
                 {"feeAtHead", "900"},
                 {"payer", "Payer1111"},
-                {"height", "1667"}
+                {"height", "1667"},
+                {"secrets", QJsonArray{secret}}
             }}
         });
 
         const int reviewsBefore = s.reviews;
+
+        // An invalid tip is refused before anything is prepared or reviewed.
+        backend.reviewTokenInitializationWithTip("-1");
+        QCOMPARE(s.reviews, reviewsBefore);
+        QCOMPARE(backend.sendReviewError(), QString("review: fee_tip_invalid"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
 
         backend.reviewTokenInitialization();
         backend.reviewTokenInitialization();
         backend.reviewWalletSend(42);
 
         QCOMPARE(s.reviews, reviewsBefore + 1);
+        QCOMPARE(s.lastReviewTip, QString("0"));
         QVERIFY(bool(s.pendingReview));
 
         auto finishReview = std::move(s.pendingReview);
@@ -2685,6 +2776,43 @@ private slots:
 
         QCOMPARE(reviewed.value("requestId").toString(), QString("42"));
         QCOMPARE(reviewed.value("maxCharge").toString(), QString("1200"));
+        QVERIFY(!reviewed.contains("secrets"));
+        QVERIFY(!backend.sendFeeReviewJson().contains(secret));
+        QCOMPARE(reviewed.value("height").toString(), QString("1667"));
+        QCOMPARE(reviewed.value("payer").toString(), QString("Payer1111"));
+
+        // A reviewed holding can be reviewed again with a different (nonzero)
+        // tip: the same request, the earlier review withdrawn, no new
+        // preparation, never trapped behind the earlier review.
+        {
+            s.reviewReply.clear();
+            const int reviewsBeforeTip = s.reviews;
+            const int preparesBeforeTip = s.pendingTokenInitializations.size();
+            backend.reviewTokenInitializationWithTip("7");
+            QCOMPARE(s.reviews, reviewsBeforeTip + 1);
+            QCOMPARE(s.lastReviewId, 42ULL);
+            QCOMPARE(s.lastReviewTip, QString("7"));
+            QVERIFY(backend.sendFeeReviewJson().isEmpty());
+            QVERIFY(!backend.sendPreparedJson().isEmpty());
+            auto finishTip = std::move(s.pendingReview);
+            s.pendingReview = {};
+            finishTip();
+            const auto tipped = QJsonDocument::fromJson(
+                backend.sendFeeReviewJson().toUtf8()).object();
+            QCOMPARE(tipped.value("requestId").toString(), QString("42"));
+            QCOMPARE(tipped.value("tip").toString(), QString("7"));
+            QCOMPARE(int(s.pendingTokenInitializations.size()), preparesBeforeTip);
+
+            // And back to zero.
+            backend.reviewTokenInitializationWithTip("0");
+            QCOMPARE(s.lastReviewTip, QString("0"));
+            auto finishZero = std::move(s.pendingReview);
+            s.pendingReview = {};
+            finishZero();
+            QCOMPARE(QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8())
+                         .object().value("tip").toString(), QString("0"));
+            QCOMPARE(s.walletExecutes, 0);
+        }
 
         backend.executeWalletSend("native-attempt", 42);
         backend.executeTokenInitialization("token-attempt");

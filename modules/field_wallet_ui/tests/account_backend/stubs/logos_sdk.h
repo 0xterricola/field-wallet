@@ -66,6 +66,7 @@ struct State {
     int reviews = 0;
     bool reviewTransportFailure = false;
     qulonglong lastReviewId = 0;
+    QString lastReviewTip;
     std::function<void()> pendingReview;
     // Wallet-owned execution (wallet_execute_transaction).
     QString walletExecuteReply;
@@ -271,6 +272,34 @@ struct TestFieldWallet {
                 {"feeReview", QJsonObject{
                     {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
                     {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"}}}})
+            : st.reviewReply;
+        const bool fail = st.reviewTransportFailure;
+        st.pendingReview = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
+    }
+
+    // The tip-carrying review the backend calls; the default reply echoes
+    // the requested tip, as the core's validated review does.
+    template<class Callback>
+    void wallet_review_transfer_with_tipAsyncResult(
+        qulonglong requestId, const QString& tip, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.reviews;
+        st.lastReviewId = requestId;
+        st.lastReviewTip = tip;
+        const QString reply = st.reviewReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"feeReview", QJsonObject{
+                    {"kind", "public"}, {"maxCharge", "1200"}, {"tip", tip},
+                    {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
+                    {"reserveAtHead", "1000"}, {"maxChargeEnforceable", true}}}})
             : st.reviewReply;
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {

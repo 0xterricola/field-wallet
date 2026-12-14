@@ -264,16 +264,18 @@ LOGOS_TEST(deshielding_requires_a_sender_paid_private_fee)
 {
     const auto r = deshieldingRequest();
     LOGOS_ASSERT_TRUE(field::usesPrivateSenderFee(r.kind));
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(policy()));
-    LOGOS_ASSERT_TRUE(policy().absolute_max_fee == std::string(field::kTestnetPrivateTransferPreviewReserveLimit));
-    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(r, review(privateDryRun())) == nullptr);
+    LOGOS_ASSERT_TRUE(field::feeRouteSupported(policy()));
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(r, review(privateDryRun()), "0") == nullptr);
     LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(r, review(privateDryRun()), policy()) == nullptr);
 
     const auto code = [&](const std::string& payload) {
-        const char* e = field::previewFeeSafetyError(r, review(payload));
+        const char* e = field::previewFeeSafetyError(r, review(payload), "0");
         return e ? std::string(e) : std::string();
     };
-    LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", nullptr, "1")), std::string("fee_tip_unsupported"));
+    // A tip the user did not choose is refused; the chosen one passes.
+    LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", nullptr, "1")), std::string("fee_tip_mismatch"));
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(
+                          r, review(privateDryRun("5000", "100", nullptr, "1")), "1") == nullptr);
     // The surplus must return to the sender privately, never to the recipient.
     LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", *field::detail::base58AccountId(kRecipient))),
                     std::string("fee_refund_unsupported"));
@@ -289,9 +291,8 @@ LOGOS_TEST(deshielding_requires_a_sender_paid_private_fee)
         {"fee", {{"kind", "public"}, {"payer", *field::detail::base58AccountId(kRecipient)},
                  {"gas_limit", "1000"}, {"tip", "0"}, {"max_fee", "5000"}}}}.dump();
     LOGOS_ASSERT_EQ(code(publicFee), std::string("fee_kind_unsupported"));
-    LOGOS_ASSERT_EQ(std::string(field::reviewedFeeSafetyError(
-                        r, review(privateDryRun("10000001", "100", nullptr, "0", "4000")), policy())),
-                    std::string("fee_exceeds_ceiling"));
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(
+                          r, review(privateDryRun("10000001", "100", nullptr, "0", "4000")), policy()) == nullptr);
 
     // Final check: amount + reviewed reserve from the private balance.
     const FeeReview reviewed = review(privateDryRun("5000", "100"));
@@ -303,7 +304,15 @@ LOGOS_TEST(deshielding_requires_a_sender_paid_private_fee)
     LOGOS_ASSERT_EQ(check(privateDryRun("5000", "101"), "5999"),
                     std::string("insufficient_balance_for_fee"));
     LOGOS_ASSERT_EQ(check(privateDryRun("5001", "101"), "100000"), std::string("fee_exceeds_review"));
-    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "200"), "100000"), std::string("fee_review_stale"));
+    // No review age: a later final dry run passes; a height behind the
+    // review does not.
+    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "200"), "100000"), std::string());
+    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "99"), "100000"), std::string("fee_state_regressed"));
+    // Balance is checked against the final dry run's reserve (what upstream
+    // reprices from), not the higher reviewed one: 1000 + 4800 = 5800.
+    LOGOS_ASSERT_EQ(check(privateDryRun("4800", "101"), "5800"), std::string());
+    LOGOS_ASSERT_EQ(check(privateDryRun("4800", "101"), "5799"),
+                    std::string("insufficient_balance_for_fee"));
 
     // Pinned parameters: the sender pays privately; no public maximum exists.
     const auto params = json::parse(field::pinnedFeeParamsJson(
@@ -383,7 +392,7 @@ LOGOS_TEST(deshielding_is_wired_through_preparation_review_and_execution)
                       std::string::npos);
 
     // Review: route gate, state, sync, admission, private sender-paid preview.
-    const std::string reviewBody = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const std::string reviewBody = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_tip(");
     LOGOS_ASSERT_TRUE(reviewBody.find("field::isValidWalletDeshieldingRequest(*request)") != std::string::npos);
     LOGOS_ASSERT_TRUE(reviewBody.find("deshielding && !deshieldingRecipientAdmitted(*request)") !=
                       std::string::npos);

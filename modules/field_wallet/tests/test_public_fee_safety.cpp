@@ -49,12 +49,10 @@ FeeReview review(const std::string& height = "1000", const std::string& max_fee 
     return v;
 }
 
-FeeSafetyPolicy policy(unsigned long long age = 10, const std::string& ceiling = "5000")
+FeeSafetyPolicy policy()
 {
-    FeeSafetyPolicy p;
-    p.max_review_age_blocks = age;
-    p.absolute_max_fee = ceiling;
-    return p;
+    return field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
 }
 
 std::string check(const FeeReview& reviewed, const FeeReview& fresh,
@@ -68,71 +66,59 @@ std::string check(const FeeReview& reviewed, const FeeReview& fresh,
 
 } // namespace
 
-LOGOS_TEST(production_fee_policy_has_the_approved_testnet_limits)
+LOGOS_TEST(supported_routes_need_no_fee_ceiling_or_approval)
 {
-    const auto production = field::productionFeeSafetyPolicy();
-    LOGOS_ASSERT_TRUE(production.max_review_age_blocks.has_value());
-    LOGOS_ASSERT_TRUE(production.absolute_max_fee.has_value());
-    LOGOS_ASSERT_TRUE(*production.max_review_age_blocks == 2ULL);
-    LOGOS_ASSERT_EQ(*production.absolute_max_fee, std::string("20000"));
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(production));
+    using Kind = field::TransactionRequestKind;
+    for (const auto kind : {Kind::PublicNativeTransfer, Kind::TokenInitializeHolding,
+                            Kind::PublicToOwnedPrivateNativeTransfer,
+                            Kind::PrivateToOwnedPrivateNativeTransfer,
+                            Kind::PrivateToPublicNativeTransfer})
+        LOGOS_ASSERT_TRUE(field::feeRouteSupported(field::executionFeeSafetyPolicy(kind)));
 }
 
-LOGOS_TEST(unset_or_malformed_fee_policy_still_blocks)
+LOGOS_TEST(unknown_routes_fail_closed)
 {
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(FeeSafetyPolicy{}));
+    using Kind = field::TransactionRequestKind;
+    for (const auto kind : {Kind::TokenTransfer, static_cast<Kind>(999)})
+        LOGOS_ASSERT_FALSE(field::feeRouteSupported(field::executionFeeSafetyPolicy(kind)));
+    LOGOS_ASSERT_FALSE(field::feeRouteSupported(FeeSafetyPolicy{}));
     LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", FeeSafetyPolicy{}),
-                    std::string("fee_policy_unapproved"));
-    // Half a policy is still unapproved; so is a malformed ceiling.
-    FeeSafetyPolicy half;
-    half.max_review_age_blocks = 10;
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(half));
-    FeeSafetyPolicy ceiling_only;
-    ceiling_only.absolute_max_fee = "20000";
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(ceiling_only));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "12x")));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "")));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "-1")));
+                    std::string("fee_route_unsupported"));
+    auto unknown = request();
+    unknown.kind = static_cast<field::TransactionRequestKind>(999);
+    LOGOS_ASSERT_EQ(std::string(field::previewFeeSafetyError(unknown, review(), "0")),
+                    std::string("fee_route_unsupported"));
 }
 
-LOGOS_TEST(production_review_age_boundary_is_two_blocks)
+LOGOS_TEST(no_review_age_limit_and_no_backwards_height)
 {
-    const auto production = field::productionFeeSafetyPolicy();
-    // Review at height 1000; the final dry run's verified height varies.
-    LOGOS_ASSERT_EQ(check(review(), review("1000"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1002"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1003"), "999999", production),
-                    std::string("fee_review_stale"));
+    // Any later height is accepted: the final dry run, not a block count,
+    // decides whether the reviewed terms still hold.
+    for (const char* height : {"1000", "1001", "1002", "1003", "50000"})
+        LOGOS_ASSERT_EQ(check(review(), review(height), "999999"), std::string(""));
     // A fresh height behind the review is never accepted.
-    LOGOS_ASSERT_EQ(check(review(), review("999"), "999999", production),
-                    std::string("fee_review_stale"));
+    LOGOS_ASSERT_EQ(check(review(), review("999"), "999999"),
+                    std::string("fee_state_regressed"));
 }
 
-LOGOS_TEST(production_fee_ceiling_boundary_is_20000)
+LOGOS_TEST(large_fees_are_the_users_decision)
 {
-    const auto production = field::productionFeeSafetyPolicy();
     auto at = [](const std::string& max_fee) {
         FeeReview v = review("1000", max_fee);
         v.report.fee_at_head = "900";
         v.report.reserve_at_head = "1000";
         return v;
     };
-    // Balance covers amount (1000) + max_fee for every case below.
-    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "21000", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(at("19999"), at("19999"), "21000", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(at("20001"), at("20001"), "999999", production),
-                    std::string("fee_exceeds_ceiling"));
-    LOGOS_ASSERT_EQ(check(at("340282366920938463463374607431768211455"),
-                          at("340282366920938463463374607431768211455"),
-                          "340282366920938463463374607431768211455", production),
-                    std::string("fee_exceeds_ceiling"));
-    // The ceiling is checked on the stored review before any dry run.
-    const char* stored = field::reviewedFeeSafetyError(request(), at("20001"), production);
-    LOGOS_ASSERT_TRUE(stored != nullptr && std::string(stored) == "fee_exceeds_ceiling");
-    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at("20000"), production) == nullptr);
-    // At the ceiling the balance check still applies: amount + max_fee.
-    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "20999", production),
+    // Formerly above the 20000 ceiling: allowed when the user confirmed it
+    // and the balance funds amount (1000) + max_fee.
+    LOGOS_ASSERT_EQ(check(at("20001"), at("20001"), "21001"), std::string(""));
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at("683124"), policy()) == nullptr);
+    LOGOS_ASSERT_EQ(check(at("340282366920938463463374607431768210455"),
+                          at("340282366920938463463374607431768210455"),
+                          "340282366920938463463374607431768211455"),
+                    std::string(""));
+    // The balance check still applies: amount + max_fee.
+    LOGOS_ASSERT_EQ(check(at("20001"), at("20001"), "21000"),
                     std::string("insufficient_balance_for_fee"));
 }
 
@@ -157,15 +143,39 @@ LOGOS_TEST(public_fee_with_zero_tip_and_sender_payer_passes)
     LOGOS_ASSERT_EQ(check(review(), review("1005")), std::string());
 }
 
-LOGOS_TEST(non_public_fee_nonzero_tip_or_foreign_payer_is_refused)
+LOGOS_TEST(user_chosen_tip_is_pinned_and_must_match_exactly)
+{
+    auto tipped = review();
+    tipped.fee.tip = "25";
+    auto fresh_tipped = review("1005");
+    fresh_tipped.fee.tip = "25";
+    LOGOS_ASSERT_EQ(check(tipped, fresh_tipped), std::string());
+    // The review must declare exactly the tip the user chose.
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(request(), tipped, "25") == nullptr);
+    LOGOS_ASSERT_EQ(std::string(field::previewFeeSafetyError(request(), tipped, "0")),
+                    std::string("fee_tip_mismatch"));
+    LOGOS_ASSERT_EQ(std::string(field::previewFeeSafetyError(request(), review(), "25")),
+                    std::string("fee_tip_mismatch"));
+    // The final dry run must declare the reviewed tip, higher or lower.
+    LOGOS_ASSERT_EQ(check(tipped, review("1005")), std::string("fee_review_changed"));
+    auto fresh_more = review("1005");
+    fresh_more.fee.tip = "26";
+    LOGOS_ASSERT_EQ(check(tipped, fresh_more), std::string("fee_review_changed"));
+    // Tips are u64 (upstream FeeParams::tip), canonical decimal.
+    LOGOS_ASSERT_TRUE(field::isValidTip("0"));
+    LOGOS_ASSERT_TRUE(field::isValidTip("18446744073709551615"));
+    for (const char* bad : {"", "-1", "01", "1.5", "18446744073709551616", "1e3"})
+        LOGOS_ASSERT_FALSE(field::isValidTip(bad));
+    auto too_big = review();
+    too_big.fee.tip = "18446744073709551616";
+    LOGOS_ASSERT_EQ(check(too_big, too_big), std::string("fee_tip_mismatch"));
+}
+
+LOGOS_TEST(non_public_fee_or_foreign_payer_is_refused)
 {
     auto priv = review();
     priv.fee.kind = FeeKind::Private;
     LOGOS_ASSERT_EQ(check(priv, review()), std::string("fee_kind_unsupported"));
-
-    auto tipped = review();
-    tipped.fee.tip = "1";
-    LOGOS_ASSERT_EQ(check(tipped, review()), std::string("fee_tip_unsupported"));
 
     auto other = review();
     other.fee.payer = *field::detail::base58AccountId(std::string(64, 'c'));
@@ -174,23 +184,14 @@ LOGOS_TEST(non_public_fee_nonzero_tip_or_foreign_payer_is_refused)
     auto hex_payer = review();
     hex_payer.fee.payer = kSender;
     LOGOS_ASSERT_EQ(check(hex_payer, review()), std::string("fee_payer_mismatch"));
-    // The final dry run must declare the same payer and a zero tip.
+    // The final dry run must declare the same payer.
     auto fresh_other = review();
     fresh_other.fee.payer = other.fee.payer;
     LOGOS_ASSERT_EQ(check(review(), fresh_other), std::string("fee_payer_mismatch"));
-    auto fresh_tip = review();
-    fresh_tip.fee.tip = "5";
-    LOGOS_ASSERT_EQ(check(review(), fresh_tip), std::string("fee_review_changed"));
 }
 
-LOGOS_TEST(review_freshness_uses_verified_heights_and_fails_closed)
+LOGOS_TEST(fee_state_heights_are_required_and_fail_closed)
 {
-    // Within the age limit (10 blocks), including the boundary.
-    LOGOS_ASSERT_EQ(check(review("1000"), review("1010")), std::string());
-    // Too old.
-    LOGOS_ASSERT_EQ(check(review("1000"), review("1011")), std::string("fee_review_stale"));
-    // A review "from the future" is stale.
-    LOGOS_ASSERT_EQ(check(review("1020"), review("1010")), std::string("fee_review_stale"));
     // No height in the review or in the final dry run: refused.
     LOGOS_ASSERT_EQ(check(review(""), review("1010")), std::string("fee_state_height_unavailable"));
     LOGOS_ASSERT_EQ(check(review("1000"), review("")), std::string("fee_state_height_unavailable"));
@@ -230,15 +231,6 @@ LOGOS_TEST(reserve_must_fit_under_the_reviewed_maximum)
     auto at_max = review("1005");
     at_max.report.reserve_at_head = "1200";
     LOGOS_ASSERT_EQ(check(review(), at_max), std::string());
-}
-
-LOGOS_TEST(absolute_fee_ceiling_is_enforced)
-{
-    LOGOS_ASSERT_EQ(check(review(), review("1005"), "999999", policy(10, "1200")), std::string());
-    LOGOS_ASSERT_EQ(check(review(), review("1005"), "999999", policy(10, "1199")),
-                    std::string("fee_exceeds_ceiling"));
-    LOGOS_ASSERT_EQ(field::reviewedFeeSafetyError(request(), review(), policy(10, "1199")),
-                    std::string("fee_exceeds_ceiling"));
 }
 
 LOGOS_TEST(sender_balance_covers_amount_plus_maximum_fee_without_overflow)
@@ -320,32 +312,6 @@ LOGOS_TEST(token_initialization_requires_only_native_fee)
 }
 
 
-LOGOS_TEST(shielding_fee_policy_preserves_public_ceiling) {
-    const auto ordinary = field::executionFeeSafetyPolicy(
-        field::TransactionRequestKind::PublicNativeTransfer);
-    const auto shielding = field::executionFeeSafetyPolicy(
-        field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer);
-
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(ordinary));
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(shielding));
-
-    LOGOS_ASSERT_TRUE(*ordinary.absolute_max_fee == "20000");
-    LOGOS_ASSERT_TRUE(*shielding.absolute_max_fee == "10000000");
-    LOGOS_ASSERT_TRUE(*ordinary.max_review_age_blocks == 2);
-    LOGOS_ASSERT_TRUE(*shielding.max_review_age_blocks == 2);
-}
-
-LOGOS_TEST(shielding_fee_policy_refuses_unsupported_routes) {
-    using Kind = field::TransactionRequestKind;
-
-    for (const auto kind : {
-            Kind::TokenTransfer,
-            static_cast<Kind>(999)}) {
-        LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(
-            field::executionFeeSafetyPolicy(kind)));
-    }
-}
-
 LOGOS_TEST(shielding_fee_policy_checks_live_preview_and_balance) {
     field::TransactionRequest request;
     request.kind =
@@ -365,17 +331,12 @@ LOGOS_TEST(shielding_fee_policy_checks_live_preview_and_balance) {
     review.report.fee_at_head = "5163400";
     review.report.reserve_at_head = "8390525";
 
-    const auto ordinary = field::executionFeeSafetyPolicy(
-        field::TransactionRequestKind::PublicNativeTransfer);
     const auto shielding = field::executionFeeSafetyPolicy(request.kind);
 
     LOGOS_ASSERT_TRUE(
         field::reviewedFeeSafetyError(request, review, shielding) == nullptr);
 
-    LOGOS_ASSERT_TRUE(
-        std::string(field::reviewedFeeSafetyError(
-            request, review, ordinary)) == "fee_exceeds_ceiling");
-
+    // amount 10000 + max_fee 8390525 must be funded.
     LOGOS_ASSERT_TRUE(
         std::string(field::publicFeeSafetyError(
             request, review, review, "995824", shielding)) ==
@@ -385,11 +346,11 @@ LOGOS_TEST(shielding_fee_policy_checks_live_preview_and_balance) {
         field::publicFeeSafetyError(
             request, review, review, "8400525", shielding) == nullptr);
 
+    // No shielding ceiling: a larger reviewed maximum is the user's call.
     review.fee.max_fee = "10000001";
-
+    review.report.reserve_at_head = "10000001";
     LOGOS_ASSERT_TRUE(
-        std::string(field::reviewedFeeSafetyError(
-            request, review, shielding)) == "fee_exceeds_ceiling");
+        field::reviewedFeeSafetyError(request, review, shielding) == nullptr);
 }
 
 LOGOS_TEST(publicly_paid_proof_pins_execution_gas_without_double_counting)

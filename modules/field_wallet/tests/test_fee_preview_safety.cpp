@@ -66,12 +66,12 @@ field::TransactionRequest request()
     return r;
 }
 
-std::string validate(const std::string& payload)
+std::string validate(const std::string& payload, const std::string& tip = "0")
 {
     const auto parsed = field::classifyPreviewOutcome(true, payload);
     if (parsed.outcome != RefreshOutcome::Proceed)
         return "not_a_review";
-    const char* error = field::previewFeeSafetyError(request(), *parsed.review);
+    const char* error = field::previewFeeSafetyError(request(), *parsed.review, tip);
     return error ? error : "";
 }
 
@@ -126,11 +126,16 @@ void cleanup(const std::filesystem::path& dir)
 
 } // namespace
 
-LOGOS_TEST(public_preview_pins_a_zero_tip)
+LOGOS_TEST(preview_pins_the_users_tip_defaulting_to_zero)
 {
     const json params = json::parse(field::publicPreviewFeeParamsJson());
     LOGOS_ASSERT_EQ(params.size(), std::size_t(1));
     LOGOS_ASSERT_EQ(params["tip"].get<std::string>(), std::string("0"));
+    const json tipped = json::parse(field::previewFeeParamsJson("250"));
+    LOGOS_ASSERT_EQ(tipped.size(), std::size_t(1));
+    LOGOS_ASSERT_EQ(tipped["tip"].get<std::string>(), std::string("250"));
+    LOGOS_ASSERT_EQ(json::parse(field::previewFeeParamsJson())["tip"].get<std::string>(),
+                    std::string("0"));
 }
 
 LOGOS_TEST(preview_is_validated_before_it_is_persisted)
@@ -143,7 +148,10 @@ LOGOS_TEST(preview_is_validated_before_it_is_persisted)
     priv_report["reserve_at_head"] = "0";
     priv_report["headroom_reserve"] = "3000";
     LOGOS_ASSERT_EQ(validate(dryRun(priv, priv_report)), std::string("fee_kind_unsupported"));
-    LOGOS_ASSERT_EQ(validate(dryRun(fee(kSenderBase58, "5"))), std::string("fee_tip_unsupported"));
+    // The review must declare exactly the tip the user chose.
+    LOGOS_ASSERT_EQ(validate(dryRun(fee(kSenderBase58, "5"))), std::string("fee_tip_mismatch"));
+    LOGOS_ASSERT_EQ(validate(dryRun(fee(kSenderBase58, "5")), "5"), std::string());
+    LOGOS_ASSERT_EQ(validate(dryRun(), "5"), std::string("fee_tip_mismatch"));
     LOGOS_ASSERT_EQ(validate(dryRun(fee(kSender))), std::string("fee_payer_mismatch"));
     LOGOS_ASSERT_EQ(validate(dryRun(fee("11111111111111111111111111111112"))),
                     std::string("fee_payer_mismatch"));
@@ -151,11 +159,8 @@ LOGOS_TEST(preview_is_validated_before_it_is_persisted)
     json head_over = report();
     head_over["fee_at_head"] = "1001";
     LOGOS_ASSERT_EQ(validate(dryRun(fee(), head_over)), std::string("fee_reserve_inconsistent"));
-    // Independent of the fee policy: a valid preview passes whether or not
-    // a policy is approved, and the preview checks never read the policy.
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(field::FeeSafetyPolicy{}));
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(field::productionFeeSafetyPolicy()));
-    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(request(), review()) == nullptr);
+    // No fee policy approval exists: a supported route's valid preview passes.
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(request(), review(), "0") == nullptr);
 }
 
 LOGOS_TEST(preview_outcomes_are_classified_conservatively)

@@ -61,6 +61,7 @@ logos_test(
         test_initial_key_transfer.cpp
         test_private_transfer.cpp
         test_deshielding_transfer.cpp
+        test_token_initialization_preview.cpp
     EXTRA_INCLUDES
         ../src
 )

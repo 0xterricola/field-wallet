@@ -62,6 +62,23 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
             included_hash = doc["tx_hash"].get<std::string>();
     }
 
+    // A hash recovered from a malformed reply: shown for manual checking,
+    // never polled or treated as the transaction's hash.
+    std::string unverified_hash;
+    if (request.status == TransactionRequestStatus::Indeterminate) {
+        const auto doc = nlohmann::json::parse(request.result, nullptr, false);
+        if (doc.is_object() && doc.contains("unverified_tx_hash") &&
+            doc["unverified_tx_hash"].is_string()) {
+            const std::string value = doc["unverified_tx_hash"].get<std::string>();
+            bool hex = value.size() == 64;
+            for (const char c : value)
+                hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                              (c >= 'A' && c <= 'F'));
+            if (hex)
+                unverified_hash = value;
+        }
+    }
+
     return {
         {"requestId", request.id},
         {"accountId", request.account_id},
@@ -70,6 +87,7 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"outcome", walletOutcomeLabel(request.status)},
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},
+        {"unverifiedTxHash", unverified_hash},
         {"feeReviewed", request.fee_review.has_value()},
         {"feeDiscrepancy", submittedFeeDiscrepancy(request)},
     };

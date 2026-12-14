@@ -201,7 +201,43 @@ struct FeeReviewResult {
     FeeReviewError error = FeeReviewError::InvalidPayload;
     // Set with DryRunFailed: a specific code from lez_core's FFI error.
     std::string detail_code;
+    // Set with WouldRevert: the simulated revert reason, sanitized
+    // (sanitizedRevertReason) so it can be shown and logged.
+    std::string revert_reason;
 };
+
+// A simulated revert reason (dry_run.revert_reason; LEZ v0.4.1
+// lez/wallet/src/lib.rs measure_public) for display and diagnostics:
+// printable ASCII only, any run of 64 or more hex digits replaced by
+// "<hex>", at most 200 characters. Revert reasons are program and runtime
+// error text, never keys, but nothing longer or unprintable is passed on.
+inline std::string sanitizedRevertReason(const std::string& reason)
+{
+    std::string printable;
+    for (const char c : reason)
+        printable.push_back(c >= 0x20 && c <= 0x7e ? c : ' ');
+    const auto hex = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    };
+    std::string out;
+    for (std::size_t i = 0; i < printable.size();) {
+        std::size_t j = i;
+        while (j < printable.size() && hex(printable[j]))
+            ++j;
+        if (j - i >= 64) {
+            out += "<hex>";
+            i = j;
+        } else if (j > i) {
+            out.append(printable, i, j - i);
+            i = j;
+        } else {
+            out.push_back(printable[i++]);
+        }
+    }
+    if (out.size() > 200)
+        out = out.substr(0, 197) + "...";
+    return out;
+}
 
 // lez_core reports operation failures as "<op>: wallet FFI error <n>"
 // (FfiOperationError, lez/core_ffi/src/error.rs).
@@ -305,7 +341,8 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
         return {std::nullopt, FeeReviewError::MissingReport, {}};
     if (revert->is_string())
         return {std::nullopt, FeeReviewError::WouldRevert,
-                revertDetailCode(revert->get<std::string>())};
+                revertDetailCode(revert->get<std::string>()),
+                sanitizedRevertReason(revert->get<std::string>())};
 
     if (declared->kind == FeeKind::Public &&
         !detail::decimalLessOrEqual(parsed.reserve_at_head, declared->max_fee))
@@ -432,19 +469,6 @@ inline FeeCheck checkFreshReview(const FeeReview& stored, const FeeReview& fresh
     return compareDeclaredFees(stored.fee, fresh.fee);
 }
 
-// A review whose fee state is older than `max_age_blocks` before
-// `current_height` is stale. A review without a height is always stale.
-inline bool isReviewStale(const FeeReview& review, unsigned long long current_height,
-                          unsigned long long max_age_blocks)
-{
-    if (review.report.fee_state_height.empty())
-        return true;
-    const unsigned long long height = std::stoull(review.report.fee_state_height);
-    if (height > current_height)
-        return true;
-    return current_height - height > max_age_blocks;
-}
-
 // Journal persistence.
 inline nlohmann::json feeReviewToJson(const FeeReview& review)
 {
@@ -525,6 +549,8 @@ inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const
         !doc.contains("success") || !doc["success"].is_boolean() ||
         !doc.contains("tx_hash") || !doc["tx_hash"].is_string() ||
         !doc.contains("error") || !doc["error"].is_string())
+        // Unverified: no hash is reported from a result that is not a
+        // well-formed submission reply.
         return {ExecutionOutcome::Indeterminate, "", "invalid_result"};
 
     const bool success = doc["success"].get<bool>();
@@ -629,7 +655,7 @@ inline RefreshClassification classifyDryRunOutcome(
         return {RefreshOutcome::NotSent,
                 fresh.detail_code.empty() ? std::string(feeReviewErrorCode(fresh.error))
                                           : fresh.detail_code,
-                std::nullopt, {}};
+                std::nullopt, fresh.revert_reason};
     }
 
     if (!fresh.review.has_value())
@@ -664,13 +690,19 @@ inline RefreshClassification classifyRefreshOutcome(
     return fresh;
 }
 
-// fee_params_json for the initial preview of a public native transfer: the
-// tip is pinned to zero (public fees must carry none); gas limit and maximum
-// fee are left for the dry run to measure and are pinned from the review at
-// execution.
+// fee_params_json for the initial preview: the tip the user chose (a
+// canonical u64 decimal, zero by default; the caller validates it). Gas
+// limit and maximum fee (public) or headroom (private) are left for the dry
+// run to measure and are pinned from the review at execution.
+inline std::string previewFeeParamsJson(const std::string& tip = "0")
+{
+    return nlohmann::json{{"tip", tip}}.dump();
+}
+
+// Compatibility name for the zero-tip preview.
 inline std::string publicPreviewFeeParamsJson()
 {
-    return nlohmann::json{{"tip", "0"}}.dump();
+    return previewFeeParamsJson("0");
 }
 
 } // namespace field

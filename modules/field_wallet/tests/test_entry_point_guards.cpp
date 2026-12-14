@@ -371,7 +371,7 @@ LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
     // No wallet, zone or fee review change can interleave with an execution.
     for (const char* name : {"wallet_open", "wallet_switch", "wallet_create",
                              "wallet_create_named", "wallet_restore_named",
-                             "wallet_bind_zone", "wallet_review_transfer"}) {
+                             "wallet_bind_zone", "wallet_review_transfer_with_tip"}) {
         const std::string body = functionBody(
             std::string("std::string FieldWalletModule::") + name + "(");
         const std::size_t guard = body.find("refuseIfNotOperational(");
@@ -435,10 +435,10 @@ LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
     }
 }
 
-LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
+LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_the_users_tip)
 {
     const std::string review = functionBody(
-        "std::string FieldWalletModule::wallet_review_transfer(");
+        "std::string FieldWalletModule::wallet_review_transfer_with_tip(");
     LOGOS_ASSERT_FALSE(review.empty());
     const std::size_t slot = review.find("field::ExclusiveOperation exclusive(transaction_state_);");
     const std::size_t route = review.find("fee_preview_route_unsupported");
@@ -455,18 +455,27 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     LOGOS_ASSERT_TRUE(simulate < classify);
     LOGOS_ASSERT_TRUE(classify < validate);
     LOGOS_ASSERT_TRUE(validate < persist);
-    // An explicit zero tip, never wallet defaults; the review is persisted
-    // only through the validated, atomic completion.
-    LOGOS_ASSERT_TRUE(review.find("auto preview_params = field::publicPreviewFeeParamsJson();") != std::string::npos &&
+    // The user's explicit, validated tip (zero by default), never wallet
+    // defaults; the review is persisted only through the validated, atomic
+    // completion, which checks the review declares that tip.
+    LOGOS_ASSERT_TRUE(review.find("auto preview_params = field::previewFeeParamsJson(tip);") != std::string::npos &&
         review.find("params[\"payer\"] = request->account_id;") != std::string::npos &&
         review.find("params[\"payer_is_public\"] = true;") != std::string::npos &&
         review.find("simulateLezTransfer(\n        modules(), *request, preview_params, error, token_plan);") != std::string::npos &&
         review.find("transaction_state_.beginExecution(request_id)") <
-            review.find("auto preview_params = field::publicPreviewFeeParamsJson();") &&
-        review.find("auto preview_params = field::publicPreviewFeeParamsJson();") <
+            review.find("auto preview_params = field::previewFeeParamsJson(tip);") &&
+        review.find("auto preview_params = field::previewFeeParamsJson(tip);") <
             review.find("simulateLezTransfer("));
+    LOGOS_ASSERT_TRUE(review.find("if (!field::isValidTip(tip))") <
+                      review.find("field::ExclusiveOperation exclusive(transaction_state_);"));
+    LOGOS_ASSERT_TRUE(review.find("field::previewFeeSafetyError(*request, *preview.review, tip)") !=
+                      std::string::npos);
+    // The zero-tip entry point only delegates.
+    const std::string plain = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    LOGOS_ASSERT_TRUE(plain.find("return wallet_review_transfer_with_tip(request_id, \"0\");") !=
+                      std::string::npos);
     LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
-    // The fee policy (unapproved) does not gate previews.
+    // No fee policy gates previews.
     LOGOS_ASSERT_EQ(countOf(review, "FeeSafetyPolicy"), std::size_t(0));
     // simulateLezTransfer has no other caller.
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "simulateLezTransfer("), std::size_t(2));
@@ -506,7 +515,7 @@ LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_executi
     LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
 
     for (const char* signature : {
-             "std::string FieldWalletModule::wallet_review_transfer(",
+             "std::string FieldWalletModule::wallet_review_transfer_with_tip(",
              "std::string FieldWalletModule::approval_execute_transaction_impl("}) {
         const std::string body = functionBody(signature);
         LOGOS_ASSERT_FALSE(body.empty());
@@ -596,4 +605,18 @@ LOGOS_TEST(wallet_sync_batches_are_bounded_and_verified)
     LOGOS_ASSERT_TRUE(body.find("if (!error.ok())") != std::string::npos);
     LOGOS_ASSERT_TRUE(body.find("return cursor == tip;") !=
                       std::string::npos);
+}
+
+LOGOS_TEST(unjournaled_submission_results_are_kept_as_quarantine_evidence)
+{
+    // Every point where a submission result could not be journaled keeps
+    // the raw result (with any transaction hash) in the quarantine sidecar,
+    // so recovery after a restart can poll it.
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    const std::size_t submit = impl.find("pinned_fee_params,\n        false, error, token_plan);");
+    LOGOS_ASSERT_TRUE(submit != std::string::npos);
+    const std::string after = impl.substr(submit);
+    LOGOS_ASSERT_EQ(countOf(after, "transaction_state_.quarantine(request_id, lez_result)"),
+                    std::size_t(5));
 }

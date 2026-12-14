@@ -5,6 +5,7 @@
 // configuration compiles the module.
 
 #include "execution_availability.h"
+#include "public_fee_safety.h"
 #include "submission_gate.h"
 #include "testnet_activation.h"
 
@@ -30,7 +31,6 @@ LOGOS_TEST(testnet_build_fails_closed_without_its_environment)
 
     const auto a = field::productionExecutionAvailability(env);
     LOGOS_ASSERT_FALSE(a.submission_enabled);
-    LOGOS_ASSERT_TRUE(a.fee_policy_approved);
     LOGOS_ASSERT_TRUE(a.blocker != nullptr &&
                       std::strcmp(a.blocker, "testnet_submission_not_requested") == 0);
 
@@ -42,11 +42,15 @@ LOGOS_TEST(testnet_build_fails_closed_without_its_environment)
                       std::string(code) == "testnet_disposable_root_required");
 }
 
-LOGOS_TEST(testnet_build_keeps_the_approved_fee_policy)
+LOGOS_TEST(testnet_build_has_no_fee_ceiling_and_fails_closed_for_unknown_routes)
 {
-    const auto policy = field::productionFeeSafetyPolicy();
-    LOGOS_ASSERT_TRUE(*policy.max_review_age_blocks == 2ULL);
-    LOGOS_ASSERT_EQ(*policy.absolute_max_fee, std::string("20000"));
+    using Kind = field::TransactionRequestKind;
+    LOGOS_ASSERT_TRUE(field::feeRouteSupported(
+        field::executionFeeSafetyPolicy(Kind::TokenInitializeHolding)));
+    LOGOS_ASSERT_FALSE(field::feeRouteSupported(
+        field::executionFeeSafetyPolicy(Kind::TokenTransfer)));
+    LOGOS_ASSERT_FALSE(field::feeRouteSupported(
+        field::executionFeeSafetyPolicy(static_cast<Kind>(999))));
 }
 
 LOGOS_TEST(isolated_build_does_not_inherit_release_authorization)

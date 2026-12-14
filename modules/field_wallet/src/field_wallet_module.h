@@ -198,6 +198,12 @@ public:
     /// broadcasts. Requests must be reviewed before they can execute.
     std::string wallet_review_transfer(uint64_t request_id);
 
+    /// As wallet_review_transfer, with the tip the user chose (a canonical
+    /// u64 decimal in base units, "0" for none). The tip is part of the
+    /// reviewed fee: changing it needs a new review and confirmation.
+    std::string wallet_review_transfer_with_tip(
+        uint64_t request_id, const std::string& tip);
+
     /// Every wallet-owned request of the open wallet with its outcome label
     /// (pending, executing, submitted, included, failed, rejected,
     /// indeterminate). Survives restarts via the journal.

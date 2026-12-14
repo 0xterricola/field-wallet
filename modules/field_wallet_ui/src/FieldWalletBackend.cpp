@@ -4092,6 +4092,16 @@ bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
     return true;
 }
 
+// A tip in base units the core accepts: a canonical u64 decimal (upstream
+// FeeParams::tip is a u64). "0" is no tip.
+bool isCanonicalTip(const QString& tip)
+{
+    static const QString kMax = QStringLiteral("18446744073709551615");
+    if (!isCanonicalDecimal(QJsonValue(tip), 20))
+        return false;
+    return tip.size() < kMax.size() || tip <= kMax;
+}
+
 } // namespace
 
 void FieldWalletBackend::resumePendingTokenInitialization(
@@ -4148,6 +4158,17 @@ void FieldWalletBackend::resumePendingTokenInitialization(
 
 void FieldWalletBackend::reviewTokenInitialization()
 {
+    reviewTokenInitializationWithTip(QStringLiteral("0"));
+}
+
+void FieldWalletBackend::reviewTokenInitializationWithTip(QString tipBaseUnits)
+{
+    // The tip the user chose: a canonical u64 decimal in base units.
+    if (!isCanonicalTip(tipBaseUnits)) {
+        setSendReviewError(QStringLiteral("review: fee_tip_invalid"));
+        return;
+    }
+
     QJsonObject token;
 
     if (!parseObject(tokenDiscoveryJson(), token) ||
@@ -4164,8 +4185,7 @@ void FieldWalletBackend::reviewTokenInitialization()
         accountId().toLower() != token.value("accountId").toString() ||
         storagePath().isEmpty() ||
         sendBusy() || sendReviewBusy() || sendExecuteBusy() ||
-        sendRecoveryBusy() || sendCancelBusy() ||
-        m_sendPreparedForContext || !m_tokenReviewKey.isEmpty())
+        sendRecoveryBusy() || sendCancelBusy())
         return;
 
     bool validId = false;
@@ -4183,6 +4203,23 @@ void FieldWalletBackend::reviewTokenInitialization()
     if (m_unresolvedReviews.contains(key) ||
         m_sendAttemptedRequests.contains(key))
         return;
+
+    // Review again (for example with a different tip): only this same
+    // prepared request, while its earlier review context is in place and
+    // it was never executed. The earlier review is withdrawn first, so
+    // confirmation needs this new review.
+    if (m_sendPreparedForContext || !m_tokenReviewKey.isEmpty()) {
+        QJsonObject current;
+        if (m_tokenReviewKey != key || !m_sendPreparedForContext ||
+            !parseObject(sendPreparedJson(), current) ||
+            current.value(QStringLiteral("kind")).toString() !=
+                QStringLiteral("token_initialize_holding") ||
+            current.value(QStringLiteral("requestId")).toString() !=
+                QString::number(requestId))
+            return;
+        reviewPreparedTransaction(requestId, true, tipBaseUnits);
+        return;
+    }
 
     const QJsonObject prepared{
         {"requestId", QString::number(requestId)},
@@ -4202,7 +4239,7 @@ void FieldWalletBackend::reviewTokenInitialization()
     setSendPreparedJson(QString::fromUtf8(
         QJsonDocument(prepared).toJson(QJsonDocument::Compact)));
 
-    reviewPreparedTransaction(requestId, true);
+    reviewPreparedTransaction(requestId, true, tipBaseUnits);
 }
 
 void FieldWalletBackend::reviewWalletSend(
@@ -4211,10 +4248,23 @@ void FieldWalletBackend::reviewWalletSend(
     reviewPreparedTransaction(requestId, false);
 }
 
+void FieldWalletBackend::reviewWalletSendWithTip(
+    qulonglong requestId, QString tipBaseUnits)
+{
+    if (!isCanonicalTip(tipBaseUnits)) {
+        setSendReviewError(QStringLiteral("review: fee_tip_invalid"));
+        return;
+    }
+    reviewPreparedTransaction(requestId, false, tipBaseUnits);
+}
+
 void FieldWalletBackend::reviewPreparedTransaction(
-    qulonglong requestId, bool tokenOperation)
+    qulonglong requestId, bool tokenOperation, const QString& tipBaseUnits)
 {
     if (tokenOperation != (!m_tokenReviewKey.isEmpty()))
+        return;
+
+    if (!isCanonicalTip(tipBaseUnits))
         return;
 
     if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
@@ -4242,11 +4292,14 @@ void FieldWalletBackend::reviewPreparedTransaction(
 
     const quint64 generation = m_sendContextGeneration;
 
+    const QString tip = tipBaseUnits;
+
     m_logos
         ->field_wallet
-        .wallet_review_transferAsyncResult(
+        .wallet_review_transfer_with_tipAsyncResult(
             requestId,
-            [this, generation, requestId, key, prepared](
+            tip,
+            [this, generation, requestId, key, prepared, tip](
                 logos::AsyncResult<QString> outcome) {
                 QJsonObject result;
                 const bool answered = outcome.ok() &&
@@ -4307,7 +4360,25 @@ void FieldWalletBackend::reviewPreparedTransaction(
                             QStringLiteral("fee_review_response_malformed"));
                         return;
                     }
-                    setSendReviewError(QStringLiteral("review: ") + code);
+                    // A simulated revert carries the program's reason
+                    // (sanitized by the core); shown bounded and printable.
+                    QString reason;
+                    for (const QChar c : result.value(QStringLiteral("reason"))
+                                             .toString().left(200))
+                        reason.append(c.unicode() >= 0x20 && c.unicode() <= 0x7e
+                                          ? c : QLatin1Char(' '));
+                    reason = reason.trimmed();
+                    setSendReviewError(QStringLiteral("review: ") + code +
+                        (reason.isEmpty() ? QString()
+                                          : QStringLiteral(" (") + reason + QLatin1Char(')')));
+                    // Not sent and still Pending in the core: a token review
+                    // releases its context so the same prepared request can be
+                    // reviewed again (or cancelled) without preparing another.
+                    if (!m_tokenReviewKey.isEmpty() && m_tokenReviewKey == key) {
+                        m_tokenReviewKey.clear();
+                        m_sendPreparedForContext = false;
+                        setSendPreparedJson(QString());
+                    }
                     return;
                 }
 
@@ -4316,12 +4387,21 @@ void FieldWalletBackend::reviewPreparedTransaction(
                 const QString kind = review.value(QStringLiteral("kind")).toString();
                 const QString payer = review.value(QStringLiteral("payer")).toString();
 
+                // A public review also reports what admission holds at head
+                // (refunded down to the charged fee); optional for older cores.
+                const QJsonValue reserveAtHead =
+                    review.value(QStringLiteral("reserveAtHead"));
                 if (!id.isDouble() ||
                     (kind != QStringLiteral("public") &&
                      kind != QStringLiteral("private")) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("maxCharge")), 39) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("tip")), 20) ||
+                    // The review must declare exactly the tip the user chose.
+                    review.value(QStringLiteral("tip")).toString() != tip ||
                     !isCanonicalDecimal(review.value(QStringLiteral("feeAtHead")), 39) ||
+                    (!reserveAtHead.isUndefined() &&
+                     (kind != QStringLiteral("public") ||
+                      !isCanonicalDecimal(reserveAtHead, 39))) ||
                     payer.isEmpty() || payer.size() > 64) {
                     markReviewUnresolved(requestId, key, prepared,
                         QStringLiteral("fee_review_response_malformed"));
@@ -4336,6 +4416,12 @@ void FieldWalletBackend::reviewPreparedTransaction(
                 shown.insert(QStringLiteral("feeAtHead"), review.value(QStringLiteral("feeAtHead")));
                 shown.insert(QStringLiteral("payer"), payer);
                 shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
+                if (!reserveAtHead.isUndefined())
+                    shown.insert(QStringLiteral("reserveAtHead"), reserveAtHead);
+                // Only a public max_fee is an enforceable maximum; a private
+                // reserve is re-priced at submission.
+                shown.insert(QStringLiteral("maxChargeEnforceable"),
+                             kind == QStringLiteral("public"));
 
                 setSendFeeReviewJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
@@ -4584,12 +4670,13 @@ void FieldWalletBackend::refreshExecutionAvailability()
     const QJsonValue value = status.value(QStringLiteral("execution"));
     const QJsonObject execution = value.toObject();
     const QJsonValue submission = execution.value(QStringLiteral("submissionEnabled"));
-    const QJsonValue policy = execution.value(QStringLiteral("feePolicyApproved"));
     const QJsonValue blockerValue = execution.value(QStringLiteral("blocker"));
     const QString blocker = blockerValue.toString();
 
+    // Fees are not an availability gate: each reviewed fee is approved by
+    // the user's confirmation.
     if (status.value(QStringLiteral("ok")) != QJsonValue(true) ||
-        !value.isObject() || !submission.isBool() || !policy.isBool() ||
+        !value.isObject() || !submission.isBool() ||
         !blockerValue.isString()) {
         setWalletShieldingAvailable(false);
         setWalletPrivateTransferAvailable(false);
@@ -4599,7 +4686,7 @@ void FieldWalletBackend::refreshExecutionAvailability()
         return;
     }
 
-    const bool available = submission.toBool() && policy.toBool() && blocker.isEmpty();
+    const bool available = submission.toBool() && blocker.isEmpty();
     const QJsonValue shielding =
         execution.value(QStringLiteral("shieldingSubmissionEnabled"));
 
@@ -4619,8 +4706,6 @@ void FieldWalletBackend::refreshExecutionAvailability()
         // unmet; any other closed switch is submission_disabled.
         setWalletExecutionBlocker(blocker.startsWith(QStringLiteral("testnet_"))
             ? blocker.left(64) : QStringLiteral("submission_disabled"));
-    else if (!policy.toBool())
-        setWalletExecutionBlocker(QStringLiteral("fee_policy_unapproved"));
     else
         setWalletExecutionBlocker(blocker.left(64));
 }

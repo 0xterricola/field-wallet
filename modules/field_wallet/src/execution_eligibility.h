@@ -41,8 +41,14 @@ inline constexpr bool kPrivateTransferSubmissionEnabled = true;
 // Provider requests of the same kind stay refused by origin.
 inline constexpr bool kDeshieldingSubmissionEnabled = true;
 
-inline constexpr bool kTokenInitializationPreviewEnabled = false;
-inline constexpr bool kTokenInitializationSubmissionEnabled = false;
+// Wallet-owned holding initialization under a locally trusted token program
+// is eligible for guarded testnet execution, like every other route: behind
+// the master switch and the isolated testnet submission authorization
+// (submission_gate.h, testnet_activation.h), with its reviewed fee approved
+// by the user. There is no token-specific fee ceiling. Token transfers stay
+// closed (TokenTransfer below).
+inline constexpr bool kTokenInitializationPreviewEnabled = true;
+inline constexpr bool kTokenInitializationSubmissionEnabled = true;
 
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.

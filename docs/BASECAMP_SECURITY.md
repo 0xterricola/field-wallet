@@ -437,85 +437,144 @@ wallet at the same time, and Field can neither see nor prevent it. Only the
 hardened policy above, which lets nothing but Field call LEZ Core, removes
 that path.
 
-### Public transfer fees
+### Transaction fees
 
-Field's execution path enforces these fee rules for public transfers
-(`modules/field_wallet/src/public_fee_safety.h`):
+Field provides accurate transaction information and the user decides whether
+the transaction is worthwhile. Field imposes no fee ceiling, reserve limit,
+review age or high-fee threshold of its own: confirming a reviewed fee is the
+approval. What Field enforces is that the transaction it submits is the one
+the user reviewed, at no more than the reviewed terms, and that it can
+execute as upstream executes it (`modules/field_wallet/src/public_fee_safety.h`).
 
-- the final dry run uses exactly the pinned fee parameters the submission
-  uses (gas limit, maximum fee, tip);
-- only a public fee with a zero tip is accepted, and its payer must be the
-  sender, compared in LEZ Core's canonical Base58 form;
-- the review is fresh: its fee-state height may be at most a set number of
-  blocks behind the final dry run's height; a missing or invalid height on
-  either side refuses;
-- the final dry run must declare the reviewed fee unchanged, and the reserve
-  it reports must fit under the reviewed maximum, with the fee at head no
-  higher than the reserve;
-- the sender's public balance must cover the amount plus the maximum fee,
-  computed in 128-bit integers with overflow refused;
-- the maximum fee must not exceed an absolute ceiling.
+For every route:
 
-#### Approved fee policy
+- the route is one Field can price; unknown kinds and token transfers fail
+  closed (`fee_route_unsupported`);
+- the review declares the route's fee kind, exactly the tip the user chose,
+  and the sender as payer in LEZ Core's canonical Base58 form; a private fee
+  has no public refund target (a public target would link the transaction to
+  it; the surplus returns to the sender privately);
+- the fee at head is no higher than the reserve, and for a public fee the
+  reserve is no higher than the maximum fee;
+- the final dry run, made behind the durable executing barrier with exactly
+  the pinned parameters the submission uses, declares the same kind, payer
+  and tip; a public fee keeps exactly the pinned gas limit and maximum fee,
+  and a private reserve may only be equal or lower. Anything else returns the
+  request to pending: nothing is sent and the user must review and confirm
+  again;
+- the fee-state height of the final dry run is not below the review's
+  (`fee_state_regressed`); a missing or invalid height on either side
+  refuses. There is no maximum review age;
+- amounts and sums are computed in 128-bit integers with overflow refused,
+  and tips are u64 values (`fee_tip_invalid`).
 
-The review age limit and the absolute ceiling are Field policy values, not
-upstream protocol limits. The approved values are experimental limits for
-testnet use (`productionFeeSafetyPolicy()` in `public_fee_safety.h`):
+#### What each fee figure means
 
-| Value | Approved | Boundary |
+| Figure | Public fee (public transfer, shielding, token initialization) | Private fee (private transfer, deshielding) |
 |---|---|---|
-| Maximum review age (`max_review_age_blocks`) | 2 blocks | accepted when the review's fee-state height is 0, 1 or 2 blocks behind the final dry run's verified height; 3 or more behind, or a final height below the review's, refuses with `fee_review_stale` |
-| Absolute maximum fee (`absolute_max_fee`) | 20000 base units | a reviewed `max_fee` of 20000 is accepted; 20001 or more refuses with `fee_exceeds_ceiling`, checked on the stored review before the final dry run |
+| Estimated network fee | `fee_at_head`, including the tip | `fee_at_head`, including the tip |
+| Tip | chosen by the user, default 0; inside `max_fee` | chosen by the user, default 0; inside the reserve |
+| Maximum fee | `max_fee`: enforceable, LEZ never charges more | none: the reserve is not a maximum |
+| Temporary hold or reserve | admission holds the reserve at the block's fee state, never above `max_fee`; the unspent part is refunded | the proof debits the reserve; LEZ prices it again at submission and refunds the surplus privately |
+| Total estimated debit | amount + estimated fee | amount + estimated fee |
+| Maximum debit | amount + `max_fee` | not enforceable |
 
-Rationale:
+The Send and token dialogs show each of these, the available balance, and,
+for a private fee, that the final simulation does not guarantee the charged
+fee. A submitted fee that differs from the review is reported after
+submission (`submitted_fee_differs` for a re-priced private fee; a public
+declared fee above the review is recorded as `submitted_fee_mismatch` and
+left "outcome unknown" for attention).
 
-- **Two blocks** keeps the fee the user confirmed close to the fee state the
-  submission actually meets, while allowing for the blocks that normally
-  pass between reviewing a fee and confirming it. An older review must be
-  reviewed again; it is never silently refreshed.
-- **20000 base units** caps the most any single transfer can be charged in
-  fees, whatever a review or the network proposes, so a faulty or
-  manipulated fee estimate cannot drain an account. It is a fixed backstop,
-  not an estimate of typical fees, and it is applied on top of the
-  per-transfer checks above (exact pinned fee, reserve under the reviewed
-  maximum, balance covering amount plus maximum fee).
+#### Balance requirements
 
-Both values are for experimental testnet use and are expected to be
-revisited before any wider release. An unset or malformed value still blocks
-execution (`fee_policy_unapproved`). The approved policy does not open
-execution on its own: the master submission switch
-(`kTransactionSubmissionEnabled`) stays closed, and `wallet_status` reports
-it as the remaining blocker (`submission_disabled`).
+These follow upstream execution, not a Field reserve:
 
-Upstream contract this relies on, at LEZ Core
-`bffb7082b15a942055e7f0e0f4f847baa3d37396` and LEZ
-`347821138182b9daf09b5a8472ef003d959f51b2`:
+- **Public fee: amount + `max_fee` ≤ public balance.** Admission only
+  requires the payer to fund the fee reserve (`screen`,
+  `lez/sequencer/core/src/fees.rs`); an action that then cannot fund its own
+  debit reverts and still pays its fee (`DryRunReport::Public::revert_reason`,
+  `lez/wallet/src/fees.rs`). Covering the reviewed maximum debit is the only
+  bound that rules out a charged revert if base fees rise up to `max_fee`.
+  Token initialization moves no amount, so it needs `max_fee` only.
+- **Private fee: amount + final dry-run reserve ≤ private balance.** The
+  wallet proves the amount and the reserve from the same note and clamps the
+  reserve to the payer's whole balance, never to the balance minus the
+  amount (`min(headroom_reserve, balance).max(fee_at_head)`,
+  `lez/wallet/src/lib.rs` `send_privacy_preserving_tx_with_pre_check`), so a
+  larger sum fails while proving. That failure is not one Field can classify
+  as unsent, so the request would be held as "outcome unknown"; the check
+  avoids it. The final dry run's reserve is used because it is the closest
+  estimate of what the submission reserves.
+
+The UI's balance notice is a warning only; the core check above decides.
+
+#### Private synchronization
+
+Private-source sends require LEZ Core's last synced block to be within
+`kPrivateSyncMaxLagBlocks` (2) of its chain tip (`restore_guard.h`
+`privateSyncCurrent`), a reachable chain, a cursor not ahead of the tip, and
+a proven restore sync. This is a synchronization requirement (a proof built
+from trailing state may spend already spent notes or miss credits), separate
+from fee review, which has no age limit.
+
+#### Upstream contract
+
+At LEZ Core `691c504` (`bffb708` for the public send path) and LEZ FFI
+`54e5ce95b` (LEZ `347821138182b9daf09b5a8472ef003d959f51b2` for the public
+fee rows):
 
 | Property | Source |
 |---|---|
 | A public `max_fee` includes the tip | LEZ `lez/wallet/src/fees.rs` (`FeeParams::max_fee`; `DryRunReport::Public::fee_at_head` "Includes the tip"); `lez/programs/fee/core/src/assess.rs` `fee_for` (`… + tip`) |
-| Admission reserves the fee before the transfer runs | LEZ `lez/sequencer/core/src/fees.rs` (payer balance screened against `fee_reserve`, `PayerCannotFund`); `lez/wallet/src/lib.rs` `send_public` ("Settlement holds the reserve from the `payer` before the action runs") |
-| The unspent reserve is refunded to the payer | LEZ `lez/programs/fee/core/src/lib.rs` (`Refund { amount, payer }`: "the unspent part of the reserve … to `payer`"); `lee/state_machine/src/validated_state_diff/mod.rs` (fee-settlement reserve or refund) |
+| Admission requires only the fee reserve, at most `max_fee` | LEZ `lez/sequencer/core/src/fees.rs` (`screen`: `PayerCannotFund` when balance < reserve); `lez/programs/fee/core/src/validity.rs` (`MaxFeeBelowReserve`) |
+| The unspent reserve is refunded to the payer | LEZ `lez/programs/fee/core/src/lib.rs` (`Refund { amount, payer }`); `lee/state_machine/src/validated_state_diff/mod.rs` |
+| A reverted action still pays its fee | LEZ `lez/wallet/src/fees.rs` (`DryRunReport::Public::revert_reason`) |
+| A private reserve is re-priced at submission and is not a maximum | LEZ FFI `lez/wallet/src/lib.rs` (`send_privacy_preserving_tx_with_pre_check`: reserve `min(headroom_reserve, reservable).max(fee_at_head)`, re-priced on `PrivateFeeBelowHead`) |
+| Tips are u64, on public and private fees | LEZ FFI `lez/wallet/src/fees.rs` (`FeeParams::tip: u64`, `PrivateFee::tip`); LEZ Core `src/lez_core_ffi_marshalling.cpp` `jsonToFeeParams` (`tip` as u64) |
 | A dry run returns before broadcasting | LEZ `lez/wallet/src/lib.rs` `send_public`: the dry-run branch returns `ExecutionFailureKind::DryRun` before `sequencer_client.send_transaction` |
-| Pinning gas limit and maximum fee skips simulation on submission | LEZ `lez/wallet/src/lib.rs` `send_public` ("pinning both fields skips the simulation and its revert check"); a dry run is always measured |
-| The public payer is implicit | LEZ `lez/wallet/src/lib.rs` `send_public` (no payer: `fee_payer_account_id`, the first funded signer, else the first signer, `lez/wallet/src/account_manager.rs`); LEZ Core `src/lez_core_module.cpp` `transfer_public` passes no payer, and Field pins none for public sends |
+| Pinning gas limit and maximum fee skips simulation on submission | LEZ `lez/wallet/src/lib.rs` `send_public` |
+| The public payer is implicit | LEZ `lez/wallet/src/lib.rs` `send_public`; LEZ Core `transfer_public` passes no payer |
 | Fee JSON: payer as Base58, fee-state height as a decimal string | LEZ Core `src/lez_core_ffi_marshalling.cpp` (`bytes32ToBase58`, `feeStateToJson`) |
 
 For a public transfer the sender is the only signer, so the implicit payer is
 the sender; Field still checks the declared payer against it.
 
-**The fee preview.** The first fee review of a public transfer is a dry run
-with an explicit zero tip (`{"tip":"0"}`), not the wallet's default fee
-settings; gas limit and maximum fee are measured by the dry run and pinned
-from the review at execution. Before the dry run the request is journaled as
-executing, the same durable barrier the submission uses: if the dry run is
-interrupted, returns a transaction hash, fails in a way Field cannot verify
-as local, or replies with anything malformed, the request is recorded as
-"outcome unknown" with the full reply (including any hash), or quarantined,
-and is never executed. Only a verified dry run returns it to pending, and its
-review is stored only if it is a public, zero-tip fee paid by the sender with
-a valid fee-state height and a consistent reserve. Previews do not depend on
-the fee policy values, so they work while submission is still disabled.
+**The fee preview.** The first fee review is a dry run with the user's
+explicit tip (`{"tip":"<u64>"}`, zero by default via
+`wallet_review_transfer`, or chosen via `wallet_review_transfer_with_tip`),
+never the wallet's default fee settings; gas limit and maximum fee (public)
+or headroom (private) are measured by the dry run and pinned from the review
+at execution. Changing the tip needs a new review and confirmation. Before
+the dry run the request is journaled as executing, the same durable barrier
+the submission uses: if the dry run is interrupted, returns a transaction
+hash, fails in a way Field cannot verify as local, or replies with anything
+malformed, the request is recorded as "outcome unknown" with the full reply
+(including any hash), or quarantined, and is never executed. Only a verified
+dry run returns it to pending, and its review is stored only if it passes the
+review checks above.
+
+**Results that cannot be journaled.** When a submission result cannot be
+recorded, the request stays executing on disk and the raw result, with any
+transaction hash, is written to the quarantine sidecar. After a restart the
+request is recovered as "outcome unknown" carrying that result, so its hash
+stays pollable, for every native route and for token requests. Generic
+(token) results are sanitized before they are journaled, classified or
+logged: only the known fields are kept, re-serialized, with any non-empty
+`secrets` redacted (`generic_public_result.h`). A generic result must be a
+well-formed public result (an empty `secrets` array) after the final dry run
+and again after the actual submission; otherwise the submission is recorded
+as "outcome unknown", never as rejected or submitted
+(`classifyGenericSubmissionOutcome`). A well-formed top-level `tx_hash` is
+kept, so the request stays pollable. An unparseable reply keeps only
+`unverified_tx_hash`, and only when the text holds exactly one `tx_hash`
+key, at the top level, with a complete 64-hex value; nested, duplicated or
+truncated hashes are discarded. An unverified hash is shown for manual
+checking (`unverifiedTxHash` in the wallet's transaction list) but is never
+polled, reported as the transaction's hash or taken as proof of execution.
+
+An unknown outcome is never described as "nothing was sent", whatever its
+code: the UI words every unknown outcome as possibly sent.
 
 **The balance check is sequencer-backed and not atomic.** Field reads the
 sender's public balance through LEZ Core's `get_balance`, which calls
@@ -537,14 +596,15 @@ The Send dialog confirms only wallet-owned transfers, through the core's
 and app (provider) requests, Keycard signing and private transfers are never
 offered for execution. Before the confirm control can be used it shows the
 recipient, the amount, the network (the verified zone the wallet is bound
-to), the estimated fee, the maximum fee and the total maximum debit (amount
-plus maximum fee), all from the prepared request and its persisted fee
-review. The control stays disabled unless `wallet_status` reports both
-execution gates open — the submission switch and an approved fee policy —
-and it explains which gate is closed. The fee policy is approved (see
-"Approved fee policy"), but the submission switch is closed in this build, so
-the dialog remains a preview; the core re-checks every gate on execution
-regardless of what the UI shows.
+to) and the fee figures in "What each fee figure means" (estimated fee,
+tip, enforceable maximum fee or private reserve, hold or reserve and refund,
+total estimated debit, maximum debit where enforceable, available balance),
+all from the prepared request and its persisted fee review. The user may set
+a tip; a tip that differs from the reviewed one disables confirmation until
+the fee is reviewed again. The control stays disabled unless `wallet_status`
+reports submission open, and it explains why it is closed; fees are never an
+availability gate. The core re-checks every gate on execution regardless of
+what the UI shows.
 
 Each confirmation carries its own attempt id, and only the outcome for that
 attempt is shown. A confirmation is refused while another is in flight, and a

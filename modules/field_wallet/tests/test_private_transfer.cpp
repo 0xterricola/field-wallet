@@ -168,14 +168,17 @@ LOGOS_TEST(private_duplicates_are_blocked_while_one_is_unresolved)
 LOGOS_TEST(private_fee_review_accepts_only_sender_paid_zero_tip_unrefunded_fees)
 {
     const auto r = privateRequest();
-    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(r, review(privateDryRun())) == nullptr);
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(r, review(privateDryRun()), "0") == nullptr);
     LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(r, review(privateDryRun()), policy()) == nullptr);
 
     const auto code = [&](const std::string& payload) {
-        const char* e = field::previewFeeSafetyError(r, review(payload));
+        const char* e = field::previewFeeSafetyError(r, review(payload), "0");
         return e ? std::string(e) : std::string();
     };
-    LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", nullptr, "1")), std::string("fee_tip_unsupported"));
+    // A tip the user did not choose is refused; the chosen one passes.
+    LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", nullptr, "1")), std::string("fee_tip_mismatch"));
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(
+                          r, review(privateDryRun("5000", "100", nullptr, "1")), "1") == nullptr);
     LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", *field::detail::base58AccountId(kRecipient))),
                     std::string("fee_refund_unsupported"));
     LOGOS_ASSERT_EQ(code(privateDryRun("5000", "100", nullptr, "0", "4000",
@@ -193,15 +196,14 @@ LOGOS_TEST(private_fee_review_accepts_only_sender_paid_zero_tip_unrefunded_fees)
     auto pub = r;
     pub.kind = TransactionRequestKind::PublicNativeTransfer;
     pub.account_kind = field::AccountKind::Public;
-    LOGOS_ASSERT_EQ(std::string(field::previewFeeSafetyError(pub, review(privateDryRun()))),
+    LOGOS_ASSERT_EQ(std::string(field::previewFeeSafetyError(pub, review(privateDryRun()), "0")),
                     std::string("fee_kind_unsupported"));
-    // The reserve is bounded by the route's ceiling.
-    LOGOS_ASSERT_EQ(std::string(field::reviewedFeeSafetyError(
-                        r, review(privateDryRun("10000001", "100", nullptr, "0", "4000")), policy())),
-                    std::string("fee_exceeds_ceiling"));
-    // An unapproved policy fails closed.
+    // No reserve limit: a large reviewed reserve is the user's decision.
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(
+                          r, review(privateDryRun("10000001", "100", nullptr, "0", "4000")), policy()) == nullptr);
+    // An unsupported route fails closed.
     LOGOS_ASSERT_EQ(std::string(field::reviewedFeeSafetyError(r, review(privateDryRun()), {})),
-                    std::string("fee_policy_unapproved"));
+                    std::string("fee_route_unsupported"));
 }
 
 LOGOS_TEST(private_final_check_refuses_stale_repriced_and_unfunded_transfers)
@@ -218,7 +220,15 @@ LOGOS_TEST(private_final_check_refuses_stale_repriced_and_unfunded_transfers)
     LOGOS_ASSERT_EQ(check(privateDryRun("5000", "101"), "5999"),
                     std::string("insufficient_balance_for_fee"));
     LOGOS_ASSERT_EQ(check(privateDryRun("5001", "101"), "100000"), std::string("fee_exceeds_review"));
-    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "200"), "100000"), std::string("fee_review_stale"));
+    // No review age: a later final dry run passes; a height behind the
+    // review does not.
+    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "200"), "100000"), std::string());
+    LOGOS_ASSERT_EQ(check(privateDryRun("5000", "99"), "100000"), std::string("fee_state_regressed"));
+    // Balance is checked against the final dry run's reserve (what upstream
+    // reprices from), not the higher reviewed one: 1000 + 4800 = 5800.
+    LOGOS_ASSERT_EQ(check(privateDryRun("4800", "101"), "5800"), std::string());
+    LOGOS_ASSERT_EQ(check(privateDryRun("4800", "101"), "5799"),
+                    std::string("insufficient_balance_for_fee"));
     LOGOS_ASSERT_EQ(check(privateDryRun("5000", "101", nullptr, "1"), "100000"),
                     std::string("fee_review_changed"));
     LOGOS_ASSERT_EQ(check(privateDryRun("5000", "101"), "not-a-number"),
@@ -282,7 +292,7 @@ LOGOS_TEST(private_route_is_wired_through_preview_execution_and_ownership_checks
 
 LOGOS_TEST(private_sync_prerequisite_is_the_chain_cursor_not_the_restore_marker)
 {
-    const int64_t lag = static_cast<int64_t>(field::kApprovedMaxReviewAgeBlocks);
+    const int64_t lag = field::kPrivateSyncMaxLagBlocks;
     LOGOS_ASSERT_TRUE(field::privateSyncCurrent(true, 100, true, 100, lag));
     LOGOS_ASSERT_TRUE(field::privateSyncCurrent(true, 100, true, 98, lag));
     LOGOS_ASSERT_FALSE(field::privateSyncCurrent(true, 100, true, 97, lag));   // behind
@@ -367,13 +377,10 @@ LOGOS_TEST(private_fee_discrepancy_keeps_the_hash_and_is_tracked_apart_from_stat
     std::filesystem::remove_all(dir, ec);
 }
 
-LOGOS_TEST(private_reserve_limit_is_a_preview_policy_not_a_submission_cap)
+LOGOS_TEST(private_reserve_is_never_pinned_as_a_maximum)
 {
-    // The policy refuses reviews above 0.01 TestToken ...
-    LOGOS_ASSERT_EQ(std::string(field::kTestnetPrivateTransferPreviewReserveLimit), std::string("10000000"));
-    LOGOS_ASSERT_TRUE(policy().absolute_max_fee == std::string("10000000"));
-    // ... but nothing pins it into the submission: upstream takes no maximum
-    // for a private fee and re-prices the reserve when it submits.
+    // Nothing pins the reserve into the submission: upstream takes no
+    // maximum for a private fee and re-prices the reserve when it submits.
     const auto params = json::parse(field::pinnedFeeParamsJson(
         review(privateDryRun()),
         field::transferRouteFor(TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer)));

@@ -7,6 +7,7 @@
 #include "transaction_signing_policy.h"
 
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -1260,4 +1261,86 @@ LOGOS_TEST(quarantine_sidecar_fails_closed_and_never_misapplies) {
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+namespace {
+
+// A submission whose result could not be journaled: the request stays
+// Executing on disk and the quarantine sidecar keeps the result. After a
+// restart the request is Indeterminate and pollable by that hash.
+void expectHashRecoveredAfterRestart(
+    const char* name,
+    const std::function<std::optional<std::uint64_t>(field::TransactionState&)>& create)
+{
+    const auto dir = cleanDir(name);
+    const std::string hash(64, 'c');
+    const std::string result =
+        "{\"success\":true,\"tx_hash\":\"" + hash + "\",\"error\":\"\"}";
+    {
+        field::TransactionState state;
+        state.initialize(dir);
+        const auto id = create(state);
+        LOGOS_ASSERT_TRUE(id.has_value());
+        LOGOS_ASSERT_TRUE(state.beginExecution(*id));
+
+        BlockedFile blocked(dir / "transactions.json");
+        LOGOS_ASSERT_FALSE(state.markSucceeded(*id, result));
+        LOGOS_ASSERT_TRUE(state.quarantine(*id, result));
+    }
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto all = restarted.all();
+    LOGOS_ASSERT_EQ(all.size(), std::size_t(1));
+    LOGOS_ASSERT_TRUE(all[0].status == field::TransactionRequestStatus::Indeterminate);
+    LOGOS_ASSERT_EQ(restarted.unmatchedQuarantineCount(), std::size_t(0));
+    const auto polled = field::pollableTxHash(all[0]);
+    LOGOS_ASSERT_TRUE(polled.has_value() && *polled == hash);
+    LOGOS_ASSERT_FALSE(restarted.beginExecution(all[0].id));
+
+    // Journaled: a second restart keeps the evidence and changes nothing.
+    field::TransactionState again;
+    again.initialize(dir);
+    const auto kept = field::pollableTxHash(again.all()[0]);
+    LOGOS_ASSERT_TRUE(kept.has_value() && *kept == hash);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+} // namespace
+
+LOGOS_TEST(unjournaled_submission_keeps_its_hash_for_recovery_on_every_native_route) {
+    const std::string wallet = "/w/storage.json";
+    expectHashRecoveredAfterRestart("fw_hash_public", [](field::TransactionState& s) {
+        return pendingTransfer(s, 'a');
+    });
+    expectHashRecoveredAfterRestart("fw_hash_shielding", [&](field::TransactionState& s) {
+        return s.createWalletShieldingTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "e8030000000000000000000000000000", wallet);
+    });
+    expectHashRecoveredAfterRestart("fw_hash_private", [&](field::TransactionState& s) {
+        return s.createWalletPrivateTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "e8030000000000000000000000000000", wallet);
+    });
+    expectHashRecoveredAfterRestart("fw_hash_token_init", [&](field::TransactionState& s) {
+        return s.createWalletTokenInitializeHolding(
+            std::string(64, 'a'), std::string(64, 'd'), std::string(64, 'e'), wallet);
+    });
+}
+
+LOGOS_TEST(recovered_evidence_never_overwrites_a_recorded_result) {
+    field::TransactionRequestStore store;
+    const auto id = store.createWalletPublicTransfer(
+        std::string(64, 'a'), std::string(64, 'b'),
+        "e8030000000000000000000000000000", field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(id.has_value());
+    LOGOS_ASSERT_FALSE(store.attachRecoveredEvidence(*id, "{}"));   // Pending
+    LOGOS_ASSERT_TRUE(store.beginExecution(*id));
+    LOGOS_ASSERT_TRUE(store.markIndeterminate(*id, "{\"recorded\":true}"));
+    LOGOS_ASSERT_FALSE(store.attachRecoveredEvidence(*id, "{}"));   // has a result
+    LOGOS_ASSERT_EQ(store.find(*id)->result, std::string("{\"recorded\":true}"));
 }

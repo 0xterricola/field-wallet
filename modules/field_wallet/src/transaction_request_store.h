@@ -100,6 +100,10 @@ struct TransactionRequest {
     std::optional<FeeReview> fee_review;
 };
 
+// The result an Executing request receives when a restart recovers it as
+// Indeterminate without any recorded outcome.
+inline constexpr const char* kRecoveredAfterRestart = "recovered_after_restart";
+
 // The hash a submitted or indeterminate request can be polled by: the
 // stored LEZ result's 64-hex tx_hash. Requests without one stay as they are.
 inline std::optional<std::string> pollableTxHash(const TransactionRequest& request)
@@ -779,6 +783,21 @@ public:
 
         it->second.result = result;
 
+        return true;
+    }
+
+    // A request recovered as Indeterminate after a restart carries only the
+    // recovery marker; durable quarantine evidence for it (the unrecorded
+    // LEZ result, with any transaction hash) replaces that marker so the
+    // hash stays pollable. Nothing else is ever overwritten.
+    bool attachRecoveredEvidence(std::uint64_t id, const std::string& evidence)
+    {
+        const auto it = requests_.find(id);
+        if (it == requests_.end() ||
+            it->second.status != TransactionRequestStatus::Indeterminate ||
+            it->second.result != kRecoveredAfterRestart)
+            return false;
+        it->second.result = evidence;
         return true;
     }
 

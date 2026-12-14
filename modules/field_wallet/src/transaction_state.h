@@ -86,7 +86,7 @@ public:
 
             if (!candidate.markIndeterminate(
                     request.id,
-                    "recovered_after_restart")) {
+                    kRecoveredAfterRestart)) {
                 status_ =
                     TransactionStateStatus::
                         InvalidStore;
@@ -1019,7 +1019,10 @@ private:
                     ? request->kind == token_kind &&
                       field("tokenDefinitionId") == request->token_definition_id &&
                       field("tokenProgramId") == request->token_program_id
-                    : request->kind == TransactionRequestKind::PublicNativeTransfer) &&
+                    // Native records carry no kind; any native route matches
+                    // (public, shielding, private transfer, deshielding).
+                    : request->kind != TransactionRequestKind::TokenInitializeHolding &&
+                      request->kind != TransactionRequestKind::TokenTransfer) &&
                 field("walletStoragePath") == request->wallet_storage_path &&
                 field("accountId") == request->account_id &&
                 field("destinationAccountId") == request->destination_account_id &&
@@ -1038,6 +1041,11 @@ private:
             if (candidate.find(id)->status == TransactionRequestStatus::Executing) {
                 if (!candidate.markIndeterminate(id, record["evidence"].get<std::string>()))
                     return false;
+                changed = true;
+            } else if (candidate.attachRecoveredEvidence(
+                           id, record["evidence"].get<std::string>())) {
+                // Recovered from Executing just above: keep the evidence
+                // (and any hash) instead of the bare recovery marker.
                 changed = true;
             }
         }

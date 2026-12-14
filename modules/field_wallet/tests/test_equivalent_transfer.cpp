@@ -323,7 +323,9 @@ LOGOS_TEST(token_initialization_journal_round_trip)
     LOGOS_ASSERT_TRUE(request->amount_le16_hex.empty());
     LOGOS_ASSERT_TRUE(request->destination_account_id.empty());
 
-    LOGOS_ASSERT_FALSE(field::checkExecutionEligibility(
+    // Eligible for guarded testnet execution (still behind the master
+    // switch and isolated testnet authorization).
+    LOGOS_ASSERT_TRUE(field::checkExecutionEligibility(
         *request, field::TransactionOrigin::Wallet, false, nullptr)
         .has_value());
 

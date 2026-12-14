@@ -47,7 +47,6 @@ LOGOS_TEST(release_build_requires_no_sandbox_activation)
 
     const auto availability = field::productionExecutionAvailability(env);
     LOGOS_ASSERT_TRUE(availability.submission_enabled);
-    LOGOS_ASSERT_TRUE(availability.fee_policy_approved);
     LOGOS_ASSERT_TRUE(availability.blocker == nullptr);
 }
 

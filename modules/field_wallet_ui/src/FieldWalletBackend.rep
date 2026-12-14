@@ -142,6 +142,7 @@ class FieldWalletBackend
     SLOT(void removeTrackedAsset(QString account, QString zone, QString program, QString definition))
     SLOT(void prepareTokenInitialization())
     SLOT(void reviewTokenInitialization())
+    SLOT(void reviewTokenInitializationWithTip(QString tipBaseUnits))
     SLOT(void executeTokenInitialization(QString attemptId))
     SLOT(void cancelPendingTokenInitialization(qulonglong requestId))
     SLOT(void resumePendingTokenInitialization(qulonglong requestId))
@@ -162,6 +163,7 @@ class FieldWalletBackend
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits))
     SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))
     SLOT(void resumePendingWalletSend(qulonglong requestId))
     SLOT(void reconcileWalletReview(qulonglong requestId))

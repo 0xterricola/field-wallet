@@ -241,7 +241,7 @@ LOGOS_TEST(submitted_fee_rejects_changed_payer_terms_and_exceeded_limits)
     LOGOS_ASSERT_TRUE(field::checkSubmittedFee(priv, reserve) == field::FeeCheck::ChargeExceedsReview);
 }
 
-LOGOS_TEST(stale_or_changed_reviews_are_refused)
+LOGOS_TEST(changed_reviews_are_refused)
 {
     const auto stored = reviewOf(publicFee(), report());
 
@@ -257,13 +257,9 @@ LOGOS_TEST(stale_or_changed_reviews_are_refused)
                       field::FeeCheck::PayerChanged);
     LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, stored) == field::FeeCheck::Match);
 
-    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1667, 10));
-    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1677, 10));
-    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1678, 10));
-    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1600, 10));  // review from the future
-    json noHeight = report();
-    noHeight.erase("fee_state");
-    LOGOS_ASSERT_TRUE(field::isReviewStale(reviewOf(publicFee(), noHeight), 1667, 10));
+    // There is no review age: freshness is the final dry run's terms
+    // (public_fee_safety.h feeStateHeightError refuses only a height that
+    // moved backwards).
 }
 
 LOGOS_TEST(fee_review_round_trips_through_journal_json)

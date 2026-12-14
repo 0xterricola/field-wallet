@@ -34,6 +34,7 @@
 #include "transaction_request_persistence.h"
 #include "durable_file.h"
 #include "restore_guard.h"
+#include "generic_public_result.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -742,7 +743,8 @@ std::string publicTransferCall(
         request.amount_le16_hex, fee_params_json, dry_run, &error);
 }
 
-// Token previews remain closed until LEZ transaction isolation is verified.
+// Token holding initialization: previews, and guarded testnet submission
+// behind the master switch and the isolated testnet authorization.
 using field::kTokenInitializationPreviewEnabled;
 using field::kTokenInitializationSubmissionEnabled;
 
@@ -757,19 +759,22 @@ std::string tokenInitializationCall(
         (!dry_run && !kTokenInitializationSubmissionEnabled))
         return {};
 
-    return logos_modules.lez_core.send_generic_public_transaction(
-        plan.account_ids,
-        plan.root_mention,
-        plan.signing_requirements,
-        plan.message,
-        plan.payer_account_id,
-        plan.actor_program_ids,
-        fee_params_json, dry_run, &error);
+    // A public transaction carries no secrets; any that appear are removed
+    // before the reply is classified, journaled or logged.
+    return field::redactGenericResultSecrets(
+        logos_modules.lez_core.send_generic_public_transaction(
+            plan.account_ids,
+            plan.root_mention,
+            plan.signing_requirements,
+            plan.message,
+            plan.payer_account_id,
+            plan.actor_program_ids,
+            fee_params_json, dry_run, &error));
 }
 
 // Simulates the lez_core transfer for a request's route (always a dry run)
 // for the fee review shown before execution. Never submits. The caller
-// passes explicit fee parameters (a public preview pins a zero tip).
+// passes explicit fee parameters (the preview pins the user's tip).
 std::string simulateLezTransfer(
     LogosModules& logos_modules,
     const field::TransactionRequest& request,
@@ -1204,19 +1209,19 @@ std::string FieldWalletModule::wallet_status()
         out["execution"] = {
             {"testnetBuild", field::kTransactionSubmissionEnabled},
             {"submissionEnabled", availability.submission_enabled},
-            {"feePolicyApproved", availability.fee_policy_approved},
             {"shieldingSubmissionEnabled",
                 field::kShieldingSubmissionEnabled &&
-                availability.submission_enabled &&
-                availability.fee_policy_approved},
+                availability.submission_enabled},
             {"privateTransferSubmissionEnabled",
                 field::kPrivateTransferSubmissionEnabled &&
-                availability.submission_enabled &&
-                availability.fee_policy_approved},
+                availability.submission_enabled},
             {"deshieldingSubmissionEnabled",
                 field::kDeshieldingSubmissionEnabled &&
-                availability.submission_enabled &&
-                availability.fee_policy_approved},
+                availability.submission_enabled},
+            {"tokenInitializationSubmissionEnabled",
+                field::kTokenInitializationPreviewEnabled &&
+                field::kTokenInitializationSubmissionEnabled &&
+                availability.submission_enabled},
             {"blocker", availability.blocker ? availability.blocker : ""}};
     }
 
@@ -3831,8 +3836,8 @@ bool FieldWalletModule::deshieldingRecipientAdmitted(
 }
 
 // The open wallet's private state is synchronized with the chain now:
-// LEZ Core's last synced block is within the review age of its chain tip
-// (restore_guard.h privateSyncCurrent). Read only; it never syncs.
+// LEZ Core's last synced block is within kPrivateSyncMaxLagBlocks of its
+// chain tip (restore_guard.h privateSyncCurrent). Read only; it never syncs.
 bool FieldWalletModule::privateStateSynced()
 {
     logos::CallError tip_error;
@@ -3841,7 +3846,7 @@ bool FieldWalletModule::privateStateSynced()
     const int64_t last = modules().lez_core.get_last_synced_block(&last_error, 120000);
     return field::privateSyncCurrent(
         tip_error.ok(), tip, last_error.ok(), last,
-        static_cast<int64_t>(field::kApprovedMaxReviewAgeBlocks));
+        field::kPrivateSyncMaxLagBlocks);
 }
 
 // Owned private -> owned private: both accounts must be this wallet's
@@ -5077,6 +5082,18 @@ std::string FieldWalletModule::wallet_review_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("wallet_review_transfer");
+    // No tip unless the user chooses one.
+    return wallet_review_transfer_with_tip(request_id, "0");
+}
+
+std::string FieldWalletModule::wallet_review_transfer_with_tip(
+    uint64_t request_id,
+    const std::string& tip)
+{
+    if (auto refused = refuseIfNotOperational("wallet_review_transfer_with_tip"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_review_transfer");
 
     nlohmann::json out;
     out["requestId"] = request_id;
@@ -5086,6 +5103,14 @@ std::string FieldWalletModule::wallet_review_transfer(
     if (!field::isTrustedApprovalCaller(caller)) {
         out["ok"] = false;
         out["code"] = "permission_denied";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    // The tip the user chose: a canonical u64 decimal (upstream
+    // FeeParams::tip), shown in the review and pinned at execution.
+    if (!field::isValidTip(tip)) {
+        out["ok"] = false;
+        out["code"] = "fee_tip_invalid";
         return diagnosticDump("review_transfer", out);
     }
 
@@ -5209,6 +5234,17 @@ std::string FieldWalletModule::wallet_review_transfer(
             out["code"] = "token_initialization_state_changed";
             return diagnosticDump("review_transfer", out);
         }
+
+        // The holder must still sign in software (never the Keycard account).
+        const auto token_signer = resolveSigningSource(
+            modules(), request->account_id, field::AccountKind::Public,
+            keycard_account_id_);
+        if (!token_signer || *token_signer != field::SigningSource::Software ||
+            request->account_id == keycard_account_id_) {
+            out["ok"] = false;
+            out["code"] = "software_signer_required";
+            return diagnosticDump("review_transfer", out);
+        }
     }
 
     const auto account_read = account_persistence_.read();
@@ -5272,10 +5308,11 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Dry run with an explicit zero tip; gas limit and maximum fee are
-    // measured, then pinned from this review at execution.
+    // Dry run with the user's explicit tip (zero by default, never wallet
+    // defaults); gas limit and maximum fee are measured, then pinned from
+    // this review at execution.
     logos::CallError error;
-    auto preview_params = field::publicPreviewFeeParamsJson();
+    auto preview_params = field::previewFeeParamsJson(tip);
     if (shielding) {
         auto params = nlohmann::json::parse(preview_params);
         params["payer"] = request->account_id;
@@ -5311,18 +5348,26 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // A proven dry run: nothing was sent. Persist the review only if it is
-    // a public, zero-tip fee paid by the sender with a valid height and a
-    // consistent reserve; otherwise just return to Pending.
+    // A proven dry run: nothing was sent. Persist the review only if it
+    // declares the route's fee kind, the chosen tip, the sender as payer, a
+    // valid height and a consistent reserve; otherwise return to Pending.
     const char* invalid = preview.outcome == field::RefreshOutcome::NotSent
         ? nullptr
-        : field::previewFeeSafetyError(*request, *preview.review);
+        : field::previewFeeSafetyError(*request, *preview.review, tip);
+    // A proven dry run of a public generic transaction must report no secrets.
+    if (!invalid && preview.outcome != field::RefreshOutcome::NotSent &&
+        token_initialization)
+        invalid = field::genericPublicResultError(lez_result);
 
     if (preview.outcome == field::RefreshOutcome::NotSent || invalid) {
         const bool restored = transaction_state_.abortUnsentExecution(request_id);
         out["ok"] = false;
         out["code"] = !restored ? std::string("persistence_failed")
             : invalid ? std::string(invalid) : preview.code;
+        // The simulated revert reason, sanitized (fee_review.h), when the
+        // dry run reverted: the program's own refusal, never a secret.
+        if (restored && !invalid && !preview.reason.empty())
+            out["reason"] = preview.reason;
         if (!restored)
             out["status"] = "indeterminate";
         return diagnosticDump("review_transfer", out);
@@ -5348,6 +5393,12 @@ std::string FieldWalletModule::wallet_review_transfer(
         {"feeAtHead", review.report.fee_at_head},
         {"height", review.report.fee_state_height},
     };
+    // Public fees: what admission holds at head (refunded down to the
+    // charged fee) under the enforceable max_fee. Private fees: the reserve
+    // is maxCharge, which is not a maximum (re-priced at submission).
+    if (review.fee.kind == field::FeeKind::Public)
+        shown["reserveAtHead"] = review.report.reserve_at_head;
+    shown["maxChargeEnforceable"] = review.fee.kind == field::FeeKind::Public;
 
     out["ok"] = true;
     out["feeReview"] = shown;
@@ -6032,6 +6083,14 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             return diagnosticDump("execute_transaction", out);
         }
 
+        // The holder signs in software, never as the Keycard account.
+        if (request->account_id == keycard_account_id_ ||
+            request->signing_source != field::SigningSource::Software) {
+            out["ok"] = false;
+            out["code"] = "software_signer_required";
+            return diagnosticDump("execute_transaction", out);
+        }
+
         token_plan = field::buildTokenInitializationPlan(
             *request, verified_zone_id_);
 
@@ -6062,8 +6121,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
-    // Fee safety on the stored review, before the barrier: an approved fee
-    // policy, public fee, zero tip, the sender as payer, within the ceiling.
+    // Fee safety on the stored review, before the barrier: a route Field can
+    // price, the route's fee kind, the reviewed tip, the sender as payer and
+    // a consistent reserve. No ceiling: the user's confirmation approves the
+    // reviewed fee.
     const field::FeeSafetyPolicy fee_policy =
         field::executionFeeSafetyPolicy(request->kind);
     if (const char* fee_error =
@@ -6141,10 +6202,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             return diagnosticDump("execute_transaction", out);
         }
 
-        // A proven dry run at the pinned fee: check freshness, reserve
-        // consistency, the ceiling and that the sender can pay amount plus
-        // maximum fee. A balance read sends nothing, so any refusal here
-        // returns the request to Pending.
+        // A proven dry run at the pinned fee: the same terms as reviewed (or
+        // a lower private reserve), a fee-state height not behind the
+        // review, reserve consistency and a balance that funds the
+        // transaction as upstream executes it. A balance read sends nothing,
+        // so any refusal here returns the request to Pending for a new
+        // review and confirmation.
         logos::CallError balance_error;
         // The private route pays amount and fee from the sender's private balance.
         const std::string sender_balance =
@@ -6167,6 +6230,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
         if (!fee_error && token_plan && !tokenStateCurrent())
             fee_error = "token_initialization_state_changed";
+        if (!fee_error && token_plan)
+            fee_error = field::genericPublicResultError(refreshed);
 
         if (!fee_error)
             fee_error = testnetGate();
@@ -6187,8 +6252,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         pinned_fee_params,
         false, error, token_plan);
 
-    const field::ExecutionClassification outcome =
-        field::classifyExecutionOutcome(error.ok(), lez_result);
+    // A generic (token) submission must also be a well-formed public result:
+    // unexpected secrets or a malformed reply are indeterminate, never an
+    // ordinary rejection or success.
+    const field::ExecutionClassification outcome = token_plan
+        ? field::classifyGenericSubmissionOutcome(error.ok(), lez_result)
+        : field::classifyExecutionOutcome(error.ok(), lez_result);
 
     out["requestId"] = request_id;
 
@@ -6196,8 +6265,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     // and is recovered as indeterminate after a restart; never report it as
     // a clean failure the user might "fix" by sending again.
     if (outcome.outcome == field::ExecutionOutcome::Rejected) {
-        const bool recorded =
+        bool recorded =
             transaction_state_.markExecutionFailed(request_id, lez_result);
+        // Unrecorded: the request stays Executing on disk; keep the raw
+        // result as quarantine evidence for recovery.
+        if (!recorded && !transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
         out["ok"] = false;
         out["code"] = recorded ? "execution_failed" : "persistence_failed";
         out["status"] = recorded ? "failed" : "indeterminate";
@@ -6208,6 +6281,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (outcome.outcome == field::ExecutionOutcome::Indeterminate) {
         const bool recorded =
             transaction_state_.markIndeterminate(request_id, lez_result);
+        // Unrecorded: the quarantine sidecar keeps the result, with any
+        // transaction hash, so recovery can poll it after a restart.
+        if (!recorded && !transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
         out["ok"] = false;
         out["code"] = recorded ? "execution_indeterminate" : "persistence_failed";
         out["status"] = "indeterminate";
@@ -6237,6 +6314,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         out["feeDiscrepancy"] = field::feeCheckCode(fee_check);
         if (!transaction_state_.markSucceeded(request_id, lez_result)) {
             // Still Executing on disk: recovered as indeterminate on restart.
+            // The quarantine sidecar keeps the submitted hash for recovery.
+            if (!transaction_state_.quarantine(request_id, lez_result))
+                out["quarantine"] = "not_durable";
             out["ok"] = false;
             out["code"] = "persistence_failed";
             out["status"] = "submitted";
@@ -6252,6 +6332,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (fee_check != field::FeeCheck::Match) {
         const bool recorded =
             transaction_state_.markIndeterminate(request_id, lez_result);
+        if (!recorded && !transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
         out["ok"] = false;
         out["code"] = recorded ? "submitted_fee_mismatch" : "persistence_failed";
         out["reason"] = field::feeCheckCode(fee_check);
@@ -6261,6 +6343,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     if (!transaction_state_.markSucceeded(request_id, lez_result)) {
+        // Still Executing on disk (recovered as indeterminate); the
+        // quarantine sidecar keeps the submitted hash for recovery.
+        if (!transaction_state_.quarantine(request_id, lez_result))
+            out["quarantine"] = "not_durable";
         out["ok"] = false;
         out["code"] = "persistence_failed";
         out["status"] = "submitted";

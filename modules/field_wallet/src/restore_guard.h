@@ -133,6 +133,16 @@ inline bool chainSyncProven(bool height_call_ok, int64_t tip,
         last_call_ok && last_synced >= tip;
 }
 
+// Private-source sends prove against the wallet's synchronized private
+// state. This bound is a synchronization requirement, independent of fee
+// review (which has no age limit): a proof built from state that trails the
+// chain tip may spend notes that are already spent or miss credits, and is
+// then rejected. Two blocks absorbs a block produced between LEZ Core's tip
+// and cursor reads without letting the wallet build on visibly old state.
+// The integrity conditions (a reachable chain, a cursor not ahead of the
+// tip, a proven restore sync) are unconditional.
+inline constexpr int64_t kPrivateSyncMaxLagBlocks = 2;
+
 // Private-source sends prove notes against the wallet's synchronized private
 // state. That state is current only when LEZ Core reports a last synced block
 // within `max_lag` blocks of the chain tip it reports now; an unreachable

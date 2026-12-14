@@ -182,17 +182,16 @@ LOGOS_TEST(testnet_gate_requires_the_reviewed_testnet_zone)
     LOGOS_ASSERT_EQ(refusal(true, env), std::string("testnet_zone_unverified"));
 }
 
-LOGOS_TEST(testnet_environment_refusal_closes_availability_before_the_fee_policy)
+LOGOS_TEST(testnet_environment_refusal_closes_availability)
 {
     const auto closed = field::executionAvailability(
-        true, field::productionFeeSafetyPolicy(), "testnet_submission_not_requested");
+        true, "testnet_submission_not_requested");
     LOGOS_ASSERT_FALSE(closed.submission_enabled);
-    LOGOS_ASSERT_TRUE(closed.fee_policy_approved);
     LOGOS_ASSERT_TRUE(closed.blocker != nullptr &&
                       std::strcmp(closed.blocker, "testnet_submission_not_requested") == 0);
     // A closed master switch always reports itself first.
     const auto master = field::executionAvailability(
-        false, field::productionFeeSafetyPolicy(), "testnet_submission_not_requested");
+        false, "testnet_submission_not_requested");
     LOGOS_ASSERT_TRUE(std::strcmp(master.blocker, "submission_disabled") == 0);
 }
 

@@ -322,6 +322,42 @@ Rectangle {
         }
     }
 
+    // Dark dialog action, so no button falls back to the platform's light
+    // default style. Roles: "primary", "secondary", "danger".
+    component DialogActionButton: Button {
+        id: action
+
+        property string visualRole: "secondary"
+
+        hoverEnabled: true
+        implicitHeight: 38
+
+        background: Rectangle {
+            radius: 10
+            color: !action.enabled ? "#1b2128"
+                : action.visualRole === "primary"
+                    ? (action.down ? "#1f5249" : action.hovered ? "#1b4a42" : "#164039")
+                    : action.visualRole === "danger"
+                        ? (action.down ? "#7a4144" : action.hovered ? "#6e3b3e" : "#633638")
+                        : (action.down ? "#25343D" : action.hovered ? "#1D2730" : "#151B22")
+            border.width: action.activeFocus ? 2 : 1
+            border.color: !action.enabled ? "#252c35"
+                : action.activeFocus ? "#45e5d0"
+                    : action.visualRole === "primary" ? "#329A88" : "#252c35"
+        }
+
+        contentItem: Text {
+            text: action.text
+            textFormat: Text.PlainText
+            color: !action.enabled ? "#78838d"
+                : action.visualRole === "secondary" ? "#45e5d0" : "#f4f7fa"
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+
     component OnboardingBackButton: OnboardingButton {
         visualRole: "navigation"
         text: "← Back"
@@ -1090,6 +1126,89 @@ Rectangle {
         return isDecimalString(value) ? formatTokenPlain(value) + " " + tokenSymbol : "—"
     }
 
+    // a - b for decimal strings with a >= b; "" otherwise. Exact.
+    function subtractDecimal(a, b) {
+        var order = compareDecimal(a, b)
+        if (order === null || order < 0)
+            return ""
+        var x = stripLeadingZeros(a)
+        var y = stripLeadingZeros(b)
+        var result = ""
+        var borrow = 0
+        for (var i = x.length - 1, j = y.length - 1; i >= 0; --i, --j) {
+            var d = (x.charCodeAt(i) - 48) - borrow - (j >= 0 ? y.charCodeAt(j) - 48 : 0)
+            borrow = d < 0 ? 1 : 0
+            result = String(d < 0 ? d + 10 : d) + result
+        }
+        return stripLeadingZeros(result)
+    }
+
+    // The largest tip LEZ accepts (u64 base units).
+    readonly property string maxTipBaseUnits: "18446744073709551615"
+
+    // Tip text in TestToken -> base units; "0" when empty, "" when invalid
+    // (malformed, more than tokenDecimals digits, or above a u64).
+    function tipTextToBaseUnits(text) {
+        var t = typeof text === "string" ? text.trim() : ""
+        if (!t.length)
+            return "0"
+        var base = tokensToBaseUnits(t)
+        if (!base.length || compareDecimal(base, maxTipBaseUnits) === 1)
+            return ""
+        return base
+    }
+
+    // Every cost of a reviewed transaction, without implying guarantees the
+    // network does not make. `review` is the validated fee review, `amount`
+    // the base units moved ("0" for none), `balance` the payer's balance.
+    // Public fee: max_fee is an enforceable cap; admission holds a reserve
+    // at the fee state of inclusion and refunds what is not charged.
+    // Private fee: the reserve is not a maximum; LEZ prices it again when it
+    // submits, and the surplus returns privately.
+    function feeBreakdownText(review, amount, balance) {
+        if (!review || !isDecimalString(amount))
+            return ""
+        var isPrivate = review.kind === "private"
+        var lines = []
+        lines.push("Transaction amount · "
+            + (stripLeadingZeros(amount) === "0" ? "none" : formatBaseUnits(amount)))
+        lines.push("Estimated network fee · " + formatBaseUnits(review.feeAtHead)
+            + " (includes the tip; at the fee state of block " + (review.height || "unknown") + ")")
+        lines.push("Tip · " + formatBaseUnits(review.tip)
+            + (stripLeadingZeros(review.tip || "0") === "0" ? " (none)" : " (paid to the block producer)"))
+        if (isPrivate) {
+            var refund = subtractDecimal(review.maxCharge, review.feeAtHead)
+            lines.push("Temporary reserve · " + formatBaseUnits(review.maxCharge)
+                + " (not a maximum fee: LEZ prices the reserve again when it submits,"
+                + " so the fee charged can differ from this review)")
+            if (refund.length)
+                lines.push("Potential refund · about " + formatBaseUnits(refund)
+                    + ", returned privately to your account")
+            lines.push("Total estimated debit · " + formatBaseUnits(addDecimal(amount, review.feeAtHead)))
+            lines.push("Amount plus reserve · " + formatBaseUnits(addDecimal(amount, review.maxCharge))
+                + " (what your private balance must cover)")
+            lines.push("Maximum debit · not enforceable for private fees")
+        } else {
+            lines.push("Enforceable maximum fee · " + formatBaseUnits(review.maxCharge)
+                + " (LEZ never charges more)")
+            if (isDecimalString(review.reserveAtHead || "")) {
+                var held = subtractDecimal(review.reserveAtHead, review.feeAtHead)
+                lines.push("Temporary hold · " + formatBaseUnits(review.reserveAtHead)
+                    + " at current fees, never above the maximum"
+                    + (held.length ? "; about " + formatBaseUnits(held) + " of it is refunded" : ""))
+            }
+            lines.push("Total estimated debit · " + formatBaseUnits(addDecimal(amount, review.feeAtHead)))
+            lines.push("Maximum debit · " + formatBaseUnits(addDecimal(amount, review.maxCharge)))
+        }
+        lines.push("Available balance · " + formatBaseUnits(balance))
+        lines.push(isPrivate
+            ? "A final simulation runs before sending, but it does not guarantee the fee"
+              + " charged. Any difference from this review is reported after submission."
+            : "A final simulation runs before sending. If the fee terms would exceed or"
+              + " differ from this review, nothing is sent and you review again.")
+        return lines.join("\n")
+    }
+
     function refreshActivity() {
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -1134,6 +1253,28 @@ Rectangle {
 
     // Plain explanation for a core refusal, fee-preview refusal or
     // execution blocker code. The code is kept for support.
+    // An unknown outcome: the transaction may or may not have been sent.
+    // Never says that nothing was sent, whatever the code.
+    function unknownOutcomeCodeText(code) {
+        var text
+        switch (code) {
+        case "submitted_fee_mismatch":
+            text = "LEZ accepted the transaction with a fee that differs from your review."; break
+        case "persistence_failed":
+            text = "The wallet could not save this request's state."; break
+        case "generic_result_invalid":
+        case "generic_result_secrets_missing":
+        case "generic_result_secrets_unexpected":
+            text = "LEZ returned a transaction result that could not be verified."; break
+        case "request_quarantined":
+            text = "A transaction with an unknown outcome is unresolved."; break
+        default:
+            text = "The outcome could not be verified."
+        }
+        return text + " The transaction may or may not have been sent. Do not resend."
+            + (code ? " (" + code + ")" : "")
+    }
+
     function executionCodeText(code) {
         var text = ""
         switch (code) {
@@ -1156,8 +1297,8 @@ Rectangle {
         case "testnet_zone_unverified":
         case "testnet_pin_unavailable":
             text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
-        case "fee_policy_unapproved":
-            text = "Sending stays off until the wallet's fee limits (a maximum fee and a maximum review age) are approved."; break
+        case "fee_route_unsupported":
+            text = "This wallet cannot review fees for this kind of transaction, so it cannot be sent. Nothing was sent."; break
         case "execution_status_unavailable":
             text = "Field Wallet could not confirm that sending is allowed, so it stays off."; break
         case "wallet_not_open":
@@ -1173,8 +1314,8 @@ Rectangle {
             text = "Prepare the transaction again before confirming."; break
         case "fee_review_required":
             text = "Review the fee before confirming."; break
-        case "fee_review_stale":
-            text = "The fee review is too old. Review the fee again."; break
+        case "fee_state_regressed":
+            text = "The network's fee state is behind the one you reviewed. Nothing was sent. Review the fee again."; break
         case "fee_review_changed":
         case "fee_exceeds_review":
         case "fee_kind_changed":
@@ -1183,8 +1324,8 @@ Rectangle {
         case "fee_refund_changed":
         case "fee_gas_limit_changed":
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
-        case "fee_exceeds_ceiling":
-            text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "fee_tip_invalid":
+            text = "Enter a tip of at most 9 decimals, or leave it empty for no tip."; break
         case "recipient_not_admitted":
             text = "This public account has not received funds on chain yet, so it cannot receive funds from a private account. Nothing was sent."; break
         case "private_sync_stale":
@@ -1194,7 +1335,7 @@ Rectangle {
         case "insufficient_balance_for_fee":
         case "fee_review_insufficient_funds":
         case "fee_review_payer_cannot_fund":
-            text = "Your balance does not cover the amount plus the maximum fee. Nothing was sent."; break
+            text = "Your balance does not cover the amount plus the fee (the maximum fee, or for a private send the fee reserve). Nothing was sent."; break
         case "fee_review_cap_below_reserve":
             text = "The maximum fee LEZ proposed is below the network's current fee reserve, so the transfer would not be accepted. Nothing was sent. Review the fee again."; break
         case "balance_unavailable":
@@ -1204,9 +1345,10 @@ Rectangle {
         case "fee_preview_route_unsupported":
             text = "Fee previews are only available for public transfers from a public account."; break
         case "fee_kind_unsupported":
-        case "fee_tip_unsupported":
+        case "fee_tip_mismatch":
         case "fee_payer_mismatch":
-            text = "LEZ proposed a fee this wallet does not accept: only a public, zero-tip fee paid by your account. Nothing was sent."; break
+        case "fee_refund_unsupported":
+            text = "LEZ proposed a fee that does not match this transaction: the fee must be paid by your account, of the kind this route uses, with exactly the tip you chose. Nothing was sent."; break
         case "fee_state_height_unavailable":
         case "fee_reserve_inconsistent":
         case "fee_invalid":
@@ -5150,6 +5292,34 @@ Rectangle {
         property string accountId: ""
         property string executionAttempt: ""
 
+        // The tip the user chose for the fee review, in base units ("0"
+        // when empty, "" when invalid).
+        readonly property string tipBaseUnits: root.tipTextToBaseUnits(tokenTip.text)
+
+        // The validated fee review of this dialog's prepared holding
+        // initialization, or null.
+        readonly property var feeReview: {
+            if (!result || !root.backend)
+                return null
+            try {
+                var prepared = JSON.parse(root.backend.sendPreparedJson || "{}")
+                var review = JSON.parse(root.backend.sendFeeReviewJson || "{}")
+                if (prepared.kind !== "token_initialize_holding"
+                    || prepared.requestId !== result.requestId
+                    || review.requestId !== prepared.requestId
+                    || review.kind !== "public")
+                    return null
+                return review
+            } catch (error) {
+                return null
+            }
+        }
+
+        // A tip that differs from the reviewed one (or is invalid) needs a
+        // new review before confirmation; the review stays available.
+        readonly property bool tipChangedSinceReview:
+            feeReview !== null && feeReview.tip !== tipBaseUnits
+
         property bool cancellationRequested: false
 
         readonly property var matchingPendingInitialization: {
@@ -5260,6 +5430,7 @@ Rectangle {
         }
 
         onOpened: {
+            tokenTip.text = ""
             root.refreshExecutionAvailability()
             executionAttempt = ""
             cancellationRequested = false
@@ -5713,7 +5884,39 @@ Rectangle {
                     wrapMode: Text.WordWrap
                 }
 
-                Button {
+                TextField {
+                    id: tokenTip
+                    objectName: "tokenTipField"
+                    Layout.fillWidth: true
+                    visible: reviewTokenAction.visible
+                    placeholderText: "Tip in " + root.tokenSymbol + " (optional, default 0)"
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: tokenTip.activeFocus ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "tokenTipGuidance"
+                    Layout.fillWidth: true
+                    visible: tokenTip.visible
+                    text: !tokenDialog.tipBaseUnits.length
+                        ? "Enter a tip of at most 9 decimals and no more than "
+                          + root.formatBaseUnits(root.maxTipBaseUnits) + "."
+                        : tokenDialog.tipChangedSinceReview
+                            ? "The tip changed since the fee review. Review the fee again to confirm."
+                            : "An optional tip paid to the block producer on top of network fees."
+                    color: tokenDialog.tipBaseUnits.length && !tokenDialog.tipChangedSinceReview
+                        ? root.secondary : "#e0a458"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                DialogActionButton {
                     id: reviewTokenAction
                     objectName: "reviewTokenInitializationButton"
                     Layout.fillWidth: true
@@ -5726,15 +5929,50 @@ Rectangle {
                         && tokenDialog.result.programVerified === true
                         && tokenDialog.result.previewSupported === true
                         && !root.backend.sendReviewBusy
-                        && !root.backend.sendPreparedJson
+                        && !root.backend.sendExecuteBusy
+                        && !tokenDialog.executionAttempt
+                        // A first review, or a new review of the reviewed
+                        // request (for example after changing the tip).
+                        && (!root.backend.sendPreparedJson || tokenDialog.feeReview !== null)
+                        && tokenDialog.tipBaseUnits.length > 0
 
                     text: root.backend.sendReviewBusy
-                        ? "Reviewing fee..." : "Review network fee"
+                        ? "Reviewing fee..."
+                        : tokenDialog.feeReview ? "Review network fee again" : "Review network fee"
 
-                    onClicked: root.backend.reviewTokenInitialization()
+                    onClicked: root.backend.reviewTokenInitializationWithTip(
+                        tokenDialog.tipBaseUnits)
                 }
 
-                Button {
+                // A refused fee review sent nothing; the request stays
+                // pending and can be reviewed again or cancelled.
+                Text {
+                    objectName: "tokenInitializationReviewError"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.initializationState === "prepared"
+                        && !!root.backend
+                        && !!root.backend.sendReviewError
+                    readonly property string indeterminateCode: {
+                        var error = String(root.backend ? root.backend.sendReviewError || "" : "")
+                        var prefix = "review: indeterminate: "
+                        return error.indexOf(prefix) === 0 ? error.substring(prefix.length) : ""
+                    }
+                    text: !visible ? "" :
+                        indeterminateCode.length
+                            ? "Unknown outcome · The fee simulation could not be verified as not sent. "
+                              + root.unknownOutcomeCodeText(indeterminateCode)
+                              + " Check Activity."
+                            : "Fee review refused: "
+                              + String(root.backend.sendReviewError).replace(/^review: /, "")
+                              + ". Nothing was sent. The request stays pending; "
+                              + "you can review it again or cancel it."
+                    color: "#ff8b8b"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+
+                DialogActionButton {
                     objectName: "checkTokenInitializationStatusButton"
                     Layout.fillWidth: true
 
@@ -5758,34 +5996,29 @@ Rectangle {
                 ColumnLayout {
                     Layout.fillWidth: true
 
-                    readonly property var fee: {
-                        if (!tokenDialog.result)
-                            return null
-                        try {
-                            var prepared = JSON.parse(
-                                root.backend.sendPreparedJson || "{}")
-                            var review = JSON.parse(
-                                root.backend.sendFeeReviewJson || "{}")
-
-                            if (prepared.kind !== "token_initialize_holding"
-                                || prepared.requestId !== tokenDialog.result.requestId
-                                || review.requestId !== prepared.requestId
-                                || review.kind !== "public")
-                                return null
-
-                            return review
-                        } catch (error) {
-                            return null
-                        }
-                    }
+                    readonly property var fee: tokenDialog.feeReview
 
                     visible: fee !== null
                     spacing: 6
 
+                    // The complete fee review: every reviewed value, in native
+                    // TestToken. Token names and supply are unverified metadata.
                     Text {
-                        text: "Maximum network fee: "
-                            + (parent.fee ? parent.fee.maxCharge : "")
-                            + " raw units"
+                        objectName: "tokenInitializationFeeSummary"
+                        text: !parent.fee || !tokenDialog.result ? "" :
+                            "Action · Initialize a holding of "
+                                + (tokenDialog.result.name || "this token")
+                                + " (name is unverified token metadata)"
+                            + "\nToken definition · " + root.publicAddress(tokenDialog.result.definitionId || "")
+                            + "\nToken program · " + root.publicAddress(tokenDialog.result.programId || "")
+                                + " (matches your local trusted registry)"
+                            + "\nHolding account · " + root.publicAddress(tokenDialog.result.accountId || "")
+                            + "\nNetwork · " + root.sendNetworkLabel
+                            + "\nFee paid in · " + root.tokenSymbol
+                                + " (native), from the holding account"
+                            + "\nFee payer · " + parent.fee.payer
+                            + "\nToken amount moved · none (only the network fee is charged)"
+                            + "\n" + root.feeBreakdownText(parent.fee, "0", root.liveBalanceRaw)
                         color: root.primary
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -5793,30 +6026,22 @@ Rectangle {
                     }
 
                     Text {
-                        text: "Estimated fee: "
-                            + (parent.fee ? parent.fee.feeAtHead : "")
-                            + " raw units"
+                        objectName: "tokenInitializationPreviewNotice"
+                        visible: tokenDialog.result !== null
+                            && tokenDialog.result.executionSupported !== true
+                        text: "Preview only. Nothing was signed for submission or sent. "
+                            + "Submitting holding initialization is not available for this token."
                         color: root.secondary
                         textFormat: Text.PlainText
-                    }
-
-                    Text {
-                        text: "No token amount is transferred."
-                        color: root.secondary
-                    }
-
-                    Text {
-                        text: "Initialize this token holding using the selected "
-                            + "public account. Only the network fee is charged."
-                        color: root.secondary
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                     }
 
-                    Button {
+                    DialogActionButton {
                         id: confirmTokenAction
                         objectName: "confirmTokenInitializationButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
 
                         text: "Confirm initialization"
 
@@ -5825,6 +6050,8 @@ Rectangle {
                             && tokenDialog.result !== null
                             && tokenDialog.result.programVerified === true
                             && tokenDialog.result.executionSupported === true
+                            // Confirm only the tip that was reviewed.
+                            && !tokenDialog.tipChangedSinceReview
                             && root.backend.walletExecutionAvailable
                             && !root.backend.sendExecuteBusy
                             && !root.backend.sendReviewBusy
@@ -5842,9 +6069,14 @@ Rectangle {
                     }
 
                     Text {
+                        objectName: "tokenConfirmBlocker"
                         visible: !confirmTokenAction.enabled
                             && !tokenDialog.executionAttempt
-                        text: "Transaction submission is unavailable."
+                            && tokenDialog.result !== null
+                            && tokenDialog.result.executionSupported === true
+                        text: tokenDialog.tipChangedSinceReview
+                            ? "The tip changed since the fee review. Review the fee again to confirm."
+                            : "Transaction submission is unavailable."
                         color: root.secondary
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -5874,7 +6106,8 @@ Rectangle {
                         case "rejected":
                             return "Transaction rejected."
                         case "indeterminate":
-                            return "Transaction outcome unknown. Do not retry."
+                            return "Transaction outcome unknown. "
+                                + root.unknownOutcomeCodeText(outcome.code || "")
                         default:
                             return "Unable to verify transaction outcome."
                         }
@@ -5936,7 +6169,7 @@ Rectangle {
                                 font.pixelSize: 12
                             }
 
-                            Button {
+                            DialogActionButton {
                                 text: "Inspect"
                                 enabled: tokenDialog.contextValid
                                     && !tokenDialog.executionAttempt
@@ -5950,8 +6183,9 @@ Rectangle {
                                 }
                             }
 
-                            Button {
+                            DialogActionButton {
                                 text: "Cancel"
+                                visualRole: "danger"
                                 enabled: tokenDialog.contextValid
                                     && !root.backend.sendCancelBusy
                                     && !root.backend.sendReviewBusy
@@ -6128,7 +6362,7 @@ Rectangle {
             case "unresolved":
                 return "Unknown outcome · The fee preview for request " + id
                     + " returned no verifiable answer, and the wallet's records could not be read."
-                    + " It cannot be reviewed, confirmed or cancelled until they show nothing was sent."
+                    + " It cannot be reviewed, confirmed or cancelled until they confirm it was not sent."
             case "executing":
                 return "Unknown outcome · Request " + id + " is still being processed by the wallet."
                     + " It cannot be reviewed, confirmed or cancelled yet."
@@ -6215,6 +6449,14 @@ Rectangle {
         readonly property bool feeReviewBusy:
             !!(root.backend && root.backend.sendReviewBusy)
 
+        // The tip the user chose, in base units ("0" when empty, "" when
+        // invalid). Part of the reviewed fee: a different tip needs a new
+        // review before confirmation.
+        readonly property string tipBaseUnits: root.tipTextToBaseUnits(sendTip.text)
+        // An invalid tip ("") never matches the reviewed one.
+        readonly property bool tipChangedSinceReview:
+            !!feeReview && feeReview.tip !== tipBaseUnits
+
         // Exact: amount from the prepared request plus the reviewed maximum fee.
         readonly property bool privateFeeReview:
             !!feeReview && (feeReview.kind === "private")
@@ -6238,19 +6480,10 @@ Rectangle {
                 + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
                     ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
                     : "address")
-                + "\nAmount · " + root.formatBaseUnits(
-                    root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
-                + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
-                + (feeReview.kind === "private"
-                    ? "\nFee reserve at review · " + root.formatBaseUnits(feeReview.maxCharge)
-                      + " (an estimate, not a guaranteed maximum: LEZ prices the reserve again"
-                      + " when it submits, so the fee charged can differ. It is paid privately"
-                      + " from your account; any unused part is returned to it.)"
-                      + "\nTotal at review · " + root.formatBaseUnits(maximumDebit)
-                      + " (not a maximum)"
-                    : "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge)
-                      + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit))
+                + "\n" + root.feeBreakdownText(
+                    feeReview, root.le16ToDecimal(preparedTransaction.amountLe16Hex),
+                    root.liveBalanceRaw)
         }
 
         // Explicit confirmation is offered only for a wallet-owned,
@@ -6278,6 +6511,8 @@ Rectangle {
             && feeReview !== null
             // Private-sender routes' fee is private (in-proof); others are public.
             && feeReview.kind === (accountKind === "private" ? "private" : "public")
+            // Confirm only the tip that was reviewed.
+            && !tipChangedSinceReview
             && confirmationSummary.length > 0
             && !executePending
             && !executeFinished
@@ -6320,7 +6555,7 @@ Rectangle {
                 return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
             case "indeterminate":
                 return "Unknown outcome · Request " + o.requestId + ". "
-                    + root.executionCodeText(o.code)
+                    + root.unknownOutcomeCodeText(o.code)
                     + " It cannot be retried or cancelled; check its status in Activity."
             }
             return "Not sent. " + root.executionCodeText(o.code)
@@ -6491,6 +6726,7 @@ Rectangle {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            sendTip.text = ""
             sendInitialKey.text = ""
         }
 
@@ -6751,6 +6987,38 @@ Rectangle {
                     font.pixelSize: 11
                 }
 
+                TextField {
+                    id: sendTip
+                    objectName: "sendTipField"
+                    Layout.fillWidth: true
+                    placeholderText: "Tip in " + root.tokenSymbol + " (optional, default 0)"
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendTip.activeFocus
+                            ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "sendTipGuidance"
+                    Layout.fillWidth: true
+                    text: !sendDialog.tipBaseUnits.length
+                        ? "Enter a tip of at most 9 decimals and no more than "
+                          + root.formatBaseUnits(root.maxTipBaseUnits) + "."
+                        : sendDialog.tipChangedSinceReview
+                            ? "The tip changed since the fee review. Review the fee again to confirm."
+                            : "An optional tip paid to the block producer on top of network fees."
+                              + " It is part of the reviewed fee."
+                    color: !sendDialog.tipBaseUnits.length || sendDialog.tipChangedSinceReview
+                        ? "#e0a458" : root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
                 Text {
                     Layout.fillWidth: true
                     visible: sendRecipient.text.length > 0
@@ -6937,6 +7205,7 @@ Rectangle {
                 palette.buttonText: "#e5f7f1"
                     enabled: !!root.backend
                         && sendDialog.preparedTransaction !== null
+                        && sendDialog.tipBaseUnits.length > 0
                         && !sendDialog.feeReviewBusy
                         && !sendDialog.executePending
                         && !(root.backend.sendExecuteBusy)
@@ -6945,8 +7214,9 @@ Rectangle {
                         if (sendDialog.executeOutcome
                                 && sendDialog.executeOutcome.state === "refused")
                             sendDialog.executeAttempt = ""
-                        root.backend.reviewWalletSend(
-                            Number(sendDialog.preparedTransaction.requestId))
+                        root.backend.reviewWalletSendWithTip(
+                            Number(sendDialog.preparedTransaction.requestId),
+                            sendDialog.tipBaseUnits)
                     }
                 }
 
@@ -7003,7 +7273,7 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: sendDialog.reviewIndeterminateCode.length > 0
                     text: "Unknown outcome · The fee simulation could not be verified as not sent. "
-                        + root.executionCodeText(sendDialog.reviewIndeterminateCode)
+                        + root.unknownOutcomeCodeText(sendDialog.reviewIndeterminateCode)
                         + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
                     color: "#e0a458"
                     font.pixelSize: 12
@@ -7020,7 +7290,9 @@ Rectangle {
                         objectName: "sendFeeMaximum"
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? (sendDialog.privateFeeReview ? "Fee reserve at review · " : "Maximum fee · ")
+                            ? (sendDialog.privateFeeReview
+                                ? "Temporary fee reserve (not a maximum) · "
+                                : "Enforceable maximum fee · ")
                               + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
                             : ""
                         color: root.primary
@@ -7034,7 +7306,8 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: text.length > 0
                         text: sendDialog.maximumDebit.length
-                            ? (sendDialog.privateFeeReview ? "Total at review · " : "Amount + maximum fee · ")
+                            ? (sendDialog.privateFeeReview ? "Amount plus reserve (not a maximum) · "
+                                                           : "Maximum debit · ")
                               + root.formatBaseUnits(sendDialog.maximumDebit)
                             : ""
                         color: root.primary
@@ -7057,23 +7330,13 @@ Rectangle {
                     }
 
                     Text {
+                        objectName: "sendFeePayer"
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
-                                + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
-                            : ""
-                        color: root.secondary
-                        font.pixelSize: 12
-                        wrapMode: Text.WrapAnywhere
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
+                            ? "Fee paid by " + root.shortAccount(sendDialog.feeReview.payer)
                                 + (sendDialog.feeReview.kind === "private"
-                                    ? " · Any unused reserve is refunded."
-                                    : " · The fee charged cannot exceed the maximum.")
+                                    ? " · privately, from the reserve; any unused part is refunded"
+                                    : " · the fee charged cannot exceed the enforceable maximum")
                             : ""
                         color: root.secondary
                         font.pixelSize: 12

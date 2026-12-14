@@ -87,6 +87,8 @@ public slots:
 
     void reviewWalletSend(
         qulonglong requestId) override;
+    void reviewWalletSendWithTip(
+        qulonglong requestId, QString tipBaseUnits) override;
     void executeWalletSend(
         QString attemptId,
         qulonglong requestId) override;
@@ -126,6 +128,7 @@ public slots:
         QString program, QString definition) override;
     void prepareTokenInitialization() override;
     void reviewTokenInitialization() override;
+    void reviewTokenInitializationWithTip(QString tipBaseUnits) override;
     void executeTokenInitialization(QString attemptId) override;
     void cancelPendingTokenInitialization(qulonglong requestId) override;
     void resumePendingTokenInitialization(qulonglong requestId) override;
@@ -183,7 +186,8 @@ private:
         QJsonObject snapshot, qulonglong requestId);
 
     void reviewPreparedTransaction(
-        qulonglong requestId, bool tokenOperation);
+        qulonglong requestId, bool tokenOperation,
+        const QString& tipBaseUnits = QStringLiteral("0"));
     void executePreparedTransaction(
         QString attemptId, qulonglong requestId, bool tokenOperation);
     void cancelVerifiedPendingRequest(

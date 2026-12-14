@@ -404,17 +404,17 @@
         "nix-bundle-lgx": "nix-bundle-lgx_2"
       },
       "locked": {
-        "lastModified": 1796717841,
-        "narHash": "sha256-VbnR7H6jYxe+zcYwjvtqbuz1vgT8zuZ2rSQtjqAPBqs=",
+        "lastModified": 1797291476,
+        "narHash": "sha256-PRLd4O8gWvkDy9JRRV4cKfH60IX1vpOJSMShQzeZwnk=",
         "owner": "0xterricola",
         "repo": "logos-execution-zone-module",
-        "rev": "691c504d2d148b5759030aaf6c4b225725a64f8f",
+        "rev": "2cbc4e5fa3469e42dfe34bfe3ca35beef2328441",
         "type": "github"
       },
       "original": {
         "owner": "0xterricola",
         "repo": "logos-execution-zone-module",
-        "rev": "691c504d2d148b5759030aaf6c4b225725a64f8f",
+        "rev": "2cbc4e5fa3469e42dfe34bfe3ca35beef2328441",
         "type": "github"
       }
     },
