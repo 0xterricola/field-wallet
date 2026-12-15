@@ -1019,6 +1019,112 @@ kill "$BC"
         self.assertIn('auth_revoke "check $checks: authorization renewal not written"', sandbox)
 
 
+class TestnetShutdownVisibility(unittest.TestCase):
+    """Run the real visibility handler with deterministic teardown timing."""
+
+    def setUp(self):
+        sandbox = read("scripts/basecamp/sandbox.sh")
+        start = sandbox.index("# --- inspector visibility handling (begin) ---")
+        end = sandbox.index("# --- inspector visibility handling (end) ---")
+        self.handler = sandbox[start:end]
+
+    def probe(self, mode, *, marker=True, rc=0, output="p101", lsof_error="", marker_floor=0, revocation_failure=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "processes-seen.txt"), "w") as f:
+                f.write("101 Basecamp\n102 logos_host\n")
+            with open(os.path.join(tmp, "lsof.err"), "w") as f:
+                f.write(lsof_error)
+            with open(os.path.join(tmp, "basecamp.log"), "w") as f:
+                if marker:
+                    f.write("MainContainer destroyed\n")
+
+            script = r"""
+set -uo pipefail
+SANDBOX_TESTNET_SUBMISSION=1
+AUTH_ISSUED=1; AUTH_REVOKED=0; AUTH_FAILED=0
+visibility_marker_floor=$MARKER_FLOOR
+checks=89; visible=1; insp_fail=0
+BC=101; pids=101,102
+LOG="$SBX/basecamp.log"
+BC_RUNNING=1; CHILD_RUNNING=1
+[ "$MODE" = already_dead ] && { BC_RUNNING=0; CHILD_RUNNING=0; }
+kill() {
+  [ "$1" = -0 ] || return 2
+  case "$2" in
+    101) [ "$BC_RUNNING" = 1 ] ;;
+    102) [ "$CHILD_RUNNING" = 1 ] ;;
+    *) return 1 ;;
+  esac
+}
+sleep() {
+  printf 'sleep auth=%s\n' "$AUTH_REVOKED" >> "$SBX/events"
+  case "$MODE" in
+    clean) BC_RUNNING=0; CHILD_RUNNING=0 ;;
+    child_remains) BC_RUNNING=0 ;;
+  esac
+}
+auth_revoke() {
+  printf 'revoke: %s\n' "$1" >> "$SBX/events"
+  if [ "$REVOCATION_FAILURE" = 1 ]; then
+    AUTH_FAILED=1
+  fi
+  AUTH_REVOKED=1
+}
+wait() { [ "$BC_RUNNING" = 0 ]; }
+""" + self.handler + r"""
+if inspector_visibility_lost "$LSOF_RC" "$LSOF_OUTPUT"; then
+  printf 'result=clean auth=%s\n' "$AUTH_REVOKED" >> "$SBX/events"
+else
+  insp_fail=1
+  printf 'result=failed auth=%s insp=%s\n' "$AUTH_REVOKED" "$insp_fail" >> "$SBX/events"
+fi
+"""
+            env = dict(os.environ, SBX=tmp, MODE=mode,
+                       LSOF_RC=str(rc), LSOF_OUTPUT=output,
+                       MARKER_FLOOR=str(marker_floor),
+                       REVOCATION_FAILURE=str(int(revocation_failure)))
+            run = subprocess.run(["bash", "-c", script], env=env,
+                                 text=True, capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            with open(os.path.join(tmp, "events")) as f:
+                return f.read().splitlines()
+
+    def test_partial_tree_during_clean_shutdown_is_not_counted(self):
+        events = self.probe("clean")
+        self.assertTrue(events[0].startswith("revoke:"), events)
+        self.assertIn("sleep auth=1", events)
+        self.assertEqual(events[-1], "result=clean auth=1")
+
+    def test_genuine_visibility_loss_remains_failed_and_revoked(self):
+        for mode, marker in (("stays_alive", True), ("clean", False),
+                             ("child_remains", True)):
+            with self.subTest(mode=mode, marker=marker):
+                events = self.probe(mode, marker=marker)
+                self.assertTrue(events[0].startswith("revoke:"), events)
+                self.assertEqual(events[-1], "result=failed auth=1 insp=1")
+
+    def test_probe_error_cannot_be_classified_as_shutdown(self):
+        for kwargs in ({"rc": 2}, {"lsof_error": "permission denied\n"}):
+            with self.subTest(kwargs=kwargs):
+                events = self.probe("clean", **kwargs)
+                self.assertTrue(events[0].startswith("revoke:"), events)
+                self.assertEqual(events[-1], "result=failed auth=1 insp=1")
+
+    def test_stale_shutdown_marker_cannot_qualify(self):
+        events = self.probe("clean", marker_floor=1)
+        self.assertTrue(events[0].startswith("revoke:"), events)
+        self.assertEqual(events[-1], "result=failed auth=1 insp=1")
+
+    def test_revocation_failure_cannot_qualify(self):
+        events = self.probe("clean", revocation_failure=True)
+        self.assertTrue(events[0].startswith("revoke:"), events)
+        self.assertEqual(events[-1], "result=failed auth=1 insp=1")
+
+    def test_existing_already_ended_case_still_passes(self):
+        events = self.probe("already_dead", marker=False, rc=1, output="")
+        self.assertEqual(events[-1], "result=clean auth=1")
+
+
 class TestnetPackage(unittest.TestCase):
     def test_only_the_named_testnet_outputs_carry_the_flag(self):
         flake = read("modules/field_wallet/flake.nix")

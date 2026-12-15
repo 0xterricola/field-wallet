@@ -601,42 +601,75 @@ finally: s.close()
 PY
 }
 # --- inspector visibility handling (begin) ---
+shutdown_marker_count() {
+  awk '$0 == "MainContainer destroyed" { n++ } END { print n+0 }' "$LOG"
+}
+
 inspector_visibility_lost() {
-  local rc="$1" output="$2" prior pid
+  local rc="$1" output="$2" prior pid alive was_running=0
+  local marker_count missing=""
 
-  if ! kill -0 "$BC" 2>/dev/null; then
-    # Revoke before classifying the shutdown.
-    auth_revoke "Basecamp ended during visibility check"
-
-    # Only a clean, interrupted check may be discarded.
-    [ "$rc" = 1 ] && [ -z "$output" ] || return 1
-    [ -f "$SBX/lsof.err" ] && [ ! -s "$SBX/lsof.err" ] || return 1
-    [ "$checks" -gt 0 ] && [ "$visible" = 1 ] && [ "$insp_fail" = 0 ] || return 1
-
-    # Refuse if previously observed processes remain alive.
-    prior="$(awk '{print $1}' "$SBX/processes-seen.txt")" || return 1
-    [ -n "$prior" ] || return 1
-
-    for pid in $(printf '%s\n' "$pids" | tr ',' '\n') $prior; do
-      case "$pid" in
-        ''|*[!0-9]*) return 1 ;;
-      esac
-      if kill -0 "$pid" 2>/dev/null; then
-        return 1
-      fi
-    done
-
-    wait "$BC" 2>/dev/null || return 1
-    echo "$(date +%T) NOTE: clean shutdown interrupted visibility check; check not counted" >> "$SBX/inspector.txt"
-    return 0
-  fi
-
-  # Visibility loss while authorized must revoke immediately.
+  kill -0 "$BC" 2>/dev/null && was_running=1
+  # Revoke before waiting for, or classifying, a possible shutdown.
   if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] &&
      [ "$AUTH_ISSUED" = 1 ] && [ "$AUTH_REVOKED" = 0 ]; then
-    auth_revoke "check $((checks + 1)): Basecamp not fully visible to lsof"
+    auth_revoke "visibility check interrupted at check $((checks + 1))"
   fi
-  return 1
+
+  # Preserve the failed probe's process coverage without logging
+  # command lines, credentials or unrestricted lsof output.
+  for pid in $(printf '%s\n' "$pids" | tr ',' '\n'); do
+    case "$pid" in ''|0*|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$output" | grep -qx "p$pid" ||
+      missing="$missing $pid"
+  done
+  printf '%s visibility interruption: rc=%s expected=%s missing=%s\n' \
+    "$(date +%T)" "$rc" "$pids" "${missing:-none}" \
+    >> "$SBX/inspector.txt" || return 1
+
+  # A failed authorization write cannot qualify as clean shutdown.
+  if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+    [ "${AUTH_FAILED:-1}" = 0 ] || return 1
+    if [ "$AUTH_ISSUED" = 1 ]; then
+      [ "$AUTH_REVOKED" = 1 ] || return 1
+    fi
+  fi
+
+  # lsof may have seen only part of a process tree that exited while it ran.
+  # Discard that probe only after a previously healthy session has fully ended.
+  case "$rc" in 0|1) ;; *) return 1 ;; esac
+  [ -f "$SBX/lsof.err" ] && [ ! -s "$SBX/lsof.err" ] || return 1
+  [ "$checks" -gt 0 ] && [ "$visible" = 1 ] && [ "$insp_fail" = 0 ] || return 1
+  if [ "$was_running" = 1 ]; then
+    # An active Basecamp that becomes invisible is a failure, even if it
+    # happens to exit shortly afterwards without a shutdown signal.
+    marker_count="$(shutdown_marker_count)" || return 1
+    [ "${visibility_marker_floor:--1}" -ge 0 ] || return 1
+    [ "$marker_count" -gt "$visibility_marker_floor" ] || return 1
+  else
+    [ "$rc" = 1 ] && [ -z "$output" ] || return 1
+  fi
+
+  prior="$(awk '{print $1}' "$SBX/processes-seen.txt")" || return 1
+  [ -n "$prior" ] || return 1
+  for pid in "$BC" $(printf '%s\n' "$pids" | tr ',' '\n') $prior; do
+    case "$pid" in ''|0*|*[!0-9]*) return 1 ;; esac
+  done
+
+  # All captured and previously observed processes must leave. Authorization
+  # has already been revoked, so this bounded wait cannot permit submission.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    alive=0
+    for pid in "$BC" $(printf '%s\n' "$pids" | tr ',' '\n') $prior; do
+      if kill -0 "$pid" 2>/dev/null; then alive=1; break; fi
+    done
+    [ "$alive" = 0 ] && break
+    sleep 0.2
+  done
+  [ "$alive" = 0 ] || return 1
+  wait "$BC" 2>/dev/null || return 1
+  echo "$(date +%T) NOTE: clean shutdown interrupted visibility check; check not counted" >> "$SBX/inspector.txt"
+  return 0
 }
 # --- inspector visibility handling (end) ---
 
@@ -705,6 +738,7 @@ capture_isolation_holders() {
 # --- isolation probe capture (end) ---
 
 checks=0; insp_fail=0; visible=0
+visibility_marker_floor=-1
 # Evidence of this session only (later steps read these files even when no
 # listener or operator client was ever seen).
 : > "$SBX/listeners-seen.txt"; : > "$SBX/operators-seen.txt"
@@ -725,6 +759,8 @@ while kill -0 $BC 2>/dev/null; do
   if [ "$lsof_rc" = 0 ] && [ "$all_visible" = 1 ] &&
      [ ! -s "$SBX/lsof.err" ]; then
     visible=1; it_visible=1
+    visibility_marker_floor="$(shutdown_marker_count)" ||
+      visibility_marker_floor=-1
   else
     if inspector_visibility_lost "$lsof_rc" "$visibility_output"; then
       break
