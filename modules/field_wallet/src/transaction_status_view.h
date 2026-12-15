@@ -16,7 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "transaction_request_store.h"
+#include "transaction_request_persistence.h"
 
 namespace field {
 
@@ -81,9 +81,12 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
 
     return {
         {"requestId", request.id},
+        {"kind", transactionKindName(request.kind)},
         {"accountId", request.account_id},
         {"destinationAccountId", request.destination_account_id},
         {"amountLe16Hex", request.amount_le16_hex},
+        {"tokenDefinitionId", request.token_definition_id},
+        {"tokenProgramId", request.token_program_id},
         {"outcome", walletOutcomeLabel(request.status)},
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},

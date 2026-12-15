@@ -1009,6 +1009,24 @@ Rectangle {
         return root.primary
     }
 
+    function activityDetail(entry) {
+        var detail = "#" + entry.requestId + " · "
+        if (entry.kind === "token_initialize_holding")
+            detail += "Initialize token holding · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+        else if (entry.kind === "token_transfer")
+            detail += "Send token · " + root.le16ToDecimal(entry.amountLe16Hex)
+                + " raw units · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        else
+            detail += root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        if (entry.txHash.length)
+            detail += " · tx " + entry.txHash.substring(0, 10) + "…"
+        return detail
+    }
+
     // Little-endian u128 hex to a decimal string without floating point.
     function le16ToDecimal(hex) {
         if (!/^[0-9a-fA-F]{32}$/.test(hex))
@@ -2553,14 +2571,22 @@ Rectangle {
                                     font.weight: Font.Medium
                                 }
                                 Text {
+                                    objectName: "activityDetail"
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: "#" + modelData.requestId + " · "
-                                        + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
-                                        + " → " + root.shortAccount(root.publicAddress(modelData.destinationAccountId))
-                                        + (modelData.txHash.length
-                                            ? " · tx " + modelData.txHash.substring(0, 10) + "…"
-                                            : "")
+                                    text: root.activityDetail(modelData)
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                }
+                                TextEdit {
+                                    objectName: "activityUnverifiedHash"
+                                    Layout.fillWidth: true
+                                    visible: !!modelData.unverifiedTxHash
+                                    wrapMode: TextEdit.WrapAnywhere
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: "Unverified hash · " + (modelData.unverifiedTxHash || "")
+                                        + " · outcome unknown"
                                     color: root.secondary
                                     font.pixelSize: 10
                                 }
@@ -5291,6 +5317,76 @@ Rectangle {
 
         property string accountId: ""
         property string executionAttempt: ""
+        property string transferExecutionAttempt: ""
+
+        readonly property string transferTipBaseUnits:
+            root.tipTextToBaseUnits(tokenTransferTip.text)
+
+        readonly property var transferFeeReview: {
+            if (!transferPreflight || !root.backend)
+                return null
+            try {
+                var prepared = JSON.parse(root.backend.sendPreparedJson || "{}")
+                var review = JSON.parse(root.backend.sendFeeReviewJson || "{}")
+                return prepared.kind === "token_transfer"
+                    && prepared.requestId === transferPreflight.requestId
+                    && review.requestId === prepared.requestId
+                    && review.kind === "public" ? review : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool transferTipChangedSinceReview:
+            transferFeeReview !== null &&
+            transferFeeReview.tip !== transferTipBaseUnits
+
+        readonly property var transferExecutionOutcome: {
+            if (!transferExecutionAttempt || !transferPreflight || !root.backend)
+                return null
+            try {
+                var outcome = JSON.parse(root.backend.sendExecuteOutcome || "{}")
+                return outcome.attempt === transferExecutionAttempt
+                    && outcome.requestId === transferPreflight.requestId
+                    ? outcome : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property var matchingPendingTransfer: {
+            if (!transferPreflight)
+                return null
+            var matches = pendingTokenTransfers.filter(function(request) {
+                return request.accountId === transferPreflight.accountId
+                    && request.destinationAccountId ===
+                        transferPreflight.destinationAccountId
+                    && request.tokenDefinitionId === transferPreflight.definitionId
+                    && request.tokenProgramId === transferPreflight.programId
+                    && request.amountLe16Hex === transferPreflight.amountLe16Hex
+            })
+            return matches.length === 1 ? matches[0] : null
+        }
+
+        readonly property var pendingTokenTransfers: {
+            if (!root.backend)
+                return []
+            try {
+                var requests = JSON.parse(
+                    root.backend.tokenPendingTransactionsJson || "[]")
+                return Array.isArray(requests)
+                    ? requests.filter(function(request) {
+                        return request.kind === "token_transfer"
+                            && request.accountId === accountId.toLowerCase()
+                            && request.status === "pending"
+                            && result !== null
+                            && request.tokenDefinitionId === result.definitionId
+                            && request.tokenProgramId === result.programId
+                    }) : []
+            } catch (error) {
+                return []
+            }
+        }
 
         // The tip the user chose for the fee review, in base units ("0"
         // when empty, "" when invalid).
@@ -5433,6 +5529,7 @@ Rectangle {
             tokenTip.text = ""
             root.refreshExecutionAvailability()
             executionAttempt = ""
+            transferExecutionAttempt = ""
             cancellationRequested = false
             root.backend.clearTokenDiscovery()
             root.backend.refreshPendingWalletTransactions()
@@ -5440,6 +5537,7 @@ Rectangle {
             tokenScroll.contentY = 0
             tokenTransferRecipient.text = ""
             tokenTransferAmount.text = ""
+            tokenTransferTip.text = ""
             tokenDefinitionInput.text = ""
             tokenDefinitionInput.forceActiveFocus()
         }
@@ -5649,6 +5747,8 @@ Rectangle {
                     objectName: "tokenPreflightToggle"
                     Layout.fillWidth: true
                     visible: tokenDialog.canCheckTokenTransfer
+                    enabled: !root.backend.sendExecuteBusy
+                        && !tokenDialog.transferExecutionAttempt
 
                     text: tokenDialog.preflightExpanded
                         ? "Hide transfer check" : "Check token transfer"
@@ -5682,7 +5782,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        text: "Read-only transfer check"
+                        text: "Token transfer · enter raw units"
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -5692,6 +5792,11 @@ Rectangle {
                         objectName: "tokenTransferRecipient"
                         Layout.fillWidth: true
                         placeholderText: "Recipient account address"
+                        readOnly: tokenDialog.transferPreflight
+                            && (tokenDialog.transferPreflight.state === "preparing"
+                                || tokenDialog.transferPreflight.state === "verifying"
+                                || tokenDialog.transferPreflight.state === "prepared")
+                            || !!tokenDialog.transferExecutionAttempt
                         selectByMouse: true
                         color: root.primary
                         placeholderTextColor: root.secondary
@@ -5716,6 +5821,11 @@ Rectangle {
                         objectName: "tokenTransferAmount"
                         Layout.fillWidth: true
                         placeholderText: "Amount (raw integer units)"
+                        readOnly: tokenDialog.transferPreflight
+                            && (tokenDialog.transferPreflight.state === "preparing"
+                                || tokenDialog.transferPreflight.state === "verifying"
+                                || tokenDialog.transferPreflight.state === "prepared")
+                            || !!tokenDialog.transferExecutionAttempt
                         selectByMouse: true
                         color: root.primary
                         placeholderTextColor: root.secondary
@@ -5746,6 +5856,8 @@ Rectangle {
 
                         enabled: tokenDialog.canCheckTokenTransfer
                             && tokenDialog.preflightExpanded
+                            && !tokenTransferRecipient.readOnly
+                            && !tokenTransferAmount.readOnly
                             && tokenTransferRecipient.text.trim().length > 0
                             && /^[0-9]{1,39}$/.test(tokenTransferAmount.text)
                             && (!tokenDialog.transferPreflight
@@ -5783,17 +5895,233 @@ Rectangle {
                             var r = tokenDialog.transferPreflight
 
                             if (!r)
-                                return "No transaction will be submitted."
+                                return "Token precision metadata is unavailable. Enter exact raw units; the network fee is paid separately in native "
+                                    + root.tokenSymbol + "."
 
                             switch (r.state) {
                             case "checking":
                                 return "Checking account and token state..."
                             case "verified":
-                                return "Preflight passed. Fee preview and execution unavailable."
+                                return "Holdings and token definition verified. Prepare a request to review the native network fee."
+                            case "preparing":
+                            case "verifying":
+                                return "Verifying the saved token transfer request..."
+                            case "prepared":
+                                return "Token transfer prepared. Review the network fee before confirming."
+                            case "preparation_unverified":
+                                return "Preparation status unknown. Check pending requests; do not prepare again yet."
                             case "refused":
                                 return "Preflight refused: " + (r.code || "unknown")
                             default:
                                 return "Preflight unavailable."
+                            }
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "prepareTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferPreflight !== null
+                            && tokenDialog.transferPreflight.state === "verified"
+                        enabled: visible && tokenDialog.contextValid
+                            && !root.backend.sendBusy
+                            && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                        text: tokenDialog.matchingPendingTransfer
+                            ? "Resume saved transfer" : "Prepare token transfer"
+                        onClicked: {
+                            if (tokenDialog.matchingPendingTransfer)
+                                root.backend.resumePendingTokenTransfer(
+                                    Number(tokenDialog.matchingPendingTransfer.requestId))
+                            else
+                                root.backend.prepareTokenTransfer()
+                        }
+                    }
+
+                    TextField {
+                        id: tokenTransferTip
+                        objectName: "tokenTransferTipField"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferPreflight !== null
+                            && tokenDialog.transferPreflight.state === "prepared"
+                        placeholderText: "Native fee tip (optional, default 0)"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectByMouse: true
+                        background: Rectangle {
+                            color: "#171c22"
+                            radius: 9
+                            border.color: tokenTransferTip.activeFocus
+                                ? root.cyan : root.line
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "reviewTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                        enabled: visible && tokenDialog.contextValid
+                            && tokenDialog.transferTipBaseUnits.length > 0
+                            && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                            && !tokenDialog.transferExecutionAttempt
+                            && (!root.backend.sendPreparedJson
+                                || tokenDialog.transferFeeReview !== null)
+                        text: root.backend.sendReviewBusy
+                            ? "Reviewing fee..."
+                            : tokenDialog.transferFeeReview
+                                ? "Review network fee again" : "Review network fee"
+                        onClicked: root.backend.reviewTokenTransferWithTip(
+                            tokenDialog.transferTipBaseUnits)
+                    }
+
+                    Text {
+                        objectName: "tokenTransferReviewError"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                            && !!root.backend.sendReviewError
+                        text: visible ? root.backend.sendReviewError : ""
+                        color: "#ff8b8b"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    DialogActionButton {
+                        objectName: "checkTokenTransferStatusButton"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                            && !!tokenDialog.transferPreflight.requestId
+                        enabled: visible && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                        text: "Check request status"
+                        onClicked: root.backend.reconcileWalletReview(
+                            Number(tokenDialog.transferPreflight.requestId))
+                    }
+
+                    Text {
+                        objectName: "tokenTransferFeeSummary"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferFeeReview !== null
+                        text: !visible ? "" :
+                            "Action · Send "
+                            + root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex)
+                            + " raw token units"
+                            + "\nToken definition · "
+                            + root.publicAddress(tokenDialog.transferPreflight.definitionId)
+                            + "\nToken program · "
+                            + root.publicAddress(tokenDialog.transferPreflight.programId)
+                            + "\nRecipient · "
+                            + root.publicAddress(tokenDialog.transferPreflight.destinationAccountId)
+                            + "\nNetwork · " + root.sendNetworkLabel
+                            + "\nNative fee payer · " + tokenDialog.transferFeeReview.payer
+                            + "\n" + root.feeBreakdownText(
+                                tokenDialog.transferFeeReview, "0", root.liveBalanceRaw)
+                        color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    DialogActionButton {
+                        objectName: "confirmTokenTransferButton"
+                        Layout.fillWidth: true
+                        visualRole: "primary"
+                        visible: tokenDialog.transferFeeReview !== null
+                        enabled: visible && tokenDialog.contextValid
+                            && tokenDialog.transferPreflight.executionSupported === true
+                            && !tokenDialog.transferTipChangedSinceReview
+                            && root.backend.walletExecutionAvailable
+                            && !root.backend.sendExecuteBusy
+                            && !root.backend.sendReviewBusy
+                            && !tokenDialog.transferExecutionAttempt
+                        text: "Confirm token transfer"
+                        onClicked: {
+                            tokenDialog.executionSequence += 1
+                            tokenDialog.transferExecutionAttempt =
+                                "token-transfer-" + Date.now() + "-"
+                                + tokenDialog.executionSequence
+                            root.backend.executeTokenTransfer(
+                                tokenDialog.transferExecutionAttempt)
+                        }
+                    }
+
+                    Text {
+                        objectName: "tokenTransferOutcome"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.transferExecutionAttempt
+                        text: {
+                            var outcome = tokenDialog.transferExecutionOutcome
+                            if (!outcome)
+                                return root.backend.sendExecuteBusy
+                                    ? "Submitting token transfer..."
+                                    : "Awaiting verified transaction outcome."
+                            switch (outcome.state) {
+                            case "submitted":
+                                return "Transfer submitted. Inclusion and execution are not yet verified."
+                            case "refused": return "Transfer refused: " + (outcome.code || "unknown")
+                            case "rejected": return "Transfer rejected."
+                            case "indeterminate":
+                                return "Unknown outcome. Do not resend; check Activity."
+                            default: return "Unable to verify transaction outcome."
+                            }
+                        }
+                        color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.pendingTokenTransfers.length > 0
+                        spacing: 6
+
+                        Text {
+                            text: "Saved pending token transfers"
+                            color: root.primary
+                            font.weight: Font.DemiBold
+                        }
+
+                        Repeater {
+                            model: tokenDialog.pendingTokenTransfers
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.le16ToDecimal(modelData.amountLe16Hex)
+                                        + " raw units → "
+                                        + root.shortAccount(
+                                            root.publicAddress(modelData.destinationAccountId))
+                                    color: root.secondary
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                }
+                                DialogActionButton {
+                                    text: "Check"
+                                    enabled: tokenDialog.contextValid
+                                        && !root.backend.sendReviewBusy
+                                        && !root.backend.sendExecuteBusy
+                                        && !tokenDialog.transferExecutionAttempt
+                                    onClicked: {
+                                        tokenTransferRecipient.text =
+                                            root.publicAddress(modelData.destinationAccountId)
+                                        tokenTransferAmount.text =
+                                            root.le16ToDecimal(modelData.amountLe16Hex)
+                                        root.backend.preflightTokenTransfer(
+                                            tokenTransferRecipient.text,
+                                            tokenTransferAmount.text)
+                                    }
+                                }
+                                DialogActionButton {
+                                    text: "Cancel"
+                                    visualRole: "danger"
+                                    enabled: tokenDialog.contextValid
+                                        && !root.backend.sendCancelBusy
+                                        && !root.backend.sendReviewBusy
+                                        && !root.backend.sendExecuteBusy
+                                        && !root.backend.sendPreparedJson
+                                    onClicked: root.backend.cancelPendingTokenTransfer(
+                                        Number(modelData.requestId))
+                                }
                             }
                         }
                     }

@@ -1925,6 +1925,133 @@ private slots:
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
     }
 
+    void walletHistoryAcceptsPersistedTokenInitialization() {
+        QJsonObject token{
+            {"requestId", 8}, {"kind", "token_initialize_holding"},
+            {"accountId", QString(64, 'a')},
+            {"destinationAccountId", ""}, {"amountLe16Hex", ""},
+            {"tokenDefinitionId", QString(64, 'd')},
+            {"tokenProgramId", QString(64, 'e')},
+            {"outcome", "submitted"}, {"txHash", QString(64, 'c')},
+            {"pollable", true}, {"feeReviewed", true},
+            {"unverifiedTxHash", ""}};
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{
+                history_test::historyEntry("included", QString(64, 'b'), false), token}}});
+
+        // A new backend instance models Activity after a Basecamp restart.
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(
+            backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(), 2);
+        QCOMPARE(shown[0].toObject().value("kind").toString(), QString());
+        QCOMPARE(shown[0].toObject().value("destinationAccountId").toString(),
+                 QString(64, 'b'));
+        QCOMPARE(shown[1].toObject().value("kind").toString(),
+                 QString("token_initialize_holding"));
+        QCOMPARE(shown[1].toObject().value("destinationAccountId").toString(), QString());
+        QCOMPARE(shown[1].toObject().value("amountLe16Hex").toString(), QString());
+        QCOMPARE(shown[1].toObject().value("tokenDefinitionId").toString(), QString(64, 'd'));
+        QCOMPARE(shown[1].toObject().value("txHash").toString(), QString(64, 'c'));
+        QVERIFY(shown[1].toObject().value("pollable").toBool());
+
+        token["outcome"] = "indeterminate";
+        token["txHash"] = "";
+        token["pollable"] = false;
+        token["unverifiedTxHash"] = QString(64, 'f');
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{token}}});
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto recovered = QJsonDocument::fromJson(
+            backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(recovered[0].toObject().value("unverifiedTxHash").toString(),
+                 QString(64, 'f'));
+        QVERIFY(!recovered[0].toObject().value("pollable").toBool());
+
+        QList<QJsonObject> malformed;
+        auto badDefinition = token;
+        badDefinition["tokenDefinitionId"] = "bad";
+        malformed.append(badDefinition);
+        auto badRecipient = token;
+        badRecipient["destinationAccountId"] = QString(64, 'b');
+        malformed.append(badRecipient);
+        auto badAmount = token;
+        badAmount["amountLe16Hex"] = "01000000000000000000000000000000";
+        malformed.append(badAmount);
+        auto badEvidence = token;
+        badEvidence["unverifiedTxHash"] = "bad";
+        malformed.append(badEvidence);
+        auto falsePollable = token;
+        falsePollable["pollable"] = true;
+        malformed.append(falsePollable);
+        for (const auto& entry : malformed) {
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", QJsonArray{
+                    history_test::historyEntry("pending", "", false), entry}}});
+            backend.refreshWalletTransactions();
+            QCOMPARE(backend.walletTransactionsJson(), QString("[]"));
+            QCOMPARE(backend.walletTransactionsError(),
+                     QString("Transaction history failed verification."));
+        }
+    }
+
+    void walletHistoryAcceptsTokenTransfersAndRejectsMalformedIdentity() {
+        const QJsonObject transfer{
+            {"requestId", 9}, {"kind", "token_transfer"},
+            {"accountId", QString(64, 'a')},
+            {"destinationAccountId", QString(64, 'b')},
+            {"amountLe16Hex", QString(32, 'f')},
+            {"tokenDefinitionId", QString(64, 'd')},
+            {"tokenProgramId", QString(64, 'e')},
+            {"outcome", "submitted"}, {"txHash", QString(64, 'c')},
+            {"pollable", true}, {"feeReviewed", true},
+            {"unverifiedTxHash", ""}};
+        const auto native = history_test::historyEntry(
+            "included", QString(64, 'b'), false);
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{native, transfer}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(
+            backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(), 2);
+        QCOMPARE(shown[0].toObject().value("kind"), QJsonValue(""));
+        QCOMPARE(shown[1].toObject().value("kind"), QJsonValue("token_transfer"));
+        QCOMPARE(shown[1].toObject().value("amountLe16Hex"),
+                 QJsonValue(QString(32, 'f')));
+        QCOMPARE(shown[1].toObject().value("tokenDefinitionId"),
+                 QJsonValue(QString(64, 'd')));
+
+        QList<QJsonObject> malformed;
+        auto wrongDefinition = transfer;
+        wrongDefinition["tokenDefinitionId"] = "bad";
+        malformed.append(wrongDefinition);
+        auto missingProgram = transfer;
+        missingProgram.remove("tokenProgramId");
+        malformed.append(missingProgram);
+        auto zeroAmount = transfer;
+        zeroAmount["amountLe16Hex"] = QString(32, '0');
+        malformed.append(zeroAmount);
+        auto changedRecipient = transfer;
+        changedRecipient["destinationAccountId"] = QString(64, 'd');
+        malformed.append(changedRecipient);
+        auto pollableWithoutHash = transfer;
+        pollableWithoutHash["txHash"] = "";
+        malformed.append(pollableWithoutHash);
+        for (const auto& bad : malformed) {
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", QJsonArray{native, bad}}});
+            backend.refreshWalletTransactions();
+            QCOMPARE(backend.walletTransactionsJson(), QString("[]"));
+            QCOMPARE(backend.walletTransactionsError(),
+                     QString("Transaction history failed verification."));
+        }
+    }
+
     void walletHistoryRejectsMalformedEntriesEntirely() {
         const QString hash(64, 'c');
         const QList<QJsonObject> bad = {
@@ -2965,8 +3092,8 @@ private slots:
             {"programId", program},
             {"zoneId", zoneA},
             {"amountLe16Hex", amountHex},
-            {"previewSupported", false},
-            {"executionSupported", false}
+            {"previewSupported", true},
+            {"executionSupported", true}
         };
 
         const auto finish = [&]() {
@@ -2984,6 +3111,10 @@ private slots:
         // Invalid inputs never reach the native endpoint.
         backend.preflightTokenTransfer(recipient, "0");
         backend.preflightTokenTransfer(recipient, "-1");
+        // No authenticated token precision metadata is available; a
+        // decimal-formatted amount must never be interpreted as raw units.
+        backend.preflightTokenTransfer(recipient, "1.5");
+        backend.preflightTokenTransfer(recipient, "1e3");
         backend.preflightTokenTransfer(
             recipient, "340282366920938463463374607431768211456");
         backend.preflightTokenTransfer(sender, "1");
@@ -3012,9 +3143,9 @@ private slots:
         QCOMPARE(result().value("amountLe16Hex").toString(),
                  amountHex);
         QCOMPARE(result().value("previewSupported"),
-                 QJsonValue(false));
+                 QJsonValue(true));
         QCOMPARE(result().value("executionSupported"),
-                 QJsonValue(false));
+                 QJsonValue(true));
 
         // Native refusal remains a refusal.
         s.tokenPreflightReply = account_test::encode({
@@ -3051,12 +3182,12 @@ private slots:
                      QString("preflight_identity_mismatch"));
         }
 
-        // Preflight cannot claim additional capabilities.
+        // Preflight must prove both capabilities explicitly.
         for (const auto& capability : QStringList{
                  "previewSupported", "executionSupported"}) {
 
             auto invalid = valid;
-            invalid.insert(capability, true);
+            invalid.insert(capability, false);
 
             s.tokenPreflightReply =
                 account_test::encode(invalid);
@@ -3105,6 +3236,133 @@ private slots:
 
         // Preflight never prepares a transaction.
         QCOMPARE(s.sendPrepares, 0);
+    }
+
+    void tokenTransferPreparationReviewAndExecutionRequireCorrelatedConsent() {
+        useKeyAccounts();
+        readyReply(sevensId, zoneA);
+        readyReply(zerosId, zoneA);
+        auto& s = account_test::state;
+        s.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+
+        const QString sender = backend.accountId().toLower();
+        const QString recipient = sender == zerosId ? sevensId : zerosId;
+        const QString definition(64, 'd');
+        const QString program(64, 'e');
+        const QString amount = "340282366920938463463374607431768211455";
+        const QString encoded(32, 'f');
+        s.tokenDiscoveryReply = account_test::encode({
+            {"ok", true}, {"accountId", sender}, {"definitionId", definition},
+            {"zoneId", zoneA}, {"programId", program}, {"name", "TEST"},
+            {"totalSupplyRaw", amount}, {"mintable", false},
+            {"programVerified", true}, {"previewSupported", true},
+            {"executionSupported", true}, {"holdingStatus", "initialized"},
+            {"balanceRaw", amount}});
+        backend.discoverToken(sender, definition);
+        auto discovery = std::move(s.pendingTokenDiscoveries.front());
+        s.pendingTokenDiscoveries.clear();
+        discovery();
+
+        s.tokenPreflightReply = account_test::encode({
+            {"ok", true}, {"accountId", sender},
+            {"destinationAccountId", recipient}, {"definitionId", definition},
+            {"programId", program}, {"zoneId", zoneA},
+            {"amountLe16Hex", encoded}, {"previewSupported", true},
+            {"executionSupported", true}});
+        backend.preflightTokenTransfer(recipient, amount);
+        auto preflight = std::move(s.pendingTokenPreflights.front());
+        s.pendingTokenPreflights.clear();
+        preflight();
+        const auto transfer = [&]() {
+            return QJsonDocument::fromJson(
+                backend.tokenTransferPreflightJson().toUtf8()).object();
+        };
+        QCOMPARE(transfer().value("state"), QJsonValue("verified"));
+
+        s.tokenTransferPrepareReply = account_test::encode({
+            {"ok", true}, {"requestId", 42}, {"kind", "token_transfer"},
+            {"accountId", sender}, {"destinationAccountId", recipient},
+            {"tokenDefinitionId", definition}, {"tokenProgramId", program},
+            {"amountLe16Hex", encoded}, {"zoneId", zoneA}});
+        s.sendStatusReply = account_test::encode({
+            {"ok", true}, {"requestId", 42}, {"kind", "token_transfer"},
+            {"status", "pending"}, {"signingSource", "software"},
+            {"accountId", sender}, {"destinationAccountId", recipient},
+            {"destinationInitialKey", ""}, {"tokenDefinitionId", definition},
+            {"tokenProgramId", program}, {"amountLe16Hex", encoded}});
+        backend.prepareTokenTransfer();
+        backend.prepareTokenTransfer();
+        QCOMPARE(s.pendingTokenTransferPrepares.size(), std::size_t(1));
+        QCOMPARE(transfer().value("state"), QJsonValue("preparing"));
+        auto prepared = std::move(s.pendingTokenTransferPrepares.front());
+        s.pendingTokenTransferPrepares.clear();
+        prepared();
+        QCOMPARE(transfer().value("state"), QJsonValue("verifying"));
+        account_test::finishSendStatus();
+        QCOMPARE(transfer().value("state"), QJsonValue("prepared"));
+        QCOMPARE(transfer().value("requestId"), QJsonValue("42"));
+
+        // A malformed tip never reaches the Core. The fee preview is the
+        // user's consent boundary; no execution is offered before it.
+        backend.executeTokenTransfer("early");
+        QCOMPARE(s.walletExecutes, 0);
+        backend.reviewTokenTransferWithTip("01");
+        QCOMPARE(s.reviews, 0);
+
+        // A lost fee-preview reply cannot be treated as an unsent request.
+        // The backend waits for the authoritative journal before offering
+        // another review of the same saved request.
+        auto executing = QJsonDocument::fromJson(s.sendStatusReply.toUtf8()).object();
+        executing["status"] = "executing";
+        s.sendStatusReply = account_test::encode(executing);
+        s.reviewTransportFailure = true;
+        backend.reviewTokenTransferWithTip("7");
+        auto lost = std::move(s.pendingReview);
+        s.pendingReview = {};
+        lost();
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        backend.executeTokenTransfer("lost-preview");
+        QCOMPARE(s.walletExecutes, 0);
+        account_test::finishSendStatus();
+        backend.reviewTokenTransferWithTip("7");
+        QCOMPARE(s.reviews, 1);
+        executing["status"] = "pending";
+        s.sendStatusReply = account_test::encode(executing);
+        backend.reconcileWalletReview(42);
+        account_test::finishSendStatus();
+        QCOMPARE(transfer().value("state"), QJsonValue("prepared"));
+        s.reviewTransportFailure = false;
+
+        s.reviewReply = account_test::encode({
+            {"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", "public"},
+                {"maxCharge", "1200"}, {"tip", "7"},
+                {"feeAtHead", "900"}, {"payer", "Payer111"},
+                {"height", "1667"}}}});
+        backend.reviewTokenTransferWithTip("7");
+        QCOMPARE(s.reviews, 2);
+        QCOMPARE(s.lastReviewTip, QString("7"));
+        auto review = std::move(s.pendingReview);
+        s.pendingReview = {};
+        QVERIFY(bool(review));
+        review();
+        QCOMPARE(QJsonDocument::fromJson(
+            backend.sendFeeReviewJson().toUtf8()).object().value("tip"), QJsonValue("7"));
+        backend.executeTokenTransfer("approved-attempt");
+        QCOMPARE(s.walletExecutes, 1);
+        QCOMPARE(s.lastWalletExecuteId, 42ULL);
+        backend.executeTokenTransfer("duplicate-attempt");
+        QCOMPARE(s.walletExecutes, 1);
+        auto execution = std::move(s.pendingWalletExecute);
+        s.pendingWalletExecute = {};
+        execution();
+        const auto outcome = QJsonDocument::fromJson(
+            backend.sendExecuteOutcome().toUtf8()).object();
+        QCOMPARE(outcome.value("attempt"), QJsonValue("approved-attempt"));
+        QCOMPARE(outcome.value("state"), QJsonValue("submitted"));
     }
 
     void tokenDiscoveryRejectsStaleAndInvalidRequests() {

@@ -47,7 +47,7 @@ LOGOS_TEST(testnet_build_has_no_fee_ceiling_and_fails_closed_for_unknown_routes)
     using Kind = field::TransactionRequestKind;
     LOGOS_ASSERT_TRUE(field::feeRouteSupported(
         field::executionFeeSafetyPolicy(Kind::TokenInitializeHolding)));
-    LOGOS_ASSERT_FALSE(field::feeRouteSupported(
+    LOGOS_ASSERT_TRUE(field::feeRouteSupported(
         field::executionFeeSafetyPolicy(Kind::TokenTransfer)));
     LOGOS_ASSERT_FALSE(field::feeRouteSupported(
         field::executionFeeSafetyPolicy(static_cast<Kind>(999))));

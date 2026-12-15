@@ -5,6 +5,7 @@
 #include "generic_public_result.h"
 #include "public_fee_safety.h"
 #include "token_initialization_plan.h"
+#include "token_transfer_plan.h"
 #include "transaction_state.h"
 #include "transaction_status_view.h"
 
@@ -17,7 +18,7 @@
 // 1a549ea9 token, actor_v04; deployment record c4a66918): preview, fee
 // review and guarded testnet submission through the same isolated testnet
 // authorization as every other route, with no token-specific fee ceiling.
-// Token transfers stay closed.
+// Token transfers use the same generic public execution route.
 
 namespace {
 
@@ -44,6 +45,15 @@ TransactionRequest initRequest()
     r.account_id = kHolder;
     r.token_definition_id = kDefinition;
     r.token_program_id = kProgram;
+    return r;
+}
+
+TransactionRequest transferRequest()
+{
+    auto r = initRequest();
+    r.kind = TransactionRequestKind::TokenTransfer;
+    r.destination_account_id = std::string(64, 'b');
+    r.amount_le16_hex = "ffffffffffffffffffffffffffffffff";
     return r;
 }
 
@@ -93,13 +103,13 @@ LOGOS_TEST(token_initialization_submission_is_open_behind_the_testnet_gates)
                           initRequest(), field::TransactionOrigin::Provider, false) != nullptr);
     LOGOS_ASSERT_TRUE(field::executionEligibilityError(
                           initRequest(), field::TransactionOrigin::Wallet, true) != nullptr);
-    // Token transfers stay closed in every respect.
-    LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(TransactionRequestKind::TokenTransfer));
+    LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(TransactionRequestKind::TokenTransfer));
 
     // The submission call follows the route switch; replies are sanitized.
-    const std::string call = functionBody("std::string tokenInitializationCall(");
+    const std::string call = functionBody("std::string genericTokenCall(");
     LOGOS_ASSERT_FALSE(call.empty());
     LOGOS_ASSERT_TRUE(call.find("(!dry_run && !kTokenInitializationSubmissionEnabled)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(call.find("(!dry_run && !kTokenTransferSubmissionEnabled)") != std::string::npos);
     LOGOS_ASSERT_TRUE(call.find("field::redactGenericResultSecrets(") != std::string::npos);
     LOGOS_ASSERT_TRUE(call.find("send_generic_public_transaction(") != std::string::npos);
     LOGOS_ASSERT_TRUE(call.find("allow_revert") == std::string::npos);
@@ -139,6 +149,95 @@ LOGOS_TEST(token_initialization_live_preview_fee_needs_no_special_ceiling)
     };
     LOGOS_ASSERT_EQ(final_check("683124"), std::string());
     LOGOS_ASSERT_EQ(final_check("683123"), std::string("insufficient_balance_for_fee"));
+}
+
+LOGOS_TEST(token_transfer_requires_wallet_software_and_exact_native_fee_only)
+{
+    const auto request = transferRequest();
+    LOGOS_ASSERT_TRUE(field::kTokenTransferPreviewEnabled);
+    LOGOS_ASSERT_TRUE(field::kTokenTransferSubmissionEnabled);
+    LOGOS_ASSERT_TRUE(field::executionEligibilityError(
+        request, field::TransactionOrigin::Wallet, false) == nullptr);
+    LOGOS_ASSERT_TRUE(field::executionEligibilityError(
+        request, field::TransactionOrigin::Provider, false) != nullptr);
+    LOGOS_ASSERT_TRUE(field::executionEligibilityError(
+        request, field::TransactionOrigin::Wallet, true) != nullptr);
+
+    const auto preview = field::classifyPreviewOutcome(true, genericDryRun().dump());
+    LOGOS_ASSERT_TRUE(preview.outcome == field::RefreshOutcome::Proceed);
+    const auto policy = field::executionFeeSafetyPolicy(TransactionRequestKind::TokenTransfer);
+    LOGOS_ASSERT_TRUE(field::previewFeeSafetyError(request, *preview.review, "0") == nullptr);
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request, *preview.review, policy) == nullptr);
+    // The token debit is checked against the token holding; a native fee
+    // balance must cover only the public maximum fee, even at u128::MAX.
+    LOGOS_ASSERT_TRUE(field::publicFeeSafetyError(
+        request, *preview.review, *preview.review, "400000", policy) == nullptr);
+    LOGOS_ASSERT_EQ(std::string(field::publicFeeSafetyError(
+        request, *preview.review, *preview.review, "399999", policy)),
+        std::string("insufficient_balance_for_fee"));
+    auto altered = *preview.review;
+    altered.fee.max_fee = "400001";
+    LOGOS_ASSERT_EQ(std::string(field::publicFeeSafetyError(
+        request, *preview.review, altered, "999999", policy)),
+        std::string("fee_review_changed"));
+}
+
+LOGOS_TEST(token_transfer_plan_preserves_full_width_amount_and_binding)
+{
+    const auto r = transferRequest();
+    const auto plan = field::buildTokenTransferPlan(
+        r.account_id, r.destination_account_id, r.token_definition_id,
+        r.token_program_id, r.amount_le16_hex);
+    LOGOS_ASSERT_TRUE(plan.has_value());
+    LOGOS_ASSERT_TRUE((plan->account_ids ==
+        std::vector<std::string>{r.account_id, r.destination_account_id}));
+    LOGOS_ASSERT_TRUE((plan->signing_requirements == std::vector<bool>{true, false}));
+    LOGOS_ASSERT_TRUE((plan->actor_program_ids ==
+        std::vector<std::string>{r.token_program_id, r.token_program_id}));
+    LOGOS_ASSERT_EQ(plan->payer_account_id, r.account_id);
+    LOGOS_ASSERT_TRUE(plan->root_mention == 0);
+    LOGOS_ASSERT_TRUE(plan->message.size() == 49 && plan->message[0] == 2);
+    for (std::size_t i = 33; i < plan->message.size(); ++i)
+        LOGOS_ASSERT_TRUE(plan->message[i] == 255);
+}
+
+LOGOS_TEST(token_transfer_activity_summary_preserves_request_identity)
+{
+    auto request = transferRequest();
+    request.id = 42;
+    const auto summary = field::walletRequestSummary(request);
+    LOGOS_ASSERT_EQ(summary["kind"].get<std::string>(), std::string("token_transfer"));
+    LOGOS_ASSERT_EQ(summary["accountId"].get<std::string>(), request.account_id);
+    LOGOS_ASSERT_EQ(summary["destinationAccountId"].get<std::string>(),
+                    request.destination_account_id);
+    LOGOS_ASSERT_EQ(summary["tokenDefinitionId"].get<std::string>(),
+                    request.token_definition_id);
+    LOGOS_ASSERT_EQ(summary["tokenProgramId"].get<std::string>(),
+                    request.token_program_id);
+    LOGOS_ASSERT_EQ(summary["amountLe16Hex"].get<std::string>(),
+                    request.amount_le16_hex);
+    LOGOS_ASSERT_EQ(summary["outcome"].get<std::string>(), std::string("pending"));
+    LOGOS_ASSERT_TRUE(summary["pollable"] == false);
+}
+
+LOGOS_TEST(token_transfer_entry_points_recheck_state_and_durable_barrier)
+{
+    const auto prep = functionBody(
+        "std::string FieldWalletModule::wallet_prepare_token_transfer(");
+    const auto review = functionBody(
+        "std::string FieldWalletModule::wallet_review_transfer_with_tip(");
+    const auto execute = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_TRUE(prep.find("tokenTransferStateError(candidate, zone)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(prep.find("transaction_state_.createWalletTokenTransfer(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(review.find("tokenTransferStateError(*request, token_zone)") != std::string::npos);
+    const auto barrier = execute.find("transaction_state_.beginExecution(request_id)");
+    const auto refresh = execute.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params,");
+    const auto recheck = execute.find("tokenTransferStateError(*request, token_zone)", refresh);
+    const auto submit = execute.find("runEligibleTransfer(\n        modules(), *eligible,", recheck);
+    LOGOS_ASSERT_TRUE(barrier < refresh && refresh < recheck && recheck < submit);
+    LOGOS_ASSERT_TRUE(execute.find("classifyGenericSubmissionOutcome(error.ok(), lez_result)") !=
+                      std::string::npos);
 }
 
 LOGOS_TEST(token_initialization_plan_matches_the_v04_token_abi)
@@ -511,6 +610,12 @@ LOGOS_TEST(unverified_recovered_hash_is_never_polled_as_proof)
     // markIncluded needs a pollable hash: it can never be applied.
     LOGOS_ASSERT_FALSE(store.markIncluded(*id));
     const auto summary = field::walletRequestSummary(request);
+    LOGOS_ASSERT_EQ(summary["kind"].get<std::string>(),
+                    std::string("token_initialize_holding"));
+    LOGOS_ASSERT_EQ(summary["destinationAccountId"].get<std::string>(), std::string());
+    LOGOS_ASSERT_EQ(summary["amountLe16Hex"].get<std::string>(), std::string());
+    LOGOS_ASSERT_EQ(summary["tokenDefinitionId"].get<std::string>(), kDefinition);
+    LOGOS_ASSERT_EQ(summary["tokenProgramId"].get<std::string>(), kProgram);
     LOGOS_ASSERT_EQ(summary["txHash"].get<std::string>(), std::string());
     LOGOS_ASSERT_FALSE(summary["pollable"].get<bool>());
     LOGOS_ASSERT_EQ(summary["unverifiedTxHash"].get<std::string>(), hash);

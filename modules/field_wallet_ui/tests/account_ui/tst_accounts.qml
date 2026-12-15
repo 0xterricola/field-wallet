@@ -70,6 +70,18 @@ Item {
             tokenPreflightAmount = amount
             tokenTransferPreflightJson = '{"state":"checking"}'
         }
+        property int tokenTransferPrepareCalls: 0
+        property int tokenTransferReviewCalls: 0
+        property int tokenTransferExecuteCalls: 0
+        property string tokenTransferReviewTip: ""
+        function prepareTokenTransfer() { tokenTransferPrepareCalls++ }
+        function resumePendingTokenTransfer(id) { tokenTransferPrepareCalls++ }
+        function reviewTokenTransferWithTip(tip) {
+            tokenTransferReviewCalls++
+            tokenTransferReviewTip = tip
+        }
+        function executeTokenTransfer(attempt) { tokenTransferExecuteCalls++ }
+        function cancelPendingTokenTransfer(id) {}
 
         property int tokenExecuteCalls: 0
         function executeTokenInitialization(attempt) { tokenExecuteCalls += 1 }
@@ -512,6 +524,73 @@ Item {
             compare(view.le16ToDecimal("ffffffffffffffffffffffffffffffff"),
                     "340282366920938463463374607431768211455")
             compare(view.le16ToDecimal("zz"), "?")
+        }
+        function test_activityShowsTokenInitializationWithoutTransferFields() {
+            var token = activityEntry(8, "submitted", "cc".repeat(32), true)
+            token.kind = "token_initialize_holding"
+            token.destinationAccountId = ""
+            token.amountLe16Hex = ""
+            token.tokenDefinitionId = "dd".repeat(32)
+            token.tokenProgramId = "ee".repeat(32)
+            token.unverifiedTxHash = ""
+            var nativeTransfer = activityEntry(7, "included", "aa".repeat(32), false)
+            fakeBackend.walletTransactionsJson = JSON.stringify([nativeTransfer, token])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 2)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            var detail = findChild(list.itemAtIndex(0), "activityDetail").text
+            verify(detail.indexOf("Initialize token holding") >= 0, detail)
+            verify(detail.indexOf("definition dddddddddd…") >= 0, detail)
+            verify(detail.indexOf(" · tx cccccccccc…") >= 0, detail)
+            verify(detail.indexOf("→") < 0 && detail.indexOf("?") < 0, detail)
+            list.positionViewAtIndex(1, ListView.Contain)
+            tryVerify(function() { return list.itemAtIndex(1) !== null })
+            var nativeDetail = findChild(list.itemAtIndex(1), "activityDetail").text
+            verify(nativeDetail.indexOf("→") >= 0, nativeDetail)
+            verify(nativeDetail.indexOf("Initialize token holding") < 0, nativeDetail)
+            verify(!findChild(list.itemAtIndex(1), "activityUnverifiedHash").visible)
+
+            token.outcome = "indeterminate"
+            token.txHash = ""
+            token.pollable = false
+            token.unverifiedTxHash = "ff".repeat(32)
+            fakeBackend.walletTransactionsJson = JSON.stringify([nativeTransfer, token])
+            tryCompare(list, "count", 2)
+            list.positionViewAtIndex(0, ListView.Contain)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            var unverified = findChild(list.itemAtIndex(0), "activityUnverifiedHash")
+            verify(unverified.visible)
+            verify(unverified.text.indexOf("ff".repeat(32)) >= 0, unverified.text)
+            verify(unverified.text.indexOf("outcome unknown") >= 0, unverified.text)
+            verify(!findChild(list.itemAtIndex(0), "activityCheckStatus").visible)
+        }
+        function test_activityShowsTokenTransferRawUnitsAndUnverifiedOutcome() {
+            var transfer = activityEntry(9, "submitted", "cc".repeat(32), true)
+            transfer.kind = "token_transfer"
+            transfer.destinationAccountId = "bb".repeat(32)
+            transfer.amountLe16Hex = "ff".repeat(16)
+            transfer.tokenDefinitionId = "dd".repeat(32)
+            transfer.tokenProgramId = "ee".repeat(32)
+            transfer.unverifiedTxHash = ""
+            var nativeTransfer = activityEntry(7, "included", "aa".repeat(32), false)
+            fakeBackend.walletTransactionsJson = JSON.stringify([nativeTransfer, transfer])
+            var list = findChild(view, "activityList")
+            tryCompare(list, "count", 2)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            var detail = findChild(list.itemAtIndex(0), "activityDetail").text
+            verify(detail.indexOf("Send token · 340282366920938463463374607431768211455 raw units") >= 0, detail)
+            verify(detail.indexOf("definition dddddddddd…") >= 0, detail)
+            verify(detail.indexOf("→") >= 0, detail)
+            transfer.outcome = "indeterminate"
+            transfer.txHash = ""
+            transfer.pollable = false
+            transfer.unverifiedTxHash = "ff".repeat(32)
+            fakeBackend.walletTransactionsJson = JSON.stringify([nativeTransfer, transfer])
+            tryCompare(list, "count", 2)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            var item = list.itemAtIndex(0)
+            verify(findChild(item, "activityUnverifiedHash").visible)
+            verify(!findChild(item, "activityCheckStatus").visible)
         }
         function test_activityCheckStatusIsManualAndSingle() {
             fakeBackend.walletTransactionsJson = JSON.stringify([
@@ -1863,7 +1942,7 @@ Item {
             verify(!guidance.visible)
         }
 
-        function test_tokenTransferPreflightIsReadOnly() {
+        function test_tokenTransferRequiresPreflightAndFeeReview() {
             tryVerify(function() {
                 return view.accountControlsEnabled
                     && view.liveAccountKind === "public"
@@ -1942,6 +2021,8 @@ Item {
                 var maximum = "340282366920938463463374607431768211455"
 
                 recipient.text = destination
+                amount.text = "1.5"
+                verify(!action.enabled)
                 amount.text = maximum
 
                 tryCompare(action, "enabled", true)
@@ -1973,12 +2054,77 @@ Item {
 
                 fakeBackend.tokenTransferPreflightJson = JSON.stringify({
                     state: "verified",
-                    previewSupported: false,
-                    executionSupported: false
+                    previewSupported: true,
+                    executionSupported: true
                 })
 
                 tryCompare(status, "text",
-                    "Preflight passed. Fee preview and execution unavailable.")
+                    "Holdings and token definition verified. Prepare a request to review the native network fee.")
+
+                var prepare = findChild(dialog, "prepareTokenTransferButton")
+                var review = findChild(dialog, "reviewTokenTransferButton")
+                var confirm = findChild(dialog, "confirmTokenTransferButton")
+                var tip = findChild(dialog, "tokenTransferTipField")
+                verify(prepare.visible && prepare.enabled)
+                verify(!confirm.visible)
+                mouseClick(prepare)
+                compare(fakeBackend.tokenTransferPrepareCalls, 1)
+
+                var prepared = {
+                    state: "prepared", requestId: "42",
+                    accountId: dialog.accountId.toLowerCase(),
+                    destinationAccountId: destination,
+                    definitionId: token.definitionId,
+                    programId: token.programId,
+                    zoneId: "ab".repeat(32),
+                    amountLe16Hex: "ff".repeat(16),
+                    previewSupported: true, executionSupported: true
+                }
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify(prepared)
+                tryCompare(review, "visible", true)
+                verify(!confirm.visible)
+                tip.text = "0"
+                function bringIntoView(item) {
+                    var position = item.mapToItem(scroll.contentItem, 0, 0)
+                    scroll.contentY = Math.min(
+                        Math.max(0, scroll.contentHeight - scroll.height),
+                        Math.max(0, position.y + item.height - scroll.height + 8))
+                    tryVerify(function() {
+                        var p = item.mapToItem(scroll, 0, 0)
+                        return p.y >= 0 && p.y + item.height <= scroll.height + 1
+                    })
+                }
+                bringIntoView(review)
+                verify(review.enabled)
+                review.clicked()
+                compare(fakeBackend.tokenTransferReviewCalls, 1)
+                compare(fakeBackend.tokenTransferReviewTip, "0")
+                fakeBackend.sendPreparedJson = JSON.stringify({
+                    kind: "token_transfer", requestId: "42"
+                })
+                fakeBackend.sendFeeReviewJson = JSON.stringify({
+                    kind: "public", requestId: "42", tip: "0",
+                    payer: "sender", maxCharge: "1200", feeAtHead: "900"
+                })
+                tryCompare(confirm, "visible", true)
+                verify(!confirm.enabled)
+                fakeBackend.walletExecutionAvailable = true
+                tryCompare(confirm, "enabled", true)
+                tip.text = "0.000000001"
+                verify(!confirm.enabled)
+                tip.text = "0"
+                tryCompare(confirm, "enabled", true)
+                bringIntoView(confirm)
+                confirm.clicked()
+                compare(fakeBackend.tokenTransferExecuteCalls, 1)
+                verify(!confirm.enabled)
+
+                // Reset the simulated execution before testing input
+                // invalidation, which clears the prepared review context.
+                dialog.transferExecutionAttempt = ""
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+                fakeBackend.walletExecutionAvailable = false
 
                 // Changing an amount invalidates the previous result.
                 amount.text = "1"

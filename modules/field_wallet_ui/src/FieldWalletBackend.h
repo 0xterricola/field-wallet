@@ -120,6 +120,11 @@ public slots:
     void preflightTokenTransfer(
         QString recipientAddress, QString amountRaw) override;
     void clearTokenTransferPreflight() override;
+    void prepareTokenTransfer() override;
+    void reviewTokenTransferWithTip(QString tipBaseUnits) override;
+    void executeTokenTransfer(QString attemptId) override;
+    void resumePendingTokenTransfer(qulonglong requestId) override;
+    void cancelPendingTokenTransfer(qulonglong requestId) override;
     void refreshAssets() override;
     void refreshTrackedAssets() override;
     void trackDiscoveredToken() override;
@@ -183,6 +188,8 @@ private:
         quint64 generation, QString storage,
         QString account, QString zone, int index);
     void verifyTokenInitializationRequest(
+        QJsonObject snapshot, qulonglong requestId);
+    void verifyTokenTransferRequest(
         QJsonObject snapshot, qulonglong requestId);
 
     void reviewPreparedTransaction(

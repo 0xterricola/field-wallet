@@ -448,8 +448,8 @@ execute as upstream executes it (`modules/field_wallet/src/public_fee_safety.h`)
 
 For every route:
 
-- the route is one Field can price; unknown kinds and token transfers fail
-  closed (`fee_route_unsupported`);
+- the route is one Field can price; unknown kinds fail closed
+  (`fee_route_unsupported`);
 - the review declares the route's fee kind, exactly the tip the user chose,
   and the sender as payer in LEZ Core's canonical Base58 form; a private fee
   has no public refund target (a public target would link the transaction to
@@ -470,14 +470,26 @@ For every route:
 
 #### What each fee figure means
 
-| Figure | Public fee (public transfer, shielding, token initialization) | Private fee (private transfer, deshielding) |
+| Figure | Public fee (native transfer, shielding, token initialization and transfer) | Private fee (private transfer, deshielding) |
 |---|---|---|
 | Estimated network fee | `fee_at_head`, including the tip | `fee_at_head`, including the tip |
 | Tip | chosen by the user, default 0; inside `max_fee` | chosen by the user, default 0; inside the reserve |
 | Maximum fee | `max_fee`: enforceable, LEZ never charges more | none: the reserve is not a maximum |
 | Temporary hold or reserve | admission holds the reserve at the block's fee state, never above `max_fee`; the unspent part is refunded | the proof debits the reserve; LEZ prices it again at submission and refunds the surplus privately |
-| Total estimated debit | amount + estimated fee | amount + estimated fee |
-| Maximum debit | amount + `max_fee` | not enforceable |
+| Total estimated debit | native transfer: amount + estimated fee; token operation: native fee plus a separate token debit for a token transfer | amount + estimated fee |
+| Maximum debit | native transfer: amount + `max_fee`; token operation: `max_fee` in native funds, with the token quantity checked against the token holding | not enforceable |
+
+Token transfer preparation, review and execution re-read deployment trust,
+wallet ownership, software signer, zone binding and both holdings. The sender
+and recipient holdings must reference the same token definition. Token
+quantity uses exact u128 raw units; the native fee is checked against the
+sender's native balance independently. The current verified token definition
+has no authenticated decimal precision, so Field accepts raw integer units
+only and does not infer a display denomination. The generic public route is
+subject to the same master submission switch, fee confirmation, durable
+executing journal, equivalent-transfer block and indeterminate quarantine as
+native public transfers. Activity reports submission and inclusion separately
+from execution success.
 
 The Send and token dialogs show each of these, the available balance, and,
 for a private fee, that the final simulation does not guarantee the charged

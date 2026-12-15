@@ -1897,6 +1897,11 @@ void FieldWalletBackend::cancelPendingTokenInitialization(
     cancelVerifiedPendingRequest(requestId, true);
 }
 
+void FieldWalletBackend::cancelPendingTokenTransfer(qulonglong requestId)
+{
+    cancelVerifiedPendingRequest(requestId, true);
+}
+
 void FieldWalletBackend::cancelVerifiedPendingRequest(
     qulonglong requestId, bool tokenOperation)
 {
@@ -1959,8 +1964,9 @@ void FieldWalletBackend::cancelVerifiedPendingRequest(
 
         const QJsonObject entry = value.toObject();
 
-        const bool isToken =
-            entry.value("kind").toString() == "token_initialize_holding";
+        const QString entryKind = entry.value("kind").toString();
+        const bool isToken = entryKind == "token_initialize_holding" ||
+            entryKind == "token_transfer";
 
         if (isToken != tokenOperation)
             continue;
@@ -2048,8 +2054,9 @@ void FieldWalletBackend::cancelVerifiedPendingRequest(
 
                 const bool tokenIdentityMatches =
                     tokenOperation
-                        ? status.value("kind").toString() ==
-                              "token_initialize_holding" &&
+                        ? (expectedKind == "token_initialize_holding" ||
+                           expectedKind == "token_transfer") &&
+                          status.value("kind").toString() == expectedKind &&
                           status.value("tokenDefinitionId").toString() ==
                               expectedDefinition &&
                           status.value("tokenProgramId").toString() ==
@@ -2187,7 +2194,9 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     const QString kind = request.value(
                         QStringLiteral("kind")).toString();
 
-                    if (kind == QStringLiteral("token_initialize_holding")) {
+                    if (kind == QStringLiteral("token_initialize_holding") ||
+                        kind == QStringLiteral("token_transfer")) {
+                        const bool transfer = kind == QStringLiteral("token_transfer");
                         const auto validId = [](const QJsonValue& value) {
                             if (!value.isString())
                                 return false;
@@ -2209,6 +2218,15 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                         const auto program =
                             request.value("tokenProgramId");
                         const auto id = request.value("requestId");
+                        const QString tokenAmount =
+                            request.value("amountLe16Hex").toString();
+                        const bool validAmount = tokenAmount.size() == 32 &&
+                            tokenAmount != QString(32, QLatin1Char('0')) &&
+                            std::all_of(tokenAmount.cbegin(), tokenAmount.cend(),
+                                [](QChar ch) {
+                                    return (ch >= '0' && ch <= '9') ||
+                                           (ch >= 'a' && ch <= 'f');
+                                });
 
                         if (!validId(account) ||
                             !validId(definition) ||
@@ -2220,11 +2238,15 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                             request.value("signingSource").toString() !=
                                 "software" ||
                             request.value("status").toString() != "pending" ||
-                            !request.value("destinationAccountId")
-                                .toString().isEmpty() ||
+                            (transfer
+                                ? !validId(request.value("destinationAccountId")) ||
+                                  request.value("destinationAccountId") == account ||
+                                  !validAmount
+                                : !request.value("destinationAccountId")
+                                      .toString().isEmpty() ||
+                                  !request.value("amountLe16Hex")
+                                      .toString().isEmpty()) ||
                             !request.value("destinationInitialKey")
-                                .toString().isEmpty() ||
-                            !request.value("amountLe16Hex")
                                 .toString().isEmpty() ||
                             !id.isDouble() ||
                             id.toDouble() < 1 ||
@@ -3273,6 +3295,23 @@ void FieldWalletBackend::resolveNextTrackedAsset(
 
 void FieldWalletBackend::clearTokenTransferPreflight()
 {
+    QJsonObject previous;
+    QJsonObject prepared;
+    if (parseObject(tokenTransferPreflightJson(), previous) &&
+        parseObject(sendPreparedJson(), prepared) &&
+        prepared.value("kind").toString() == "token_transfer" &&
+        previous.value("requestId") == prepared.value("requestId")) {
+        if (sendReviewBusy())
+            m_unresolvedReviews.insert(m_tokenReviewKey, prepared);
+        ++m_sendContextGeneration;
+        m_tokenReviewKey.clear();
+        m_sendPreparedForContext = false;
+        setSendPreparedJson(QString());
+        setSendFeeReviewJson(QString());
+        setSendReviewBusy(false);
+        setSendReviewError(QString());
+        setSendReviewUnresolvedJson(QString());
+    }
     ++m_tokenPreflightGeneration;
     setTokenTransferPreflightJson(QString());
 }
@@ -3425,7 +3464,8 @@ void FieldWalletBackend::preflightTokenTransfer(
                     "token_recipient_holding_invalid",
                     "token_amount_zero",
                     "token_balance_insufficient",
-                    "token_recipient_balance_overflow"
+                    "token_recipient_balance_overflow",
+                    "account_persistence_unverified"
                 };
 
                 fail(known.contains(code)
@@ -3441,20 +3481,148 @@ void FieldWalletBackend::preflightTokenTransfer(
                 }
             }
 
-            if (result.value("previewSupported") != QJsonValue(false) ||
-                result.value("executionSupported") != QJsonValue(false)) {
+            if (result.value("previewSupported") != QJsonValue(true) ||
+                result.value("executionSupported") != QJsonValue(true)) {
                 fail(QStringLiteral("preflight_invalid"));
                 return;
             }
 
             auto verified = identity;
             verified.insert("state", "verified");
-            verified.insert("previewSupported", false);
-            verified.insert("executionSupported", false);
+            verified.insert("previewSupported", true);
+            verified.insert("executionSupported", true);
 
             publish(verified);
         },
         Timeout(60000));
+}
+
+void FieldWalletBackend::prepareTokenTransfer()
+{
+    QJsonObject snapshot;
+    QJsonObject discovery;
+    if (!parseObject(tokenTransferPreflightJson(), snapshot) ||
+        snapshot.value("state") != "verified" ||
+        snapshot.value("previewSupported") != QJsonValue(true) ||
+        snapshot.value("executionSupported") != QJsonValue(true) ||
+        !parseObject(tokenDiscoveryJson(), discovery) ||
+        discovery.value("state") != "ready" ||
+        discovery.value("programVerified") != QJsonValue(true) ||
+        discovery.value("holdingStatus") != "initialized" ||
+        snapshot.value("accountId") != discovery.value("accountId") ||
+        snapshot.value("definitionId") != discovery.value("definitionId") ||
+        snapshot.value("programId") != discovery.value("programId") ||
+        snapshot.value("zoneId") != discovery.value("zoneId") ||
+        walletState() != "open" || accountKind() != "public" ||
+        accountId().toLower() != snapshot.value("accountId").toString() ||
+        storagePath().isEmpty() || walletBusy() || walletSwitchBusy() ||
+        accountBusy() || sendBusy() || sendReviewBusy() || sendExecuteBusy() ||
+        sendRecoveryBusy() || sendCancelBusy() || m_sendPreparedForContext ||
+        !m_tokenReviewKey.isEmpty())
+        return;
+
+    const quint64 generation = m_tokenPreflightGeneration;
+    const QString storage = storagePath();
+    const QString discoverySnapshot = tokenDiscoveryJson();
+    const auto publish = [this](const QJsonObject& value) {
+        setTokenTransferPreflightJson(QString::fromUtf8(
+            QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    };
+    snapshot.insert("state", "preparing");
+    publish(snapshot);
+
+    m_logos->field_wallet.wallet_prepare_token_transferAsyncResult(
+        snapshot.value("accountId").toString(),
+        snapshot.value("destinationAccountId").toString(),
+        snapshot.value("definitionId").toString(),
+        snapshot.value("programId").toString(),
+        snapshot.value("amountLe16Hex").toString(),
+        snapshot.value("zoneId").toString(),
+        [this, snapshot, publish, generation, storage, discoverySnapshot](
+            logos::AsyncResult<QString> outcome) {
+            if (generation != m_tokenPreflightGeneration ||
+                storagePath() != storage ||
+                tokenDiscoveryJson() != discoverySnapshot)
+                return;
+
+            QJsonObject result;
+            const bool answered = outcome.ok() && parseObject(outcome.value, result);
+            const auto id = result.value("requestId");
+            const double number = id.toDouble();
+            const bool correlated = answered && result.value("ok") == QJsonValue(true) &&
+                result.value("kind") == "token_transfer" &&
+                result.value("accountId") == snapshot.value("accountId") &&
+                result.value("destinationAccountId") == snapshot.value("destinationAccountId") &&
+                result.value("tokenDefinitionId") == snapshot.value("definitionId") &&
+                result.value("tokenProgramId") == snapshot.value("programId") &&
+                result.value("amountLe16Hex") == snapshot.value("amountLe16Hex") &&
+                result.value("zoneId") == snapshot.value("zoneId") &&
+                id.isDouble() && number >= 1 && number <= 9007199254740991.0 &&
+                static_cast<double>(static_cast<qulonglong>(number)) == number;
+            if (!correlated) {
+                auto failed = snapshot;
+                failed.insert("state", answered && result.value("ok") == QJsonValue(false)
+                    ? "refused" : "preparation_unverified");
+                failed.insert("code", answered && result.value("ok") == QJsonValue(false)
+                    ? result.value("code").toString("request_failed")
+                    : QStringLiteral("preparation_response_unverified"));
+                publish(failed);
+                refreshPendingWalletTransactions();
+                return;
+            }
+            verifyTokenTransferRequest(snapshot, static_cast<qulonglong>(number));
+        }, Timeout(60000));
+}
+
+void FieldWalletBackend::verifyTokenTransferRequest(
+    QJsonObject snapshot, qulonglong requestId)
+{
+    const quint64 generation = m_tokenPreflightGeneration;
+    const QString storage = storagePath();
+    const QString discoverySnapshot = tokenDiscoveryJson();
+    const auto publish = [this](const QJsonObject& value) {
+        setTokenTransferPreflightJson(QString::fromUtf8(
+            QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    };
+    snapshot.insert("state", "verifying");
+    snapshot.insert("requestId", QString::number(requestId));
+    publish(snapshot);
+
+    m_logos->field_wallet.wallet_get_transaction_statusAsyncResult(
+        requestId,
+        [this, snapshot, publish, generation, storage,
+         discoverySnapshot, requestId](logos::AsyncResult<QString> outcome) {
+            if (generation != m_tokenPreflightGeneration ||
+                storagePath() != storage ||
+                tokenDiscoveryJson() != discoverySnapshot)
+                return;
+
+            QJsonObject status;
+            const bool valid = outcome.ok() && parseObject(outcome.value, status) &&
+                status.value("ok") == QJsonValue(true) &&
+                status.value("requestId").isDouble() &&
+                status.value("requestId").toDouble() == static_cast<double>(requestId) &&
+                status.value("kind") == "token_transfer" &&
+                status.value("status") == "pending" &&
+                status.value("signingSource") == "software" &&
+                status.value("destinationInitialKey") == "" &&
+                status.value("accountId") == snapshot.value("accountId") &&
+                status.value("destinationAccountId") == snapshot.value("destinationAccountId") &&
+                status.value("tokenDefinitionId") == snapshot.value("definitionId") &&
+                status.value("tokenProgramId") == snapshot.value("programId") &&
+                status.value("amountLe16Hex") == snapshot.value("amountLe16Hex");
+            if (!valid) {
+                auto failed = snapshot;
+                failed.insert("state", "preparation_unverified");
+                failed.insert("code", "request_status_unverified");
+                publish(failed);
+                return;
+            }
+            auto prepared = snapshot;
+            prepared.insert("state", "prepared");
+            prepared.remove("code");
+            publish(prepared);
+        }, Timeout(30000));
 }
 
 void FieldWalletBackend::discoverToken(
@@ -4242,6 +4410,115 @@ void FieldWalletBackend::reviewTokenInitializationWithTip(QString tipBaseUnits)
     reviewPreparedTransaction(requestId, true, tipBaseUnits);
 }
 
+void FieldWalletBackend::resumePendingTokenTransfer(qulonglong requestId)
+{
+    QJsonObject transfer;
+    if (requestId == 0 || requestId > 9007199254740991ULL ||
+        !parseObject(tokenTransferPreflightJson(), transfer) ||
+        transfer.value("state") != "verified" ||
+        transfer.value("previewSupported") != QJsonValue(true) ||
+        walletState() != "open" || accountKind() != "public" ||
+        accountId().toLower() != transfer.value("accountId").toString() ||
+        storagePath().isEmpty() || sendBusy() || sendReviewBusy() ||
+        sendExecuteBusy() || sendRecoveryBusy() || sendCancelBusy() ||
+        m_sendPreparedForContext || !m_tokenReviewKey.isEmpty())
+        return;
+
+    const auto pending = QJsonDocument::fromJson(
+        tokenPendingTransactionsJson().toUtf8());
+    if (!pending.isArray())
+        return;
+    int matches = 0;
+    for (const auto& value : pending.array()) {
+        const auto request = value.toObject();
+        if (request.value("requestId") == QString::number(requestId) &&
+            request.value("kind") == "token_transfer" &&
+            request.value("status") == "pending" &&
+            request.value("signingSource") == "software" &&
+            request.value("accountId") == transfer.value("accountId") &&
+            request.value("destinationAccountId") ==
+                transfer.value("destinationAccountId") &&
+            request.value("tokenDefinitionId") == transfer.value("definitionId") &&
+            request.value("tokenProgramId") == transfer.value("programId") &&
+            request.value("amountLe16Hex") == transfer.value("amountLe16Hex"))
+            ++matches;
+    }
+    if (matches == 1)
+        verifyTokenTransferRequest(transfer, requestId);
+}
+
+void FieldWalletBackend::reviewTokenTransferWithTip(QString tipBaseUnits)
+{
+    if (!isCanonicalTip(tipBaseUnits)) {
+        setSendReviewError(QStringLiteral("review: fee_tip_invalid"));
+        return;
+    }
+
+    QJsonObject transfer;
+    QJsonObject discovery;
+    if (!parseObject(tokenTransferPreflightJson(), transfer) ||
+        transfer.value("state") != "prepared" ||
+        transfer.value("previewSupported") != QJsonValue(true) ||
+        transfer.value("executionSupported") != QJsonValue(true) ||
+        !parseObject(tokenDiscoveryJson(), discovery) ||
+        discovery.value("state") != "ready" ||
+        discovery.value("programVerified") != QJsonValue(true) ||
+        discovery.value("holdingStatus") != "initialized" ||
+        transfer.value("accountId") != discovery.value("accountId") ||
+        transfer.value("definitionId") != discovery.value("definitionId") ||
+        transfer.value("programId") != discovery.value("programId") ||
+        transfer.value("zoneId") != discovery.value("zoneId") ||
+        walletState() != "open" || accountKind() != "public" ||
+        accountId().toLower() != transfer.value("accountId").toString() ||
+        storagePath().isEmpty() || syncIncomplete() ||
+        walletExecutionUnsafe() || walletBusy() || walletSwitchBusy() ||
+        accountBusy() || sendBusy() || sendReviewBusy() ||
+        sendExecuteBusy() || sendRecoveryBusy() || sendCancelBusy())
+        return;
+
+    bool validId = false;
+    const auto requestId = transfer.value("requestId")
+        .toString().toULongLong(&validId);
+    if (!validId || requestId == 0 || requestId > 9007199254740991ULL ||
+        transfer.value("requestId") != QString::number(requestId))
+        return;
+    const QString key = storagePath() + QLatin1Char('#') +
+        QString::number(requestId);
+    if (m_unresolvedReviews.contains(key) ||
+        m_sendAttemptedRequests.contains(key))
+        return;
+
+    if (m_sendPreparedForContext || !m_tokenReviewKey.isEmpty()) {
+        QJsonObject current;
+        if (m_tokenReviewKey != key || !m_sendPreparedForContext ||
+            !parseObject(sendPreparedJson(), current) ||
+            current.value("kind") != "token_transfer" ||
+            current.value("requestId") != QString::number(requestId))
+            return;
+        reviewPreparedTransaction(requestId, true, tipBaseUnits);
+        return;
+    }
+
+    const QJsonObject prepared{
+        {"requestId", QString::number(requestId)},
+        {"kind", "token_transfer"},
+        {"status", "pending"},
+        {"signingSource", "software"},
+        {"accountId", transfer.value("accountId")},
+        {"destinationAccountId", transfer.value("destinationAccountId")},
+        {"amountLe16Hex", transfer.value("amountLe16Hex")},
+        {"tokenDefinitionId", transfer.value("definitionId")},
+        {"tokenProgramId", transfer.value("programId")},
+        {"zoneId", transfer.value("zoneId")}
+    };
+    ++m_sendContextGeneration;
+    m_tokenReviewKey = key;
+    m_sendPreparedForContext = true;
+    setSendPreparedJson(QString::fromUtf8(
+        QJsonDocument(prepared).toJson(QJsonDocument::Compact)));
+    reviewPreparedTransaction(requestId, true, tipBaseUnits);
+}
+
 void FieldWalletBackend::reviewWalletSend(
     qulonglong requestId)
 {
@@ -4472,7 +4749,9 @@ void FieldWalletBackend::reconcileWalletReview(
 
     const QJsonObject expected = m_unresolvedReviews.value(key);
 
-    const bool tokenOperation =
+    const bool tokenTransfer =
+        expected.value("kind").toString() == "token_transfer";
+    const bool tokenOperation = tokenTransfer ||
         expected.value("kind").toString() == "token_initialize_holding";
 
     if (tokenOperation) {
@@ -4481,12 +4760,18 @@ void FieldWalletBackend::reconcileWalletReview(
         if (sendReviewBusy() || sendExecuteBusy() ||
             sendCancelBusy() || sendBusy() ||
             (m_sendPreparedForContext && m_tokenReviewKey != key) ||
-            !parseObject(tokenDiscoveryJson(), token) ||
+            !parseObject(tokenTransfer
+                ? tokenTransferPreflightJson() : tokenDiscoveryJson(), token) ||
             token.value("requestId").toString() != QString::number(requestId) ||
             token.value("accountId") != expected.value("accountId") ||
             token.value("definitionId") != expected.value("tokenDefinitionId") ||
             token.value("programId") != expected.value("tokenProgramId") ||
-            token.value("zoneId") != expected.value("zoneId"))
+            token.value("zoneId") != expected.value("zoneId") ||
+            (tokenTransfer &&
+             (token.value("destinationAccountId") !=
+                  expected.value("destinationAccountId") ||
+              token.value("amountLe16Hex") !=
+                  expected.value("amountLe16Hex"))))
             return;
     }
     QJsonObject shown;
@@ -4511,13 +4796,17 @@ void FieldWalletBackend::reconcileWalletReview(
         .wallet_get_transaction_statusAsyncResult(
             requestId,
             [this, requestId, key, expected, code, generation,
-             tokenOperation, tokenGeneration = m_tokenDiscoveryGeneration](
+             tokenOperation, tokenTransfer,
+             tokenGeneration = m_tokenDiscoveryGeneration,
+             preflightGeneration = m_tokenPreflightGeneration](
                 logos::AsyncResult<QString> response) {
                 m_reconcilingReviews.remove(key);
                 if (generation != m_sendContextGeneration ||
                     !m_unresolvedReviews.contains(key) ||
                     (tokenOperation &&
-                     tokenGeneration != m_tokenDiscoveryGeneration))
+                     tokenGeneration != m_tokenDiscoveryGeneration) ||
+                    (tokenTransfer &&
+                     preflightGeneration != m_tokenPreflightGeneration))
                     return;
 
                 QJsonObject status;
@@ -4535,14 +4824,18 @@ void FieldWalletBackend::reconcileWalletReview(
                 }
 
                 if (tokenOperation &&
-                    (status.value("kind").toString() !=
-                         "token_initialize_holding" ||
+                    (status.value("kind") != expected.value("kind") ||
                      status.value("accountId") != expected.value("accountId") ||
                      status.value("tokenDefinitionId") !=
                          expected.value("tokenDefinitionId") ||
                      status.value("tokenProgramId") !=
                          expected.value("tokenProgramId") ||
-                     status.value("signingSource").toString() != "software")) {
+                     status.value("signingSource").toString() != "software" ||
+                     (tokenTransfer &&
+                      (status.value("destinationAccountId") !=
+                           expected.value("destinationAccountId") ||
+                       status.value("amountLe16Hex") !=
+                           expected.value("amountLe16Hex"))))) {
                     publishReviewUnresolved(
                         requestId, QStringLiteral("unresolved"), code);
                     return;
@@ -4569,7 +4862,8 @@ void FieldWalletBackend::reconcileWalletReview(
                 if (tokenOperation) {
                     QJsonObject token;
 
-                    if (!parseObject(tokenDiscoveryJson(), token) ||
+                    if (!parseObject(tokenTransfer
+                            ? tokenTransferPreflightJson() : tokenDiscoveryJson(), token) ||
                         walletState() != QStringLiteral("open") ||
                         accountKind() != QStringLiteral("public") ||
                         accountId().toLower() !=
@@ -4583,7 +4877,12 @@ void FieldWalletBackend::reconcileWalletReview(
                         token.value("programId") !=
                             expected.value("tokenProgramId") ||
                         token.value("zoneId") != expected.value("zoneId") ||
-                        token.value("programVerified") != QJsonValue(true)) {
+                        (!tokenTransfer && token.value("programVerified") != QJsonValue(true)) ||
+                        (tokenTransfer &&
+                         (token.value("destinationAccountId") !=
+                              expected.value("destinationAccountId") ||
+                          token.value("amountLe16Hex") !=
+                              expected.value("amountLe16Hex")))) {
                         publishReviewUnresolved(
                             requestId, QStringLiteral("ineligible"), code);
                         return;
@@ -4597,11 +4896,17 @@ void FieldWalletBackend::reconcileWalletReview(
                     setSendFeeReviewJson(QString());
                     setSendReviewError(QString());
 
-                    token.insert("initializationState", "prepared");
-                    token.remove("initializationError");
-
-                    setTokenDiscoveryJson(QString::fromUtf8(
-                        QJsonDocument(token).toJson(QJsonDocument::Compact)));
+                    if (tokenTransfer) {
+                        token.insert("state", "prepared");
+                        token.remove("code");
+                        setTokenTransferPreflightJson(QString::fromUtf8(
+                            QJsonDocument(token).toJson(QJsonDocument::Compact)));
+                    } else {
+                        token.insert("initializationState", "prepared");
+                        token.remove("initializationError");
+                        setTokenDiscoveryJson(QString::fromUtf8(
+                            QJsonDocument(token).toJson(QJsonDocument::Compact)));
+                    }
 
                     publishReviewUnresolved(
                         requestId, QStringLiteral("restored"), code);
@@ -4748,6 +5053,20 @@ void FieldWalletBackend::executeTokenInitialization(QString attemptId)
     executePreparedTransaction(attemptId, requestId, true);
 }
 
+void FieldWalletBackend::executeTokenTransfer(QString attemptId)
+{
+    QJsonObject transfer;
+    if (!parseObject(tokenTransferPreflightJson(), transfer))
+        return;
+    bool validId = false;
+    const auto requestId = transfer.value("requestId")
+        .toString().toULongLong(&validId);
+    if (!validId || requestId == 0 || requestId > 9007199254740991ULL ||
+        transfer.value("requestId") != QString::number(requestId))
+        return;
+    executePreparedTransaction(attemptId, requestId, true);
+}
+
 void FieldWalletBackend::executeWalletSend(
     QString attemptId,
     qulonglong requestId)
@@ -4864,7 +5183,9 @@ void FieldWalletBackend::executePreparedTransaction(
         return;
     }
 
-    const bool tokenRequest =
+    const bool tokenTransfer =
+        prepared.value("kind").toString() == "token_transfer";
+    const bool tokenRequest = tokenTransfer ||
         prepared.value("kind").toString() == "token_initialize_holding";
 
     if (tokenOperation != tokenRequest ||
@@ -4876,11 +5197,17 @@ void FieldWalletBackend::executePreparedTransaction(
     if (tokenOperation) {
         QJsonObject token;
 
-        if (!parseObject(tokenDiscoveryJson(), token) ||
-            token.value("state").toString() != "ready" ||
-            token.value("initializationState").toString() != "prepared" ||
-            token.value("holdingStatus").toString() != "not_initialized" ||
-            token.value("programVerified") != QJsonValue(true) ||
+        if (!parseObject(tokenTransfer
+                ? tokenTransferPreflightJson() : tokenDiscoveryJson(), token) ||
+            (tokenTransfer
+                ? token.value("state") != "prepared" ||
+                  token.value("destinationAccountId") !=
+                      prepared.value("destinationAccountId") ||
+                  token.value("amountLe16Hex") != prepared.value("amountLe16Hex")
+                : token.value("state") != "ready" ||
+                  token.value("initializationState") != "prepared" ||
+                  token.value("holdingStatus") != "not_initialized" ||
+                  token.value("programVerified") != QJsonValue(true)) ||
             token.value("previewSupported") != QJsonValue(true) ||
             token.value("executionSupported") != QJsonValue(true) ||
             token.value("requestId") != prepared.value("requestId") ||
@@ -5195,26 +5522,67 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         const QString outcome = r.value(QStringLiteral("outcome")).toString();
         const QString hash = r.value(QStringLiteral("txHash")).toString();
         const QString amount = r.value(QStringLiteral("amountLe16Hex")).toString();
+        const QJsonValue kindValue = r.value(QStringLiteral("kind"));
+        const QString kind = kindValue.toString();
+        const bool tokenInitialization = kind == QStringLiteral("token_initialize_holding");
+        const bool tokenTransfer = kind == QStringLiteral("token_transfer");
+        static const QStringList kNativeKinds = {
+            QStringLiteral("public_native_transfer"),
+            QStringLiteral("private_to_public_native_transfer"),
+            QStringLiteral("public_to_owned_private_native_transfer"),
+            QStringLiteral("private_to_owned_private_native_transfer")};
+        const QString destination = r.value(QStringLiteral("destinationAccountId")).toString();
+        const QString definition = r.value(QStringLiteral("tokenDefinitionId")).toString();
+        const QString program = r.value(QStringLiteral("tokenProgramId")).toString();
+        const QJsonValue unverifiedValue = r.value(QStringLiteral("unverifiedTxHash"));
+        const QString unverifiedHash = unverifiedValue.toString();
+        const bool tokenAmount = amount.size() == 32 &&
+            amount != QString(32, QLatin1Char('0')) &&
+            std::all_of(amount.cbegin(), amount.cend(), [](QChar ch) {
+                return (ch >= '0' && ch <= '9') ||
+                       (ch >= 'a' && ch <= 'f');
+            });
+        const bool validRoute = tokenInitialization
+            ? r.value(QStringLiteral("destinationAccountId")).isString() &&
+              r.value(QStringLiteral("amountLe16Hex")).isString() &&
+              destination.isEmpty() && amount.isEmpty() &&
+              isHex64(definition) && isHex64(program) &&
+              definition != program
+            : tokenTransfer
+                ? isHex64(destination) && tokenAmount &&
+                  isHex64(definition) && isHex64(program) &&
+                  destination != definition && destination != program &&
+                  definition != program &&
+                  destination != r.value(QStringLiteral("accountId")).toString()
+                : (kindValue.isUndefined() || kNativeKinds.contains(kind)) &&
+                  isHex64(destination) && amount.size() == 32 &&
+                  definition.isEmpty() && program.isEmpty();
 
         if (!value.isObject() || !id.isDouble() || id.toDouble() < 1 ||
             !kOutcomes.contains(outcome) ||
             !isHex64(r.value(QStringLiteral("accountId")).toString()) ||
-            !isHex64(r.value(QStringLiteral("destinationAccountId")).toString()) ||
-            amount.size() != 32 ||
+            !validRoute ||
             !r.value(QStringLiteral("txHash")).isString() ||
             (!hash.isEmpty() && !isHex64(hash)) ||
             !r.value(QStringLiteral("pollable")).isBool() ||
-            (r.value(QStringLiteral("pollable")).toBool() && hash.isEmpty()))
+            (r.value(QStringLiteral("pollable")).toBool() && hash.isEmpty()) ||
+            (!unverifiedValue.isUndefined() && !unverifiedValue.isString()) ||
+            (!unverifiedHash.isEmpty() &&
+             (!isHex64(unverifiedHash) || outcome != QStringLiteral("indeterminate") ||
+              r.value(QStringLiteral("pollable")).toBool() || !hash.isEmpty())))
             return std::nullopt;
 
         QJsonObject shown;
         shown.insert(QStringLiteral("requestId"), QString::number(static_cast<qulonglong>(id.toDouble())));
+        shown.insert(QStringLiteral("kind"), kind);
         shown.insert(QStringLiteral("outcome"), outcome);
         shown.insert(QStringLiteral("accountId"), r.value(QStringLiteral("accountId")).toString().toLower());
-        shown.insert(QStringLiteral("destinationAccountId"),
-                     r.value(QStringLiteral("destinationAccountId")).toString().toLower());
+        shown.insert(QStringLiteral("destinationAccountId"), destination.toLower());
         shown.insert(QStringLiteral("amountLe16Hex"), amount.toLower());
+        shown.insert(QStringLiteral("tokenDefinitionId"), definition.toLower());
+        shown.insert(QStringLiteral("tokenProgramId"), program.toLower());
         shown.insert(QStringLiteral("txHash"), hash.toLower());
+        shown.insert(QStringLiteral("unverifiedTxHash"), unverifiedHash.toLower());
         shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
         shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
         // A submitted private transfer whose declared fee differs from its

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "token_transfer_codec.h"
+#include "generic_public_plan.h"
 
 #include <algorithm>
 #include <optional>
@@ -9,14 +10,7 @@
 
 namespace field {
 
-struct TokenTransferPlan {
-    std::vector<std::string> account_ids;
-    std::uint64_t root_mention = 0;
-    std::vector<bool> signing_requirements;
-    std::vector<std::uint8_t> message;
-    std::string payer_account_id;
-    std::vector<std::string> actor_program_ids;
-};
+using TokenTransferPlan = GenericPublicPlan;
 
 inline std::optional<TokenTransferPlan> buildTokenTransferPlan(
     const std::string& sender,

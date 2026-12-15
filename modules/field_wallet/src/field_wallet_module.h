@@ -98,6 +98,16 @@ public:
         const std::string& amount_le16_hex,
         const std::string& expected_zone);
 
+    /// Durable wallet-owned token transfer, prepared only after the same
+    /// state checks as read-only preflight.
+    std::string wallet_prepare_token_transfer(
+        const std::string& sender,
+        const std::string& recipient,
+        const std::string& definition,
+        const std::string& program,
+        const std::string& amount_le16_hex,
+        const std::string& expected_zone);
+
     std::string wallet_discover_token(
         const std::string& account_id,
         const std::string& definition_id);
@@ -256,6 +266,9 @@ protected:
     void onContextReady() override;
 
 private:
+    const char* tokenTransferStateError(
+        const field::TransactionRequest& request,
+        const std::string& expected_zone);
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
     bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
     bool privateStateSynced();

@@ -142,6 +142,10 @@ struct State {
     QStringList tokenPreflightRequests;
     bool tokenPreflightTransportFailure = false;
     std::vector<std::function<void()>> pendingTokenPreflights;
+    QString tokenTransferPrepareReply;
+    QStringList tokenTransferPrepareRequests;
+    bool tokenTransferPrepareTransportFailure = false;
+    std::vector<std::function<void()>> pendingTokenTransferPrepares;
     QString tokenDiscoveryReply;
     QString tokenInitializationReply;
     QStringList tokenInitializationRequests;
@@ -569,6 +573,26 @@ struct TestFieldWallet {
                 return;
             }
             cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
+    void wallet_prepare_token_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& definition, const QString& program,
+        const QString& amount, const QString& zone,
+        Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.tokenTransferPrepareRequests << sender << recipient << definition
+                                       << program << amount << zone;
+        const QString reply = s.tokenTransferPrepareReply;
+        const bool fail = s.tokenTransferPrepareTransportFailure;
+        s.pendingTokenTransferPrepares.emplace_back([cb, reply, fail]() {
+            if (fail)
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+            else
+                cb(logos::AsyncResult<QString>{reply, {}});
         });
     }
 

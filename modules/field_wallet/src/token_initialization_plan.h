@@ -3,6 +3,7 @@
 #include "token_discovery.h"
 #include "token_holding_codec.h"
 #include "transaction_request_store.h"
+#include "generic_public_plan.h"
 
 #include <array>
 #include <cstdint>
@@ -12,14 +13,7 @@
 
 namespace field {
 
-struct TokenInitializationPlan {
-    std::vector<std::string> account_ids;
-    std::uint64_t root_mention = 0;
-    std::vector<bool> signing_requirements;
-    std::vector<std::uint8_t> message;
-    std::string payer_account_id;
-    std::vector<std::string> actor_program_ids;
-};
+using TokenInitializationPlan = GenericPublicPlan;
 
 inline std::optional<TokenInitializationPlan> buildTokenInitializationPlan(
     const TransactionRequest& request,

@@ -70,6 +70,7 @@ LOGOS_TEST(supported_routes_need_no_fee_ceiling_or_approval)
 {
     using Kind = field::TransactionRequestKind;
     for (const auto kind : {Kind::PublicNativeTransfer, Kind::TokenInitializeHolding,
+                            Kind::TokenTransfer,
                             Kind::PublicToOwnedPrivateNativeTransfer,
                             Kind::PrivateToOwnedPrivateNativeTransfer,
                             Kind::PrivateToPublicNativeTransfer})
@@ -79,7 +80,7 @@ LOGOS_TEST(supported_routes_need_no_fee_ceiling_or_approval)
 LOGOS_TEST(unknown_routes_fail_closed)
 {
     using Kind = field::TransactionRequestKind;
-    for (const auto kind : {Kind::TokenTransfer, static_cast<Kind>(999)})
+    for (const auto kind : {static_cast<Kind>(999)})
         LOGOS_ASSERT_FALSE(field::feeRouteSupported(field::executionFeeSafetyPolicy(kind)));
     LOGOS_ASSERT_FALSE(field::feeRouteSupported(FeeSafetyPolicy{}));
     LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", FeeSafetyPolicy{}),

@@ -12,7 +12,7 @@
 //
 // Upstream contract (docs/BASECAMP_SECURITY.md, "Transaction fees"; LEZ FFI
 // 54e5ce95b, LEZ Core 691c504):
-//   - Public fee (public transfers, shielding, token initialization): the
+//   - Public fee (public transfers, shielding, token initialization and transfer): the
 //     declared max_fee includes the tip and is an enforceable cap. Admission
 //     (lez/sequencer/core/src/fees.rs screen) requires only that the payer
 //     can fund the fee reserve, priced at the block's opening fee state and
@@ -31,8 +31,8 @@
 //     skips upstream simulation on a public submission.
 //
 // Field therefore checks, per route:
-//   - the route is one this build knows how to price (unknown kinds and
-//     token transfers fail closed: fee_route_unsupported);
+//   - the route is one this build knows how to price (unknown kinds fail
+//     closed: fee_route_unsupported);
 //   - the fee kind matches the route, the sender pays (canonical id), the
 //     tip is the u64 tip the user chose, a private fee has no public refund
 //     target, and fee at head <= reserve (<= max_fee for a public fee);
@@ -43,8 +43,10 @@
 //   - the fee-state height never moves backwards between review and final
 //     dry run (fee_state_regressed);
 //   - the sender can fund the transaction as upstream executes it:
-//     public: amount + max_fee <= public balance, the only bound that rules
+//     public native transfer: amount + max_fee <= public balance, the only bound that rules
 //     out a charged revert if base fees rise up to the reviewed maximum;
+//     token operation: max_fee <= public balance; token quantity is checked
+//     independently against the sender's token holding;
 //     private: amount + final dry-run reserve <= private balance, because
 //     upstream clamps the reserve to the balance (not to balance - amount),
 //     so a larger sum fails while proving, an outcome Field cannot classify
@@ -81,13 +83,11 @@ inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
     switch (kind) {
     case TransactionRequestKind::PublicNativeTransfer:
     case TransactionRequestKind::TokenInitializeHolding:
+    case TransactionRequestKind::TokenTransfer:
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
         return {true};
-    // Token transfers have no reviewed fee semantics in this build.
-    case TransactionRequestKind::TokenTransfer:
-        return {};
     }
     return {};
 }
@@ -375,11 +375,18 @@ inline const char* publicFeeSafetyError(
         request.kind == TransactionRequestKind::TokenInitializeHolding;
     if (token_init && !isValidTokenInitializationRequest(request))
         return "wallet_request_invalid";
+    const bool token_transfer =
+        request.kind == TransactionRequestKind::TokenTransfer;
+    if (token_transfer && !isValidTokenTransferRequest(request))
+        return "wallet_request_invalid";
 
     // Admission needs only the reserve, but a debit the balance cannot fund
     // after the fee is held reverts and still pays the fee. amount + max_fee
     // is the reviewed maximum debit; covering it rules that out.
-    const auto amount = token_init
+    // A token transfer debits the token holding, not the native fee payer.
+    // Its exact u128 token balance is checked separately against both
+    // holdings immediately before submission.
+    const auto amount = (token_init || token_transfer)
         ? std::optional<detail::u128>{0}
         : detail::parseAmountLe16Hex(request.amount_le16_hex);
     const auto balance = detail::parseU128Decimal(sender_balance);

@@ -45,10 +45,11 @@ inline constexpr bool kDeshieldingSubmissionEnabled = true;
 // is eligible for guarded testnet execution, like every other route: behind
 // the master switch and the isolated testnet submission authorization
 // (submission_gate.h, testnet_activation.h), with its reviewed fee approved
-// by the user. There is no token-specific fee ceiling. Token transfers stay
-// closed (TokenTransfer below).
+// by the user. There is no token-specific fee ceiling.
 inline constexpr bool kTokenInitializationPreviewEnabled = true;
 inline constexpr bool kTokenInitializationSubmissionEnabled = true;
+inline constexpr bool kTokenTransferPreviewEnabled = true;
+inline constexpr bool kTokenTransferSubmissionEnabled = true;
 
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.
@@ -61,7 +62,8 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
         return kTokenInitializationPreviewEnabled &&
                kTokenInitializationSubmissionEnabled;
     case TransactionRequestKind::TokenTransfer:
-        return false;
+        return kTokenTransferPreviewEnabled &&
+               kTokenTransferSubmissionEnabled;
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
         return kDeshieldingSubmissionEnabled;
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
@@ -108,6 +110,10 @@ inline const char* executionEligibilityError(
     if (request.kind == TransactionRequestKind::TokenInitializeHolding)
         return isValidTokenInitializationRequest(request)
             ? nullptr : "token_initialization_invalid";
+
+    if (request.kind == TransactionRequestKind::TokenTransfer)
+        return isValidTokenTransferRequest(request)
+            ? nullptr : "token_transfer_invalid";
 
     if (request.kind == TransactionRequestKind::PublicToOwnedPrivateNativeTransfer)
         return isValidWalletShieldingRequest(request)
