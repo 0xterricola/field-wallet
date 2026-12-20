@@ -1,7 +1,7 @@
 # Field Wallet experimental release: capability matrix
 
-Target: LEZ testnet v0.4 (`lez_core` 0.8.0 at `bffb708`, LEZ v0.4.1 at
-`3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
+Target: LEZ testnet v0.4 (official `lez_core` 0.8.1 at `6f12c25`, LEZ v0.4.1
+at `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
 Released as Testnet Preview 4 (`field-wallet-testnet-preview-4`) on `main`.
 Previews 2 and 3 (`3dc8c8f`, `cb88803`) were withdrawn; see
 `SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md`. Testnet only.
@@ -52,13 +52,30 @@ Status key:
 | Prepare public transfer | Validated | Persisted as a pending request. |
 | Fee review (dry run, nothing broadcast) | Validated | Unfunded: `fee_review_insufficient_funds`. Funded (2026-12-03): maximum fee, fee at current state, tip 0, paid by the sender; nothing broadcast. |
 | Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
-| Public native transaction submission | Validated on compatibility baseline | Ordinary testnet package submitted request #2 in Basecamp without activation variables or a monitor. On-chain inclusion remains unconfirmed. |
+| Public native transaction submission | Tested | Enabled in ordinary packages for wallet-owned public native transfers on the reviewed testnet zone. Tested on official Core 0.8.1; not yet exercised live on testnet with official Core. An earlier live testnet submission used a forked Core pin; see below. |
 | Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
 | Cancel pending request | Tested | |
 
-### Ordinary public Send validation — 2026-12-11
+### Public Send evidence
 
-Experimental testnet capability on PR #7, not a published release.
+Two separate records. Neither is a live testnet run of this code on
+official Core.
+
+**Official Core 0.8.1 (`6f12c25`), this change.** Native macOS arm64,
+pinned Qt 6.9.2:
+
+- Field Core: 340 unit, 4 isolated-build and 5 ordinary-release tests
+  passed.
+- UI backend and amount suites passed; QML: 58 passed.
+- `field_wallet` module, UI release and release security check built.
+- On a disposable local sequencer, a later development version of Field
+  Wallet on the same official Core recorded a public native transfer as
+  `included`. That run used different Field code. It does not establish
+  testnet behaviour.
+
+**Forked Core pin (`691c504`), 2026-12-11.** Experimental testnet run
+from PR #7 with a forked `lez_core` pin, not official Core and not a
+published release:
 
 - Core regression tests: 418 passed.
 - UI backend suite and 84 QML checks passed.
@@ -76,12 +93,12 @@ The submission session had an inconclusive inspector sample when lsof
 lost process visibility. No inspector listener was reported. The
 subsequent restart passed the inspector checks.
 
-The transaction remains submitted, not confirmed on-chain. Execution
+That transaction remains submitted, not confirmed on-chain. Execution
 success, actual charged fee and settlement are not established.
 
-Validation used the pinned v0.4.1 compatibility dependencies.
-Signed catalog installation and official upstream dependency alignment
-remain pending. The shared LEZ session trust boundary still applies.
+**Still pending:** a live testnet public Send from this code on official
+Core 0.8.1, and signed catalog installation. The shared LEZ session trust
+boundary still applies.
 
 ## Sync after restore
 

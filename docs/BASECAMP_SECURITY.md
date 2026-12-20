@@ -432,12 +432,15 @@ Both values are for experimental testnet use and are expected to be
 revisited before any wider release. An unset or malformed value still blocks
 execution (`fee_policy_unapproved`). The approved policy does not open
 execution on its own: the master submission switch
-(`kTransactionSubmissionEnabled`) stays closed, and `wallet_status` reports
-it as the remaining blocker (`submission_disabled`).
+(`kTransactionSubmissionEnabled`) must also be open. It is open only in the
+isolated testnet build and in the ordinary testnet release mode; any other
+build reports `submission_disabled` in `wallet_status`.
 
 Upstream contract this relies on, at LEZ Core
 `bffb7082b15a942055e7f0e0f4f847baa3d37396` and LEZ
-`347821138182b9daf09b5a8472ef003d959f51b2`:
+`347821138182b9daf09b5a8472ef003d959f51b2`. The shipped official Core
+`6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` (0.8.1) differs from that
+revision only in `flake.nix` and `metadata.json` and uses the same LEZ:
 
 | Property | Source |
 |---|---|
