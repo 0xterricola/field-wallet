@@ -50,6 +50,33 @@
 #                  (FIELD_B1_PROBE=1); DIR must be a disposable wallet copy
 #                  inside this sandbox. Otherwise the FIELD_B1_PROBE* variables
 #                  are always removed and the probe, if installed, stays inert.
+#   SANDBOX_TESTNET_SUBMISSION=1  TESTNET ONLY: an activation session for the
+#                  testnet-only submission build (testnet-submission-lgx-portable).
+#                  Requires SANDBOX_ACCESS_POLICY to be exactly
+#                  policies/lez-core-field-only.json and no operator client
+#                  (logosctl) running. Creates the marked disposable wallet root
+#                  <SANDBOX_DIR>/disposable and sets, for Basecamp only,
+#                  FIELD_WALLET_V04_DISPOSABLE_ROOT to it and
+#                  FIELD_WALLET_TESTNET_SUBMISSION_ZONE to the reviewed lez-testnet
+#                  zone. Fails the session on: a missing policy installation line,
+#                  any access-policy denial, any installed module other than Field
+#                  that depends on lez_core or field_wallet, the JSON-RPC Bridge,
+#                  any TCP listener in Basecamp's process tree, or an operator
+#                  client seen while Basecamp runs. In every other session both
+#                  variables are removed from Basecamp's environment.
+#                  Live isolation checkpoint: each launch gets a fresh session
+#                  nonce (FIELD_WALLET_TESTNET_SESSION) and any earlier
+#                  authorization is deleted. Field's core refuses submission
+#                  until this script, while Basecamp runs, writes an owner-only
+#                  <disposable>/.field-wallet-testnet-authorization for that
+#                  nonce after a check in which the policy is installed, no
+#                  denial is logged, the profile holds only Field and LEZ Core,
+#                  Basecamp is fully visible to lsof, no TCP listener or
+#                  inspector port exists, no logosctl runs and no process
+#                  outside Basecamp holds profile or wallet files. It renews it
+#                  every check (about 5 s; the core treats it as stale after
+#                  15 s) and revokes it for the rest of the session on any
+#                  violation, when Basecamp ends and when this script exits.
 # Without EXPECT_OPS the session is reported as runtime-only: it proves that
 # Field loads and answers, not that any wallet operation ran.
 #
@@ -224,6 +251,85 @@ if [ -n "${SANDBOX_ACCESS_POLICY:-}" ]; then
   BCARGS+=(--access-policy "$SBX/access-policy-$SESSION.json")
   note "access policy for this session: $(tr -d '\n ' < "$SBX/access-policy-$SESSION.json")"
 fi
+# Testnet activation session (see the header). Fails closed before launch.
+TESTNET_ZONE=52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb
+FIELD_ONLY_POLICY="$WT/scripts/basecamp/policies/lez-core-field-only.json"
+TESTNET_ENV=()
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  [ -n "${SANDBOX_ACCESS_POLICY:-}" ] && python3 "$CHECKS" same-policy "$SANDBOX_ACCESS_POLICY" "$FIELD_ONLY_POLICY" ||
+    die "SANDBOX_TESTNET_SUBMISSION needs SANDBOX_ACCESS_POLICY=$FIELD_ONLY_POLICY"
+  pgrep -fl logosctl > "$SBX/operators-before.txt" 2>/dev/null &&
+    die "an operator client (logosctl) is running; stop it first: $(tr '\n' ' ' < "$SBX/operators-before.txt")"
+  DROOT="$SBX/disposable"
+  if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
+  [ -L "$DROOT" ] && die "disposable root is a symlink: $DROOT"
+  printf 'field-wallet-v04-disposable\n' > "$DROOT/.field-wallet-v04-disposable"
+  # Live isolation checkpoint (src/testnet_activation.h): a fresh nonce binds
+  # authorization to this Basecamp launch; any earlier checkpoint is removed,
+  # and nothing authorizes submission until this session's live checks pass.
+  TESTNET_SESSION="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  [ ${#TESTNET_SESSION} = 32 ] || die "could not generate a session nonce"
+  AUTH="$DROOT/.field-wallet-testnet-authorization"
+  rm -f "$AUTH" "$DROOT"/.field-wallet-testnet-authorization.* || die "cannot remove a previous checkpoint"
+  [ -e "$AUTH" ] && die "a previous checkpoint could not be removed: $AUTH"
+  : > "$SBX/testnet-monitor.txt"
+  TESTNET_ENV=(FIELD_WALLET_V04_DISPOSABLE_ROOT="$DROOT" FIELD_WALLET_TESTNET_SUBMISSION_ZONE="$TESTNET_ZONE"
+               FIELD_WALLET_TESTNET_SESSION="$TESTNET_SESSION")
+  note "TESTNET ONLY: submission environment enabled for this session (disposable root ${DROOT#$SBX/}, zone ${TESTNET_ZONE:0:12}…, session ${TESTNET_SESSION:0:8}…)"
+fi
+# --- testnet authorization (begin; sourced by tests/test_testnet_session.py) ---
+# Authorization state for the testnet monitor: never issued before the first
+# live checkpoint passes; revoked for the rest of the session on a violation,
+# when Basecamp ends, and when this script exits for any reason.
+# If a revocation cannot be written, the monitor ends the Basecamp session and
+# exits at once: the authorization names this script's process id, so Field's
+# core refuses it as soon as this process is gone (testnet_isolation_monitor_
+# lost), without waiting for the heartbeat to expire.
+AUTH_ISSUED=0; AUTH_REVOKED=0; AUTH_FIRST=""; AUTH_LAST=""; AUTH_FAILED=0
+tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
+auth_write() {  # STATE CHECK; returns nonzero if the state was not written
+  [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
+  local rc=0
+  python3 "$CHECKS" authorization-write "$AUTH" "$TESTNET_SESSION" "$1" "$$" "${BC:-0}" "$2" || rc=$?
+  [ $rc = 0 ] || echo "$(date +%T) could not write authorization state $1 (status $rc)" >> "$SBX/testnet-monitor.txt"
+  return $rc
+}
+session_kill_now() {  # end Basecamp and every process it started, at once
+  [ -n "${BC:-}" ] || return 0
+  local all p
+  # Capture the whole tree first (children re-parent once Basecamp dies),
+  # then SIGKILL it with no grace period: this path runs only when a
+  # revocation could not be written, and nothing may keep running then.
+  all="$(tree "$BC")"
+  for p in $all; do kill -KILL "$p" 2>/dev/null; done
+  return 0
+}
+auth_fail_closed() {  # REASON: a revocation could not be persisted
+  AUTH_FAILED=1; AUTH_REVOKED=1
+  trap - EXIT INT TERM HUP
+  # Kill first, report afterwards: the monitor must not outlive this point by
+  # more than the time it takes to log and exit.
+  session_kill_now
+  echo "$(date +%T) FAIL-CLOSED: revocation not persisted ($1); Basecamp killed, monitor exiting" >> "$SBX/testnet-monitor.txt" 2>/dev/null
+  echo "FAIL  testnet: revocation could not be written ($1); Basecamp killed and the monitor exits so Field's core refuses at once" >&2
+  exit 3
+}
+auth_revoke() {  # REASON
+  [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] || return 0
+  [ $AUTH_FAILED = 0 ] || return 0
+  auth_write revoked "${checks:-0}" || auth_fail_closed "$1"
+  if [ $AUTH_REVOKED = 0 ]; then
+    AUTH_REVOKED=1; echo "$(date +%T) REVOKED: $1" >> "$SBX/testnet-monitor.txt"
+  fi
+}
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  trap 'auth_revoke "monitor exited"' EXIT
+  # Signals reach the EXIT handler instead of ending the monitor silently.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+fi
+# --- testnet authorization (end) ---
 DISPLAY_MODE="${SANDBOX_DISPLAY_SETTINGS:-override}"
 DISPLAY_ENV=(FIELD_WALLET_SETTINGS_FILE="$PROFILE/field_wallet_ui-display.ini")
 case "$DISPLAY_MODE" in
@@ -243,8 +349,10 @@ if [ -n "${SANDBOX_B1_PROBE_FIXTURE:-}" ]; then
   PROBE_ENV=(FIELD_B1_PROBE=1 FIELD_B1_PROBE_FIXTURE="$SANDBOX_B1_PROBE_FIXTURE" FIELD_B1_PROBE_PASSWORD="$SANDBOX_B1_PROBE_PASSWORD")
   note "TEST ONLY: field_b1_probe enabled for this session (fixture ${SANDBOX_B1_PROBE_FIXTURE#$SBX/})"
 fi
-env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
-    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} \
+env -u LOGOS_ACCOUNTS_LEZ_PAYER -u FIELD_WALLET_SETTINGS_FILE -u FIELD_B1_PROBE -u FIELD_B1_PROBE_FIXTURE -u FIELD_B1_PROBE_PASSWORD \
+    -u FIELD_WALLET_TESTNET_SUBMISSION_ZONE -u FIELD_WALLET_V04_DISPOSABLE_ROOT -u FIELD_WALLET_TESTNET_SESSION -u LOGOS_ACCESS_POLICY \
+    HOME="$SBX/home" LOGOS_USER_DIR="$PROFILE" LEE_WALLET_HOME_DIR="$SBX/lee-home" \
+    FIELD_WALLET_DIAGNOSTICS=basic ${DISPLAY_ENV[@]+"${DISPLAY_ENV[@]}"} ${PROBE_ENV[@]+"${PROBE_ENV[@]}"} ${TESTNET_ENV[@]+"${TESTNET_ENV[@]}"} \
     "$EXE" "${BCARGS[@]}" > "$LOG" 2>&1 &
 BC=$!
 
@@ -274,7 +382,6 @@ else
 fi
 
 # --- fail-closed inspector check while Basecamp runs ---
-tree() { echo "$1"; local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; }
 ifaddrs() { ifconfig 2>/dev/null | awk '/^[a-z0-9]+:/{u=($0~/UP/&&$0!~/LOOPBACK/)} u&&$1=="inet"{print $2} u&&$1=="inet6"&&$2!~/^fe80/{sub(/%.*/,"",$2);print $2}'; }
 probe() { python3 - "$1" 3768 <<'PY'
 import socket, sys
@@ -288,23 +395,63 @@ PY
 checks=0; insp_fail=0; visible=0
 while kill -0 $BC 2>/dev/null; do
   pids="$(tree $BC | tr '\n' ',' | sed 's/,$//')"
+  it_visible=0; it_insp=0
   if "$(command -v lsof)" -nP -w -a -p "$pids" -F p 2>"$SBX/lsof.err" | grep -qx "p$BC" && [ ! -s "$SBX/lsof.err" ]; then
-    visible=1
+    visible=1; it_visible=1
   else
     insp_fail=1; echo "$(date +%T) lsof cannot see Basecamp: $(cat "$SBX/lsof.err")" >> "$SBX/inspector.txt"
   fi
   out="$(lsof -nP -w -a -p "$pids" -iTCP:3768 -sTCP:LISTEN 2>&1)"; rc=$?
-  if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
-  elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
+  if [ $rc = 0 ] && [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) LISTEN 3768: $out" >> "$SBX/inspector.txt"
+  elif [ $rc != 1 ] || [ -n "$out" ]; then insp_fail=1; it_insp=1; echo "$(date +%T) lsof error rc=$rc: $out" >> "$SBX/inspector.txt"; fi
   for a in 127.0.0.1 ::1 $(ifaddrs); do
-    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
+    r="$(probe "$a")"; [ "$r" = refused ] || { insp_fail=1; it_insp=1; echo "$(date +%T) $a:3768 $r" >> "$SBX/inspector.txt"; }
   done
-  lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 >> "$SBX/listeners-seen.txt"
+  it_listeners="$(lsof -nP -w -a -p "$pids" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2)"
+  [ -n "$it_listeners" ] && printf '%s\n' "$it_listeners" >> "$SBX/listeners-seen.txt"
   ps -o pid=,command= -p "$pids" 2>/dev/null >> "$SBX/processes-seen.txt"
+  it_operators="$(pgrep -fl logosctl 2>/dev/null)"
+  [ -n "$it_operators" ] && printf '%s\n' "$it_operators" >> "$SBX/operators-seen.txt"
   lsof -nP -w -a -p "$pids" -d txt -F pn 2>/dev/null |
     awk '/^p/{pid=substr($0,2)} /^n/{print pid, substr($0,2)}' >> "$SBX/pid-libs.txt"
-  checks=$((checks + 1)); sleep 5
+  checks=$((checks + 1))
+  if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ] && [ $AUTH_REVOKED = 0 ]; then
+    # Live isolation checkpoint over this check's evidence only.
+    hard=""; soft=""
+    [ -n "$it_operators" ] && hard="$hard; operator client: $(echo $it_operators)"
+    [ -n "$it_listeners" ] && hard="$hard; TCP listener: $(printf '%s' "$it_listeners" | awk '{print $1, $9}' | tr '\n' ' ')"
+    [ $it_insp = 1 ] && hard="$hard; inspector port check failed"
+    python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials-live.txt" ||
+      hard="$hard; access-policy denial: $(head -1 "$SBX/policy-denials-live.txt")"
+    python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
+      > "$SBX/lez-competitors-live.txt" || hard="$hard; $(head -1 "$SBX/lez-competitors-live.txt")"
+    lsof -nP -w -F p +D "$PROFILE" +D "$DROOT" 2>/dev/null > "$SBX/holders-live.txt"
+    python3 "$CHECKS" foreign-holders "$SBX/holders-live.txt" $(tree $BC) $(tree $$) > "$SBX/foreign-live.txt" ||
+      hard="$hard; process outside Basecamp holds profile or wallet files: $(tr '\n' ' ' < "$SBX/foreign-live.txt")"
+    [ $it_visible = 1 ] || soft="$soft; Basecamp not fully visible to lsof"
+    grep -q 'Installing inter-module access policy:' "$LOG" || soft="$soft; access policy installation not logged"
+    # Before the first authorization, only visibility and startup may delay
+    # it; anything else, and anything at all afterwards, revokes for good.
+    if [ -n "$hard" ] || { [ -n "$soft" ] && [ $AUTH_ISSUED = 1 ]; }; then
+      auth_revoke "check $checks:${hard}${soft}"
+    elif [ -z "$soft" ]; then
+      # A renewal that cannot be written leaves an older heartbeat in place:
+      # treat it as a violation and revoke (fail closed if that fails too).
+      if auth_write authorized "$checks"; then
+        [ $AUTH_ISSUED = 1 ] || { AUTH_ISSUED=1; AUTH_FIRST=$checks; echo "$(date +%T) AUTHORIZED at check $checks" >> "$SBX/testnet-monitor.txt"; }
+        AUTH_LAST=$checks
+      else
+        auth_revoke "check $checks: authorization renewal not written"
+      fi
+    else
+      echo "$(date +%T) waiting at check $checks:$soft" >> "$SBX/testnet-monitor.txt"
+    fi
+  fi
+  # Interruptible wait: a signal reaches the EXIT handler (revocation) at
+  # once instead of after the sleep.
+  sleep 5 >/dev/null 2>&1 & wait $!
 done
+auth_revoke "Basecamp ended"
 wait $BC 2>/dev/null
 
 echo; echo "=== results" | tee -a "$REP"
@@ -441,6 +588,43 @@ for m in "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json; 
 done 2>/dev/null | sort > "$SBX/modules.txt"
 note "modules in the profile: $(tr '\n' ';' < "$SBX/modules.txt")"
 grep -q '^accounts_ui ' "$SBX/modules.txt" && fail "Accounts is installed in the sandbox (it can sign and relay; not part of this plan)"
+if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
+  grep -q 'Installing inter-module access policy:' "$LOG" &&
+    pass "testnet: Basecamp installed the access policy" || fail "testnet: no access policy installation line in the log"
+  python3 "$CHECKS" policy-denials "$LOG" > "$SBX/policy-denials.txt" &&
+    pass "testnet: no access-policy denial (no other module tried to reach LEZ Core or Field)" ||
+    fail "testnet: access-policy denials: $(tr '\n' ' ' < "$SBX/policy-denials.txt")"
+  # Installed in the sandbox profile: must be Field and LEZ Core only.
+  python3 "$CHECKS" lez-competitors "$PROFILE"/modules/*/manifest.json "$PROFILE"/plugins/*/manifest.json \
+      > "$SBX/lez-competitors.txt" &&
+    pass "testnet: no module installed in the profile other than Field can reach LEZ Core or Field" ||
+    fail "testnet: $(tr '\n' ' ' < "$SBX/lez-competitors.txt")"
+  # Bundled with the Basecamp app (cannot be removed): the policy must refuse
+  # them, and any attempt shows up as a denial above.
+  python3 "$CHECKS" lez-competitors $(find "$APP/Contents" -name manifest.json 2>/dev/null) \
+      > "$SBX/lez-competitors-bundled.txt" &&
+    pass "testnet: no module bundled with Basecamp declares LEZ Core or Field" ||
+    note "testnet: bundled modules refused by the policy: $(tr '\n' ' ' < "$SBX/lez-competitors-bundled.txt")"
+  [ -s "$SBX/listeners-seen.txt" ] &&
+    fail "testnet: TCP listeners in Basecamp's process tree: $(awk '{print $1, $9}' "$SBX/listeners-seen.txt" | sort -u | tr '\n' ';')" ||
+    pass "testnet: no TCP listener in Basecamp's process tree ($checks checks)"
+  [ -s "$SBX/operators-seen.txt" ] &&
+    fail "testnet: operator client seen while Basecamp ran: $(sort -u "$SBX/operators-seen.txt" | tr '\n' ';')" ||
+    pass "testnet: no operator client (logosctl) seen while Basecamp ran ($checks checks)"
+  if [ $AUTH_ISSUED = 1 ]; then
+    pass "testnet: live isolation checkpoint passed at check $AUTH_FIRST (last renewed at check ${AUTH_LAST:-$AUTH_FIRST})"
+  else
+    fail "testnet: the live isolation checkpoint never passed; submission was never authorized"
+  fi
+  if grep -q 'REVOKED: check' "$SBX/testnet-monitor.txt" 2>/dev/null; then
+    fail "testnet: authorization revoked during the session: $(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt")"
+  else
+    pass "testnet: authorization revoked only at the end of the session ($(grep -m1 'REVOKED' "$SBX/testnet-monitor.txt" | cut -d' ' -f3-))"
+  fi
+  wallets_outside="$(find "$SBX" -name storage.json -not -path '*/sessions/*' -not -path "$SBX/disposable/*" 2>/dev/null | sed "s#^$SBX/##")"
+  [ -z "$wallets_outside" ] && pass "testnet: every wallet in the sandbox is inside the disposable root" ||
+    note "testnet: wallets outside the disposable root (Field refuses to send from them): $(echo $wallets_outside)"
+fi
 if [ -n "${REPORT_LOG:-}" ]; then
   while IFS= read -r pat; do
     [ -n "$pat" ] || continue

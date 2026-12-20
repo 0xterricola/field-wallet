@@ -1,7 +1,7 @@
 # Field Wallet experimental release: capability matrix
 
-Target: LEZ testnet v0.4 (`lez_core` 0.8.0 at `bffb708`, LEZ v0.4.1 at
-`3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
+Target: LEZ testnet v0.4 (official `lez_core` 0.8.1 at `6f12c25`, LEZ v0.4.1
+at `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
 Released as Testnet Preview 4 (`field-wallet-testnet-preview-4`) on `main`.
 Previews 2 and 3 (`3dc8c8f`, `cb88803`) were withdrawn; see
 `SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md`. Testnet only.
@@ -52,15 +52,59 @@ Status key:
 | Prepare public transfer | Validated | Persisted as a pending request. |
 | Fee review (dry run, nothing broadcast) | Validated | Unfunded: `fee_review_insufficient_funds`. Funded (2026-12-03): maximum fee, fee at current state, tip 0, paid by the sender; nothing broadcast. |
 | Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
-| Transaction submission (any route) | Disabled | `kTransactionSubmissionEnabled = false`. |
+| Public native transaction submission | Tested | Enabled in ordinary packages for wallet-owned public native transfers on the reviewed testnet zone. Tested on official Core 0.8.1; not yet exercised live on testnet with official Core. An earlier live testnet submission used a forked Core pin; see below. |
 | Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
 | Cancel pending request | Tested | |
+
+### Public Send evidence
+
+Two separate records. Neither is a live testnet run of this code on
+official Core.
+
+**Official Core 0.8.1 (`6f12c25`), this change.** Native macOS arm64,
+pinned Qt 6.9.2:
+
+- Field Core: 340 unit, 4 isolated-build and 5 ordinary-release tests
+  passed.
+- UI backend and amount suites passed; QML: 58 passed.
+- `field_wallet` module, UI release and release security check built.
+- On a disposable local sequencer, a later development version of Field
+  Wallet on the same official Core recorded a public native transfer as
+  `included`. That run used different Field code. It does not establish
+  testnet behaviour.
+
+**Forked Core pin (`691c504`), 2026-12-11.** Experimental testnet run
+from PR #7 with a forked `lez_core` pin, not official Core and not a
+published release:
+
+- Core regression tests: 418 passed.
+- UI backend suite and 84 QML checks passed.
+- Native ARM64 Core and UI LGX packaging passed.
+- Existing pending request recovered and freshly fee-reviewed.
+- Request #2 submitted once through Field's native module interfaces.
+- Amount: 10,000 base units (self-transfer).
+- Estimated fee: 4,176; maximum fee: 6,786; tip: zero.
+- Transaction ID prefix: `698b8000ef`.
+- Restart retained the submitted request and enabled Send.
+- No duplicate execution or changes to regular wallet data.
+- Restart inspector verification: nine checks passed.
+
+The submission session had an inconclusive inspector sample when lsof
+lost process visibility. No inspector listener was reported. The
+subsequent restart passed the inspector checks.
+
+That transaction remains submitted, not confirmed on-chain. Execution
+success, actual charged fee and settlement are not established.
+
+**Still pending:** a live testnet public Send from this code on official
+Core 0.8.1, and signed catalog installation. The shared LEZ session trust
+boundary still applies.
 
 ## Sync after restore
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Incomplete-sync gate | Tested; validated live | Fee review and every transaction-preparation path are refused until a restored wallet has synced to a positive chain tip. Submission is disabled regardless of sync state. |
+| Incomplete-sync gate | Tested; validated live | Fee review and every transaction-preparation path are refused until a restored wallet has synced to a positive chain tip. Submission remains subject to the release and execution gates. |
 
 ## Activity and status
 
@@ -76,13 +120,13 @@ Status key:
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Approval controls are inert while submission is disabled. |
+| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Provider execution remains disabled by the eligibility policy. |
 | Wallet Provider SDK package | Unsupported | Not yet packaged or documented for third-party developers. |
 | dApp connection and approval interface | Unsupported | Not yet implemented beyond inert controls. |
 | Fungible tokens | Unsupported | Codec helpers exist but are not connected to balances, transfers or the interface. |
 | Wallet CLI | Unsupported | Not yet implemented. |
 | Basecamp runtime integration and catalog installation | Unsupported | Not verified. |
-| Provider and approval execution | Disabled | Same master switch. |
+| Provider and approval execution | Disabled | Execution eligibility explicitly refuses provider-originated requests. |
 
 ## Privacy and diagnostics
 
