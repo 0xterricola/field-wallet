@@ -60,6 +60,16 @@ Item {
         // provider approval path counted by executes.
         property bool walletExecutionAvailable: false
         property bool walletShieldingAvailable: false
+        property bool walletPrivateTransferAvailable: false
+        property bool walletDeshieldingAvailable: false
+        property string remoteActivityJson: ""
+        property string remoteActivityError: ""
+        property string remoteActivitySyncStatus: ""
+        property bool remoteActivityBusy: false
+        property int remoteActivitySyncs: 0
+        function refreshRemoteActivity() {}
+        function syncRemoteActivity(first) { remoteActivitySyncs++ }
+        function rescanRemoteActivity(first) { remoteActivitySyncs++ }
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -171,7 +181,8 @@ Item {
         function syncPrivateBalance() { privateSyncs++ }
         function refreshKeycard() {}
         function refreshApprovals() {}
-        function refreshPendingWalletTransactions() {}
+        property int pendingRefreshes: 0
+        function refreshPendingWalletTransactions() { pendingRefreshes++ }
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
@@ -261,6 +272,8 @@ Item {
             fakeBackend.openAttempts = 0
             fakeBackend.walletExecutionAvailable = false
             fakeBackend.walletShieldingAvailable = false
+            fakeBackend.walletPrivateTransferAvailable = false
+            fakeBackend.walletDeshieldingAvailable = false
             fakeBackend.privateSyncs = 0
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
@@ -297,6 +310,193 @@ Item {
             fakeBackend.sendExecuteOutcome = ""
             send.executeAttempt = ""
             send.close()
+        }
+        function pendingEntry(id, account, outcome) {
+            return {requestId: String(id), accountId: account, destinationAccountId: "22".repeat(32),
+                    amountLe16Hex: "01" + "00".repeat(15), outcome: outcome, txHash: "",
+                    pollable: false, feeReviewed: false}
+        }
+        function test_primaryActionsAreEqualThirdsAboveAssets() {
+            var row = findChild(view, "primaryActions")
+            var send = findChild(view, "sendButton")
+            var receive = findChild(view, "receiveButton")
+            var requests = findChild(view, "requestsButton")
+            verify(send.visible && receive.visible && requests.visible)
+            compare(findChild(view, "bridgeButton"), null)
+            tryVerify(function() { return send.width > 0 })
+            fuzzyCompare(receive.width, send.width, 1)
+            fuzzyCompare(requests.width, send.width, 1)
+            // No gap: the three tiles and two spacings fill the row.
+            fuzzyCompare(send.width * 3 + row.spacing * 2, row.width, 2)
+            fuzzyCompare(requests.x + requests.width, row.width, 2)
+            var assets = findChild(view, "assetsPanel")
+            verify(row.mapToItem(view, 0, row.height).y <= assets.mapToItem(view, 0, 0).y)
+            // The connection status no longer shares the row.
+            verify(findChild(view, "coreConnectionStatus").mapToItem(view, 0, 0).y
+                   >= row.mapToItem(view, 0, row.height).y)
+        }
+        function test_requestsStayVisibleButDisabledWhenEmpty() {
+            var requests = findChild(view, "requestsButton")
+            var label = findChild(view, "requestsButtonLabel")
+            verify(requests.visible)
+            verify(!requests.enabled)
+            verify(requests.opacity < 1)
+            compare(label.text, "≡  Requests")
+            compare(requests.Accessible.description, "No pending wallet requests")
+            // Requests of another account, or not pending, do not count.
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                pendingEntry(1, "bbbbbbbbbbbbbbbb", "pending"),
+                pendingEntry(2, "aaaaaaaaaaaaaaaa", "submitted"),
+                pendingEntry(3, "aaaaaaaaaaaaaaaa", "indeterminate")])
+            verify(!requests.enabled)
+            compare(label.text, "≡  Requests")
+            mouseClick(requests)
+            verify(!findChild(view, "sendDialog").opened)
+        }
+        function test_requestsOpenTheWalletsPendingRequests() {
+            var requests = findChild(view, "requestsButton")
+            var send = findChild(view, "sendDialog")
+            fakeBackend.pendingRefreshes = 0
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                pendingEntry(4, "AAAAAAAAAAAAAAAA", "pending"),
+                pendingEntry(5, "aaaaaaaaaaaaaaaa", "pending")])
+            tryCompare(requests, "enabled", true)
+            compare(requests.opacity, 1)
+            compare(findChild(view, "requestsButtonLabel").text, "≡  Requests · 2")
+            compare(requests.Accessible.description, "2 pending wallet requests")
+            mouseClick(requests)
+            tryCompare(send, "opened", true)
+            compare(send.accountId, "aaaaaaaaaaaaaaaa")
+            compare(fakeBackend.pendingRefreshes, 1)
+            // Nothing is prepared, reviewed or executed by opening Requests.
+            compare(fakeBackend.reviews, 0)
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+            send.close()
+            tryCompare(send, "opened", false)
+            // An unproven chain sync disables Requests exactly as it disables Send.
+            fakeBackend.syncIncomplete = true
+            tryCompare(requests, "enabled", false)
+            verify(!findChild(view, "sendButton").enabled)
+            fakeBackend.syncIncomplete = false
+        }
+        function test_primaryActionsShowHoverAndKeyboardFocus() {
+            var send = findChild(view, "sendButton")
+            var receive = findChild(view, "receiveButton")
+            var dialog = findChild(view, "receiveDialog")
+            var restingFill = String(receive.background.color)
+            mouseMove(receive, receive.width / 2, receive.height / 2)
+            tryCompare(receive, "hovered", true)
+            verify(String(receive.background.color) !== restingFill)
+            verify(Qt.colorEqual(receive.background.color, "#203850")) // fieldTheme.hover
+            mouseMove(view, 2, 2)
+            tryCompare(receive, "hovered", false)
+            // Keyboard focus draws a cyan ring; mouse focus does not.
+            compare(receive.background.border.width, 1)
+            receive.forceActiveFocus(Qt.TabFocusReason)
+            verify(receive.visualFocus)
+            compare(receive.background.border.width, 2)
+            verify(Qt.colorEqual(receive.background.border.color, view.cyan))
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog, "opened", true)
+            dialog.close()
+            tryCompare(dialog, "opened", false)
+            send.forceActiveFocus(Qt.TabFocusReason)
+            verify(send.visualFocus)
+            compare(send.background.border.width, 2)
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(!receive.visualFocus)
+            compare(receive.background.border.width, 1)
+        }
+        function test_privacyToggleIsAnEyeAndNeverLocksTheWallet() {
+            var button = findChild(view, "privacyButton")
+            var icon = findChild(view, "privacyIcon")
+            compare(icon.glyph, "eye")
+            compare(button.Accessible.name, "Hide wallet contents")
+            compare(button.Accessible.description, "Visual privacy only. Does not lock the wallet.")
+            var opens = fakeBackend.opens
+            mouseClick(button)
+            tryCompare(view, "privacyMode", true)
+            compare(icon.glyph, "eye-off")
+            compare(button.Accessible.name, "Show wallet contents")
+            // The wallet session is unchanged: still open, nothing reopened.
+            compare(view.walletState, "open")
+            compare(fakeBackend.walletState, "open")
+            compare(fakeBackend.opens, opens)
+            mouseClick(button)
+            tryCompare(view, "privacyMode", false)
+            compare(icon.glyph, "eye")
+        }
+        function test_privacyToggleWorksFromTheKeyboardAndHoldsFocus() {
+            var button = findChild(view, "privacyButton")
+            var receive = findChild(view, "receiveButton")
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(!button.activeFocus)
+            verify(button.border.width < 2)     // no focus ring without focus
+            mouseMove(button, button.width / 2, button.height / 2)
+            tryVerify(function() { return button.border.width === 1 })   // hover outline
+            button.forceActiveFocus(Qt.TabFocusReason)
+            verify(button.activeFocus)
+            compare(button.border.width, 2)
+            verify(Qt.colorEqual(button.border.color, view.cyan))
+            keyClick(Qt.Key_Space)
+            tryCompare(view, "privacyMode", true)
+            // Hidden controls cannot be reached with Tab.
+            keyClick(Qt.Key_Tab)
+            verify(button.activeFocus)
+            keyClick(Qt.Key_Backtab)
+            verify(button.activeFocus)
+            keyClick(Qt.Key_Return)
+            tryCompare(view, "privacyMode", false)
+            // Turning privacy on from anywhere moves focus to the toggle.
+            receive.forceActiveFocus(Qt.TabFocusReason)
+            view.privacyMode = true
+            verify(button.activeFocus)
+            view.privacyMode = false
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(button.border.width < 2)
+        }
+        function test_menusUseFieldDarkStatesAndKeyboardFocus() {
+            var add = findChild(view, "addAccountButton")
+            add.forceActiveFocus(Qt.TabFocusReason)
+            compare(add.background.border.width, 2)
+            verify(Qt.colorEqual(add.background.border.color, view.cyan))
+            findChild(view, "receiveButton").forceActiveFocus(Qt.MouseFocusReason)
+            add.forceActiveFocus(Qt.MouseFocusReason)
+            compare(add.background.border.width, 1)
+            var menu = findChild(view, "addAccountMenu")
+            menu.open()
+            tryCompare(menu, "opened", true)
+            verify(Qt.colorEqual(menu.background.color, view.panel))
+            var item = findChild(view, "createPublicAccountAction")
+            verify(Qt.colorEqual(item.background.color, "transparent"))
+            mouseMove(item, item.width / 2, item.height / 2)
+            tryVerify(function() { return item.hovered || item.highlighted })
+            verify(Qt.colorEqual(item.background.color, "#203850"))   // fieldTheme.hover, never a light fill
+            verify(Qt.colorEqual(item.contentItem.color, view.primary))
+            // Arrow keys move a cyan focus ring through the menu.
+            mouseMove(view, 2, 2)
+            keyClick(Qt.Key_Down)
+            var focused = null
+            tryVerify(function() {
+                for (var i = 0; i < menu.count; ++i)
+                    if (menu.itemAt(i).activeFocus) { focused = menu.itemAt(i); return true }
+                return false
+            })
+            compare(focused.background.border.width, 1)
+            verify(Qt.colorEqual(focused.background.border.color, view.cyan))
+            verify(Qt.colorEqual(focused.background.color, "#203850"))
+            menu.close()
+            tryCompare(menu, "opened", false)
+            compare(fakeBackend.publicCreates, 0)
+            // The selected account carries the check mark.
+            var accounts = findChild(view, "accountMenu")
+            accounts.open()
+            tryCompare(accounts, "opened", true)
+            verify(accounts.itemAt(0).checked)
+            verify(accounts.itemAt(0).indicator.visible)
+            compare(accounts.itemAt(0).indicator.text, "✓")
+            accounts.close()
         }
         function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
             var panel = findChild(view, "accountSummaryPanel")
@@ -1006,13 +1206,17 @@ Item {
             tryVerify(function() { return !view.approvalVisible })
         }
         function test_executionCapabilityMirrorsTheCorePolicy() {
-            // Only wallet-originated, software-signed public transfers are
-            // ever executable, and nothing is while submission is disabled.
+            // Only wallet-originated, software-signed sends are ever
+            // executable, and nothing is while submission is disabled.
             verify(view.executionPolicyAllows("wallet", "public", "software"))
             verify(!view.executionPolicyAllows("provider", "public", "software"))
             verify(!view.executionPolicyAllows("wallet", "public", "keycard"))
             verify(!view.executionPolicyAllows("wallet", "public", "unknown"))
-            verify(!view.executionPolicyAllows("wallet", "private", "software"))
+            // A private software sender is allowed; its route is checked on
+            // the prepared request (owned recipients only).
+            verify(view.executionPolicyAllows("wallet", "private", "software"))
+            verify(!view.executionPolicyAllows("provider", "private", "software"))
+            verify(!view.executionPolicyAllows("wallet", "private", "keycard"))
             verify(!view.executionPolicyAllows("wallet", "deshielded", "software"))
             verify(!view.executionPolicyAllows("wallet", "", "software"))
             verify(!view.executionPolicyAllows("wallet", undefined, "software"))
@@ -1068,7 +1272,10 @@ Item {
                 signingSource: "software", status: "pending"})
             findChild(view, "sendMaxFeeField").text = "1200"
             fakeBackend.sendFeeReviewJson = publicReview("1200")
-            tryVerify(function() { return send.feeReview !== null })
+            // From a private account a public request is never the prepared
+            // route, so there is no review to wait for.
+            if (send.accountKind === "public")
+                tryVerify(function() { return send.feeReview !== null })
             return send
         }
         function test_shieldingConfirmationRequiresExplicitCapability() {
@@ -1127,6 +1334,100 @@ Item {
             }
         }
 
+        function test_networkActivityIsShownApartFromLocalRequests() {
+            var coverage = findChild(view, "remoteActivityCoverage")
+            var sync = findChild(view, "remoteActivitySyncButton")
+            var rescan = findChild(view, "remoteActivityRescanButton")
+            fakeBackend.remoteActivityJson = ""
+            verify(coverage.text.indexOf("Network history unavailable") === 0)
+
+            // Official Core: listing works, discovery does not; no sync control.
+            fakeBackend.remoteActivityJson = JSON.stringify({ok: true,
+                source: "persisted_sequencer_observations", finality: "unproven",
+                blockZoneBinding: "unbound", completeHistory: false, zoneId: "ab".repeat(32),
+                discoverySdkAvailable: false, coverage: null, transactions: []})
+            compare(coverage.text, "No blocks scanned yet.")
+            verify(!sync.visible)
+            verify(!rescan.visible)
+
+            // With saved coverage it is labelled partial and unproven.
+            fakeBackend.remoteActivityJson = JSON.stringify({ok: true,
+                source: "persisted_sequencer_observations", finality: "unproven",
+                blockZoneBinding: "unbound", completeHistory: false, zoneId: "ab".repeat(32),
+                discoverySdkAvailable: true,
+                coverage: {firstBlock: "1", lastBlock: "32", inventoryMatches: true},
+                transactions: []})
+            verify(coverage.text.indexOf("Scanned blocks 1–32") === 0)
+            verify(coverage.text.indexOf("Partial history · Finality unproven") > 0)
+            fakeBackend.remoteActivityJson = ""
+        }
+
+        function test_privateSenderRoutesConfirmOnlyWithTheirCapabilityAndAReserve() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend("private")
+            try {
+                // From a private account, a recipient outside the wallet is
+                // not a route at all.
+                compare(send.expectedTransferKind, "")
+                verify(!send.recipientValid)
+                verify(findChild(view, "sendPrivateSourceNotice").text
+                    .indexOf("only to another of this wallet's own accounts") > 0)
+
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "private"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                compare(send.expectedTransferKind, "private_to_owned_private_native_transfer")
+                verify(send.recipientValid)
+
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "private_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                // A private reserve, which the core marks as not a maximum.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.feeReview !== null })
+                verify(send.confirmationSummary.indexOf(
+                    "Route · Private transfer to your own private account") === 0)
+                verify(send.confirmationSummary.indexOf("The reserve is not a maximum") > 0)
+                verify(send.confirmationSummary.indexOf("Maximum fee") < 0)
+
+                var executions = fakeBackend.walletExecutes
+                verify(!send.canConfirm)            // no route capability yet
+                fakeBackend.walletShieldingAvailable = true
+                verify(!send.canConfirm)            // another route's capability
+                fakeBackend.walletPrivateTransferAvailable = true
+                verify(send.canConfirm)
+
+                // A review that presents the reserve as a maximum never confirms.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: true})
+                verify(!send.canConfirm)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.canConfirm })
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions + 1)
+
+                // To an owned public account it is deshielding, with its own capability.
+                accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "public"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                compare(send.expectedTransferKind, "private_to_public_native_transfer")
+                verify(!send.canConfirm)            // prepared route no longer matches
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
         function test_shieldingNeedsExecutionAvailabilityToo() {
             // The shielding capability alone never opens confirmation.
             fakeBackend.walletExecutionAvailable = false
@@ -1164,7 +1465,7 @@ Item {
             verify(summary.text.indexOf("Network fee estimate unavailable") >= 0)
             verify(summary.text.indexOf("Estimated fee") < 0)
             verify(summary.text.indexOf("Maximum fee you approve · 1,200 base units") >= 0)
-            verify(findChild(view, "sendFeeEstimate").text.indexOf("Network fee estimate unavailable") === 0)
+            compare(send.feeRows[0].value, "Not available")   // Public Send: no estimate without signing
             verify(summary.text.indexOf("Total maximum debit · 1,456 base units") >= 0)
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
@@ -1327,6 +1628,210 @@ Item {
             accounts.push({accountId: sendRecipientId, accountKind: "private"})
             fakeBackend.accountsJson = JSON.stringify(accounts)
             tryCompare(hint, "visible", false)
+        }
+        // Rows as rendered: label, value and note of each Repeater delegate.
+        function renderedFeeRows() {
+            var repeater = findChild(view, "sendReviewRows")
+            var rows = []
+            for (var i = 0; i < repeater.count; ++i) {
+                var item = repeater.itemAt(i)
+                var row = {key: item.objectName.replace("sendReviewRow_", "")}
+                var stack = [item]
+                while (stack.length) {
+                    var node = stack.pop()
+                    if (node.objectName === "sendReviewRowLabel") row.label = node.text
+                    if (node.objectName === "sendReviewRowValue") row.value = node.text
+                    if (node.objectName === "sendReviewRowNote") row.note = node.text
+                    for (var c = 0; c < node.children.length; ++c) stack.push(node.children[c])
+                }
+                rows.push(row)
+            }
+            return rows
+        }
+        function rowKeys(rows) { return rows.map(function(r) { return r.key }).join(",") }
+        function rowByKey(rows, key) {
+            for (var i = 0; i < rows.length; ++i) if (rows[i].key === key) return rows[i]
+            return null
+        }
+        function preparePrivateRoute(send, recipientKind, kind, review) {
+            var accounts = JSON.parse(fakeBackend.accountsJson)
+            accounts.push({accountId: sendRecipientId, accountKind: recipientKind})
+            fakeBackend.accountsJson = JSON.stringify(accounts)
+            var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+            prepared.kind = kind
+            fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+            fakeBackend.sendFeeReviewJson = JSON.stringify(review)
+            tryVerify(function() { return send.feeReview !== null })
+        }
+        function test_publicSendFeeRowsShowAnEnforcedLimit() {
+            var send = openReviewedSend()
+            tryVerify(function() { return findChild(view, "sendReviewRows").count === 4 })
+            var rows = renderedFeeRows()
+            compare(rowKeys(rows), "estimate,limit,payer,debit")
+            compare(rowByKey(rows, "estimate").value, "Not available")
+            verify(rowByKey(rows, "estimate").note.indexOf("only estimate this fee by signing") > 0)
+            compare(rowByKey(rows, "limit").label, "Fee limit (enforced)")
+            compare(rowByKey(rows, "limit").value, "1,200 base units")
+            verify(rowByKey(rows, "limit").note.indexOf("can never exceed this") > 0)
+            compare(rowByKey(rows, "payer").label, "Fee payer")
+            compare(rowByKey(rows, "payer").value, "P")
+            compare(rowByKey(rows, "debit").label, "Maximum total debit")
+            compare(rowByKey(rows, "debit").value, "1,456 base units")
+            for (var i = 0; i < rows.length; ++i)
+                verify(rows[i].label.indexOf("reserve") < 0)
+            verify(findChild(view, "sendFeeReviewDetails").visible)
+            // The payer is named as this account when it is.
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", payer: "aaaaaaaaaaaaaaaa", estimateUnavailable: true,
+                limitChosenBy: "user", height: "5"})
+            tryVerify(function() { return send.feeRows.length > 2 && send.feeRows[2].value === "aaaaaaaaaaaaaaaa · this account" })
+            // Display only: nothing was reviewed, signed or executed by the rows.
+            compare(fakeBackend.signingReviews, 0)
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+            send.close()
+        }
+        function test_privateRoutesShowAFeeReserveNotALimit() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletPrivateTransferAvailable = true
+            fakeBackend.walletDeshieldingAvailable = true
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend("private")
+            try {
+                var review = {requestId: "42", kind: "private", maxCharge: "5000", tip: "0",
+                    feeAtHead: "4000", payer: "aaaaaaaaaaaaaaaa", height: "9", chargeIsMaximum: false}
+                preparePrivateRoute(send, "private", "private_to_owned_private_native_transfer", review)
+                tryVerify(function() { return findChild(view, "sendReviewRows").count === 4 })
+                var rows = renderedFeeRows()
+                compare(rowKeys(rows), "estimate,reserve,payer,debit")
+                compare(rowByKey(rows, "estimate").value, "4,000 base units")
+                compare(rowByKey(rows, "reserve").label, "Fee reserve (not a limit)")
+                compare(rowByKey(rows, "reserve").value, "5,000 base units")
+                verify(rowByKey(rows, "reserve").note.indexOf(
+                    "The fee is recalculated at submission and could be higher.") === 0)
+                compare(rowByKey(rows, "debit").label, "Amount plus reserve (not a maximum)")
+                compare(rowByKey(rows, "debit").value, "5,256 base units")
+                for (var i = 0; i < rows.length; ++i) {
+                    verify(rows[i].label.indexOf("enforced") < 0)
+                    verify(rows[i].label.indexOf("Maximum") < 0)
+                }
+                // Unchanged gate: the reserve review still confirms as before.
+                verify(send.canConfirm)
+
+                // A private review that claims to be a maximum is still shown
+                // as a reserve, and still never confirms.
+                review.chargeIsMaximum = true
+                fakeBackend.sendFeeReviewJson = JSON.stringify(review)
+                tryVerify(function() { return !send.canConfirm })
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+
+                // Deshielding to an owned public account: the same reserve rows.
+                review.chargeIsMaximum = false
+                fakeBackend.accountsJson = originalAccounts
+                preparePrivateRoute(send, "public", "private_to_public_native_transfer", review)
+                tryVerify(function() { return send.feeRows.length === 4 })
+                compare(rowKeys(send.feeRows), "estimate,reserve,payer,debit")
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+                verify(send.feeRows[1].note.indexOf("could be higher") > 0)
+            } finally {
+                fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+        function test_feeRowsNeverShowMissingValuesAsZero() {
+            fakeBackend.walletShieldingAvailable = true
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend()
+            try {
+                // A shielding review (public payer) with no estimate, limit or payer.
+                preparePrivateRoute(send, "private", "public_to_owned_private_native_transfer",
+                    {requestId: "42", kind: "public", tip: "0", height: "5"})
+                tryVerify(function() { return send.feeRows.length === 4 })
+                compare(rowKeys(send.feeRows), "estimate,limit,payer,debit")
+                for (var i = 0; i < send.feeRows.length; ++i) {
+                    compare(send.feeRows[i].value, "Not available")
+                    verify(send.feeRows[i].value.indexOf("0") < 0)
+                }
+                // With values, shielding shows its estimate and limit.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "700", maxCharge: "900", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "700 base units" })
+                compare(send.feeRows[1].value, "900 base units")
+                compare(send.feeRows[3].value, "1,156 base units")
+                // A real zero is shown as zero; only absence is "Not available".
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "0", maxCharge: "900", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "0 base units" })
+                // Malformed values are not numbers either.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "-5", maxCharge: "1e3", payer: "", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "Not available" })
+                compare(send.feeRows[1].value, "Not available")
+                compare(send.feeRows[2].value, "Not available")
+                compare(send.feeRows[3].value, "Not available")
+                // A review of unknown kind shows no limit at all.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "other",
+                    maxCharge: "900", payer: "P"})
+                tryVerify(function() { return send.feeRows.length === 1 })
+                compare(send.feeRows[0].key, "terms")
+                compare(send.feeRows[0].value, "Not available")
+                verify(!send.feeIsLimit && !send.feeIsReserve)
+                // A private review with missing values: still a reserve, never zero.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.feeIsReserve })
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+                compare(send.feeRows[0].value, "Not available")
+                compare(send.feeRows[1].value, "Not available")
+                compare(send.feeRows[3].value, "Not available")
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+        function test_unknownOutcomeKeepsItsWarningAndDropsTheFeeRows() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            tryVerify(function() { return send.feeRows.length === 4 })
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "fee_review_changed")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
+            verify(outcome.text.indexOf("Do not resend. Check Activity.") > 0)
+            // No fee row survives to suggest what was charged.
+            compare(send.feeRows.length, 0)
+            // Even if the review were still present, an unknown outcome hides it.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42", kind: "public_native_transfer",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
+            verify(send.feeReview !== null)
+            verify(send.executeFinished)
+            compare(send.feeRows.length, 0)
+            verify(outcome.text.indexOf("Do not resend. Check Activity.") > 0)
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendFeeReviewJson = ""
+            verify(!findChild(view, "sendFeeReviewDetails").visible)
+            compare(findChild(view, "sendReviewRows").count, 0)
+            // An unknown fee preview keeps its own warning too.
+            send.close()
+            var again = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
+            var notice = findChild(view, "sendReviewIndeterminate")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("Unknown outcome") === 0)
+            verify(notice.text.indexOf("check Activity") > 0)
+            compare(again.feeRows.length, 0)
+            fakeBackend.sendReviewError = ""
+            again.close()
         }
         function test_indeterminateOutcomeOffersNoRetryOrCancel() {
             fakeBackend.walletExecutionAvailable = true
@@ -1548,6 +2053,11 @@ Item {
             tryVerify(function() { return refusal.visible })
             verify(refusal.text.indexOf("would fail") >= 0)
             verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
+            fakeBackend.sendReviewError = "review: fee_review_public_actor_not_admitted"
+            tryVerify(function() { return refusal.text.indexOf("has not been admitted on chain") >= 0 })
+            verify(refusal.text.indexOf("Nothing was sent.") > 0)
+            verify(refusal.text.indexOf("first credit") < 0)    // not offered on Core 0.8.1
+            verify(!send.canConfirm)
             fakeBackend.sendReviewError = "review: fee_payer_mismatch"
             tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
         }

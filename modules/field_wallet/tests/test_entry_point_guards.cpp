@@ -383,13 +383,26 @@ LOGOS_TEST(only_the_eligible_path_can_submit_supported_transfers)
                         countOf(simulate, "lez_core.transfer_"),
                     total);
     // The eligible path takes the policy's token and permits only explicit
-    // routes: transfer_public, and transfer_shielded_owned for shielding.
+    // routes: transfer_public, and, for wallet-owned requests,
+    // transfer_shielded_owned, transfer_private_owned and transfer_deshielded.
     LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
                       kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
-    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(2));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(4));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_public("), std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_shielded_owned("),
                     std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_private_owned("),
+                    std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_deshielded("),
+                    std::size_t(1));
+    LOGOS_ASSERT_TRUE(eligible.find("!field::kPrivateTransferSubmissionEnabled") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletPrivateTransferRequest(request)") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::kDeshieldingSubmissionEnabled") !=
+                      std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletDeshieldingRequest(request)") !=
+                      std::string::npos);
     LOGOS_ASSERT_TRUE(eligible.find("!field::kShieldingSubmissionEnabled") !=
                       std::string::npos);
     LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletShieldingRequest(request)") !=

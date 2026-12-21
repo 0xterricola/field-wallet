@@ -31,7 +31,9 @@ class DevnetExclusionTests(unittest.TestCase):
 
     def test_release_packaging_builds_the_ordinary_core(self):
         package = read("scripts/basecamp/package.sh")
-        self.assertEqual(re.findall(r"nix build '([^']+)'", package), [".#lgx-portable"])
+        # Each module is built from the committed revision, always its ordinary
+        # lgx-portable output.
+        self.assertEqual(re.findall(r'nix build "([^"]+)"', package), ["$ROOT&dir=$dir#lgx-portable"])
         self.assertIn("check-lgx.sh", package)
         self.assertIn("devnet-marker-scan.sh", read("scripts/basecamp/check-lgx.sh"))
         self.assertIn("devnet-marker-scan.sh", read("scripts/release/verify-signed-lgx.sh"))

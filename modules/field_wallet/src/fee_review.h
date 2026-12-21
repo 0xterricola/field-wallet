@@ -234,6 +234,21 @@ inline std::string dryRunFailureCode(const std::string& error)
     }
 }
 
+// A simulated revert is generic unless its reason carries the text of LEZ
+// v0.4.1's UnadmittedPublicActor error ("A delivery named {actor:?}, whose
+// account is declared public but not admitted",
+// lee/state_machine/core/src/execution_state.rs:257), which the wallet copies
+// into revert_reason (lez/wallet/src/lib.rs:285-292). The error names some
+// public actor of the transaction that is not admitted; it does not by itself
+// identify which account (recipient, fee payer or another actor), so the code
+// stays neutral. Any other reason stays fee_review_would_revert.
+inline std::string revertDetailCode(const std::string& reason)
+{
+    static const std::string kUnadmitted = "whose account is declared public but not admitted";
+    return reason.find(kUnadmitted) != std::string::npos
+        ? std::string("fee_review_public_actor_not_admitted") : std::string();
+}
+
 inline FeeReviewResult parseFeeReview(const std::string& payload)
 {
     const auto doc = nlohmann::json::parse(payload, nullptr, false);
@@ -289,7 +304,8 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
     if (revert == report->end() || !(revert->is_null() || revert->is_string()))
         return {std::nullopt, FeeReviewError::MissingReport, {}};
     if (revert->is_string())
-        return {std::nullopt, FeeReviewError::WouldRevert, {}};
+        return {std::nullopt, FeeReviewError::WouldRevert,
+                revertDetailCode(revert->get<std::string>())};
 
     if (declared->kind == FeeKind::Public &&
         !detail::decimalLessOrEqual(parsed.reserve_at_head, declared->max_fee))
@@ -559,6 +575,19 @@ struct ExecutionClassification {
     std::string reason;
 };
 
+// Match the exact hash format accepted by transaction polling.
+inline bool isCanonicalTxHash(const std::string& hash)
+{
+    if (hash.size() != 64)
+        return false;
+    for (const char c : hash) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+
 // Classify a submission (dry_run = false) result.
 inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const std::string& payload)
 {
@@ -575,10 +604,16 @@ inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const
     const bool success = doc["success"].get<bool>();
     const std::string tx_hash = doc["tx_hash"].get<std::string>();
     const std::string error = doc["error"].get<std::string>();
-    const auto dry = doc.find("is_dry_run");
-    const bool is_dry_run = dry != doc.end() && dry->is_boolean() && dry->get<bool>();
+    // Preserve a valid hash for reconciliation even when the outcome is
+    // ambiguous, but never expose a malformed hash as a transaction ID.
+    if (!tx_hash.empty() && !isCanonicalTxHash(tx_hash))
+        return {ExecutionOutcome::Indeterminate, "", "invalid_result"};
 
-    if (is_dry_run) {
+    const auto dry = doc.find("is_dry_run");
+    if (dry == doc.end() || !dry->is_boolean())
+        return {ExecutionOutcome::Indeterminate, tx_hash, "invalid_result"};
+
+    if (dry->get<bool>()) {
         if (tx_hash.empty())
             return {ExecutionOutcome::Rejected, "", "dry_run_result_on_submit"};
         return {ExecutionOutcome::Indeterminate, tx_hash, "dry_run_with_tx_hash"};

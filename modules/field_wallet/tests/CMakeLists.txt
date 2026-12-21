@@ -54,6 +54,12 @@ logos_test(
         test_execution_eligibility.cpp
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
+        test_private_source_transfers.cpp
+        test_activity_reconciliation.cpp
+        test_activity_persistence.cpp
+        test_activity_native_transfer.cpp
+        test_activity_block_ingestion.cpp
+        test_activity_integration.cpp
         test_fee_preview_safety.cpp
         test_execution_availability.cpp
         test_equivalent_transfer.cpp
