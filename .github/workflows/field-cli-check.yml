@@ -54,10 +54,19 @@ jobs:
             "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$root/session"
           "$FIELD_CLI" --help > "$root/help.txt"
           grep -Fq -- '--session' "$root/help.txt"
-          "$FIELD_CLI" --session "$root/session" --timeout 30 status > "$root/status.json"
-          jq -e -s '
+          # stdout must be exactly the one result document; host and module
+          # diagnostics belong on stderr, captured separately.
+          rc=0
+          "$FIELD_CLI" --session "$root/session" --timeout 30 status \
+            > "$root/status.json" 2> "$root/status.err" || rc=$?
+          if [ "$rc" -ne 0 ] || ! jq -e -s '
             length == 1 and
             (.[0] | .ok == true and
               (.walletState | type == "string" and length > 0 and . != "open") and
               .executionAvailable == false)
-          ' "$root/status.json" > /dev/null
+          ' "$root/status.json" > /dev/null; then
+            echo "::error::closed-wallet status (exit $rc) did not print exactly one passing JSON document on stdout"
+            echo "--- stdout"; sed -n '1,40p' "$root/status.json"
+            echo "--- stderr (first 80 lines)"; sed -n '1,80p' "$root/status.err"
+            exit 1
+          fi

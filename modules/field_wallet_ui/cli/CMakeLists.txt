@@ -40,6 +40,7 @@ add_executable(field-wallet-cli
     src/main.cpp
     src/CliSession.cpp
     src/CliSession.h
+    src/JsonStdout.h
 )
 qt6_add_repc_replicas(field-wallet-cli ${CMAKE_CURRENT_SOURCE_DIR}/../src/FieldWalletBackend.rep)
 target_include_directories(field-wallet-cli PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")

@@ -4,6 +4,7 @@
 // backend's own slots; the foundation exposes no send/approval commands.
 
 #include "CliSession.h"
+#include "JsonStdout.h"
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
 
@@ -17,7 +18,15 @@
 #include <QTimer>
 #include <QtTest/QTest>
 
+#include <QFile>
+#include <QProcess>
+
+#include <cstdio>
+#include <iostream>
 #include <memory>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 using field_cli::CliSession;
 using field_cli::CommandResult;
@@ -72,6 +81,81 @@ class CliTests : public QObject {
     }
 
 private slots:
+    // Regression for the closed-wallet CI step (jq: one document required):
+    // after reserve(), only the result reaches the real stdout; output from
+    // C stdio, iostreams, raw descriptor 1 and child processes goes to stderr.
+    void jsonStdoutCarriesOnlyTheResultDocument() {
+        int out[2], err[2];
+        QVERIFY(::pipe(out) == 0 && ::pipe(err) == 0);
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::cout.flush();
+        const int savedOut = ::dup(STDOUT_FILENO), savedErr = ::dup(STDERR_FILENO);
+        QVERIFY(savedOut >= 0 && savedErr >= 0);
+        ::dup2(out[1], STDOUT_FILENO);
+        ::dup2(err[1], STDERR_FILENO);
+        ::close(out[1]);
+        ::close(err[1]);
+
+        field_cli::JsonStdout json;
+        const bool reserved = json.reserve();
+        const int reservedFd = json.fd();
+        const bool cloexec = reservedFd >= 0 && (::fcntl(reservedFd, F_GETFD) & FD_CLOEXEC);
+        std::printf("[2026-12-21 00:51:38.557] [out] [capability_module] stdio\n");
+        std::fflush(stdout);
+        std::cout << "[2026-12-21 00:51:38.558] [out] [lez_core] iostream" << std::endl;
+        (void)!::write(STDOUT_FILENO, "raw-fd-1\n", 9);
+        QProcess child;
+        child.setProcessChannelMode(QProcess::ForwardedChannels);
+        child.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("echo child-stdout")});
+        const bool childRan = child.waitForFinished(10000) && child.exitCode() == 0;
+        const bool wrote = json.write("{\"ok\":true,\"executionAvailable\":false}");
+
+        std::fflush(stdout);
+        std::cout.flush();
+        ::dup2(savedOut, STDOUT_FILENO);
+        ::dup2(savedErr, STDERR_FILENO);
+        ::close(savedOut);
+        ::close(savedErr);
+        if (reservedFd >= 0)
+            ::close(reservedFd);
+        auto drain = [](int fd) {
+            QByteArray all;
+            char buf[4096];
+            for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) > 0;)
+                all.append(buf, n);
+            ::close(fd);
+            return all;
+        };
+        const QByteArray gotOut = drain(out[0]);
+        const QByteArray gotErr = drain(err[0]);
+
+        QVERIFY(reserved);
+        QVERIFY(cloexec);
+        QVERIFY(childRan);
+        QVERIFY(wrote);
+        QCOMPARE(gotOut, QByteArray("{\"ok\":true,\"executionAvailable\":false}\n"));
+        QVERIFY(QJsonDocument::fromJson(gotOut).isObject());
+        for (const char* noise : {"[capability_module] stdio", "[lez_core] iostream", "raw-fd-1", "child-stdout"})
+            QVERIFY2(gotErr.contains(noise), noise);
+    }
+
+    // The CLI reserves stdout before the host or any module starts, and writes
+    // its result only through JsonStdout.
+    void cliReservesStdoutBeforeAnyModuleStarts() {
+        QFile f(QStringLiteral(FIELD_CLI_SRC "/main.cpp"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString src = QString::fromUtf8(f.readAll());
+        const int reserve = src.indexOf(QStringLiteral("jsonStdout.reserve()"));
+        const int parsed = src.indexOf(QStringLiteral("parser.process(app);"));
+        QVERIFY(parsed > 0 && reserve > parsed);
+        for (const char* later : {"LogosCore core(", "core.start()", "viewHost.spawn(", "core.loadModule("})
+            QVERIFY2(src.indexOf(QLatin1String(later)) > reserve, later);
+        QVERIFY(!src.contains(QStringLiteral("std::cout")));
+        QVERIFY(!src.contains(QStringLiteral("printf(")));
+        QCOMPARE(src.count(QStringLiteral("jsonStdout.write(")), 1);
+    }
+
     void initTestCase() {
         QVERIFY(settingsDir.isValid());
         QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());

@@ -16,6 +16,11 @@ Use a fresh owner-only session (never an existing Basecamp profile):
     session="$(mktemp -d)"
     ./result/bin/field-wallet-cli --session "$session" status
 
+Each command prints exactly one JSON document on stdout, so
+`... status | jq .` works. Host, module and library diagnostics, including
+the module processes' own output that the host relays, go to stderr. `--help`
+prints its text on stdout.
+
 For inspection of an existing disposable wallet only, place the password in a
 regular owner-only file and use host options before the command:
 
