@@ -117,9 +117,13 @@
           cp ${pins} $out/share/FIELD_WALLET_DEVNET_PINS.json
           chmod 0444 $out/share/FIELD_WALLET_LOCAL_DEVNET $out/share/FIELD_WALLET_DEVNET_PINS.json'';
         };
+      # Systems with a CLI package, and the .lgx variant each one installs.
+      cliVariants = { aarch64-darwin = "darwin-arm64"; x86_64-linux = "linux-amd64"; };
+      cliSystem = system: cliVariants ? ${system};
       cliWith = system: { name, portableField, extra }:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          variant = cliVariants.${system};
           portableHost = standalone.inputs.logos-liblogos.packages.${system}.portable;
           portableLez = inputs.field_wallet.inputs.lez_core.packages.${system}.lgx-portable;
         in pkgs.runCommand name { nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.python3 ]; } ''
@@ -137,7 +141,7 @@
             test -n "$lgx"
             x=$(mktemp -d)
             tar -xzf "$lgx" -C "$x"
-            v="$x/variants/darwin-arm64"
+            v="$x/variants/${variant}"
             test -d "$v"
             mkdir -p "$out/share/modules/$name"
             cp "$x/manifest.json" "$out/share/modules/$name/"
@@ -166,7 +170,7 @@
             release = release system;
             release-launcher-test = launcherTest system;
             release-security-check = securityCheck system;
-          } // lib.optionalAttrs (system == "aarch64-darwin" && releaseFor system != null) {
+          } // lib.optionalAttrs (cliSystem system && releaseFor system != null) {
             cli = cliFor system;
             cli-devnet = cliDevnetFor system;
           })
@@ -179,7 +183,7 @@
               type = "app";
               program = "${release system}/bin/field-wallet-testnet";
             };
-          } // lib.optionalAttrs (system == "aarch64-darwin" && releaseFor system != null) {
+          } // lib.optionalAttrs (cliSystem system && releaseFor system != null) {
             cli = {
               type = "app";
               program = "${cliFor system}/bin/field-wallet-cli";
