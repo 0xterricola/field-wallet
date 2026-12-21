@@ -313,13 +313,19 @@ LOGOS_TEST(shielding_fee_policy_has_no_wallet_chosen_limits) {
 LOGOS_TEST(shielding_fee_policy_refuses_unsupported_routes) {
     using Kind = field::TransactionRequestKind;
 
+    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(
+        field::executionFeeSafetyPolicy(static_cast<Kind>(999))));
+    // The private-sender routes take only the user's approved review too.
     for (const auto kind : {
             Kind::PrivateToPublicNativeTransfer,
-            Kind::PrivateToOwnedPrivateNativeTransfer,
-            static_cast<Kind>(999)}) {
-        LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(
-            field::executionFeeSafetyPolicy(kind)));
+            Kind::PrivateToOwnedPrivateNativeTransfer}) {
+        const auto policy = field::executionFeeSafetyPolicy(kind);
+        LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(policy));
+        LOGOS_ASSERT_TRUE(policy.user_approved_terms_only);
+        LOGOS_ASSERT_TRUE(field::usesPrivateSenderFee(kind));
     }
+    LOGOS_ASSERT_FALSE(field::usesPrivateSenderFee(Kind::PublicNativeTransfer));
+    LOGOS_ASSERT_FALSE(field::usesPrivateSenderFee(Kind::PublicToOwnedPrivateNativeTransfer));
 }
 
 namespace {

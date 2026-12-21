@@ -78,6 +78,12 @@ struct State {
     QString walletExecuteReply;
     bool walletExecuteTransportFailure = false;
     int walletExecutes = 0;
+    int activityLists = 0;
+    int activitySyncs = 0;
+    QString lastActivityBatch;
+    QString activityListReply;
+    QString activitySyncReply;
+    std::function<void()> pendingActivity;
     qulonglong lastWalletExecuteId = 0;
     std::function<void()> pendingWalletExecute;
     // Test-only: report the core execution gates as open in wallet_status.
@@ -113,6 +119,8 @@ struct State {
     QString sendAmount;
     QString sendKind = "public_native_transfer";
     int shieldingPrepares = 0;
+    int privatePrepares = 0;
+    int deshieldingPrepares = 0;
     int walletSyncs = 0;
     QString walletSyncReply;
 
@@ -177,6 +185,39 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_list_activityAsyncResult(Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.activityLists;
+        const QString reply = st.activityListReply;
+        st.pendingActivity = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+    }
+
+    template<class Callback>
+    void wallet_sync_activityAsyncResult(const QString& first, Callback cb, Timeout t)
+    {
+        wallet_sync_activity_batchAsyncResult(first, QStringLiteral("1"), cb, t);
+    }
+
+    template<class Callback>
+    void wallet_sync_activity_batchAsyncResult(
+        const QString&, const QString& batch, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.activitySyncs;
+        st.lastActivityBatch = batch;
+        const QString reply = st.activitySyncReply;
+        st.pendingActivity = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+    }
+
+    template<class Callback>
+    void wallet_rescan_activity_batchAsyncResult(
+        const QString& first, const QString& batch, Callback cb, Timeout t)
+    {
+        wallet_sync_activity_batchAsyncResult(first, batch, cb, t);
+    }
 
     template<class Callback>
     void wallet_get_receive_detailsAsyncResult(const QString& id, Callback cb, Timeout)
@@ -273,12 +314,19 @@ struct TestFieldWallet {
         ++st.reviews;
         ++st.signingReviews;
         st.lastReviewId = requestId;
+        // Like the core: a private-sender route reviews a private reserve,
+        // marked as not a maximum; shielding a public, capped fee.
+        const bool privateFee =
+            st.sendKind == QStringLiteral("private_to_owned_private_native_transfer") ||
+            st.sendKind == QStringLiteral("private_to_public_native_transfer");
         const QString reply = st.reviewReply.isEmpty()
             ? account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
                 {"feeReview", QJsonObject{
-                    {"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"},
-                    {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"}}}})
+                    {"kind", privateFee ? "private" : "public"},
+                    {"maxCharge", "1200"}, {"tip", "5"},
+                    {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
+                    {"chargeIsMaximum", !privateFee}}}})
             : st.reviewReply;
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {
@@ -335,6 +383,30 @@ struct TestFieldWallet {
         auto& st = account_test::state;
         ++st.shieldingPrepares;
         st.sendKind = "public_to_owned_private_native_transfer";
+    }
+
+    template<class Callback>
+    void wallet_prepare_private_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        wallet_prepare_public_transferAsyncResult(
+            sender, recipient, amount, cb, t);
+        auto& st = account_test::state;
+        ++st.privatePrepares;
+        st.sendKind = "private_to_owned_private_native_transfer";
+    }
+
+    template<class Callback>
+    void wallet_prepare_deshielding_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        wallet_prepare_public_transferAsyncResult(
+            sender, recipient, amount, cb, t);
+        auto& st = account_test::state;
+        ++st.deshieldingPrepares;
+        st.sendKind = "private_to_public_native_transfer";
     }
 
     template<class Callback>

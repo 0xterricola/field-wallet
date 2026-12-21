@@ -35,8 +35,9 @@ struct FeeSafetyPolicy {
     bool user_approved_terms_only = false;
 };
 
-// Public native transfers and shielding: only the reviewed fee the user
-// approves. Unsupported routes receive an unapproved policy.
+// Public native transfers, shielding and the wallet-owned private-sender
+// routes (owned private -> owned private, deshielding): only the reviewed fee
+// the user approves. Unsupported routes receive an unapproved policy.
 inline FeeSafetyPolicy userApprovedFeePolicy()
 {
     FeeSafetyPolicy policy;
@@ -49,6 +50,8 @@ inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
     switch (kind) {
     case TransactionRequestKind::PublicNativeTransfer:
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToPublicNativeTransfer:
         return userApprovedFeePolicy();
 
     default:
@@ -59,6 +62,25 @@ inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
 inline bool feeSafetyPolicyApproved(const FeeSafetyPolicy& policy)
 {
     return policy.user_approved_terms_only;
+}
+
+// The routes whose fee is a private fee paid inside the proof by the private
+// sender: owned private -> owned private, and deshielding (owned private ->
+// owned public; LEZ wallet_ffi_transfer_deshielded sends PrivateOwned ->
+// PublicNoSign through the same privacy-preserving path).
+//
+// A private fee is {payer, reserve, tip, refund_to}. Its reserve is NOT a
+// maximum: the submission prices it again off a fresh quote as
+// min(headroom_reserve, balance).max(fee_at_head) and refunds the surplus
+// over the charged fee privately to the payer (LEZ 3478211
+// lez/wallet/src/lib.rs send_privacy_preserving_tx_with_pre_check). Field
+// sets no ceiling of its own: the user approves the reviewed reserve, the
+// final dry run must not reserve more, and the sender's private balance must
+// cover amount + that reserve.
+inline bool usesPrivateSenderFee(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToPublicNativeTransfer;
 }
 
 namespace detail {
@@ -142,14 +164,49 @@ inline std::optional<std::string> base58AccountId(const std::string& hex64)
 
 } // namespace detail
 
+// A private-sender review on its own: private fee, zero tip, the sender as
+// payer in LEZ Core's canonical form, no public refund target (it would link
+// the transaction to that account; the surplus returns to the sender
+// privately), a valid fee-state height and 0 < fee at head <= reserve.
+inline const char* privatePreviewFeeSafetyError(
+    const TransactionRequest& request,
+    const FeeReview& review)
+{
+    if (review.fee.kind != FeeKind::Private)
+        return "fee_kind_unsupported";
+    if (review.fee.tip != "0")
+        return "fee_tip_unsupported";
+    if (!review.fee.refund_to.empty())
+        return "fee_refund_unsupported";
+
+    const auto sender = detail::base58AccountId(request.account_id);
+    if (!sender.has_value() || review.fee.payer != *sender)
+        return "fee_payer_mismatch";
+
+    if (review.report.fee_state_height.empty() ||
+        !isU64Decimal(review.report.fee_state_height))
+        return "fee_state_height_unavailable";
+
+    const auto reserve = detail::parseU128Decimal(review.fee.reserve);
+    const auto at_head = detail::parseU128Decimal(review.report.fee_at_head);
+    if (!reserve.has_value() || !at_head.has_value() || *reserve == 0 ||
+        *at_head > *reserve)
+        return "fee_reserve_inconsistent";
+
+    return nullptr;
+}
+
 // Checks a fee review on its own, independent of the (possibly unapproved)
 // fee policy: public fee, zero tip, the sender as payer in LEZ Core's
 // canonical form, a valid fee-state height, and fee at head <= reserve <=
-// max_fee. Used before a preview is persisted and again at execution.
+// max_fee. Private-sender routes are checked as private fees above. Used
+// before a preview is persisted and again at execution.
 inline const char* previewFeeSafetyError(
     const TransactionRequest& request,
     const FeeReview& review)
 {
+    if (usesPrivateSenderFee(request.kind))
+        return privatePreviewFeeSafetyError(request, review);
     if (review.fee.kind != FeeKind::Public)
         return "fee_kind_unsupported";
     if (review.fee.tip != "0")
@@ -185,9 +242,61 @@ inline const char* reviewedFeeSafetyError(
     if (const char* error = previewFeeSafetyError(request, reviewed))
         return error;
 
-    if (!detail::parseU128Decimal(reviewed.fee.max_fee).has_value())
+    if (!usesPrivateSenderFee(request.kind) &&
+        !detail::parseU128Decimal(reviewed.fee.max_fee).has_value())
         return "fee_invalid";
 
+    return nullptr;
+}
+
+// Private-sender routes after the final dry run with the pinned parameters
+// (headroom, zero tip, the sender as payer) and a read of the sender's
+// private balance: the same fee kind, payer and tip, no refund target, a fee
+// state no older than the review's, a reserve no higher than the reviewed one
+// the user approved, and amount + that reserve within the private balance
+// (upstream proves both from the same balance and clamps the reserve only to
+// the whole balance, so a larger sum fails while proving).
+inline const char* privateFeeSafetyError(
+    const TransactionRequest& request,
+    const FeeReview& reviewed,
+    const FeeReview& fresh,
+    const std::string& sender_balance,
+    const FeeSafetyPolicy& policy)
+{
+    if (const char* error = reviewedFeeSafetyError(request, reviewed, policy))
+        return error;
+
+    if (fresh.fee.kind != FeeKind::Private || fresh.fee.tip != "0" ||
+        !fresh.fee.refund_to.empty())
+        return "fee_review_changed";
+    if (fresh.fee.payer != reviewed.fee.payer)
+        return "fee_payer_mismatch";
+
+    if (fresh.report.fee_state_height.empty() ||
+        !isU64Decimal(fresh.report.fee_state_height))
+        return "fee_state_height_unavailable";
+    if (std::stoull(fresh.report.fee_state_height) <
+        std::stoull(reviewed.report.fee_state_height))
+        return "fee_state_regressed";
+
+    const auto reviewed_reserve = detail::parseU128Decimal(reviewed.fee.reserve);
+    const auto fresh_reserve = detail::parseU128Decimal(fresh.fee.reserve);
+    const auto at_head = detail::parseU128Decimal(fresh.report.fee_at_head);
+    if (!reviewed_reserve.has_value() || !fresh_reserve.has_value() ||
+        !at_head.has_value() || *fresh_reserve == 0 || *at_head > *fresh_reserve)
+        return "fee_reserve_inconsistent";
+    if (*fresh_reserve > *reviewed_reserve)
+        return "fee_exceeds_review";
+
+    const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);
+    const auto balance = detail::parseU128Decimal(sender_balance);
+    if (!amount.has_value() || !balance.has_value())
+        return "balance_unavailable";
+    const detail::u128 kMax = ~static_cast<detail::u128>(0);
+    if (*amount > kMax - *fresh_reserve)
+        return "amount_overflow";
+    if (*amount + *fresh_reserve > *balance)
+        return "insufficient_balance_for_fee";
     return nullptr;
 }
 
@@ -201,6 +310,8 @@ inline const char* publicFeeSafetyError(
     const std::string& sender_balance,
     const FeeSafetyPolicy& policy)
 {
+    if (usesPrivateSenderFee(request.kind))
+        return privateFeeSafetyError(request, reviewed, fresh, sender_balance, policy);
     if (const char* error = reviewedFeeSafetyError(request, reviewed, policy))
         return error;
 

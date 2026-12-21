@@ -28,6 +28,102 @@ Rectangle {
         readonly property color violet: "#9c7cff"
     }
 
+    // Menus draw their own dark states: host Qt styles must never supply a
+    // light hover fill. Keyboard focus adds a cyan ring.
+    component FieldMenu: Menu {
+        padding: 5
+        background: Rectangle {
+            implicitWidth: 200
+            radius: 10
+            color: root.panel
+            border.width: 1
+            border.color: root.line
+        }
+    }
+
+    component FieldMenuItem: MenuItem {
+        id: entry
+        hoverEnabled: true
+        leftPadding: entry.checkable ? 32 : 12
+        rightPadding: 12
+        topPadding: 10
+        bottomPadding: 10
+        background: Rectangle {
+            implicitHeight: 36
+            radius: 6
+            color: !entry.enabled ? "transparent"
+                : entry.down ? fieldTheme.selection
+                : entry.highlighted || entry.hovered || entry.activeFocus
+                    ? fieldTheme.hover : "transparent"
+            // Menus focus items by keyboard with varying reasons; activeFocus
+            // is the reliable cue for the ring.
+            border.width: entry.enabled && entry.activeFocus ? 1 : 0
+            border.color: root.cyan
+        }
+        contentItem: Text {
+            text: entry.text
+            color: entry.enabled ? root.primary : root.secondary
+            font: entry.font
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+        indicator: Text {
+            x: 12
+            y: (entry.height - height) / 2
+            visible: entry.checkable && entry.checked
+            text: "✓"
+            color: entry.enabled ? root.cyan : root.secondary
+            font.pixelSize: 14
+        }
+    }
+
+    component FieldMenuSeparator: MenuSeparator {
+        contentItem: Rectangle {
+            implicitHeight: 1
+            color: root.line
+        }
+    }
+
+    // Dashboard action: Field's dark fill, hover and press states, and a cyan
+    // ring for keyboard focus. Space and Return activate it.
+    component DashboardActionTile: Button {
+        id: tile
+        property bool primaryAction: false
+        property string labelObjectName: ""
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
+        Layout.fillHeight: true
+        padding: 4
+        opacity: enabled ? 1 : 0.4
+        Accessible.name: text
+        Keys.onReturnPressed: if (enabled) clicked()
+        Keys.onEnterPressed: if (enabled) clicked()
+        background: Rectangle {
+            radius: 15
+            color: tile.primaryAction
+                ? (tile.down ? "#1E544A" : tile.hovered ? "#1B4A41" : "#164039")
+                : (tile.down ? fieldTheme.selection : tile.hovered ? fieldTheme.hover : "#C9171C22")
+            border.width: tile.visualFocus ? 2 : 1
+            border.color: tile.visualFocus ? root.cyan
+                : tile.primaryAction ? "#329A88" : root.line
+        }
+        contentItem: Text {
+            objectName: tile.labelObjectName
+            text: tile.text
+            textFormat: Text.PlainText
+            color: tile.enabled ? root.primary : root.secondary
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+        }
+    }
+
 
     readonly property var backend: logos ? logos.module("field_wallet_ui") : null
     property bool advancedMode: false
@@ -636,6 +732,8 @@ Rectangle {
             accountMenu.close()
             addAccountMenu.close()
             accountManager.close()
+            // Keyboard focus leaves the hidden controls for the toggle.
+            privacyButton.forceActiveFocus(Qt.OtherFocusReason)
         }
     }
 
@@ -711,6 +809,31 @@ Rectangle {
     readonly property var activityEntries:
         parseActivity(backend && backend.walletTransactionsJson
             ? backend.walletTransactionsJson : "[]")
+
+    // Saved, not yet submitted wallet requests of the selected account.
+    readonly property int pendingRequestCount: {
+        var account = liveAccountId.toLowerCase()
+        if (!account.length)
+            return 0
+        var n = 0
+        for (var i = 0; i < activityEntries.length; ++i) {
+            var entry = activityEntries[i]
+            if (entry && entry.outcome === "pending"
+                    && String(entry.accountId).toLowerCase() === account)
+                n++
+        }
+        return n
+    }
+
+    function openSendDialog() {
+        if (!liveAccountId.length)
+            return
+        sendDialog.accountId = liveAccountId
+        sendDialog.accountKind = liveAccountKind
+        sendDialog.open()
+        if (backend)
+            backend.refreshPendingWalletTransactions()
+    }
 
     function parseActivity(raw) {
         try {
@@ -828,6 +951,55 @@ Rectangle {
         return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
     }
 
+    readonly property var remoteActivity: {
+        if (!root.backend ||
+                typeof root.backend.remoteActivityJson !== "string" ||
+                !root.backend.remoteActivityJson)
+            return null
+        try {
+            return JSON.parse(root.backend.remoteActivityJson)
+        } catch (e) {
+            return null
+        }
+    }
+
+    readonly property bool remoteActivityBusy:
+        !!(root.backend && root.backend.remoteActivityBusy)
+
+    function remoteActivityDescription(entry) {
+        if (entry.inclusionConflict || entry.receiptConflict ||
+                entry.transferConflict)
+            return "Conflicting network evidence (" +
+                   entry.observations.length + " observations)"
+
+        for (var i = 0; i < entry.observations.length; ++i) {
+            var observation = entry.observations[i]
+            var transfer = observation.nativeTransfer
+
+            if (!transfer || transfer.direction === "unrelated")
+                continue
+
+            var label = transfer.direction === "self"
+                ? "Self-transfer"
+                : transfer.direction === "incoming"
+                    ? "Incoming intent" : "Outgoing intent"
+
+            var fee = "Network fee: " +
+                      root.formatBaseUnits(observation.receipt.chargedFee)
+
+            if (transfer.feePayerOwned === true)
+                fee += " (wallet payer)"
+            else if (transfer.feePayerOwned === false)
+                fee += " (external payer)"
+
+            return label + " · " + root.formatBaseUnits(transfer.rawAmount) + "\n" +
+                   "Execution: " + observation.receipt.outcome +
+                   " · Credit delivery unverified\n" + fee
+        }
+
+        return "Transfer details unavailable"
+    }
+
     function refreshActivity() {
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -858,6 +1030,14 @@ Rectangle {
     readonly property bool shieldingSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletShieldingAvailable === true)
+    // Owned private -> owned private, and deshielding (owned private -> owned
+    // public), each need their own explicit capability on top of submission.
+    readonly property bool privateTransferSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletPrivateTransferAvailable === true)
+    readonly property bool deshieldingSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletDeshieldingAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -949,6 +1129,8 @@ Rectangle {
             text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "fee_review_would_revert":
             text = "The simulation shows this transfer would fail. Nothing was sent."; break
+        case "fee_review_public_actor_not_admitted":
+            text = "The simulation shows that a public account in this transfer has not been admitted on chain, so it would fail. Nothing was sent."; break
         case "fee_review_account_not_found":
         case "fee_review_key_not_found":
             text = "LEZ could not find this account or its signing key. Nothing was sent."; break
@@ -1016,9 +1198,12 @@ Rectangle {
     // public-to-public transfers can ever be executed, and only while
     // submission is enabled. Provider (dApp) approvals, Keycard signing and
     // private routes are never offered as executable.
+    // Wallet-owned, software-signed sends from a public account, or from a
+    // private account to another of this wallet's own accounts (the route is
+    // then checked on the prepared request). Provider requests never execute.
     function executionPolicyAllows(origin, kind, signingSource) {
         return origin === "wallet"
-            && kind === "public"
+            && (kind === "public" || kind === "private")
             && signingSource === "software"
     }
 
@@ -1441,7 +1626,7 @@ Rectangle {
                                 radius: 8
                             }
 
-                            Menu {
+                            FieldMenu {
                                 id: accountMenu
                                 popupType: Popup.Item
                                 objectName: "accountMenu"
@@ -1456,7 +1641,7 @@ Rectangle {
 
                                 Instantiator {
                                     model: root.accounts
-                                    delegate: MenuItem {
+                                    delegate: FieldMenuItem {
                                         required property var modelData
                                         text: (modelData.name || "Account")
                                             + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
@@ -1474,16 +1659,16 @@ Rectangle {
                                     onObjectRemoved: function(index, object) { accountMenu.removeItem(object) }
                                 }
 
-                                MenuSeparator {}
-                                MenuItem {
+                                FieldMenuSeparator {}
+                                FieldMenuItem {
                                     text: "Manage accounts…"
                                     onTriggered: accountManager.open()
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     text: "Refresh accounts"
                                     onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "syncPrivateBalanceItem"
                                     text: "Sync private balance"
                                     visible: root.liveAccountKind === "private"
@@ -1510,14 +1695,16 @@ Rectangle {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            hoverEnabled: true
                             background: Rectangle {
                                 radius: 10
-                                color: addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
-                                border.width: 1
-                                border.color: fieldTheme.interactive
+                                color: addAccountButton.down ? fieldTheme.selection
+                                    : addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
+                                border.width: addAccountButton.visualFocus ? 2 : 1
+                                border.color: addAccountButton.visualFocus ? root.cyan : fieldTheme.interactive
                             }
 
-                            Menu {
+                            FieldMenu {
                                 id: addAccountMenu
                                 popupType: Popup.Item
                                 objectName: "addAccountMenu"
@@ -1530,14 +1717,14 @@ Rectangle {
                                 palette.highlight: fieldTheme.selection
                                 palette.highlightedText: root.primary
 
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "createPrivateAccountAction"
                                     text: "Create private account"
                                     onTriggered: root.runOperation("Creating private account…", function() {
                                         root.backend.createPrivateAccount()
                                     })
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "createPublicAccountAction"
                                     text: "Create public account"
                                     onTriggered: root.runOperation("Creating public account…", function() {
@@ -1632,79 +1819,70 @@ Rectangle {
             }
         }
 
+        // Send, Receive and Requests: equal thirds above Assets. Requests are
+        // the wallet's own saved pending requests for this account; they
+        // open in the Send dialog, which already reviews or cancels them.
         RowLayout {
+            id: primaryActions
+            objectName: "primaryActions"
             Layout.fillWidth: true
             Layout.preferredHeight: 52
             Layout.minimumHeight: 52
             Layout.maximumHeight: 52
             spacing: 12
 
-            Rectangle {
-                Layout.preferredWidth: 180
-                Layout.fillHeight: true
-                radius: 15
+            DashboardActionTile {
                 objectName: "sendButton"
-                color: "#164039"
-                border.width: 1
-                border.color: "#329A88"
+                primaryAction: true
+                labelObjectName: "sendButtonLabel"
+                text: root.submissionEnabled ? "↗  Send" : "↗  Preview transfer"
                 // Visibly disabled while the chain sync is not proven.
-                opacity: root.syncIncomplete ? 0.4 : 1
-                Text { objectName: "sendButtonLabel"; anchors.centerIn: parent; text: root.submissionEnabled ? "↗  Send" : "↗  Preview transfer"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: root.accountControlsEnabled && !root.syncIncomplete
-
-                    onClicked: {
-                        if (!root.liveAccountId.length)
-                            return
-
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.open()
-                        if (root.backend)
-                            root.backend.refreshPendingWalletTransactions()
-                    }
-                }
+                enabled: root.accountControlsEnabled && !root.syncIncomplete
+                onClicked: root.openSendDialog()
             }
 
-            Rectangle {
+            DashboardActionTile {
                 objectName: "receiveButton"
-                Layout.preferredWidth: 150
-                Layout.fillHeight: true
-                radius: 15
-                color: "#C9171C22"
-                border.width: 1
-                border.color: root.line
-                Text { anchors.centerIn: parent; text: "↓  Receive"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (!root.liveAccountId.length)
-                            return
-
-                        receiveDialog.accountId = root.liveAccountId
-                        receiveDialog.accountKind = root.liveAccountKind
-                        receiveDialog.open()
-                    }
+                text: "↓  Receive"
+                enabled: root.liveAccountId.length > 0
+                onClicked: {
+                    receiveDialog.accountId = root.liveAccountId
+                    receiveDialog.accountKind = root.liveAccountKind
+                    receiveDialog.open()
                 }
             }
 
-            Item { Layout.fillWidth: true }
-
-            Text {
-                text: root.liveError.length
-                    ? root.liveError
-                    : "●  Field core connected"
-                color: root.liveError.length
-                    ? root.secondary
-                    : root.cyan
-                opacity: 0.8
-                font.pixelSize: 11
+            DashboardActionTile {
+                objectName: "requestsButton"
+                labelObjectName: "requestsButtonLabel"
+                text: root.pendingRequestCount > 0
+                    ? "≡  Requests · " + root.pendingRequestCount
+                    : "≡  Requests"
+                Accessible.description: root.pendingRequestCount > 0
+                    ? root.pendingRequestCount + " pending wallet request"
+                      + (root.pendingRequestCount === 1 ? "" : "s")
+                    : "No pending wallet requests"
+                // Visible but disabled with nothing to show; same gate as Send.
+                enabled: root.pendingRequestCount > 0
+                    && root.accountControlsEnabled && !root.syncIncomplete
+                onClicked: root.openSendDialog()
             }
+        }
+
+        Text {
+            objectName: "coreConnectionStatus"
+            Layout.fillWidth: true
+            Layout.topMargin: -8
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideRight
+            text: root.liveError.length
+                ? root.liveError
+                : "●  Field core connected"
+            color: root.liveError.length
+                ? root.secondary
+                : root.cyan
+            opacity: 0.8
+            font.pixelSize: 11
         }
 
         // A possibly sent transaction that could not be recorded. Shown above
@@ -1817,6 +1995,7 @@ Rectangle {
             spacing: 14
 
             Rectangle {
+                objectName: "assetsPanel"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 18
@@ -1945,6 +2124,153 @@ Rectangle {
                             ? root.backend.walletTransactionsError : ""
                         color: "#e0a458"
                         font.pixelSize: 11
+                    }
+
+                    Text {
+                        text: "Network Activity"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        objectName: "remoteActivityCoverage"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: {
+                            var view = root.remoteActivity
+                            if (!view)
+                                return root.remoteActivityBusy ? "Loading network history…"
+                                    : "Network history unavailable. Local transaction history is shown separately."
+                            if (!view.coverage)
+                                return "No blocks scanned yet."
+                            var coverage = view.coverage
+                            return "Scanned blocks " + coverage.firstBlock +
+                                "–" + coverage.lastBlock +
+                                (coverage.inventoryMatches
+                                    ? "" : " · Rescan required") +
+                                "\nPartial history · Finality unproven"
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !!root.remoteActivity &&
+                            root.remoteActivity.discoverySdkAvailable
+
+                        TextField {
+                            id: remoteStartBlock
+                            objectName: "remoteActivityStartBlock"
+                            Layout.fillWidth: true
+                            placeholderText: "Starting block"
+                            text: root.remoteActivity &&
+                                  root.remoteActivity.coverage
+                                ? root.remoteActivity.coverage.firstBlock
+                                : "1"
+                            readOnly: !!(root.remoteActivity &&
+                                         root.remoteActivity.coverage)
+                            enabled: !root.remoteActivityBusy
+                        }
+
+                        Button {
+                            objectName: "remoteActivitySyncButton"
+                            text: root.remoteActivityBusy
+                                ? "Working…" : "Sync history"
+                            enabled: root.walletState === "open" &&
+                                !!root.remoteActivity &&
+                                root.remoteActivity.discoverySdkAvailable &&
+                                !root.remoteActivityBusy &&
+                                (!root.remoteActivity.coverage ||
+                                 root.remoteActivity.coverage.inventoryMatches)
+                            onClicked: root.backend.syncRemoteActivity(
+                                remoteStartBlock.text)
+                        }
+                    }
+
+
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        visible: !!root.remoteActivity &&
+                            !!root.remoteActivity.coverage &&
+                            root.remoteActivity.discoverySdkAvailable
+
+                        Button {
+                            objectName: "remoteActivityRescanButton"
+                            text: "Rescan history"
+                            enabled: root.walletState === "open" &&
+                                !!root.remoteActivity &&
+                                !!root.remoteActivity.coverage &&
+                                !root.remoteActivityBusy
+
+                            onClicked: root.backend.rescanRemoteActivity(
+                                root.remoteActivity.coverage.firstBlock)
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: root.secondary
+                            font.pixelSize: 10
+                            text: "Rebuild saved coverage without deleting existing history."
+                        }
+                    }
+
+                    Text {
+                        objectName: "remoteActivityError"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: text.length > 0
+                        color: "#e0a458"
+                        font.pixelSize: 11
+                        text: root.backend &&
+                              root.backend.remoteActivityError
+                            ? root.backend.remoteActivityError : ""
+                    }
+
+                    Text {
+                        objectName: "remoteActivitySyncStatus"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: text.length > 0
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: root.backend &&
+                              root.backend.remoteActivitySyncStatus
+                            ? root.backend.remoteActivitySyncStatus : ""
+                    }
+
+                    ListView {
+                        objectName: "remoteActivityList"
+                        id: remoteActivityList
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(168, count * 68)
+                        visible: count > 0
+                        clip: true
+                        spacing: 8
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
+                        model: root.remoteActivity
+                            ? root.remoteActivity.transactions : []
+
+                        delegate: Text {
+                            required property var modelData
+                            width: Math.max(0, remoteActivityList.width - 12)
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
+                            color: root.primary
+                            text: root.remoteActivityDescription(modelData)
+                        }
+                    }
+
+                    Text {
+                        text: "Local transaction requests"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
                     }
 
                     Text {
@@ -4809,7 +5135,8 @@ Text {
 
         // Fee review for the prepared request (gate 4). Public Send: the
         // maximum the user approves, checked without signing or a dry run.
-        // Shielding: the unsigned dry-run preview. Nothing is broadcast.
+        // Shielding and the private-sender routes: the unsigned dry-run
+        // preview. Nothing is broadcast.
         readonly property var feeReview: {
             if (!preparedTransaction || !root.backend
                     || !root.backend.sendFeeReviewJson)
@@ -4847,11 +5174,92 @@ Text {
                                   feeReview.maxCharge)
                 : ""
 
+        // Fee review rows: display only. They read the same review the
+        // confirmation gate uses and never change it. A value the review does
+        // not carry is shown as not available, never as zero.
+        function feeAmountText(value) {
+            return root.isDecimalString(value) ? root.formatBaseUnits(value) : "Not available"
+        }
+
+        // A reserve is never shown as a limit: the core marks private-sender
+        // reviews chargeIsMaximum false.
+        readonly property bool feeIsReserve:
+            feeReview !== null
+            && (feeReview.kind === "private" || feeReview.chargeIsMaximum === false)
+        readonly property bool feeIsLimit:
+            feeReview !== null && !feeIsReserve && feeReview.kind === "public"
+
+        readonly property var feeRows: {
+            // After a final outcome (submitted, rejected or unknown) the
+            // reviewed terms are no longer shown, so nothing suggests what was
+            // charged.
+            if (!feeReview || !preparedTransaction || executeFinished)
+                return []
+            var amount = root.isDecimalString(root.le16ToDecimal(preparedTransaction.amountLe16Hex || ""))
+                ? root.le16ToDecimal(preparedTransaction.amountLe16Hex) : ""
+            var debit = root.addDecimal(amount, feeReview.maxCharge)
+            var payer = typeof feeReview.payer === "string" && feeReview.payer.length
+                ? root.shortAccount(feeReview.payer)
+                    + (feeReview.payer.toLowerCase() === accountId.toLowerCase() ? " · this account" : "")
+                : "Not available"
+            if (feeIsLimit)
+                return [
+                    {key: "estimate", label: "Estimated network fee",
+                     value: feeReview.estimateUnavailable === true
+                         ? "Not available" : feeAmountText(feeReview.feeAtHead),
+                     note: feeReview.estimateUnavailable === true
+                         ? "LEZ can only estimate this fee by signing; nothing is signed until you confirm."
+                         : "At the current chain state."},
+                    {key: "limit", label: "Fee limit (enforced)",
+                     value: feeAmountText(feeReview.maxCharge),
+                     note: "The fee charged can never exceed this. If the network needs more, nothing is sent."},
+                    {key: "payer", label: "Fee payer", value: payer, note: ""},
+                    {key: "debit", label: "Maximum total debit",
+                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
+                     note: "Amount plus the fee limit."}
+                ]
+            if (feeIsReserve)
+                return [
+                    {key: "estimate", label: "Estimated network fee",
+                     value: feeAmountText(feeReview.feeAtHead),
+                     note: "At the current chain state; not a quote."},
+                    {key: "reserve", label: "Fee reserve (not a limit)",
+                     value: feeAmountText(feeReview.maxCharge),
+                     note: "The fee is recalculated at submission and could be higher. If it needs a larger "
+                         + "reserve, nothing is sent; any unused reserve returns to this account privately."},
+                    {key: "payer", label: "Fee payer", value: payer, note: ""},
+                    {key: "debit", label: "Amount plus reserve (not a maximum)",
+                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
+                     note: ""}
+                ]
+            return [
+                {key: "terms", label: "Fee terms", value: "Not available",
+                 note: "This review does not say whether the fee is limited, so no limit is shown."}
+            ]
+        }
+
         // Every value shown before confirmation; empty until a valid review
         // for the prepared request exists.
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
+            // A private sender pays a fee reserve inside the proof. It is not
+            // a maximum: LEZ re-prices it at submission and returns any
+            // surplus to the sender privately.
+            if (privateSenderRoute)
+                return (preparedTransaction.kind === "private_to_owned_private_native_transfer"
+                        ? "Route · Private transfer to your own private account"
+                        : "Route · Deshield to your own public account")
+                    + "\nRecipient · " + preparedTransaction.destinationAccountId
+                    + "\nAmount · " + root.formatBaseUnits(
+                        root.le16ToDecimal(preparedTransaction.amountLe16Hex))
+                    + "\nNetwork · " + root.sendNetworkLabel
+                    + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
+                    + "\nReviewed fee reserve · " + root.formatBaseUnits(feeReview.maxCharge)
+                    + "\nThe reserve is not a maximum: it is re-priced when sent, and"
+                    + " any surplus returns to this account privately. Field sends"
+                    + " nothing if the final check needs a larger reserve."
+                    + "\nAmount plus reviewed reserve · " + root.formatBaseUnits(maximumDebit)
             return (preparedTransaction.kind === "public_to_owned_private_native_transfer"
                     ? "Route · Shield to your own private account\n" : "")
                 + "Recipient · " + preparedTransaction.destinationAccountId
@@ -4876,12 +5284,21 @@ Text {
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
             && preparedTransaction !== null
-            && (preparedTransaction.kind === "public_native_transfer"
-                || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
-                    && ownedPrivateRecipient
-                    && root.shieldingSubmissionEnabled))
-            && feeReview !== null
-            && feeReview.kind === "public"
+            && preparedTransaction.kind === expectedTransferKind
+            && ((accountKind === "public"
+                 && (preparedTransaction.kind === "public_native_transfer"
+                     || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                         && root.shieldingSubmissionEnabled))
+                 && feeReview !== null
+                 && feeReview.kind === "public")
+                || (accountKind === "private"
+                    && ((preparedTransaction.kind === "private_to_owned_private_native_transfer"
+                         && root.privateTransferSubmissionEnabled)
+                        || (preparedTransaction.kind === "private_to_public_native_transfer"
+                            && root.deshieldingSubmissionEnabled))
+                    && feeReview !== null
+                    && feeReview.kind === "private"
+                    && feeReview.chargeIsMaximum === false))
             && confirmationSummary.length > 0
             && !executePending
             && !executeFinished
@@ -4948,7 +5365,31 @@ Text {
             root.accountIdFromAddress(sendRecipient.text)
         readonly property bool recipientValid:
             recipientAccountId.length === 64 &&
-            (!ownedPrivateRecipient || /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim()))
+            (!ownedPrivateRecipient || /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())) &&
+            // A private account sends only to this wallet's own accounts.
+            (accountKind !== "private" || ownedPrivateRecipient || ownedPublicRecipient)
+
+        // One of this wallet's own public accounts: from a private account,
+        // sending to it is deshielding.
+        readonly property bool ownedPublicRecipient: {
+            if (recipientAccountId.length !== 64 || !root.backend || !root.backend.accountsJson)
+                return false
+            var recipient = recipientAccountId
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return Array.isArray(accounts) && accounts.some(function(account) {
+                    return String(account.accountId).toLowerCase() === recipient
+                        && account.accountKind === "public"
+                })
+            } catch (error) {
+                return false
+            }
+        }
+
+        readonly property bool privateSenderRoute:
+            !!preparedTransaction
+            && (preparedTransaction.kind === "private_to_owned_private_native_transfer"
+                || preparedTransaction.kind === "private_to_public_native_transfer")
 
         // One of this wallet's own private accounts, by the loaded account
         // inventory. Sending to it is shielding; the core re-checks it.
@@ -4967,12 +5408,17 @@ Text {
             }
         }
 
-        readonly property string expectedTransferKind: ownedPrivateRecipient
-            ? "public_to_owned_private_native_transfer"
-            : "public_native_transfer"
+        // The route the prepared request must have, as the core names it.
+        // From a private account only this wallet's own accounts are routes.
+        readonly property string expectedTransferKind:
+            accountKind === "private"
+                ? (ownedPrivateRecipient ? "private_to_owned_private_native_transfer"
+                   : ownedPublicRecipient ? "private_to_public_native_transfer" : "")
+                : (ownedPrivateRecipient ? "public_to_owned_private_native_transfer"
+                   : "public_native_transfer")
 
         readonly property bool publicSend:
-            !ownedPrivateRecipient
+            expectedTransferKind === "public_native_transfer"
 
         // Canonical maximum fee the user approves, or "" when invalid.
         readonly property string maximumFeeValue: {
@@ -5139,7 +5585,11 @@ Text {
                         Button {
                             objectName: "resumePendingButton"
                             text: modelData.kind === "public_to_owned_private_native_transfer"
-                                ? "Review shielding" : "Review and confirm"
+                                ? "Review shielding"
+                                : modelData.kind === "private_to_owned_private_native_transfer"
+                                    ? "Review private transfer"
+                                    : modelData.kind === "private_to_public_native_transfer"
+                                        ? "Review deshielding" : "Review and confirm"
                             visible: modelData.signingSource === "software"
                                 && modelData.routeMismatch !== true
                                 && !sendDialog.requestReviewBlocked(modelData.requestId)
@@ -5150,7 +5600,8 @@ Text {
                                 && !root.backend.sendRecoveryBusy
                                 && !root.backend.sendExecuteBusy
                                 && root.walletState === "open"
-                                && sendDialog.accountKind === "public"
+                                && (sendDialog.accountKind === "public"
+                                    || sendDialog.accountKind === "private")
                                 && sendDialog.accountId.toLowerCase()
                                     === root.liveAccountId.toLowerCase()
 
@@ -5237,6 +5688,7 @@ Text {
                     objectName: "sendPublicRecipientGuidance"
                     Layout.fillWidth: true
                     visible: sendDialog.recipientValid && !sendDialog.ownedPrivateRecipient
+                        && sendDialog.accountKind !== "private"
                     text: "Address format checked only. Confirm it with the recipient before sending."
                     color: root.secondary
                     font.pixelSize: 11
@@ -5244,9 +5696,28 @@ Text {
                 }
 
                 Text {
+                    objectName: "sendPrivateSourceNotice"
+                    Layout.fillWidth: true
+                    visible: sendDialog.accountKind === "private"
+                    text: !sendDialog.ownedPrivateRecipient && !sendDialog.ownedPublicRecipient
+                        ? "From a private account you can send only to another of this wallet's own accounts."
+                        : sendDialog.ownedPrivateRecipient
+                            ? (root.privateTransferSubmissionEnabled
+                                ? "Private transfer to your own private account. Review the fee reserve before confirming."
+                                : "Private transfer to your own private account. Fee preview only; private transfers are not enabled in this build.")
+                            : (root.deshieldingSubmissionEnabled
+                                ? "Deshield into your own public account. Review the fee reserve before confirming."
+                                : "Deshield into your own public account. Fee preview only; deshielding is not enabled in this build.")
+                    color: root.violet
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
                     objectName: "sendShieldingNotice"
                     Layout.fillWidth: true
-                    visible: sendDialog.ownedPrivateRecipient && sendDialog.recipientValid
+                    visible: sendDialog.accountKind !== "private"
+                        && sendDialog.ownedPrivateRecipient && sendDialog.recipientValid
                     text: root.shieldingSubmissionEnabled
                         ? "Shield funds into your own private account. Review the fee before confirming."
                         : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled in this build."
@@ -5301,7 +5772,9 @@ Text {
                     objectName: "sendReviewRecipient"
                     Layout.fillWidth: true
                     text: (sendDialog.ownedPrivateRecipient
-                        ? "Owned private account · " : "")
+                        ? "Owned private account · "
+                        : sendDialog.accountKind === "private" && sendDialog.ownedPublicRecipient
+                            ? "Owned public account · " : "")
                         + sendRecipient.text.trim()
                     color: root.primary
                     font.pixelSize: 11
@@ -5351,7 +5824,8 @@ Text {
                         && !root.backend.walletSwitchBusy
                         && !root.backend.accountBusy
                         && root.walletState === "open"
-                        && sendDialog.accountKind === "public"
+                        && (sendDialog.accountKind === "public"
+                            || sendDialog.accountKind === "private")
                         && sendDialog.accountId.toLowerCase()
                             === root.liveAccountId.toLowerCase()
                         && sendDialog.recipientValid
@@ -5531,32 +6005,56 @@ Text {
                     objectName: "sendFeeReviewDetails"
                     visible: sendDialog.feeReview !== null
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 8
 
-                    Text {
-                        objectName: "sendFeeMaximum"
-                        Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? (sendDialog.feeReview.estimateUnavailable === true
-                                ? "Maximum fee you approve · " : "Maximum fee · ")
-                                + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
-                            : ""
-                        color: root.primary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.WrapAnywhere
-                    }
+                    Repeater {
+                        objectName: "sendReviewRows"
+                        model: sendDialog.feeRows
 
-                    Text {
-                        objectName: "sendFeeTotal"
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: sendDialog.maximumDebit.length
-                            ? "Total maximum debit · " + root.formatBaseUnits(sendDialog.maximumDebit)
-                            : ""
-                        color: root.primary
-                        font.pixelSize: 13
-                        wrapMode: Text.WrapAnywhere
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            objectName: "sendReviewRow_" + modelData.key
+                            Layout.fillWidth: true
+                            spacing: 1
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                Text {
+                                    objectName: "sendReviewRowLabel"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: modelData.label
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    objectName: "sendReviewRowValue"
+                                    Layout.maximumWidth: parent.width * 0.55
+                                    horizontalAlignment: Text.AlignRight
+                                    text: modelData.value
+                                    textFormat: Text.PlainText
+                                    color: modelData.value === "Not available" ? "#e0a458" : root.primary
+                                    font.pixelSize: 13
+                                    font.weight: modelData.key === "limit" || modelData.key === "reserve"
+                                        ? Font.DemiBold : Font.Normal
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                            Text {
+                                objectName: "sendReviewRowNote"
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: modelData.note
+                                textFormat: Text.PlainText
+                                color: root.secondary
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                        }
                     }
 
                     Text {
@@ -5565,35 +6063,10 @@ Text {
                         visible: sendDialog.maximumDebit.length > 0
                             && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
                         text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
-                            + ") may not cover the amount plus the maximum fee."
+                            + (sendDialog.feeIsReserve
+                                ? ") may not cover the amount plus the fee reserve."
+                                : ") may not cover the amount plus the fee limit.")
                         color: "#e0a458"
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        objectName: "sendFeeEstimate"
-                        text: !sendDialog.feeReview ? ""
-                            : sendDialog.feeReview.estimateUnavailable === true
-                                ? "Network fee estimate unavailable · Tip · "
-                                    + root.formatBaseUnits(sendDialog.feeReview.tip)
-                                : "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
-                                    + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
-                        color: root.secondary
-                        font.pixelSize: 12
-                        wrapMode: Text.WrapAnywhere
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
-                                + (sendDialog.feeReview.kind === "private"
-                                    ? " · Any unused reserve is refunded."
-                                    : " · The fee charged cannot exceed the maximum.")
-                            : ""
-                        color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
@@ -7204,9 +7677,36 @@ Text {
             }
         }
 
-        // Always-available privacy toggle.
+        // Always-available privacy toggle. Visual privacy only: LEZ cannot
+        // close an open wallet, so this never claims to lock it.
         Rectangle {
             id: privacyButton
+            objectName: "privacyButton"
+
+            readonly property string actionLabel:
+                root.privacyMode
+                    ? "Show wallet contents"
+                    : "Hide wallet contents"
+
+            Accessible.role: Accessible.Button
+            Accessible.name: actionLabel
+            Accessible.description:
+                "Visual privacy only. Does not lock the wallet."
+            Accessible.onPressAction: root.togglePrivacyMode()
+
+            ToolTip.visible: privacyMouse.containsMouse || activeFocus
+            ToolTip.delay: 500
+            ToolTip.text:
+                actionLabel + " — the wallet stays open"
+
+            activeFocusOnTab: true
+            Keys.onSpacePressed: root.togglePrivacyMode()
+            Keys.onReturnPressed: root.togglePrivacyMode()
+            Keys.onEnterPressed: root.togglePrivacyMode()
+            // While the screen is hidden, keyboard focus cannot reach the
+            // wallet controls underneath.
+            Keys.onTabPressed: function(event) { event.accepted = root.privacyMode }
+            Keys.onBacktabPressed: function(event) { event.accepted = root.privacyMode }
 
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -7218,19 +7718,24 @@ Text {
             radius: 10
 
             color:
-                privacyMouse.containsMouse
+                privacyMouse.containsMouse || activeFocus
                     ? "#401B2229"
                     : "transparent"
 
             border.width:
-                privacyMouse.containsMouse
-                    ? 1
-                    : 0
+                activeFocus
+                    ? 2
+                    : privacyMouse.containsMouse ? 1 : 0
 
-            border.color: "#48545E"
+            border.color: activeFocus ? root.cyan : "#48545E"
 
             Canvas {
                 id: privacyIcon
+                objectName: "privacyIcon"
+
+                // "eye" while contents are shown, "eye-off" while hidden.
+                readonly property string glyph:
+                    root.privacyMode ? "eye-off" : "eye"
 
                 anchors.centerIn: parent
 
@@ -7239,94 +7744,33 @@ Text {
 
                 onPaint: {
                     var ctx = getContext("2d")
-
-                    ctx.clearRect(
-                        0,
-                        0,
-                        width,
-                        height)
+                    ctx.clearRect(0, 0, width, height)
 
                     ctx.strokeStyle = "#B8C3CB"
                     ctx.lineWidth = 1.5
                     ctx.lineCap = "round"
                     ctx.lineJoin = "round"
 
-                    // Padlock body.
+                    // Eye outline.
                     ctx.beginPath()
-                    ctx.rect(
-                        3.5,
-                        9,
-                        11,
-                        8.5)
+                    ctx.moveTo(1, 10)
+                    ctx.bezierCurveTo(5, 3, 13, 3, 17, 10)
+                    ctx.bezierCurveTo(13, 17, 5, 17, 1, 10)
+                    ctx.closePath()
                     ctx.stroke()
 
-                    // Small keyhole.
+                    // Iris.
                     ctx.beginPath()
-                    ctx.arc(
-                        9,
-                        12.5,
-                        1,
-                        0,
-                        Math.PI * 2)
+                    ctx.arc(9, 10, 2.7, 0, Math.PI * 2)
                     ctx.stroke()
 
-                    ctx.beginPath()
-                    ctx.moveTo(
-                        9,
-                        13.5)
-                    ctx.lineTo(
-                        9,
-                        15.5)
-                    ctx.stroke()
-
-                    // Shackle.
-                    ctx.beginPath()
-
+                    // Slash while the privacy screen is active.
                     if (root.privacyMode) {
-                        // Closed lock.
-                        ctx.moveTo(
-                            5.5,
-                            9)
-
-                        ctx.lineTo(
-                            5.5,
-                            6)
-
-                        ctx.bezierCurveTo(
-                            5.5,
-                            2.5,
-                            12.5,
-                            2.5,
-                            12.5,
-                            6)
-
-                        ctx.lineTo(
-                            12.5,
-                            9)
-                    } else {
-                        // Open lock.
-                        ctx.moveTo(
-                            5.5,
-                            9)
-
-                        ctx.lineTo(
-                            5.5,
-                            6)
-
-                        ctx.bezierCurveTo(
-                            5.5,
-                            2.5,
-                            12.5,
-                            2.5,
-                            12.5,
-                            6)
-
-                        ctx.lineTo(
-                            12.5,
-                            7)
+                        ctx.beginPath()
+                        ctx.moveTo(2, 3)
+                        ctx.lineTo(16, 17)
+                        ctx.stroke()
                     }
-
-                    ctx.stroke()
                 }
 
                 Connections {
