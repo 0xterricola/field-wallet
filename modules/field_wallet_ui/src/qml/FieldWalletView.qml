@@ -5174,6 +5174,70 @@ Text {
                                   feeReview.maxCharge)
                 : ""
 
+        // Fee review rows: display only. They read the same review the
+        // confirmation gate uses and never change it. A value the review does
+        // not carry is shown as not available, never as zero.
+        function feeAmountText(value) {
+            return root.isDecimalString(value) ? root.formatBaseUnits(value) : "Not available"
+        }
+
+        // A reserve is never shown as a limit: the core marks private-sender
+        // reviews chargeIsMaximum false.
+        readonly property bool feeIsReserve:
+            feeReview !== null
+            && (feeReview.kind === "private" || feeReview.chargeIsMaximum === false)
+        readonly property bool feeIsLimit:
+            feeReview !== null && !feeIsReserve && feeReview.kind === "public"
+
+        readonly property var feeRows: {
+            // After a final outcome (submitted, rejected or unknown) the
+            // reviewed terms are no longer shown, so nothing suggests what was
+            // charged.
+            if (!feeReview || !preparedTransaction || executeFinished)
+                return []
+            var amount = root.isDecimalString(root.le16ToDecimal(preparedTransaction.amountLe16Hex || ""))
+                ? root.le16ToDecimal(preparedTransaction.amountLe16Hex) : ""
+            var debit = root.addDecimal(amount, feeReview.maxCharge)
+            var payer = typeof feeReview.payer === "string" && feeReview.payer.length
+                ? root.shortAccount(feeReview.payer)
+                    + (feeReview.payer.toLowerCase() === accountId.toLowerCase() ? " · this account" : "")
+                : "Not available"
+            if (feeIsLimit)
+                return [
+                    {key: "estimate", label: "Estimated network fee",
+                     value: feeReview.estimateUnavailable === true
+                         ? "Not available" : feeAmountText(feeReview.feeAtHead),
+                     note: feeReview.estimateUnavailable === true
+                         ? "LEZ can only estimate this fee by signing; nothing is signed until you confirm."
+                         : "At the current chain state."},
+                    {key: "limit", label: "Fee limit (enforced)",
+                     value: feeAmountText(feeReview.maxCharge),
+                     note: "The fee charged can never exceed this. If the network needs more, nothing is sent."},
+                    {key: "payer", label: "Fee payer", value: payer, note: ""},
+                    {key: "debit", label: "Maximum total debit",
+                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
+                     note: "Amount plus the fee limit."}
+                ]
+            if (feeIsReserve)
+                return [
+                    {key: "estimate", label: "Estimated network fee",
+                     value: feeAmountText(feeReview.feeAtHead),
+                     note: "At the current chain state; not a quote."},
+                    {key: "reserve", label: "Fee reserve (not a limit)",
+                     value: feeAmountText(feeReview.maxCharge),
+                     note: "The fee is recalculated at submission and could be higher. If it needs a larger "
+                         + "reserve, nothing is sent; any unused reserve returns to this account privately."},
+                    {key: "payer", label: "Fee payer", value: payer, note: ""},
+                    {key: "debit", label: "Amount plus reserve (not a maximum)",
+                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
+                     note: ""}
+                ]
+            return [
+                {key: "terms", label: "Fee terms", value: "Not available",
+                 note: "This review does not say whether the fee is limited, so no limit is shown."}
+            ]
+        }
+
         // Every value shown before confirmation; empty until a valid review
         // for the prepared request exists.
         readonly property string confirmationSummary: {
@@ -5941,32 +6005,56 @@ Text {
                     objectName: "sendFeeReviewDetails"
                     visible: sendDialog.feeReview !== null
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 8
 
-                    Text {
-                        objectName: "sendFeeMaximum"
-                        Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? (sendDialog.feeReview.estimateUnavailable === true
-                                ? "Maximum fee you approve · " : "Maximum fee · ")
-                                + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
-                            : ""
-                        color: root.primary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.WrapAnywhere
-                    }
+                    Repeater {
+                        objectName: "sendReviewRows"
+                        model: sendDialog.feeRows
 
-                    Text {
-                        objectName: "sendFeeTotal"
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: sendDialog.maximumDebit.length
-                            ? "Total maximum debit · " + root.formatBaseUnits(sendDialog.maximumDebit)
-                            : ""
-                        color: root.primary
-                        font.pixelSize: 13
-                        wrapMode: Text.WrapAnywhere
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            objectName: "sendReviewRow_" + modelData.key
+                            Layout.fillWidth: true
+                            spacing: 1
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                Text {
+                                    objectName: "sendReviewRowLabel"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: modelData.label
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    objectName: "sendReviewRowValue"
+                                    Layout.maximumWidth: parent.width * 0.55
+                                    horizontalAlignment: Text.AlignRight
+                                    text: modelData.value
+                                    textFormat: Text.PlainText
+                                    color: modelData.value === "Not available" ? "#e0a458" : root.primary
+                                    font.pixelSize: 13
+                                    font.weight: modelData.key === "limit" || modelData.key === "reserve"
+                                        ? Font.DemiBold : Font.Normal
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                            Text {
+                                objectName: "sendReviewRowNote"
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: modelData.note
+                                textFormat: Text.PlainText
+                                color: root.secondary
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                        }
                     }
 
                     Text {
@@ -5975,35 +6063,10 @@ Text {
                         visible: sendDialog.maximumDebit.length > 0
                             && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
                         text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
-                            + ") may not cover the amount plus the maximum fee."
+                            + (sendDialog.feeIsReserve
+                                ? ") may not cover the amount plus the fee reserve."
+                                : ") may not cover the amount plus the fee limit.")
                         color: "#e0a458"
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        objectName: "sendFeeEstimate"
-                        text: !sendDialog.feeReview ? ""
-                            : sendDialog.feeReview.estimateUnavailable === true
-                                ? "Network fee estimate unavailable · Tip · "
-                                    + root.formatBaseUnits(sendDialog.feeReview.tip)
-                                : "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
-                                    + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
-                        color: root.secondary
-                        font.pixelSize: 12
-                        wrapMode: Text.WrapAnywhere
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? "Paid by " + root.shortAccount(sendDialog.feeReview.payer)
-                                + (sendDialog.feeReview.kind === "private"
-                                    ? " · Any unused reserve is refunded."
-                                    : " · The fee charged cannot exceed the maximum.")
-                            : ""
-                        color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }

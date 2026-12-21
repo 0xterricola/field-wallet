@@ -1465,7 +1465,7 @@ Item {
             verify(summary.text.indexOf("Network fee estimate unavailable") >= 0)
             verify(summary.text.indexOf("Estimated fee") < 0)
             verify(summary.text.indexOf("Maximum fee you approve · 1,200 base units") >= 0)
-            verify(findChild(view, "sendFeeEstimate").text.indexOf("Network fee estimate unavailable") === 0)
+            compare(send.feeRows[0].value, "Not available")   // Public Send: no estimate without signing
             verify(summary.text.indexOf("Total maximum debit · 1,456 base units") >= 0)
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
@@ -1628,6 +1628,210 @@ Item {
             accounts.push({accountId: sendRecipientId, accountKind: "private"})
             fakeBackend.accountsJson = JSON.stringify(accounts)
             tryCompare(hint, "visible", false)
+        }
+        // Rows as rendered: label, value and note of each Repeater delegate.
+        function renderedFeeRows() {
+            var repeater = findChild(view, "sendReviewRows")
+            var rows = []
+            for (var i = 0; i < repeater.count; ++i) {
+                var item = repeater.itemAt(i)
+                var row = {key: item.objectName.replace("sendReviewRow_", "")}
+                var stack = [item]
+                while (stack.length) {
+                    var node = stack.pop()
+                    if (node.objectName === "sendReviewRowLabel") row.label = node.text
+                    if (node.objectName === "sendReviewRowValue") row.value = node.text
+                    if (node.objectName === "sendReviewRowNote") row.note = node.text
+                    for (var c = 0; c < node.children.length; ++c) stack.push(node.children[c])
+                }
+                rows.push(row)
+            }
+            return rows
+        }
+        function rowKeys(rows) { return rows.map(function(r) { return r.key }).join(",") }
+        function rowByKey(rows, key) {
+            for (var i = 0; i < rows.length; ++i) if (rows[i].key === key) return rows[i]
+            return null
+        }
+        function preparePrivateRoute(send, recipientKind, kind, review) {
+            var accounts = JSON.parse(fakeBackend.accountsJson)
+            accounts.push({accountId: sendRecipientId, accountKind: recipientKind})
+            fakeBackend.accountsJson = JSON.stringify(accounts)
+            var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+            prepared.kind = kind
+            fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+            fakeBackend.sendFeeReviewJson = JSON.stringify(review)
+            tryVerify(function() { return send.feeReview !== null })
+        }
+        function test_publicSendFeeRowsShowAnEnforcedLimit() {
+            var send = openReviewedSend()
+            tryVerify(function() { return findChild(view, "sendReviewRows").count === 4 })
+            var rows = renderedFeeRows()
+            compare(rowKeys(rows), "estimate,limit,payer,debit")
+            compare(rowByKey(rows, "estimate").value, "Not available")
+            verify(rowByKey(rows, "estimate").note.indexOf("only estimate this fee by signing") > 0)
+            compare(rowByKey(rows, "limit").label, "Fee limit (enforced)")
+            compare(rowByKey(rows, "limit").value, "1,200 base units")
+            verify(rowByKey(rows, "limit").note.indexOf("can never exceed this") > 0)
+            compare(rowByKey(rows, "payer").label, "Fee payer")
+            compare(rowByKey(rows, "payer").value, "P")
+            compare(rowByKey(rows, "debit").label, "Maximum total debit")
+            compare(rowByKey(rows, "debit").value, "1,456 base units")
+            for (var i = 0; i < rows.length; ++i)
+                verify(rows[i].label.indexOf("reserve") < 0)
+            verify(findChild(view, "sendFeeReviewDetails").visible)
+            // The payer is named as this account when it is.
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", payer: "aaaaaaaaaaaaaaaa", estimateUnavailable: true,
+                limitChosenBy: "user", height: "5"})
+            tryVerify(function() { return send.feeRows.length > 2 && send.feeRows[2].value === "aaaaaaaaaaaaaaaa · this account" })
+            // Display only: nothing was reviewed, signed or executed by the rows.
+            compare(fakeBackend.signingReviews, 0)
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+            send.close()
+        }
+        function test_privateRoutesShowAFeeReserveNotALimit() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletPrivateTransferAvailable = true
+            fakeBackend.walletDeshieldingAvailable = true
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend("private")
+            try {
+                var review = {requestId: "42", kind: "private", maxCharge: "5000", tip: "0",
+                    feeAtHead: "4000", payer: "aaaaaaaaaaaaaaaa", height: "9", chargeIsMaximum: false}
+                preparePrivateRoute(send, "private", "private_to_owned_private_native_transfer", review)
+                tryVerify(function() { return findChild(view, "sendReviewRows").count === 4 })
+                var rows = renderedFeeRows()
+                compare(rowKeys(rows), "estimate,reserve,payer,debit")
+                compare(rowByKey(rows, "estimate").value, "4,000 base units")
+                compare(rowByKey(rows, "reserve").label, "Fee reserve (not a limit)")
+                compare(rowByKey(rows, "reserve").value, "5,000 base units")
+                verify(rowByKey(rows, "reserve").note.indexOf(
+                    "The fee is recalculated at submission and could be higher.") === 0)
+                compare(rowByKey(rows, "debit").label, "Amount plus reserve (not a maximum)")
+                compare(rowByKey(rows, "debit").value, "5,256 base units")
+                for (var i = 0; i < rows.length; ++i) {
+                    verify(rows[i].label.indexOf("enforced") < 0)
+                    verify(rows[i].label.indexOf("Maximum") < 0)
+                }
+                // Unchanged gate: the reserve review still confirms as before.
+                verify(send.canConfirm)
+
+                // A private review that claims to be a maximum is still shown
+                // as a reserve, and still never confirms.
+                review.chargeIsMaximum = true
+                fakeBackend.sendFeeReviewJson = JSON.stringify(review)
+                tryVerify(function() { return !send.canConfirm })
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+
+                // Deshielding to an owned public account: the same reserve rows.
+                review.chargeIsMaximum = false
+                fakeBackend.accountsJson = originalAccounts
+                preparePrivateRoute(send, "public", "private_to_public_native_transfer", review)
+                tryVerify(function() { return send.feeRows.length === 4 })
+                compare(rowKeys(send.feeRows), "estimate,reserve,payer,debit")
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+                verify(send.feeRows[1].note.indexOf("could be higher") > 0)
+            } finally {
+                fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+        function test_feeRowsNeverShowMissingValuesAsZero() {
+            fakeBackend.walletShieldingAvailable = true
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend()
+            try {
+                // A shielding review (public payer) with no estimate, limit or payer.
+                preparePrivateRoute(send, "private", "public_to_owned_private_native_transfer",
+                    {requestId: "42", kind: "public", tip: "0", height: "5"})
+                tryVerify(function() { return send.feeRows.length === 4 })
+                compare(rowKeys(send.feeRows), "estimate,limit,payer,debit")
+                for (var i = 0; i < send.feeRows.length; ++i) {
+                    compare(send.feeRows[i].value, "Not available")
+                    verify(send.feeRows[i].value.indexOf("0") < 0)
+                }
+                // With values, shielding shows its estimate and limit.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "700", maxCharge: "900", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "700 base units" })
+                compare(send.feeRows[1].value, "900 base units")
+                compare(send.feeRows[3].value, "1,156 base units")
+                // A real zero is shown as zero; only absence is "Not available".
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "0", maxCharge: "900", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "0 base units" })
+                // Malformed values are not numbers either.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    tip: "0", feeAtHead: "-5", maxCharge: "1e3", payer: "", height: "5"})
+                tryVerify(function() { return send.feeRows.length > 0 && send.feeRows[0].value === "Not available" })
+                compare(send.feeRows[1].value, "Not available")
+                compare(send.feeRows[2].value, "Not available")
+                compare(send.feeRows[3].value, "Not available")
+                // A review of unknown kind shows no limit at all.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "other",
+                    maxCharge: "900", payer: "P"})
+                tryVerify(function() { return send.feeRows.length === 1 })
+                compare(send.feeRows[0].key, "terms")
+                compare(send.feeRows[0].value, "Not available")
+                verify(!send.feeIsLimit && !send.feeIsReserve)
+                // A private review with missing values: still a reserve, never zero.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.feeIsReserve })
+                compare(send.feeRows[1].label, "Fee reserve (not a limit)")
+                compare(send.feeRows[0].value, "Not available")
+                compare(send.feeRows[1].value, "Not available")
+                compare(send.feeRows[3].value, "Not available")
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+        function test_unknownOutcomeKeepsItsWarningAndDropsTheFeeRows() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            tryVerify(function() { return send.feeRows.length === 4 })
+            mouseClick(findChild(view, "sendConfirmButton"))
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "fee_review_changed")
+            var outcome = findChild(view, "sendExecuteOutcomeText")
+            tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
+            verify(outcome.text.indexOf("Do not resend. Check Activity.") > 0)
+            // No fee row survives to suggest what was charged.
+            compare(send.feeRows.length, 0)
+            // Even if the review were still present, an unknown outcome hides it.
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42", kind: "public_native_transfer",
+                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000",
+                signingSource: "software", status: "pending"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
+            verify(send.feeReview !== null)
+            verify(send.executeFinished)
+            compare(send.feeRows.length, 0)
+            verify(outcome.text.indexOf("Do not resend. Check Activity.") > 0)
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendFeeReviewJson = ""
+            verify(!findChild(view, "sendFeeReviewDetails").visible)
+            compare(findChild(view, "sendReviewRows").count, 0)
+            // An unknown fee preview keeps its own warning too.
+            send.close()
+            var again = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            fakeBackend.sendPreparedJson = ""
+            fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
+            var notice = findChild(view, "sendReviewIndeterminate")
+            tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("Unknown outcome") === 0)
+            verify(notice.text.indexOf("check Activity") > 0)
+            compare(again.feeRows.length, 0)
+            fakeBackend.sendReviewError = ""
+            again.close()
         }
         function test_indeterminateOutcomeOffersNoRetryOrCancel() {
             fakeBackend.walletExecutionAvailable = true
