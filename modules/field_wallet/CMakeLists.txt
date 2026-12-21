@@ -22,9 +22,15 @@ if(FIELD_WALLET_TESTNET_SUBMISSION)
     add_compile_definitions(FIELD_WALLET_TESTNET_SUBMISSION_BUILD=1)
 endif()
 
+# Loopback-only demo build (src/local_devnet.h): Public Send to an explicit
+# 127.0.0.1 sequencer from an owner-only disposable root. Never release or
+# catalog this build mode; release checks refuse its plugin.
+option(FIELD_WALLET_LOCAL_DEVNET
+       "Local demo build: submit only to an observed loopback devnet" OFF)
+
 # Ordinary-package experimental public testnet submission.
 set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT ON)
-if(FIELD_WALLET_TESTNET_SUBMISSION)
+if(FIELD_WALLET_TESTNET_SUBMISSION OR FIELD_WALLET_LOCAL_DEVNET)
     set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT OFF)
 endif()
 
@@ -36,8 +42,18 @@ if(FIELD_WALLET_TESTNET_RELEASE AND FIELD_WALLET_TESTNET_SUBMISSION)
     message(FATAL_ERROR "Field Wallet submission modes are mutually exclusive")
 endif()
 
+if(FIELD_WALLET_LOCAL_DEVNET AND
+   (FIELD_WALLET_TESTNET_RELEASE OR FIELD_WALLET_TESTNET_SUBMISSION))
+    message(FATAL_ERROR "The local devnet build excludes every testnet submission mode")
+endif()
+
 if(FIELD_WALLET_TESTNET_RELEASE)
     add_compile_definitions(FIELD_WALLET_TESTNET_RELEASE_BUILD=1)
+endif()
+
+if(FIELD_WALLET_LOCAL_DEVNET)
+    message(WARNING "Field Wallet: LOCAL DEVNET demo build. Not for release or distribution.")
+    add_compile_definitions(FIELD_WALLET_LOCAL_DEVNET_BUILD=1)
 endif()
 
 logos_module(
@@ -62,4 +78,5 @@ logos_module(
         src/transaction_request_persistence.h
         src/transaction_request_repository.h
         src/transaction_state.h
+        src/local_devnet.h
 )

@@ -141,6 +141,104 @@ LOGOS_TEST(receive_details_only_read_and_bind_the_answer_to_the_zone)
     LOGOS_ASSERT_TRUE(after < b.find("field::classifyReceiveDetails(reads, lower_id)"));
 }
 
+LOGOS_TEST(local_devnet_checks_sit_before_every_effect)
+{
+    auto body = [](const std::string& name) {
+        const auto start = kModuleSource.find("std::string FieldWalletModule::" + name + "(");
+        LOGOS_ASSERT_TRUE(start != std::string::npos);
+        const auto end = kModuleSource.find("\nstd::string FieldWalletModule::", start + 1);
+        return kModuleSource.substr(start, end - start);
+    };
+    auto before = [](const std::string& b, const std::string& first, const std::string& second) {
+        const auto a = b.find(first), c = b.find(second);
+        return a != std::string::npos && c != std::string::npos && a < c;
+    };
+
+    // Open: no wallet path reaches LEZ Core before the devnet preflight.
+    const std::string open = body("wallet_open");
+    LOGOS_ASSERT_TRUE(before(open, "lifecycle.code", "devnetPreflight(modules(), config_path, storage_path, false)"));
+    LOGOS_ASSERT_TRUE(before(open, "devnetPreflight(modules(), config_path, storage_path, false)",
+                             "modules().lez_core.open("));
+    LOGOS_ASSERT_TRUE(before(open, "devnetPreflight(", "std::filesystem::exists("));
+
+    // Every submission decision (entry, barrier, submission) goes through the
+    // shared environment, whose devnet branch re-runs the full preflight with
+    // LEZ Core's loaded endpoint and returns before any testnet logic.
+    const auto env_start = kModuleSource.find("field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(");
+    const std::string env = kModuleSource.substr(env_start, kModuleSource.find("\n}\n", env_start) - env_start);
+    LOGOS_ASSERT_TRUE(before(env, "#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)",
+                             "devnetPreflight(logos_modules, config_path, storage_path, true)"));
+    LOGOS_ASSERT_TRUE(before(env, "devnetPreflight(logos_modules, config_path, storage_path, true)",
+                             "    return env;\n#endif"));
+    LOGOS_ASSERT_TRUE(before(env, "    return env;\n#endif", "if constexpr (field::kTestnetReleaseBuild)"));
+    LOGOS_ASSERT_TRUE(env.find("env.verified_zone_id.clear();") != std::string::npos);
+
+    // The preflight observes the chain itself and checks the endpoint first.
+    const auto pre_start = kModuleSource.find("const char* devnetPreflight(");
+    const std::string pre = kModuleSource.substr(pre_start, kModuleSource.find("\n}\n", pre_start) - pre_start);
+    for (const std::string step : {"field::strictDevnetRoot(", "field::devnetPinFrom(",
+                                   "field::strictDevnetFile(*root, config_path)",
+                                   "field::strictDevnetFile(*root, storage_path)",
+                                   "get_sequencer_addr(", "field::observeChain(",
+                                   "field::loopbackRpc("})
+        LOGOS_ASSERT_TRUE(pre.find(step) != std::string::npos);
+    LOGOS_ASSERT_TRUE(before(pre, "field::strictDevnetRoot(", "field::observeChain("));
+    LOGOS_ASSERT_TRUE(before(pre, "devnet_chain_unobserved", "field::observeChain("));
+
+    // Zone binding in devnet: observed, never a shipped pin.
+    const auto zb = kModuleSource.find("void FieldWalletModule::refreshZoneBinding()");
+    const std::string zone = kModuleSource.substr(zb, kModuleSource.find("\n}\n", zb) - zb);
+    const auto devnet_at = zone.find("#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)");
+    LOGOS_ASSERT_TRUE(devnet_at != std::string::npos);
+    const auto devnet_branch = zone.substr(devnet_at, zone.find("#else", devnet_at) - devnet_at);
+    LOGOS_ASSERT_TRUE(before(devnet_branch, "field::observeChain(", "field::evaluateZoneBinding("));
+    LOGOS_ASSERT_TRUE(devnet_branch.find("zonePinForSequencer") == std::string::npos);
+    LOGOS_ASSERT_TRUE(devnet_branch.find("kZonePins") == std::string::npos);
+
+    // Every other lifecycle and transaction route is refused outright.
+    for (const auto& [name, op] : std::vector<std::pair<std::string, std::string>>{
+             {"wallet_create_named", "create_named"}, {"wallet_restore_named", "restore_named"},
+             {"wallet_create", "create"}, {"wallet_switch", "switch"},
+             {"wallet_bind_zone", "bind_zone"},
+             {"wallet_prepare_shielding_transfer", "prepare_shielding_transfer"},
+             {"wallet_review_transfer", "review_transfer"}}) {
+        const std::string b = body(name);
+        const std::string refuse = "#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)\n"
+            "    // Local devnet: one provisioned fixture wallet, Public Send only.\n"
+            "    return devnetRouteDisabled(\"" + op + "\");\n#endif";
+        LOGOS_ASSERT_TRUE(b.find(refuse) != std::string::npos);
+        LOGOS_ASSERT_TRUE(before(b, "refuseIfNotOperational(", refuse));
+        // Immediately after the operational check: nothing else runs first.
+        const auto after = b.find("return *refused;", b.find("refuseIfNotOperational(")) + 16;
+        const std::string between = b.substr(after, b.find(refuse) - after);
+        LOGOS_ASSERT_TRUE(between.find_first_not_of(" \n") == std::string::npos);
+    }
+    const std::string impl = body("approval_execute_transaction_impl");
+    LOGOS_ASSERT_TRUE(before(impl, "if (keycard_pin != nullptr)\n        return devnetRouteDisabled(\"execute_transaction\");",
+                             "transaction_state_.beginExecution("));
+
+    // Ordinary builds compile none of it: every devnet use is preprocessed out.
+    for (const std::string use : {"devnetPreflight(", "devnetRouteDisabled(", "field::kDevnet",
+                                  "field::observeChain(", "field::devnetPinFrom("}) {
+        for (auto at = kModuleSource.find(use); at != std::string::npos; at = kModuleSource.find(use, at + 1)) {
+            const auto opened = kModuleSource.rfind("#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)", at);
+            const auto closed = kModuleSource.rfind("#endif", at);
+            const auto other = kModuleSource.rfind("#else", at);
+            LOGOS_ASSERT_TRUE(opened != std::string::npos &&
+                              (closed == std::string::npos || closed < opened) &&
+                              (other == std::string::npos || other < opened));
+        }
+    }
+    LOGOS_ASSERT_TRUE(kModuleSource.find("kLocalDevnetBuild") == std::string::npos);
+
+    // The release marker exists only in the devnet preprocessor branch.
+    const auto marker = kModuleSource.find("field::kDevnetBuildMarker");
+    LOGOS_ASSERT_TRUE(marker != std::string::npos);
+    const auto opened = kModuleSource.rfind("#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)", marker);
+    const auto closed = kModuleSource.rfind("#endif", marker);
+    LOGOS_ASSERT_TRUE(opened != std::string::npos && (closed == std::string::npos || closed < opened));
+}
+
 namespace {
 
 std::size_t occurrences(const std::string& haystack, const std::string& needle)

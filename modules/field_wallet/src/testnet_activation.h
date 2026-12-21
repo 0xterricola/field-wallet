@@ -70,6 +70,11 @@ struct TestnetSubmissionEnvironment {
     std::optional<std::string> authorization;            // owner-only file content
     long long now_epoch_seconds = 0;
     std::function<bool(long long)> process_alive;        // pid -> running
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet build only: the fresh preflight answer (local_devnet.h),
+    // nullptr when the root, files, endpoint and observed chain all agree.
+    const char* devnet_refusal = "devnet_unverified";
+#endif
 };
 
 // 32 lowercase hex characters, as the monitor generates.

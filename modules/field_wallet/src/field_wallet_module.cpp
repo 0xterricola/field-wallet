@@ -14,6 +14,9 @@
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
 #include "receive_details.h"
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+#include "local_devnet.h"
+#endif
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
@@ -828,6 +831,66 @@ std::optional<std::filesystem::path> configuredDisposableRoot()
         std::getenv(field::kDisposableRootEnv));
 }
 
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+// Local devnet build: lifecycle and transaction routes other than the fixture
+// wallet's Public Send are refused outright.
+std::string devnetRouteDisabled(const char* op)
+{
+    nlohmann::json out;
+    out["ok"] = false;
+    out["code"] = "devnet_route_disabled";
+    return diagnosticDump(op, out);
+}
+
+// Local devnet build only (local_devnet.h): the shared preflight, at open,
+// for wallet_status and before every submission decision. Re-read and
+// re-observed on every call; nothing is cached. `core_loaded`: compare LEZ
+// Core's loaded endpoint too (after the wallet is open).
+const char* devnetPreflight(
+    LogosModules& logos_modules,
+    const std::string& config_path,
+    const std::string& storage_path,
+    bool core_loaded)
+{
+    const auto root = field::strictDevnetRoot(std::getenv(field::kDisposableRootEnv));
+    if (!root.has_value())
+        return "devnet_root_unsafe";
+    const auto pin = field::devnetPinFrom(std::getenv(field::kDevnetSequencerEnv),
+                                          std::getenv(field::kDevnetChannelEnv),
+                                          std::getenv(field::kDevnetGenesisEnv));
+    if (!pin.has_value())
+        return "devnet_chain_unconfigured";
+    if (!field::strictDevnetFile(*root, config_path) ||
+        !field::strictDevnetFile(*root, storage_path))
+        return "devnet_wallet_files_unsafe";
+    nlohmann::json config;
+    {
+        std::ifstream input(config_path);
+        if (input)
+            config = nlohmann::json::parse(input, nullptr, false);
+    }
+    std::optional<std::string> loaded;
+    if (core_loaded) {
+        logos::CallError error;
+        loaded = logos_modules.lez_core.get_sequencer_addr(&error);
+        if (!error.ok())
+            return "devnet_loaded_endpoint_unavailable";
+    }
+    // The configuration must name the loopback origin before anything is
+    // sent to it.
+    if (const char* refused = field::devnetIdentityRefusal(*pin, std::nullopt, config, loaded);
+        refused != nullptr && std::string_view(refused) != "devnet_chain_unobserved")
+        return refused;
+    const char* observe_code = nullptr;
+    const auto observed = field::observeChain(
+        field::loopbackRpc(*field::loopbackPort(pin->sequencer)), observe_code);
+    if (!observed.has_value())
+        return observe_code;
+    return field::devnetIdentityRefusal(*pin, observed, config, loaded);
+}
+
+#endif
+
 // Re-read on every call, like the disposable root: the testnet opt-in and
 // the disposable environment cannot outlive the operator's environment.
 field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
@@ -844,6 +907,15 @@ field::TestnetSubmissionEnvironment testnetSubmissionEnvironment(
     env.config_path = config_path;
     env.storage_path = storage_path;
     env.verified_zone_id = verified_zone_id;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    env.devnet_refusal = wallet_open && !verified_zone_id.empty()
+        ? devnetPreflight(logos_modules, config_path, storage_path, true)
+        : "devnet_zone_unverified";
+    if (env.devnet_refusal != nullptr)
+        env.verified_zone_id.clear();
+    return env;
+#endif
 
     if constexpr (field::kTestnetReleaseBuild) {
         // Do not promote an unverified or pending-reopen wallet.
@@ -902,6 +974,38 @@ void FieldWalletModule::refreshZoneBinding()
         sequencer = config["sequencer"]["sequencer_addr"].get<std::string>();
     }
 
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: the operator's expected chain, confirmed by Field's
+    // own loopback observation; no shipped pin applies.
+    const auto pin = field::devnetPinFrom(std::getenv(field::kDevnetSequencerEnv),
+                                          std::getenv(field::kDevnetChannelEnv),
+                                          std::getenv(field::kDevnetGenesisEnv));
+    if (!pin.has_value() || sequencer != pin->sequencer) {
+        zone_binding_code_ = "devnet_chain_unconfigured";
+        return;
+    }
+    const char* observe_code = nullptr;
+    const auto observed = field::observeChain(
+        field::loopbackRpc(*field::loopbackPort(pin->sequencer)), observe_code);
+    logos::CallError error;
+    const auto loaded = modules().lez_core.get_sequencer_addr(&error);
+    if (const char* refused = field::devnetIdentityRefusal(
+            *pin, observed, config,
+            error.ok() ? std::optional<std::string>(loaded) : std::optional<std::string>("")))
+    {
+        zone_binding_code_ = refused;
+        return;
+    }
+    const field::ZoneBindingResult devnet = field::evaluateZoneBinding(
+        pin->view(), config, observed->zone_id);
+    if (devnet.binding == field::ZoneBinding::Verified) {
+        verified_zone_id_ = devnet.verified_zone_id;
+        zone_binding_code_.clear();
+    } else {
+        zone_binding_code_ = field::zoneBindingCode(devnet.binding);
+    }
+    return;
+#else
     // lez_core 0.8.0 exposes no zone getter, so there is no observation to
     // cross-check; the reviewed pin and the wallet's pinned zone decide.
     const field::ZoneBindingResult result = field::evaluateZoneBinding(
@@ -913,6 +1017,7 @@ void FieldWalletModule::refreshZoneBinding()
     } else {
         zone_binding_code_ = field::zoneBindingCode(result.binding);
     }
+#endif
 }
 
 std::string FieldWalletModule::name() const {
@@ -1066,6 +1171,9 @@ std::string FieldWalletModule::wallet_status()
 
     out["zoneBinding"] =
         verified_zone_id_.empty() ? zone_binding_code_ : std::string("verified");
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    out["buildMode"] = field::kDevnetBuildMarker;
+#endif
 
     out["lifecycleMode"] =
         field::walletLifecycleModeName(
@@ -1345,6 +1453,11 @@ std::string FieldWalletModule::wallet_create_named(
     if (auto refused = refuseIfNotOperational("wallet_create_named"))
         return *refused;
 
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("create_named");
+#endif
+
     nlohmann::json out;
 
     const logos::LogosCaller caller =
@@ -1572,6 +1685,11 @@ std::string FieldWalletModule::wallet_restore_named(
 {
     if (auto refused = refuseIfNotOperational("wallet_restore_named"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("restore_named");
+#endif
 
     nlohmann::json out;
 
@@ -1811,6 +1929,11 @@ std::string FieldWalletModule::wallet_create(
 {
     if (auto refused = refuseIfNotOperational("wallet_create"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("create");
+#endif
 
     nlohmann::json out;
 
@@ -2177,6 +2300,16 @@ std::string FieldWalletModule::wallet_open(
         return diagnosticDump("open", out);
     }
 
+    // Local devnet: no wallet path reaches LEZ Core unless the owner-only
+    // root, both files, the loopback config and the observed chain agree.
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    if (const char* refused = devnetPreflight(modules(), config_path, storage_path, false)) {
+        out["ok"] = false;
+        out["code"] = refused;
+        return diagnosticDump("open", out);
+    }
+#endif
+
     if (!std::filesystem::exists(
             config_path)) {
         out["ok"] = false;
@@ -2306,6 +2439,11 @@ std::string FieldWalletModule::wallet_switch(
 {
     if (auto refused = refuseIfNotOperational("wallet_switch"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("switch");
+#endif
 
     nlohmann::json out;
 
@@ -3158,6 +3296,11 @@ std::string FieldWalletModule::wallet_prepare_shielding_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_prepare_shielding_transfer"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("prepare_shielding_transfer");
+#endif
     if (sync_incomplete_)
         return syncIncompleteRefusal("wallet_prepare_shielding_transfer");
 
@@ -4129,6 +4272,11 @@ std::string FieldWalletModule::wallet_review_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("review_transfer");
+#endif
     if (sync_incomplete_)
         return syncIncompleteRefusal("wallet_review_transfer");
 
@@ -4481,9 +4629,27 @@ std::string FieldWalletModule::wallet_zone_binding_preview()
     }
 
     const auto config = field::readWalletConfig(current_config_path_);
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: only the operator's expected loopback chain, and only
+    // once Field has verified it (refreshZoneBinding); never a shipped pin.
+    const auto devnet_pin = field::devnetPinFrom(std::getenv(field::kDevnetSequencerEnv),
+                                                 std::getenv(field::kDevnetChannelEnv),
+                                                 std::getenv(field::kDevnetGenesisEnv));
+    const field::ZonePinLookup lookup =
+        [&](std::string_view sequencer) -> std::optional<field::ZonePin> {
+            if (devnet_pin && sequencer == devnet_pin->sequencer &&
+                verified_zone_id_ == devnet_pin->zone_id)
+                return devnet_pin->view();
+            return std::nullopt;
+        };
+    const field::ZoneBindingPlan plan = config.has_value()
+        ? field::planZoneBinding(*config, lookup)
+        : field::ZoneBindingPlan{"wallet_config_unreadable", std::nullopt, {}};
+#else
     const field::ZoneBindingPlan plan = config.has_value()
         ? field::planZoneBinding(*config, field::shippedZonePins())
         : field::ZoneBindingPlan{"wallet_config_unreadable", std::nullopt, {}};
+#endif
 
     out = field::zoneBindingPreviewJson(plan);
     out["ok"] = true;
@@ -4496,6 +4662,11 @@ std::string FieldWalletModule::wallet_bind_zone(
 {
     if (auto refused = refuseIfNotOperational("wallet_bind_zone"))
         return *refused;
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: one provisioned fixture wallet, Public Send only.
+    return devnetRouteDisabled("bind_zone");
+#endif
 
     nlohmann::json out;
 
@@ -4820,6 +4991,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         out["code"] = refused;
         return diagnosticDump("execute_transaction", out);
     }
+
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet: software-signed wallet Public Send only.
+    if (keycard_pin != nullptr)
+        return devnetRouteDisabled("execute_transaction");
+#endif
 
     // No submission without a reviewed zone pin that the wallet is bound to.
     if (verified_zone_id_.empty()) {
