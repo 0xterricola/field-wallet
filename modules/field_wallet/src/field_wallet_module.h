@@ -104,6 +104,22 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
+    /// Prepare an owned private -> owned private native transfer without
+    /// submission (LEZ Core transfer_private_owned; the sender pays a private
+    /// fee inside the proof). Reviewed by dry run before execution.
+    std::string wallet_prepare_private_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
+    /// Prepare an owned private -> owned public native transfer (deshielding,
+    /// LEZ Core transfer_deshielded) without submission. The recipient must
+    /// already be in the public state.
+    std::string wallet_prepare_deshielding_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
     /// Propose a public native transfer for later wallet approval.
     std::string provider_propose_public_transfer(
         const std::string& account_id,
@@ -227,6 +243,16 @@ private:
     void refreshZoneBinding();
     // Refusal for any entry point when this process may not operate.
     std::optional<std::string> refuseIfNotOperational(const char* op);
+
+    // Wallet-owned private-source routes (owned private transfer, deshielding).
+    std::string preparePrivateSourceTransfer(
+        const char* operation, bool deshielding,
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+    bool privateTransferStateCurrent(const field::TransactionRequest& request);
+    bool privateStateSynced();
+    bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
     // Retries the chain sync of a wallet marked sync-incomplete; clears the
     // marker only after sync, save and storage sync all succeed.
     bool retryIncompleteSync(const std::string& storage_path);

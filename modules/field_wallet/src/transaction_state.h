@@ -219,6 +219,36 @@ public:
         return id;
     }
 
+    // Owned private -> owned private (transfer_private_owned).
+    std::optional<std::uint64_t>
+    createWalletPrivateTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+    {
+        return createWalletPrivateSourceTransfer(
+            TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer,
+            account_id, destination_account_id, amount_le16_hex,
+            wallet_storage_path, equivalent_unresolved);
+    }
+
+    // Owned private -> owned public, deshielding (transfer_deshielded).
+    std::optional<std::uint64_t>
+    createWalletDeshieldingTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+    {
+        return createWalletPrivateSourceTransfer(
+            TransactionRequestKind::PrivateToPublicNativeTransfer,
+            account_id, destination_account_id, amount_le16_hex,
+            wallet_storage_path, equivalent_unresolved);
+    }
+
     std::optional<std::uint64_t>
     createWalletPublicTransfer(
         const std::string& account_id,
@@ -694,6 +724,75 @@ public:
     }
 
 private:
+    // Same rules as shielding: the request must be valid for its route, an
+    // equivalent unresolved request blocks it, and an identical pending one
+    // is reused. The private-source routes are wallet-owned and software
+    // signed; their fee is reviewed by dry run before any execution.
+    std::optional<std::uint64_t>
+    createWalletPrivateSourceTransfer(
+        TransactionRequestKind kind,
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (!writable())
+            return std::nullopt;
+
+        TransactionRequest proposed;
+        proposed.origin = TransactionOrigin::Wallet;
+        proposed.wallet_storage_path = wallet_storage_path;
+        proposed.kind = kind;
+        proposed.account_kind = AccountKind::Private;
+        proposed.signing_source = SigningSource::Software;
+        proposed.account_id = account_id;
+        proposed.destination_account_id = destination_account_id;
+        proposed.amount_le16_hex = amount_le16_hex;
+
+        if (!isValidWalletPrivateSourceRequest(proposed))
+            return std::nullopt;
+
+        if (const auto blocking =
+                equivalentUnresolvedLocked(store_, proposed, 0)) {
+            if (equivalent_unresolved)
+                *equivalent_unresolved = blocking;
+            return std::nullopt;
+        }
+
+        for (const auto& request : store_.all()) {
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.kind == proposed.kind &&
+                request.account_kind == proposed.account_kind &&
+                request.account_id == account_id &&
+                request.destination_account_id == destination_account_id &&
+                request.amount_le16_hex == amount_le16_hex &&
+                request.signing_source == SigningSource::Software &&
+                request.wallet_storage_path == wallet_storage_path) {
+                return request.id;
+            }
+        }
+
+        TransactionRequestStore candidate = store_;
+        const auto id =
+            kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer
+                ? candidate.createWalletPrivateTransfer(
+                      account_id, destination_account_id, amount_le16_hex,
+                      wallet_storage_path)
+                : candidate.createWalletDeshieldingTransfer(
+                      account_id, destination_account_id, amount_le16_hex,
+                      wallet_storage_path);
+
+        if (!id.has_value() || !repository_->save(candidate))
+            return std::nullopt;
+
+        store_ = std::move(candidate);
+        return id;
+    }
+
     // Applies sidecar quarantine records to a freshly loaded journal. A
     // record whose request is still Pending (or Executing) with matching
     // details is recovered as indeterminate. Returns false if the sidecar

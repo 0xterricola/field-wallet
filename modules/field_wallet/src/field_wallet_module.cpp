@@ -701,7 +701,8 @@ std::string simulateLezTransfer(
 // the submission. It takes an EligibleExecution, so it can only be reached
 // for a request that passed the execution eligibility policy, and it calls
 // only the routes that policy supports (transfer_public and, for wallet-owned
-// shielding, transfer_shielded_owned). `fee_params_json`
+// requests only, transfer_shielded_owned, transfer_private_owned and
+// transfer_deshielded). `fee_params_json`
 // is "" for wallet defaults or the pinned review parameters.
 std::string runEligibleTransfer(
     LogosModules& logos_modules,
@@ -725,6 +726,35 @@ std::string runEligibleTransfer(
             request.account_id, request.destination_account_id,
             request.amount_le16_hex, fee_params_json, dry_run, &error,
             dry_run ? 0 : kShieldingProofTimeoutMs);
+    }
+
+    if (request.kind ==
+            field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer) {
+        if (!field::kPrivateTransferSubmissionEnabled ||
+            !field::isValidWalletPrivateTransferRequest(request))
+            return {};
+
+        // The proof can exceed the default IPC deadline, as for shielding.
+        constexpr int kPrivateTransferProofTimeoutMs = 15 * 60 * 1000;
+        return logos_modules.lez_core.transfer_private_owned(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error,
+            dry_run ? 0 : kPrivateTransferProofTimeoutMs);
+    }
+
+    if (request.kind ==
+            field::TransactionRequestKind::PrivateToPublicNativeTransfer) {
+        // Wallet-owned deshielding only; provider requests of this kind
+        // never reach here (eligibility refuses them by origin).
+        if (!field::kDeshieldingSubmissionEnabled ||
+            !field::isValidWalletDeshieldingRequest(request))
+            return {};
+
+        constexpr int kDeshieldingProofTimeoutMs = 15 * 60 * 1000;
+        return logos_modules.lez_core.transfer_deshielded(
+            request.account_id, request.destination_account_id,
+            request.amount_le16_hex, fee_params_json, dry_run, &error,
+            dry_run ? 0 : kDeshieldingProofTimeoutMs);
     }
 
     if (request.kind != field::TransactionRequestKind::PublicNativeTransfer)
@@ -1168,6 +1198,14 @@ std::string FieldWalletModule::wallet_status()
             {"feePolicyApproved", availability.fee_policy_approved},
             {"shieldingSubmissionEnabled",
                 field::kShieldingSubmissionEnabled &&
+                availability.submission_enabled &&
+                availability.fee_policy_approved},
+            {"privateTransferSubmissionEnabled",
+                field::kPrivateTransferSubmissionEnabled &&
+                availability.submission_enabled &&
+                availability.fee_policy_approved},
+            {"deshieldingSubmissionEnabled",
+                field::kDeshieldingSubmissionEnabled &&
                 availability.submission_enabled &&
                 availability.fee_policy_approved},
             {"blocker", availability.blocker ? availability.blocker : ""}};
@@ -3364,6 +3402,220 @@ std::string FieldWalletModule::wallet_prepare_shielding_transfer(
     return diagnosticDump("prepare_shielding_transfer", out);
 }
 
+// Whether a wallet-owned private-source request still matches this wallet:
+// an owned private sender and, for an owned private transfer, an owned
+// private recipient, or, for deshielding, an owned public recipient, both in
+// LEZ Core's inventory, outside the Keycard account, in the open wallet scope
+// with no restore pending.
+bool FieldWalletModule::privateTransferStateCurrent(
+    const field::TransactionRequest& request)
+{
+    if (!field::isValidWalletPrivateSourceRequest(request))
+        return false;
+    const auto expected_destination = field::isValidWalletDeshieldingRequest(request)
+        ? field::AccountKind::Public : field::AccountKind::Private;
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return false;
+    logos::CallError inventory_error;
+    const auto accounts =
+        loadOwnedAccounts(modules(), inventory_error, keycard_account_id_);
+    if (!inventory_error.ok() || !accounts)
+        return false;
+    const auto source = field::findOwnedAccount(*accounts, request.account_id);
+    const auto destination =
+        field::findOwnedAccount(*accounts, request.destination_account_id);
+    return source && destination &&
+        source->account_kind == field::AccountKind::Private &&
+        destination->account_kind == expected_destination &&
+        request.account_id != keycard_account_id_ &&
+        request.destination_account_id != keycard_account_id_ &&
+        wallet_open_ && !sync_incomplete_ &&
+        activeWalletScope() == request.wallet_storage_path;
+}
+
+// LEZ Core's last synced block is within kPrivateSyncMaxLagBlocks of its
+// chain tip (restore_guard.h privateSyncCurrent). Read only; it never syncs.
+bool FieldWalletModule::privateStateSynced()
+{
+    logos::CallError tip_error;
+    const int64_t tip = modules().lez_core.get_current_block_height(&tip_error, 120000);
+    logos::CallError last_error;
+    const int64_t last = modules().lez_core.get_last_synced_block(&last_error, 120000);
+    return field::privateSyncCurrent(
+        tip_error.ok(), tip, last_error.ok(), last,
+        field::kPrivateSyncMaxLagBlocks);
+}
+
+// Deshielding pays an owned public account that is already in the public
+// state of the verified zone (no first credit): LEZ Core must answer its
+// public account, read with the zone verified before and after the query.
+bool FieldWalletModule::deshieldingRecipientAdmitted(
+    const field::TransactionRequest& request)
+{
+    if (!field::isValidWalletDeshieldingRequest(request))
+        return false;
+    const std::string scope_before = activeWalletScope();
+    const std::string zone_before = verified_zone_id_;
+    if (zone_before.empty() || scope_before != request.wallet_storage_path)
+        return false;
+    std::string lower_id = request.destination_account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    logos::CallError query_error;
+    const std::string raw = modules().lez_core.get_account_public(lower_id, &query_error);
+    const bool zone_verified = verified_zone_id_ == zone_before &&
+        activeWalletScope() == scope_before;
+    return field::classifyPublicAccountQuery(zone_verified, query_error.ok(), raw)
+               .readiness == field::AccountReadiness::Ready;
+}
+
+// Shared preparation of the two wallet-owned private-source routes. Owned
+// private -> owned private (`deshielding` false) or owned private -> owned
+// public (`deshielding` true). The accounts come from LEZ Core's native
+// inventory, never from the UI; the private state must be synchronized; a
+// deshielding recipient must already be in the public state.
+std::string FieldWalletModule::preparePrivateSourceTransfer(
+    const char* operation,
+    bool deshielding,
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& amount_le16_hex)
+{
+    nlohmann::json out;
+    const auto refuse = [&](const char* code) {
+        out["ok"] = false;
+        out["code"] = code;
+        return diagnosticDump(operation, out);
+    };
+
+    const logos::LogosCaller caller = logos::currentCaller();
+    if (!field::isTrustedApprovalCaller(caller))
+        return refuse("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal(operation);
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal(operation, account_read.status);
+
+    const std::string wallet_scope = activeWalletScope();
+    if (!wallet_open_ || !provider_state_.ready() ||
+        !transaction_state_.ready() || wallet_scope.empty())
+        return refuse("wallet_not_ready");
+
+    if (!field::mayPrepareWalletPublicTransfer(
+            caller, account_id, destination_account_id, amount_le16_hex) ||
+        account_id == destination_account_id)
+        return refuse("invalid_request");
+
+    logos::CallError inventory_error;
+    const auto accounts =
+        loadOwnedAccounts(modules(), inventory_error, keycard_account_id_);
+    if (!inventory_error.ok())
+        return refuse("lez_error");
+    if (!accounts.has_value())
+        return refuse("lez_result_invalid");
+
+    const auto source = field::findOwnedAccount(*accounts, account_id);
+    const auto destination =
+        field::findOwnedAccount(*accounts, destination_account_id);
+
+    if (!source.has_value() ||
+        source->account_kind != field::AccountKind::Private)
+        return refuse("invalid_source");
+
+    const auto expected_destination = deshielding
+        ? field::AccountKind::Public : field::AccountKind::Private;
+    if (!destination.has_value() ||
+        destination->account_kind != expected_destination ||
+        destination_account_id == keycard_account_id_)
+        return refuse("invalid_destination");
+
+    const auto signing_source = resolveSigningSource(
+        modules(), account_id, field::AccountKind::Private,
+        keycard_account_id_);
+
+    if (!signing_source.has_value() ||
+        *signing_source != field::SigningSource::Software)
+        return refuse("signing_source_unsupported");
+
+    if (!wallet_open_ || sync_incomplete_ ||
+        activeWalletScope() != wallet_scope)
+        return refuse("wallet_context_mismatch");
+
+    field::TransactionRequest proposed;
+    proposed.origin = field::TransactionOrigin::Wallet;
+    proposed.kind = deshielding
+        ? field::TransactionRequestKind::PrivateToPublicNativeTransfer
+        : field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+    proposed.account_kind = field::AccountKind::Private;
+    proposed.signing_source = field::SigningSource::Software;
+    proposed.wallet_storage_path = wallet_scope;
+    proposed.account_id = account_id;
+    proposed.destination_account_id = destination_account_id;
+    proposed.amount_le16_hex = amount_le16_hex;
+    if (!field::isValidWalletPrivateSourceRequest(proposed))
+        return refuse("invalid_request");
+    if (!privateStateSynced())
+        return refuse("private_sync_stale");
+    if (deshielding && !deshieldingRecipientAdmitted(proposed))
+        return refuse("recipient_not_admitted");
+
+    std::optional<std::uint64_t> equivalent;
+    const auto request_id = deshielding
+        ? transaction_state_.createWalletDeshieldingTransfer(
+              account_id, destination_account_id, amount_le16_hex,
+              wallet_scope, &equivalent)
+        : transaction_state_.createWalletPrivateTransfer(
+              account_id, destination_account_id, amount_le16_hex,
+              wallet_scope, &equivalent);
+
+    if (!request_id.has_value()) {
+        if (equivalent.has_value()) {
+            out["equivalentRequestId"] = *equivalent;
+            return refuse("equivalent_transfer_unresolved");
+        }
+        return refuse("request_failed");
+    }
+
+    out["ok"] = true;
+    out["requestId"] = *request_id;
+    return diagnosticDump(operation, out);
+}
+
+std::string FieldWalletModule::wallet_prepare_private_transfer(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_private_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_private_transfer");
+    return preparePrivateSourceTransfer(
+        "prepare_private_transfer", false,
+        account_id, destination_account_id, amount_le16_hex);
+}
+
+std::string FieldWalletModule::wallet_prepare_deshielding_transfer(
+    const std::string& account_id,
+    const std::string& destination_account_id,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("wallet_prepare_deshielding_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_prepare_deshielding_transfer");
+    return preparePrivateSourceTransfer(
+        "prepare_deshielding_transfer", true,
+        account_id, destination_account_id, amount_le16_hex);
+}
+
 std::string FieldWalletModule::provider_propose_public_transfer(
     const std::string& account_id,
     const std::string& destination_account_id,
@@ -4321,13 +4573,23 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Previews are wallet-owned shielding only, whose fee is public, paid by
-    // the sender and carries no tip. Its dry run is unproven and unsigned.
+    // Previews are wallet-owned shielding, whose fee is public, paid by the
+    // sender and carries no tip, and the wallet-owned private-source routes
+    // (owned private transfer, deshielding), whose fee is private, paid by
+    // the sender inside the proof, with no tip and no refund target. Their
+    // dry runs are unproven and unsigned (LEZ 3478211 lez/wallet/src/lib.rs
+    // returns the DryRunReport before WitnessSet::sign).
     const bool shielding =
         field::isValidWalletShieldingRequest(*request);
+    const bool deshielding =
+        field::isValidWalletDeshieldingRequest(*request);
+    const bool private_transfer =
+        field::isValidWalletPrivateSourceRequest(*request);
 
-    if (!shielding ||
-        request->account_kind != field::AccountKind::Public) {
+    if ((!shielding && !private_transfer) ||
+        (shielding && request->account_kind != field::AccountKind::Public) ||
+        (private_transfer && request->account_kind != field::AccountKind::Private) ||
+        (private_transfer && !field::supportedExecutionRoute(request->kind))) {
         out["ok"] = false;
         out["code"] = "fee_preview_route_unsupported";
         return diagnosticDump("review_transfer", out);
@@ -4371,6 +4633,22 @@ std::string FieldWalletModule::wallet_review_transfer(
         }
     }
 
+    if (private_transfer && !privateTransferStateCurrent(*request)) {
+        out["ok"] = false;
+        out["code"] = "private_accounts_unverified";
+        return diagnosticDump("review_transfer", out);
+    }
+    if (private_transfer && !privateStateSynced()) {
+        out["ok"] = false;
+        out["code"] = "private_sync_stale";
+        return diagnosticDump("review_transfer", out);
+    }
+    if (deshielding && !deshieldingRecipientAdmitted(*request)) {
+        out["ok"] = false;
+        out["code"] = "recipient_not_admitted";
+        return diagnosticDump("review_transfer", out);
+    }
+
     // Durable safety barrier before the simulation: a dry run must never
     // broadcast, but if one did, or the call is interrupted, the request is
     // already journaled as Executing and is recovered as Indeterminate; it
@@ -4397,6 +4675,14 @@ std::string FieldWalletModule::wallet_review_transfer(
         auto params = nlohmann::json::parse(preview_params);
         params["payer"] = request->account_id;
         params["payer_is_public"] = true;
+        preview_params = params.dump();
+    }
+    if (private_transfer) {
+        // The sender pays inside the proof; no refund target, so any
+        // surplus returns to it privately.
+        auto params = nlohmann::json::parse(preview_params);
+        params["payer"] = request->account_id;
+        params["payer_is_public"] = false;
         preview_params = params.dump();
     }
 
@@ -4457,6 +4743,12 @@ std::string FieldWalletModule::wallet_review_transfer(
         {"feeAtHead", review.report.fee_at_head},
         {"height", review.report.fee_state_height},
     };
+    // A public max_fee is an enforceable cap. A private fee's reserve is not:
+    // the submission re-prices it and refunds the surplus privately, so it is
+    // shown as the reviewed reserve, never as a maximum.
+    shown["chargeIsMaximum"] = review.fee.kind == field::FeeKind::Public;
+    if (review.fee.kind == field::FeeKind::Private)
+        shown["reserve"] = review.fee.reserve;
 
     out["ok"] = true;
     out["feeReview"] = shown;
@@ -5110,7 +5402,8 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     } else if (required_origin ==
                field::TransactionOrigin::Wallet) {
         if (!field::isValidWalletExecutionRequest(*request) &&
-            !field::isValidWalletShieldingRequest(*request)) {
+            !field::isValidWalletShieldingRequest(*request) &&
+            !field::isValidWalletPrivateSourceRequest(*request)) {
             out["ok"] = false;
             out["code"] = "wallet_request_invalid";
             return diagnosticDump("execute_transaction", out);
@@ -5176,9 +5469,15 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         const auto destination = field::findOwnedAccount(
             *software_accounts, request->destination_account_id);
 
-        if (!source || source->account_kind != field::AccountKind::Public) {
+        if (const char* account_error =
+                field::softwareExecutionAccountKindError(
+                    *request,
+                    source ? std::optional<field::AccountKind>(source->account_kind)
+                           : std::nullopt,
+                    destination ? std::optional<field::AccountKind>(destination->account_kind)
+                                : std::nullopt)) {
             out["ok"] = false;
-            out["code"] = "account_kind_mismatch";
+            out["code"] = account_error;
             return diagnosticDump("execute_transaction", out);
         }
 
@@ -5235,6 +5534,33 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     if (shielding && !shieldingStateCurrent()) {
         out["ok"] = false;
         out["code"] = "shielding_accounts_unverified";
+        return diagnosticDump("execute_transaction", out);
+    }
+
+    // Private-source routes: owned private -> owned private, and deshielding
+    // (owned private -> owned public already in the public state). Both pay a
+    // private fee from the sender and need its current, synchronized state.
+    const bool deshielding =
+        request->kind == field::TransactionRequestKind::PrivateToPublicNativeTransfer;
+    const bool private_transfer = deshielding ||
+        request->kind == field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+    const auto privateStateCurrent = [&]() {
+        return private_transfer && privateTransferStateCurrent(*request) &&
+            verified_zone_id_ == shielding_zone;
+    };
+    if (private_transfer && !privateStateCurrent()) {
+        out["ok"] = false;
+        out["code"] = "private_accounts_unverified";
+        return diagnosticDump("execute_transaction", out);
+    }
+    if (private_transfer && !privateStateSynced()) {
+        out["ok"] = false;
+        out["code"] = "private_sync_stale";
+        return diagnosticDump("execute_transaction", out);
+    }
+    if (deshielding && !deshieldingRecipientAdmitted(*request)) {
+        out["ok"] = false;
+        out["code"] = "recipient_not_admitted";
         return diagnosticDump("execute_transaction", out);
     }
 
@@ -5389,8 +5715,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // and that the sender can pay amount plus maximum fee. A balance read
         // sends nothing, so any refusal here returns the request to Pending.
         logos::CallError balance_error;
+        // A private-source route pays amount and fee from the sender's
+        // private balance.
         const std::string sender_balance =
-            modules().lez_core.get_balance(request->account_id, true, &balance_error);
+            modules().lez_core.get_balance(request->account_id, !private_transfer, &balance_error);
         const char* fee_error = !balance_error.ok() || sender_balance.empty()
             ? "balance_unavailable"
             : field::publicFeeSafetyError(
@@ -5400,6 +5728,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // revoked or stale authorization returns the request to Pending.
         if (!fee_error && shielding && !shieldingStateCurrent())
             fee_error = "shielding_accounts_unverified";
+        if (!fee_error && private_transfer && !privateStateCurrent())
+            fee_error = "private_accounts_unverified";
+        if (!fee_error && private_transfer && !privateStateSynced())
+            fee_error = "private_sync_stale";
+        if (!fee_error && deshielding && !deshieldingRecipientAdmitted(*request))
+            fee_error = "recipient_not_admitted";
         if (!fee_error)
             fee_error = testnetGate();
         if (fee_error) {

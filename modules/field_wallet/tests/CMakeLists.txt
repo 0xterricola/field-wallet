@@ -54,6 +54,7 @@ logos_test(
         test_execution_eligibility.cpp
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
+        test_private_source_transfers.cpp
         test_fee_preview_safety.cpp
         test_execution_availability.cpp
         test_equivalent_transfer.cpp

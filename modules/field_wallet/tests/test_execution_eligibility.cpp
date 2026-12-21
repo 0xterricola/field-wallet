@@ -83,24 +83,87 @@ LOGOS_TEST(eligibility_requires_persisted_software_authority)
                     std::string("signing_source_unsupported"));
 }
 
-LOGOS_TEST(eligibility_rejects_private_routes)
+LOGOS_TEST(eligibility_allows_only_wallet_owned_private_source_routes)
 {
     for (const auto kind : {TransactionRequestKind::PrivateToPublicNativeTransfer,
                             TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer}) {
+        LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(kind));
+
+        // A wallet-owned, software-signed request from a private account.
         auto r = walletPublicTransfer();
         r.kind = kind;
-        LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(kind));
-        LOGOS_ASSERT_EQ(refusal(r, TransactionOrigin::Wallet, false),
-                        std::string("execution_route_unsupported"));
-        const char* error = nullptr;
-        LOGOS_ASSERT_FALSE(field::checkExecutionEligibility(
-            r, TransactionOrigin::Wallet, false, &error).has_value());
+        r.account_kind = AccountKind::Private;
+        r.wallet_storage_path = "/test/wallet";
+        LOGOS_ASSERT_EQ(refusal(r, TransactionOrigin::Wallet, false), std::string());
+        LOGOS_ASSERT_TRUE(field::checkExecutionEligibility(
+            r, TransactionOrigin::Wallet, false, nullptr).has_value());
+
+        // Recorded from a public account, or with no wallet scope: invalid.
+        auto from_public = r;
+        from_public.account_kind = AccountKind::Public;
+        LOGOS_ASSERT_EQ(refusal(from_public, TransactionOrigin::Wallet, false),
+                        std::string("wallet_request_invalid"));
+        auto unscoped = r;
+        unscoped.wallet_storage_path.clear();
+        LOGOS_ASSERT_EQ(refusal(unscoped, TransactionOrigin::Wallet, false),
+                        std::string("wallet_request_invalid"));
+
+        // Provider requests of these kinds are refused by origin.
+        auto provider = r;
+        provider.origin = TransactionOrigin::Provider;
+        provider.caller_key = "module:app";
+        provider.module_name = "app";
+        LOGOS_ASSERT_EQ(refusal(provider, TransactionOrigin::Wallet, false),
+                        std::string("provider_execution_unsupported"));
+
+        // Keycard authority never runs a private-source route.
+        auto keycard = r;
+        keycard.signing_source = SigningSource::Keycard;
+        LOGOS_ASSERT_EQ(refusal(keycard, TransactionOrigin::Wallet, false),
+                        std::string("keycard_execution_unsupported"));
+
+        // Self-transfers are not a route.
+        auto self = r;
+        self.destination_account_id = self.account_id;
+        LOGOS_ASSERT_EQ(refusal(self, TransactionOrigin::Wallet, false),
+                        std::string("wallet_request_invalid"));
     }
     // A public transfer recorded from a private account is not public-to-public.
     auto r = walletPublicTransfer();
     r.account_kind = AccountKind::Private;
     LOGOS_ASSERT_EQ(refusal(r, TransactionOrigin::Wallet, false),
                     std::string("execution_route_unsupported"));
+}
+
+LOGOS_TEST(software_account_kinds_bind_each_route_to_owned_accounts)
+{
+    auto r = walletPublicTransfer();
+    r.wallet_storage_path = "/test/wallet";
+    r.account_kind = AccountKind::Private;
+    const auto Public = std::optional<AccountKind>(AccountKind::Public);
+    const auto Private = std::optional<AccountKind>(AccountKind::Private);
+    const std::optional<AccountKind> None;
+    const auto err = [](const TransactionRequest& req, std::optional<AccountKind> s,
+                        std::optional<AccountKind> d) {
+        const char* code = field::softwareExecutionAccountKindError(req, s, d);
+        return std::string(code ? code : "");
+    };
+
+    r.kind = TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
+    LOGOS_ASSERT_EQ(err(r, Private, Private), std::string());
+    LOGOS_ASSERT_EQ(err(r, Private, Public), std::string("recipient_route_mismatch"));
+    LOGOS_ASSERT_EQ(err(r, Private, None), std::string("recipient_route_mismatch"));
+    LOGOS_ASSERT_EQ(err(r, Public, Private), std::string("account_kind_mismatch"));
+
+    r.kind = TransactionRequestKind::PrivateToPublicNativeTransfer;
+    LOGOS_ASSERT_EQ(err(r, Private, Public), std::string());
+    LOGOS_ASSERT_EQ(err(r, Private, Private), std::string("recipient_route_mismatch"));
+    LOGOS_ASSERT_EQ(err(r, Private, None), std::string("recipient_route_mismatch"));
+    LOGOS_ASSERT_EQ(err(r, None, Public), std::string("account_kind_mismatch"));
+
+    auto pub = walletPublicTransfer();
+    LOGOS_ASSERT_EQ(err(pub, Public, Public), std::string());
+    LOGOS_ASSERT_EQ(err(pub, Private, Public), std::string("account_kind_mismatch"));
 }
 
 LOGOS_TEST(eligibility_rejects_unknown_transaction_kinds)
