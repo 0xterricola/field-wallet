@@ -193,6 +193,7 @@ Rectangle {
         case "connection_not_approved": return "The connection was not approved."
         case "provider_not_ready":
         case "wallet_not_open": return "Open and unlock Field Wallet to continue. Your draft stays here while you switch apps."
+        case "operation_in_progress": return "Field Wallet is finishing an operation. This request is still held; refresh its status without proposing again."
         }
         return "Field Wallet or the app refused: " + demoState.error
     }
@@ -220,7 +221,7 @@ Rectangle {
                 color: root.secondary
                 font.pixelSize: 11
                 text: "Sandbox reference app. A proposal does not publish your text. "
-                    + "Field Wallet reviews and approves every publication."
+                    + "Field Wallet reviews the request. Publication is disabled with stock Core 0.8.1."
             }
 
             Text {

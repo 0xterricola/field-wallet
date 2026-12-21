@@ -183,6 +183,22 @@ Item {
             verify(!findChild(view, "errorText").visible)
         }
 
+        function test_busyStatusKeepsRequestAndOffersReadOnlyRefresh() {
+            state("awaiting_approval", {ok: false, error: "operation_in_progress",
+                accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(findChild(view, "stageText").text.indexOf("request 21") >= 0)
+            verify(findChild(view, "errorText").text.indexOf("without proposing again") >= 0)
+            verify(!visibleAndEnabled("proposeButton"))
+            verify(visibleAndEnabled("refreshStatusButton"))
+            findChild(view, "refreshStatusButton").clicked()
+            compare(fakeBackend.calls, ["refresh_status"])
+            state("submitted", {accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(findChild(view, "stageText").text.indexOf("not yet included") >= 0)
+            verify(!visibleAndEnabled("proposeButton"))
+            state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(findChild(view, "stageText").text.indexOf("before calling it published") >= 0)
+        }
+
         function test_noFeeOrSigningControlsInTheApp() {
             state("connected", {accounts: [a], selectedAccount: a})
             for (var name of ["capInput", "maxFeeInput", "approveButton", "publishButton", "feeText"])
