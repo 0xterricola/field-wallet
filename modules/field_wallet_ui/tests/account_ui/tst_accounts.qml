@@ -783,6 +783,26 @@ Item {
             compare(f2.text, "")
             tryVerify(function() { return !overlay.visible })
         }
+        function test_nativeAssetShowsExactBaseUnitsWithCompactBadge() {
+            var badge = findChild(view, "nativeAssetBadgeText")
+            var amount = findChild(view, "nativeAssetBalanceText")
+            var summary = findChild(view, "balanceText")
+            verify(badge !== null)
+            verify(amount !== null)
+            compare(badge.text, "LEZ")
+            verify(badge.contentWidth <= badge.parent.width)
+            var samples = [
+                ["0", "0"], ["1", "1"],
+                ["340282366920938463463374607431768211455",
+                 "340,282,366,920,938,463,463,374,607,431,768,211,455"]
+            ]
+            for (var i = 0; i < samples.length; ++i) {
+                fakeBackend.balanceRaw = samples[i][0]
+                tryCompare(findChild(view, "nativeAssetBalanceText"), "text", samples[i][1])
+                tryCompare(summary, "text", samples[i][1])
+            }
+            fakeBackend.balanceRaw = "0"
+        }
         function test_amountsAreExactAndGrouped() {
             compare(view.groupDigits("0"), "0")
             compare(view.groupDigits("1234567"), "1,234,567")
