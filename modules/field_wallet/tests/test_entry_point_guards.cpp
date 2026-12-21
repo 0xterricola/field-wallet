@@ -333,15 +333,20 @@ LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
     // The re-check outcome uses the conservative classifier; a provably
     // unsent result is the only way back to Pending.
     LOGOS_ASSERT_TRUE(impl.find("field::classifyRefreshOutcome(") != std::string::npos);
-    // Back to Pending only after a proven dry run: on its NotSent outcome,
-    // or when a check after it (balance, fee safety) refuses before submit.
-    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(2));
+    // Back to Pending only when nothing could have been sent: for Public
+    // Send, an unsigned balance check before its single submission; for
+    // reviewed routes, a proven dry run's NotSent outcome or a check after it
+    // (balance, fee safety) refusing before submit.
+    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(3));
     const std::size_t not_sent = impl.find("field::RefreshOutcome::NotSent");
     const std::size_t first_abort = impl.find("abortUnsentExecution(");
     const std::size_t second_abort = impl.find("abortUnsentExecution(", first_abort + 1);
-    LOGOS_ASSERT_TRUE(first_abort > not_sent);
-    LOGOS_ASSERT_TRUE(second_abort > impl.find("field::publicFeeSafetyError("));
-    LOGOS_ASSERT_TRUE(second_abort < impl.find("pinned_fee_params,\n        false, error);"));
+    const std::size_t third_abort = impl.find("abortUnsentExecution(", second_abort + 1);
+    LOGOS_ASSERT_TRUE(first_abort > impl.find("field::userMaximumReviewError("));
+    LOGOS_ASSERT_TRUE(first_abort < impl.find("runEligibleTransfer("));
+    LOGOS_ASSERT_TRUE(second_abort > not_sent);
+    LOGOS_ASSERT_TRUE(third_abort > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(third_abort < impl.find("pinned_fee_params,\n        false, error);"));
 }
 
 LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
@@ -513,13 +518,17 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     // The same gate, including the live isolation checkpoint, runs at entry,
     // right before the durable barrier and right before submission (sharing
     // the post-dry-run return-to-Pending path).
-    LOGOS_ASSERT_EQ(countOf(impl, "testnetGate()"), std::size_t(3));
+    LOGOS_ASSERT_EQ(countOf(impl, "testnetGate()"), std::size_t(4));
     const std::size_t first_gate = impl.find("testnetGate()");
     const std::size_t second_gate = impl.find("testnetGate()", first_gate + 1);
-    const std::size_t third_gate = impl.find("testnetGate()", second_gate + 1);
+    const std::size_t user_gate = impl.find("testnetGate()", second_gate + 1);
+    const std::size_t third_gate = impl.find("testnetGate()", user_gate + 1);
     LOGOS_ASSERT_TRUE(first_gate < zone);
     LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id)"));
     LOGOS_ASSERT_TRUE(second_gate > impl.find("field::reviewedFeeSafetyError("));
+    // Public Send: after the barrier, right before its single submission.
+    LOGOS_ASSERT_TRUE(user_gate > impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(user_gate > impl.find("field::userMaximumReviewError("));
     LOGOS_ASSERT_TRUE(third_gate > impl.find("field::publicFeeSafetyError("));
     LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error);"));
     LOGOS_ASSERT_TRUE(impl.find("if (!fee_error)\n            fee_error = testnetGate();") != std::string::npos);
@@ -536,6 +545,85 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "FIELD_WALLET_TESTNET_SUBMISSION_BUILD"), std::size_t(0));
 }
 
+
+LOGOS_TEST(public_send_review_never_signs_before_approval)
+{
+    const std::string review = functionBody(
+        "std::string FieldWalletModule::wallet_review_transfer_unsigned(");
+    LOGOS_ASSERT_FALSE(review.empty());
+    // No transfer call, no simulation, no dry run, nothing that can sign.
+    for (const char* banned : {"lez_core.transfer", "simulateLezTransfer(", "runEligibleTransfer(",
+                               "send_generic", "beginExecution(", "dry_run", "fee_params",
+                               "classifyPreviewOutcome("}) {
+        LOGOS_ASSERT_EQ(countOf(review, banned), std::size_t(0));
+    }
+    // Only unsigned reads, after the usual guards, then the stored maximum.
+    LOGOS_ASSERT_EQ(countOf(review, "modules().lez_core.get_fee_state("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(review, "modules().lez_core.get_balance(request->account_id, true,"),
+                    std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(review, "modules().lez_core."), std::size_t(2));
+    LOGOS_ASSERT_TRUE(review.find("field::isTrustedApprovalCaller(") <
+                      review.find("modules().lez_core."));
+    LOGOS_ASSERT_TRUE(review.find("equivalentUnresolvedTransfer(") <
+                      review.find("modules().lez_core."));
+    LOGOS_ASSERT_TRUE(review.find("field::userMaximumReviewError(") <
+                      review.find("attachUserMaximumReview("));
+    LOGOS_ASSERT_TRUE(review.find("\"estimateUnavailable\"") != std::string::npos);
+
+    // The signing preview is refused for Public Send before any LEZ call.
+    const std::string signing = functionBody(
+        "std::string FieldWalletModule::wallet_review_transfer(\n");
+    LOGOS_ASSERT_FALSE(signing.empty());
+    const std::size_t refusal = signing.find(
+        "    if (request->kind == field::TransactionRequestKind::PublicNativeTransfer) {\n"
+        "        out[\"ok\"] = false;\n"
+        "        out[\"code\"] = \"public_review_requires_user_maximum\";\n"
+        "        return diagnosticDump(\"review_transfer\", out);\n"
+        "    }\n");
+    LOGOS_ASSERT_TRUE(refusal != std::string::npos);
+    LOGOS_ASSERT_TRUE(refusal < signing.find("lezDependencyReady("));
+    LOGOS_ASSERT_TRUE(refusal < signing.find("simulateLezTransfer("));
+}
+
+LOGOS_TEST(public_send_executes_once_at_the_approved_maximum)
+{
+    const std::string impl = functionBody(
+        "std::string FieldWalletModule::approval_execute_transaction_impl(");
+    LOGOS_ASSERT_FALSE(impl.empty());
+    // Approval binds the exact maximum the user approved.
+    const std::size_t binding = impl.find(
+        "if (const char* binding = field::approvedMaximumBindingError(*request, approved_max_fee)) {");
+    LOGOS_ASSERT_TRUE(binding != std::string::npos);
+    LOGOS_ASSERT_TRUE(binding < impl.find("transaction_state_.beginExecution(request_id)"));
+    // Submission parameters: only the approved maximum and a zero tip.
+    LOGOS_ASSERT_EQ(countOf(impl,
+        "field::userMaximumFeeParamsJson(*request->user_maximum_review)"), std::size_t(1));
+    LOGOS_ASSERT_TRUE(impl.find("? field::userMaximumFeeParamsJson(*request->user_maximum_review)\n"
+                                "        : field::pinnedFeeParamsJson(reviewed, route);")
+                      != std::string::npos);
+    // The only dry run is in the reviewed-route branch, never for Public Send.
+    LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer("), std::size_t(2));
+    const std::size_t user_branch = impl.find("    if (user_maximum) {\n        // No dry run");
+    const std::size_t reviewed_branch = impl.find("    } else {\n        logos::CallError refresh_error;");
+    const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,");
+    LOGOS_ASSERT_TRUE(user_branch != std::string::npos && reviewed_branch != std::string::npos);
+    LOGOS_ASSERT_TRUE(user_branch < reviewed_branch);
+    LOGOS_ASSERT_TRUE(reviewed_branch < dry_run);
+    LOGOS_ASSERT_EQ(countOf(impl.substr(user_branch, reviewed_branch - user_branch),
+                            "runEligibleTransfer("), std::size_t(0));
+    // Immediately before submitting, an unsigned balance read re-checks the
+    // approved terms; a refusal returns the request to Pending, unsent.
+    const std::string user_part = impl.substr(user_branch, reviewed_branch - user_branch);
+    const std::size_t recheck = user_part.find(
+        ": field::userMaximumReviewError(\n                  *request, *request->user_maximum_review, sender_balance);");
+    LOGOS_ASSERT_TRUE(recheck != std::string::npos);
+    LOGOS_ASSERT_TRUE(user_part.find("modules().lez_core.get_balance(request->account_id, true,") < recheck);
+    LOGOS_ASSERT_TRUE(recheck < user_part.find("transaction_state_.abortUnsentExecution(request_id);"));
+    LOGOS_ASSERT_EQ(countOf(user_part, "lez_core."), std::size_t(1));
+    // Barrier first, single submission after it, submitted fee checked.
+    LOGOS_ASSERT_TRUE(impl.find("transaction_state_.beginExecution(request_id)") < user_branch);
+    LOGOS_ASSERT_TRUE(impl.find("field::checkUserMaximumSubmittedFee(") != std::string::npos);
+}
 
 LOGOS_TEST(no_field_fee_ceiling_or_review_age_remains)
 {

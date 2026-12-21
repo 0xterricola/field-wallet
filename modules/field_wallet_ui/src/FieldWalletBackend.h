@@ -85,6 +85,7 @@ public slots:
         QString recipient,
         QString amountBaseUnits) override;
 
+    void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
         qulonglong requestId) override;
     void executeWalletSend(

@@ -387,7 +387,44 @@ that path.
 
 ### Public transfer fees
 
-Field's execution path enforces these fee rules for public transfers
+#### Public Send: reviewed without signing
+
+Official Core's public dry run signs the transaction before returning
+(`lez/wallet/src/lib.rs`, `WitnessSet::sign` precedes the dry-run return), so
+Field never dry runs a Public Send before approval. `wallet_review_transfer`
+refuses a public native transfer (`public_review_requires_user_maximum`)
+before any LEZ call; the only Public Send review is
+`wallet_review_transfer_unsigned(request_id, max_fee)`:
+
+- it makes two unsigned reads, `get_fee_state` (for the height) and the
+  sender's `get_balance`, and no transfer call, dry run or barrier;
+- the user chooses the maximum fee; Field shows "Network fee estimate
+  unavailable", the maximum fee the user approves and the total maximum
+  debit (amount + maximum), and refuses a balance that does not cover it
+  (`insufficient_balance_for_fee`);
+- the review `{payer, max_fee, fee_state_height}` is journaled with the
+  request (journal version 6), and editing the maximum in the dialog voids it.
+
+Execution goes only through
+`wallet_execute_transfer_approved(request_id, approved_max_fee)`. The
+approved maximum must equal the journaled one (`approved_maximum_mismatch`,
+`approved_maximum_required`); payer, recipient and amount are the journaled
+request, re-checked after the exclusive slot. After the existing durable
+execution barrier, an unsigned balance read re-checks amount + maximum
+(a refusal returns the request to Pending, unsent), then Field submits once
+with `{"max_fee": <approved>, "tip": "0"}` and no explicit gas limit. LEZ
+measures the gas limit unsigned, signs once, refuses a simulated revert
+(FFI 26) and sends. The sequencer's admission screen refuses a reserve above
+`max_fee` (`MaxFeeBelowReserve`, `lez/sequencer/core/src/lib.rs`), surfaced
+as FFI 21. Field cannot prove that error came before publication, so 21 and
+any transport loss stay "outcome unknown" and resending is blocked.
+The submitted fee must be exactly the approved terms
+(`checkUserMaximumSubmittedFee`). Field sets no fee ceiling or review age.
+
+#### Shielding (reviewed by unsigned dry run)
+
+Field's execution path enforces these fee rules for routes reviewed by dry
+run, now only shielding to an owned private account
 (`modules/field_wallet/src/public_fee_safety.h`):
 
 - the final dry run uses exactly the pinned fee parameters the submission
@@ -446,7 +483,7 @@ revision only in `flake.nix` and `metadata.json` and uses the same LEZ:
 For a public transfer the sender is the only signer, so the implicit payer is
 the sender; Field still checks the declared payer against it.
 
-**The fee preview.** The first fee review of a public transfer is a dry run
+**The fee preview (shielding only).** The fee review of a shielding transfer is a dry run
 with an explicit zero tip (`{"tip":"0"}`), not the wallet's default fee
 settings; gas limit and maximum fee are measured by the dry run and pinned
 from the review at execution. Before the dry run the request is journaled as
@@ -479,9 +516,12 @@ The Send dialog confirms only wallet-owned transfers, through the core's
 and app (provider) requests, Keycard signing and private transfers are never
 offered for execution. Before the confirm control can be used it shows the
 recipient, the amount, the network (the verified zone the wallet is bound
-to), the estimated fee, the maximum fee and the total maximum debit (amount
+to), the fee line, the maximum fee and the total maximum debit (amount
 plus maximum fee), all from the prepared request and its persisted fee
-review. The control stays disabled unless `wallet_status` reports both
+review. For a Public Send the fee line is "Network fee estimate unavailable"
+and the maximum is the one the user entered and approved; Public Send
+confirmation goes through `wallet_execute_transfer_approved` with that
+maximum. The control stays disabled unless `wallet_status` reports both
 execution gates open — the submission switch and an approved fee policy —
 and it explains which gate is closed. The fee policy is approved (see
 "Approved fee policy"), but the submission switch is closed in this build, so

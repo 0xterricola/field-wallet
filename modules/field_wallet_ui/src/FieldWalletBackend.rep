@@ -108,6 +108,7 @@ class FieldWalletBackend
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee))
     SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))
     SLOT(void resumePendingWalletSend(qulonglong requestId))
     SLOT(void reconcileWalletReview(qulonglong requestId))

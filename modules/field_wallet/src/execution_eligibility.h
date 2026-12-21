@@ -83,8 +83,11 @@ inline bool executionRequestUnchanged(
     const TransactionRequest& now)
 {
     const auto review = [](const TransactionRequest& r) {
-        return r.fee_review.has_value() ? feeReviewToJson(*r.fee_review).dump()
-                                        : std::string();
+        return (r.fee_review.has_value() ? feeReviewToJson(*r.fee_review).dump()
+                                         : std::string()) + "|" +
+               (r.user_maximum_review.has_value()
+                    ? userMaximumReviewToJson(*r.user_maximum_review).dump()
+                    : std::string());
     };
     return now.id == checked.id &&
            now.origin == checked.origin &&

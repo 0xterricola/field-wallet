@@ -253,4 +253,57 @@ inline const char* publicFeeSafetyError(
     return nullptr;
 }
 
+// Execution binds the approval to the reviewed request: Public Send needs
+// its unsigned review and exactly the maximum the user approved; any other
+// route must not carry an approved maximum. Payer, recipient and amount are
+// bound by the journaled request itself (executionRequestUnchanged).
+inline const char* approvedMaximumBindingError(
+    const TransactionRequest& request,
+    const std::string* approved_max_fee)
+{
+    if (request.kind != TransactionRequestKind::PublicNativeTransfer)
+        return approved_max_fee ? "execution_route_unsupported" : nullptr;
+    if (!request.user_maximum_review.has_value())
+        return "fee_review_required";
+    if (approved_max_fee == nullptr)
+        return "approved_maximum_required";
+    if (*approved_max_fee != request.user_maximum_review->max_fee)
+        return "approved_maximum_mismatch";
+    return nullptr;
+}
+
+// Public Send reviewed without signing: the approved maximum must be a
+// well-formed review of this request (sender as payer) and the sender must
+// cover amount + maximum. Checked at review and again immediately before the
+// single submission, from an unsigned balance read.
+inline const char* userMaximumReviewError(
+    const TransactionRequest& request,
+    const UserMaximumReview& review,
+    const std::string& sender_balance)
+{
+    if (request.kind != TransactionRequestKind::PublicNativeTransfer ||
+        request.account_kind != AccountKind::Public)
+        return "fee_route_unsupported";
+    if (!isUserMaximumFee(review.max_fee))
+        return "fee_maximum_invalid";
+    if (!userMaximumReviewValid(review))
+        return "fee_review_invalid";
+
+    const auto sender = detail::base58AccountId(request.account_id);
+    if (!sender.has_value() || review.payer != *sender)
+        return "fee_payer_mismatch";
+
+    const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);
+    const auto max_fee = detail::parseU128Decimal(review.max_fee);
+    const auto balance = detail::parseU128Decimal(sender_balance);
+    if (!amount.has_value() || !max_fee.has_value() || !balance.has_value())
+        return "balance_unavailable";
+    const detail::u128 kMax = ~static_cast<detail::u128>(0);
+    if (*amount > kMax - *max_fee)
+        return "amount_overflow";
+    if (*amount + *max_fee > *balance)
+        return "insufficient_balance_for_fee";
+    return nullptr;
+}
+
 } // namespace field

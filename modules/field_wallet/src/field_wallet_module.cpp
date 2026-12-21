@@ -4083,13 +4083,21 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    // Previews are public native transfers and wallet-owned shielding, whose
-    // fee is public, paid by the sender and carries no tip.
+    // A Public Send is never dry run before approval: official Core's public
+    // dry run signs the transaction. It is reviewed only through
+    // wallet_review_transfer_unsigned.
+    if (request->kind == field::TransactionRequestKind::PublicNativeTransfer) {
+        out["ok"] = false;
+        out["code"] = "public_review_requires_user_maximum";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    // Previews are wallet-owned shielding only, whose fee is public, paid by
+    // the sender and carries no tip. Its dry run is unproven and unsigned.
     const bool shielding =
         field::isValidWalletShieldingRequest(*request);
 
-    if ((!shielding &&
-         request->kind != field::TransactionRequestKind::PublicNativeTransfer) ||
+    if (!shielding ||
         request->account_kind != field::AccountKind::Public) {
         out["ok"] = false;
         out["code"] = "fee_preview_route_unsupported";
@@ -4224,6 +4232,130 @@ std::string FieldWalletModule::wallet_review_transfer(
     out["ok"] = true;
     out["feeReview"] = shown;
     return diagnosticDump("review_transfer", out);
+}
+
+std::string FieldWalletModule::wallet_review_transfer_unsigned(
+    uint64_t request_id,
+    const std::string& max_fee)
+{
+    if (auto refused = refuseIfNotOperational("wallet_review_transfer_unsigned"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_review_transfer_unsigned");
+
+    nlohmann::json out;
+    out["requestId"] = request_id;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "permission_denied";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("review_transfer_unsigned");
+
+    const std::string wallet_scope = activeWalletScope();
+    if (!transaction_state_.ready() || wallet_scope.empty()) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    const auto request = transaction_state_.find(request_id);
+    if (!request.has_value() ||
+        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        out["ok"] = false;
+        out["code"] = "request_not_found";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+    if (request->status != field::TransactionRequestStatus::Pending) {
+        out["ok"] = false;
+        out["code"] = "request_not_pending";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+    if (transaction_state_.isQuarantined(request_id)) {
+        out["ok"] = false;
+        out["code"] = "request_quarantined";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+    if (const auto equivalent =
+            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+        out["ok"] = false;
+        out["code"] = "equivalent_transfer_unresolved";
+        out["equivalentRequestId"] = *equivalent;
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+    if (request->kind != field::TransactionRequestKind::PublicNativeTransfer ||
+        request->account_kind != field::AccountKind::Public ||
+        !field::isValidWalletExecutionRequest(*request)) {
+        out["ok"] = false;
+        out["code"] = "fee_route_unsupported";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+    if (!field::isUserMaximumFee(max_fee)) {
+        out["ok"] = false;
+        out["code"] = "fee_maximum_invalid";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    logos::CallError ready_error;
+    if (!lezDependencyReady(modules(), ready_error)) {
+        out["ok"] = false;
+        out["code"] = "dependency_not_ready";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    // Unsigned reads only: the fee-state height and the sender's balance.
+    // No transfer call, no dry run, nothing signed.
+    logos::CallError fee_state_error;
+    const std::string fee_state = modules().lez_core.get_fee_state(&fee_state_error);
+    const auto fee_state_json = nlohmann::json::parse(fee_state, nullptr, false);
+    const auto height = fee_state_json.is_object() ? fee_state_json.find("height")
+                                                    : fee_state_json.end();
+    if (!fee_state_error.ok() || !fee_state_json.is_object() ||
+        height == fee_state_json.end() || !height->is_string() ||
+        !field::isU64Decimal(height->get<std::string>())) {
+        out["ok"] = false;
+        out["code"] = "fee_state_unavailable";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    const auto payer = field::detail::base58AccountId(request->account_id);
+    field::UserMaximumReview review;
+    review.payer = payer.value_or("");
+    review.max_fee = max_fee;
+    review.fee_state_height = height->get<std::string>();
+
+    logos::CallError balance_error;
+    const std::string sender_balance =
+        modules().lez_core.get_balance(request->account_id, true, &balance_error);
+    if (const char* invalid = !balance_error.ok() || sender_balance.empty()
+            ? "balance_unavailable"
+            : field::userMaximumReviewError(*request, review, sender_balance)) {
+        out["ok"] = false;
+        out["code"] = invalid;
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    if (!transaction_state_.attachUserMaximumReview(request_id, wallet_scope, review)) {
+        out["ok"] = false;
+        out["code"] = "fee_review_not_saved";
+        return diagnosticDump("review_transfer_unsigned", out);
+    }
+
+    out["ok"] = true;
+    out["feeReview"] = {
+        {"kind", "public"},
+        {"maxCharge", review.max_fee},
+        {"tip", "0"},
+        {"payer", review.payer},
+        {"limitChosenBy", "user"},
+        {"estimateUnavailable", field::kNetworkFeeEstimateUnavailable},
+        {"height", review.fee_state_height},
+    };
+    return diagnosticDump("review_transfer_unsigned", out);
 }
 
 std::string FieldWalletModule::wallet_zone_binding_preview()
@@ -4455,6 +4587,22 @@ std::string FieldWalletModule::wallet_execute_transaction(
         field::TransactionOrigin::Wallet);
 }
 
+std::string FieldWalletModule::wallet_execute_transfer_approved(
+    uint64_t request_id,
+    const std::string& approved_max_fee)
+{
+    if (auto refused = refuseIfNotOperational("wallet_execute_transfer_approved"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_execute_transfer_approved");
+
+    return approval_execute_transaction_impl(
+        request_id,
+        nullptr,
+        field::TransactionOrigin::Wallet,
+        &approved_max_fee);
+}
+
 std::string FieldWalletModule::wallet_execute_transaction_keycard(
     uint64_t request_id,
     const std::string& pin)
@@ -4522,7 +4670,8 @@ std::string FieldWalletModule::approval_execute_transaction_keycard(
 std::string FieldWalletModule::approval_execute_transaction_impl(
     uint64_t request_id,
     const std::string* keycard_pin,
-    field::TransactionOrigin required_origin)
+    field::TransactionOrigin required_origin,
+    const std::string* approved_max_fee)
 {
     if (auto refused = refuseIfNotOperational("approval_execute_transaction_impl"))
         return *refused;
@@ -4831,19 +4980,35 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
+    // Public Send was reviewed without signing: it executes only through
+    // wallet_execute_transfer_approved, at exactly the maximum the user
+    // approved, with one submission and no dry run.
+    const bool user_maximum =
+        request->kind == field::TransactionRequestKind::PublicNativeTransfer;
+
+    if (const char* binding = field::approvedMaximumBindingError(*request, approved_max_fee)) {
+        out["ok"] = false;
+        out["code"] = binding;
+        return diagnosticDump("execute_transaction", out);
+    }
+
     // Gate 4: execute only what was reviewed, at no more than the reviewed
     // fee. Unreachable while submission_disabled is enforced above.
-    if (!request->fee_review.has_value()) {
+    if (!user_maximum && !request->fee_review.has_value()) {
         out["ok"] = false;
         out["code"] = "fee_review_required";
         return diagnosticDump("execute_transaction", out);
     }
 
-    const field::FeeReview& reviewed = *request->fee_review;
+    const field::FeeReview reviewed =
+        user_maximum ? field::FeeReview{} : *request->fee_review;
     const field::TransferRoute route = field::transferRouteFor(request->kind);
-    // The final dry run and the submission use these identical parameters.
-    const std::string pinned_fee_params =
-        field::pinnedFeeParamsJson(reviewed, route);
+    // Reviewed routes: the final dry run and the submission use these
+    // identical parameters. Public Send: only the approved maximum and a
+    // zero tip; LEZ measures the gas limit without signing.
+    const std::string pinned_fee_params = user_maximum
+        ? field::userMaximumFeeParamsJson(*request->user_maximum_review)
+        : field::pinnedFeeParamsJson(reviewed, route);
 
     if (pinned_fee_params.empty()) {
         out["ok"] = false;
@@ -4852,14 +5017,22 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     // Fee safety on the stored review, before the barrier: a supported route,
-    // public fee, zero tip, the sender as payer. The reviewed max_fee is the
-    // one the user approved; Field adds no ceiling.
+    // public fee, zero tip, the sender as payer. The max_fee is the one the
+    // user approved; Field adds no ceiling.
     const field::FeeSafetyPolicy fee_policy =
         field::executionFeeSafetyPolicy(request->kind);
-    if (const char* fee_error =
-            field::reviewedFeeSafetyError(*request, reviewed, fee_policy)) {
+    if (!user_maximum) {
+        if (const char* fee_error =
+                field::reviewedFeeSafetyError(*request, reviewed, fee_policy)) {
+            out["ok"] = false;
+            out["code"] = fee_error;
+            return diagnosticDump("execute_transaction", out);
+        }
+    } else if (!field::feeSafetyPolicyApproved(fee_policy) ||
+               !field::userMaximumReviewValid(*request->user_maximum_review)) {
         out["ok"] = false;
-        out["code"] = fee_error;
+        out["code"] = !field::feeSafetyPolicyApproved(fee_policy)
+            ? "fee_policy_unapproved" : "fee_review_invalid";
         return diagnosticDump("execute_transaction", out);
     }
 
@@ -4895,7 +5068,30 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
-    {
+    if (user_maximum) {
+        // No dry run: it would sign. Immediately before the single
+        // submission, an unsigned balance read confirms the sender still
+        // covers amount + approved maximum. Nothing was sent, so a refusal
+        // returns the request to Pending.
+        logos::CallError balance_error;
+        const std::string sender_balance =
+            modules().lez_core.get_balance(request->account_id, true, &balance_error);
+        const char* fee_error = !balance_error.ok() || sender_balance.empty()
+            ? "balance_unavailable"
+            : field::userMaximumReviewError(
+                  *request, *request->user_maximum_review, sender_balance);
+        if (!fee_error)
+            fee_error = testnetGate();
+        if (fee_error) {
+            const bool restored =
+                transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? fee_error : "persistence_failed";
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("execute_transaction", out);
+        }
+    } else {
         logos::CallError refresh_error;
         const std::string refreshed =
             runEligibleTransfer(modules(), *eligible, pinned_fee_params, true, refresh_error);
@@ -4998,10 +5194,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     // Accepted. A declared fee above the review cannot be undone; record it
     // as indeterminate so it needs explicit attention rather than "done".
     const auto submitted = nlohmann::json::parse(lez_result, nullptr, false);
-    const field::FeeCheck fee_check = field::checkSubmittedFee(
-        reviewed,
+    const nlohmann::json submitted_fee =
         submitted.is_object() && submitted.contains("fee")
-            ? submitted["fee"] : nlohmann::json());
+            ? submitted["fee"] : nlohmann::json();
+    const field::FeeCheck fee_check = user_maximum
+        ? field::checkUserMaximumSubmittedFee(*request->user_maximum_review, submitted_fee)
+        : field::checkSubmittedFee(reviewed, submitted_fee);
 
     if (fee_check != field::FeeCheck::Match) {
         const bool recorded =

@@ -358,17 +358,142 @@ private slots:
             QString("software"));
     }
 
-    void prepareVerifiedSend(FieldWalletBackend& backend) {
+    void prepareVerifiedSend(FieldWalletBackend& backend,
+                             const QString& recipient = QString(64, 'd')) {
         backend.refreshWallet();
-        backend.prepareWalletSend(publicId, QString(64, 'd'), "256");
+        backend.prepareWalletSend(publicId, recipient, "256");
         account_test::finishSendPrepare();
         account_test::finishSendStatus();
         QVERIFY(!backend.sendPreparedJson().isEmpty());
     }
 
-    void sendFeeReviewShowsVerifiedFee() {
+    // The dry-run preview now serves only shielding: a recipient that is one
+    // of this wallet's own private accounts.
+    void prepareShieldingSend(FieldWalletBackend& backend) {
+        auto& st = account_test::state;
+        bool present = false;
+        for (const auto& a : st.inventories[st.storage])
+            present = present || a.toObject().value("accountId").toString() == QString(64, 'f');
+        if (!present)
+            st.inventories[st.storage].append(account_test::account(QString(64, 'f'), "private"));
+        prepareVerifiedSend(backend, QString(64, 'f'));
+        QCOMPARE(QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object()
+                     .value("kind").toString(),
+                 QString("public_to_owned_private_native_transfer"));
+    }
+
+    void publicSendReviewNeverUsesTheSigningPreview() {
+        auto& st = account_test::state;
         FieldWalletBackend backend;
         prepareVerifiedSend(backend);
+
+        // The dry-run preview (which would sign in official Core) is refused
+        // for Public Send and never reaches the core.
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.signingReviews, 0);
+        QCOMPARE(backend.sendReviewError(), QString("review: public_review_requires_user_maximum"));
+
+        // The user's maximum, above the removed 20000 limit, is reviewed
+        // without signing.
+        backend.reviewWalletSendWithMaximum(42, "20001");
+        QCOMPARE(st.unsignedReviews, 1);
+        QCOMPARE(st.lastReviewMaximum, QString("20001"));
+        st.pendingReview();
+        QVERIFY(backend.sendReviewError().isEmpty());
+        const auto review = QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8()).object();
+        QCOMPARE(review.value("maxCharge").toString(), QString("20001"));
+        QCOMPARE(review.value("estimateUnavailable").toBool(), true);
+        QCOMPARE(review.value("limitChosenBy").toString(), QString("user"));
+        QCOMPARE(review.value("tip").toString(), QString("0"));
+        QVERIFY(!review.contains("feeAtHead"));
+        QCOMPARE(st.signingReviews, 0);
+    }
+
+    void publicSendMaximumIsValidatedBeforeTheCore() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        for (const QString& bad : {QString("0"), QString(), QString("01"), QString("-1"),
+                                   QString("1.5"), QString(40, '9')}) {
+            backend.reviewWalletSendWithMaximum(42, bad);
+            QCOMPARE(st.unsignedReviews, 0);
+            QCOMPARE(backend.sendReviewError(), QString("review: fee_maximum_invalid"));
+        }
+        backend.reviewWalletSendWithMaximum(7, "1200");  // not the prepared request
+        QCOMPARE(st.unsignedReviews, 0);
+    }
+
+    void publicSendReviewRejectsAnswersThatAreNotTheApprovedTerms() {
+        const QList<QJsonObject> bad = {
+            {{"kind", "public"}, {"maxCharge", "1201"}, {"tip", "0"}, {"payer", "P"},
+             {"limitChosenBy", "user"}, {"estimateUnavailable", "x"}},
+            {{"kind", "public"}, {"maxCharge", "1200"}, {"tip", "5"}, {"payer", "P"},
+             {"limitChosenBy", "user"}, {"estimateUnavailable", "x"}},
+            {{"kind", "public"}, {"maxCharge", "1200"}, {"tip", "0"}, {"payer", "P"},
+             {"estimateUnavailable", "x"}},
+            {{"kind", "public"}, {"maxCharge", "1200"}, {"tip", "0"}, {"payer", "P"},
+             {"limitChosenBy", "user"}},
+            {{"kind", "public"}, {"maxCharge", "1200"}, {"tip", "0"}, {"payer", "P"},
+             {"limitChosenBy", "user"}, {"estimateUnavailable", "x"}, {"feeAtHead", "900"}},
+        };
+        for (const QJsonObject& review : bad) {
+            init();
+            auto& st = account_test::state;
+            FieldWalletBackend backend;
+            prepareVerifiedSend(backend);
+            st.unsignedReviewReply = account_test::encode(
+                {{"ok", true}, {"requestId", 42}, {"feeReview", review}});
+            backend.reviewWalletSendWithMaximum(42, "1200");
+            st.pendingReview();
+            QVERIFY(backend.sendFeeReviewJson().isEmpty());
+            QCOMPARE(backend.sendReviewError(), QString("review: fee_review_response_malformed"));
+        }
+    }
+
+    void publicSendExecutesOnlyAtTheApprovedMaximum() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        prepareVerifiedSend(backend);
+        backend.reviewWalletSendWithMaximum(42, "8390525");
+        st.pendingReview();
+        backend.executeWalletSend("attempt-1", 42);
+        QCOMPARE(st.approvedExecutes, 1);
+        QCOMPARE(st.lastApprovedMaximum, QString("8390525"));
+        QCOMPARE(st.signingReviews, 0);
+        QCOMPARE(st.approvalExecutes, 0);
+    }
+
+    void publicSendUnknownOutcomeBlocksResending() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        // Error 21 (fee screen) and lost transports stay unknown in the core.
+        st.walletExecuteReply = account_test::encode({{"ok", false}, {"requestId", 42},
+            {"code", "execution_indeterminate"}, {"status", "indeterminate"},
+            {"reason", "submit_error_may_have_sent"}});
+        backend.executeWalletSend("attempt-1", 42);
+        st.pendingWalletExecute();
+        QCOMPARE(executeOutcome(backend).value("state").toString(), QString("indeterminate"));
+        backend.executeWalletSend("attempt-2", 42);
+        QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_already_attempted"));
+        QCOMPARE(st.walletExecutes, 1);
+
+        init();
+        st.executionGatesOpen = true;
+        FieldWalletBackend lost;
+        prepareReviewedSend(lost);
+        st.walletExecuteTransportFailure = true;
+        lost.executeWalletSend("attempt-1", 42);
+        st.pendingWalletExecute();
+        QCOMPARE(executeOutcome(lost).value("state").toString(), QString("indeterminate"));
+        QCOMPARE(executeOutcome(lost).value("code").toString(), QString("execution_response_lost"));
+    }
+
+    void sendFeeReviewShowsVerifiedFee() {
+        FieldWalletBackend backend;
+        prepareShieldingSend(backend);
 
         backend.reviewWalletSend(42);
         QVERIFY(backend.sendReviewBusy());
@@ -391,7 +516,7 @@ private slots:
         backend.reviewWalletSend(42);  // nothing prepared
         QCOMPARE(account_test::state.reviews, 0);
 
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         backend.reviewWalletSend(7);  // not the prepared request
         QCOMPARE(account_test::state.reviews, 0);
         QVERIFY(!backend.sendReviewError().isEmpty());
@@ -420,7 +545,7 @@ private slots:
         for (const QJsonObject& reply : bad) {
             init();
             FieldWalletBackend backend;
-            prepareVerifiedSend(backend);
+            prepareShieldingSend(backend);
             account_test::state.reviewReply = account_test::encode(reply);
             backend.reviewWalletSend(42);
             account_test::state.pendingReview();
@@ -439,7 +564,7 @@ private slots:
 
         init();
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         account_test::state.reviewReply = account_test::encode(
             {{"ok", false}, {"code", "fee_review_would_revert"}});
         backend.reviewWalletSend(42);
@@ -451,7 +576,7 @@ private slots:
         account_test::state.inventories[account_test::state.storage]
             .append(account_test::account(otherId, "public"));
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         backend.reviewWalletSend(42);
 
         // Switching accounts invalidates the preparation and its review.
@@ -465,7 +590,7 @@ private slots:
 
     void prepareReviewedSend(FieldWalletBackend& backend) {
         prepareVerifiedSend(backend);
-        backend.reviewWalletSend(42);
+        backend.reviewWalletSendWithMaximum(42, "1200");
         account_test::state.pendingReview();
         QVERIFY(!backend.sendFeeReviewJson().isEmpty());
     }
@@ -832,7 +957,7 @@ private slots:
         backend.executeWalletSend("b", 42);
         QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
 
-        backend.reviewWalletSend(42);
+        backend.reviewWalletSendWithMaximum(42, "1200");
         account_test::state.pendingReview();
         backend.executeWalletSend("c", 7);
         QCOMPARE(executeOutcome(backend).value("code").toString(), QString("request_not_prepared"));
@@ -1030,7 +1155,7 @@ private slots:
         account_test::state.reviewReply = account_test::encode({{"ok", false},
             {"code", "fee_review_unverified"}, {"status", "indeterminate"}});
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         const int listsBefore = account_test::state.transactionLists;
         backend.reviewWalletSend(42);
         account_test::state.pendingReview();
@@ -1054,8 +1179,13 @@ private slots:
     void lostFeePreviewStaysUnknownUntilTheJournalShowsPending() {
         auto& st = account_test::state;
         st.executionGatesOpen = true;
+        st.executionStatusOverride = QJsonObject{
+            {"submissionEnabled", true},
+            {"feePolicyApproved", true},
+            {"shieldingSubmissionEnabled", true},
+            {"blocker", ""}};
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         const int queriesBefore = st.sendStatusQueries;
         st.reviewTransportFailure = true;
         backend.reviewWalletSend(42);
@@ -1091,7 +1221,7 @@ private slots:
         QCOMPARE(unresolvedReview(backend).value("state").toString(), QString("restored"));
         const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
         QCOMPARE(prepared.value("requestId").toString(), QString("42"));
-        QCOMPARE(prepared.value("destinationAccountId").toString(), QString(64, 'd'));
+        QCOMPARE(prepared.value("destinationAccountId").toString(), QString(64, 'f'));
 
         // Review controls are back; confirmation still needs a new review.
         backend.executeWalletSend("b", 42);
@@ -1107,7 +1237,7 @@ private slots:
     void unresolvedFeePreviewFollowsTheJournalStatus() {
         auto& st = account_test::state;
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         st.reviewTransportFailure = true;
         auto status = [&st](const QString& value) {
             st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
@@ -1146,7 +1276,7 @@ private slots:
     void unresolvedFeePreviewRestoresOnlyTheSameEligibleRequest() {
         auto& st = account_test::state;
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         st.reviewTransportFailure = true;
         st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"accountId", st.sendSender}, {"destinationAccountId", QString(64, 'e')},
@@ -1168,7 +1298,7 @@ private slots:
         auto& st = account_test::state;
         st.inventories[st.storage].append(account_test::account(otherId, "public"));
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         st.reviewTransportFailure = true;
         backend.reviewWalletSend(42);
         backend.selectAccount(otherId);
@@ -1243,7 +1373,7 @@ private slots:
         st.reviewReply = account_test::encode({{"ok", false},
             {"code", "equivalent_transfer_unresolved"}, {"equivalentRequestId", 7}});
         FieldWalletBackend backend;
-        prepareVerifiedSend(backend);
+        prepareShieldingSend(backend);
         backend.reviewWalletSend(42);
         st.pendingReview();
         QCOMPARE(backend.sendReviewError(), QString("review: equivalent_transfer_unresolved"));
@@ -1422,7 +1552,7 @@ private slots:
         // A resumed request still needs a fresh review before execution.
         backend.executeWalletSend("a", 42);
         QCOMPARE(executeOutcome(backend).value("code").toString(), QString("fee_review_required"));
-        backend.reviewWalletSend(42);
+        backend.reviewWalletSendWithMaximum(42, "1200");
         st.pendingReview();
         backend.executeWalletSend("b", 42);
         QCOMPARE(st.walletExecutes, 1);

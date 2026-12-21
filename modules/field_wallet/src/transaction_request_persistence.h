@@ -152,7 +152,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 5;
+    root["version"] = 6;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -183,6 +183,9 @@ inline std::string transactionStoreToJsonString(
             {"feeReview", request.fee_review.has_value()
                 ? feeReviewToJson(*request.fee_review)
                 : nlohmann::json(nullptr)},
+            {"userMaximumReview", request.user_maximum_review.has_value()
+                ? userMaximumReviewToJson(*request.user_maximum_review)
+                : nlohmann::json(nullptr)},
         });
     }
 
@@ -207,7 +210,8 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 2 &&
          root["version"].get<int>() != 3 &&
          root["version"].get<int>() != 4 &&
-         root["version"].get<int>() != 5) ||
+         root["version"].get<int>() != 5 &&
+         root["version"].get<int>() != 6) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -339,6 +343,16 @@ transactionStoreFromJsonString(
                 if (!review.has_value())
                     return std::nullopt;
                 request.fee_review = std::move(*review);
+            }
+        }
+        if (version >= 6) {
+            if (!value.contains("userMaximumReview"))
+                return std::nullopt;
+            if (!value["userMaximumReview"].is_null()) {
+                auto review = userMaximumReviewFromJson(value["userMaximumReview"]);
+                if (!review.has_value() || *kind != TransactionRequestKind::PublicNativeTransfer)
+                    return std::nullopt;
+                request.user_maximum_review = std::move(*review);
             }
         }
         request.signing_source = signing_source;

@@ -522,3 +522,144 @@ LOGOS_TEST(ordinary_public_fee_pinning_preserves_full_gas_limit)
                     review.fee.max_fee);
     LOGOS_ASSERT_FALSE(params.contains("payer"));
 }
+
+// ---- Public Send reviewed without signing --------------------------------
+
+namespace {
+
+field::UserMaximumReview userMaximum(const std::string& max_fee = "20001")
+{
+    field::UserMaximumReview r;
+    r.payer = kSenderBase58;
+    r.max_fee = max_fee;
+    r.fee_state_height = "1000";
+    return r;
+}
+
+std::string userError(const field::UserMaximumReview& r, const std::string& balance,
+                      const TransactionRequest& req = request())
+{
+    const char* e = field::userMaximumReviewError(req, r, balance);
+    return e ? e : "";
+}
+
+} // namespace
+
+LOGOS_TEST(unsigned_review_accepts_any_maximum_the_user_approves)
+{
+    // Amount 1000 + maximum: any maximum the sender covers, including far
+    // above the removed 20000 limit.
+    LOGOS_ASSERT_EQ(userError(userMaximum("20001"), "21001"), std::string());
+    LOGOS_ASSERT_EQ(userError(userMaximum("8390525"), "8391525"), std::string());
+    LOGOS_ASSERT_EQ(userError(userMaximum("1"), "1001"), std::string());
+}
+
+LOGOS_TEST(unsigned_review_enforces_balance_payer_and_a_wellformed_maximum)
+{
+    LOGOS_ASSERT_EQ(userError(userMaximum("20001"), "21000"),
+                    std::string("insufficient_balance_for_fee"));
+    const std::string u128max = "340282366920938463463374607431768211455";
+    LOGOS_ASSERT_EQ(userError(userMaximum(u128max), u128max), std::string("amount_overflow"));
+    LOGOS_ASSERT_EQ(userError(userMaximum("20001"), ""), std::string("balance_unavailable"));
+    for (const char* bad : {"0", "", "01", "-1", "1.5", "340282366920938463463374607431768211456"})
+        LOGOS_ASSERT_EQ(userError(userMaximum(bad), "999999999"),
+                        std::string("fee_maximum_invalid"));
+
+    auto other = userMaximum();
+    other.payer = "SomeoneElse111";
+    LOGOS_ASSERT_EQ(userError(other, "999999"), std::string("fee_payer_mismatch"));
+    auto no_height = userMaximum();
+    no_height.fee_state_height = "";
+    LOGOS_ASSERT_EQ(userError(no_height, "999999"), std::string("fee_review_invalid"));
+
+    auto shielding = request();
+    shielding.kind = field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+    LOGOS_ASSERT_EQ(userError(userMaximum(), "999999", shielding),
+                    std::string("fee_route_unsupported"));
+}
+
+LOGOS_TEST(unsigned_review_submission_pins_only_the_approved_maximum_and_zero_tip)
+{
+    // Exactly max_fee and a zero tip: no gas limit (LEZ measures it without
+    // signing) and nothing else. Dropping max_fee would let LEZ choose it.
+    const auto params = nlohmann::json::parse(
+        field::userMaximumFeeParamsJson(userMaximum("8390525")));
+    LOGOS_ASSERT_TRUE(params == nlohmann::json({{"max_fee", "8390525"}, {"tip", "0"}}));
+}
+
+LOGOS_TEST(unsigned_review_submitted_fee_must_be_the_approved_terms)
+{
+    const auto approved = userMaximum("20001");
+    auto fee = [](const std::string& max_fee, const std::string& tip = "0",
+                  const std::string& payer = kSenderBase58) {
+        return nlohmann::json{{"kind", "public"}, {"payer", payer}, {"tip", tip},
+                              {"gas_limit", "61234"}, {"max_fee", max_fee}};
+    };
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, fee("20001")) ==
+                      field::FeeCheck::Match);
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, fee("20002")) ==
+                      field::FeeCheck::ChargeExceedsReview);
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, fee("20000")) ==
+                      field::FeeCheck::ChargeExceedsReview);
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, fee("20001", "1")) ==
+                      field::FeeCheck::TipChanged);
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, fee("20001", "0", "Other1")) ==
+                      field::FeeCheck::PayerChanged);
+    LOGOS_ASSERT_TRUE(field::checkUserMaximumSubmittedFee(approved, nlohmann::json()) ==
+                      field::FeeCheck::MissingFee);
+}
+
+LOGOS_TEST(unsigned_review_outcomes_never_assume_non_submission)
+{
+    auto failed = [](int code) {
+        return nlohmann::json{{"success", false}, {"tx_hash", ""}, {"is_dry_run", false},
+            {"error", "transfer_public: wallet FFI error " + std::to_string(code)}}.dump();
+    };
+    // Fee screen refusal (21), network (8), internal (99): unknown, blocked.
+    for (int code : {21, 8, 12, 99})
+        LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, failed(code)).outcome ==
+                          field::ExecutionOutcome::Indeterminate);
+    // A lost transport is unknown too.
+    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(false, "").outcome ==
+                      field::ExecutionOutcome::Indeterminate);
+    // Only proven local refusals (here: the simulated revert, 26) are not sent.
+    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, failed(26)).outcome ==
+                      field::ExecutionOutcome::Rejected);
+    const auto accepted = nlohmann::json{{"success", true}, {"tx_hash", std::string(64, 'c')},
+        {"is_dry_run", false}, {"error", ""}}.dump();
+    LOGOS_ASSERT_TRUE(field::classifyExecutionOutcome(true, accepted).outcome ==
+                      field::ExecutionOutcome::Accepted);
+}
+
+LOGOS_TEST(unsigned_review_change_is_detected_after_the_exclusive_slot)
+{
+    auto checked = request();
+    checked.user_maximum_review = userMaximum("20001");
+    auto now = checked;
+    LOGOS_ASSERT_TRUE(field::executionRequestUnchanged(checked, now));
+    now.user_maximum_review->max_fee = "20002";
+    LOGOS_ASSERT_FALSE(field::executionRequestUnchanged(checked, now));
+}
+
+LOGOS_TEST(execution_binds_the_exact_approved_maximum)
+{
+    TransactionRequest request;
+    request.kind = field::TransactionRequestKind::PublicNativeTransfer;
+    const std::string approved = "8390525";
+    LOGOS_ASSERT_EQ(std::string(field::approvedMaximumBindingError(request, &approved)),
+                    std::string("fee_review_required"));
+    request.user_maximum_review = userMaximum("8390525");
+    LOGOS_ASSERT_EQ(std::string(field::approvedMaximumBindingError(request, nullptr)),
+                    std::string("approved_maximum_required"));
+    for (const std::string other : {"8390524", "8390526", "08390525", "", "0"}) {
+        LOGOS_ASSERT_EQ(std::string(field::approvedMaximumBindingError(request, &other)),
+                        std::string("approved_maximum_mismatch"));
+    }
+    LOGOS_ASSERT_TRUE(field::approvedMaximumBindingError(request, &approved) == nullptr);
+
+    // Shielding keeps its own review; an approved maximum is never accepted.
+    request.kind = field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+    LOGOS_ASSERT_EQ(std::string(field::approvedMaximumBindingError(request, &approved)),
+                    std::string("execution_route_unsupported"));
+    LOGOS_ASSERT_TRUE(field::approvedMaximumBindingError(request, nullptr) == nullptr);
+}

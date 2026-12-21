@@ -50,6 +50,12 @@ struct State {
     int createCalls = 0;
     int restoreCalls = 0;
     QString reviewReply;
+    QString unsignedReviewReply;
+    int signingReviews = 0;
+    int unsignedReviews = 0;
+    QString lastReviewMaximum;
+    int approvedExecutes = 0;
+    QString lastApprovedMaximum;
     QString transactionsReply;
     QString zonePreviewReply;
     int backupConfirms = 0;
@@ -194,11 +200,40 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_review_transfer_unsignedAsyncResult(
+        qulonglong requestId, const QString& maxFee, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.reviews;
+        ++st.unsignedReviews;
+        st.lastReviewId = requestId;
+        st.lastReviewMaximum = maxFee;
+        const QString reply = st.unsignedReviewReply.isEmpty()
+            ? account_test::encode({
+                {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"feeReview", QJsonObject{
+                    {"kind", "public"}, {"maxCharge", maxFee}, {"tip", "0"},
+                    {"payer", "Payer1111"}, {"limitChosenBy", "user"},
+                    {"estimateUnavailable", "official_core_quote_signs_transaction"},
+                    {"height", "1667"}}}})
+            : st.unsignedReviewReply;
+        const bool fail = st.reviewTransportFailure;
+        st.pendingReview = [cb, reply, fail]() {
+            if (fail) {
+                cb(logos::AsyncResult<QString>{{}, {"timeout"}});
+                return;
+            }
+            cb(logos::AsyncResult<QString>{reply, {}});
+        };
+    }
+
+    template<class Callback>
     void wallet_review_transferAsyncResult(
         qulonglong requestId, Callback cb, Timeout)
     {
         auto& st = account_test::state;
         ++st.reviews;
+        ++st.signingReviews;
         st.lastReviewId = requestId;
         const QString reply = st.reviewReply.isEmpty()
             ? account_test::encode({
@@ -386,6 +421,15 @@ struct TestFieldWallet {
             }
             cb(logos::AsyncResult<QString>{reply, {}});
         };
+    }
+    template<class Callback>
+    void wallet_execute_transfer_approvedAsyncResult(
+        qulonglong requestId, const QString& maxFee, Callback cb, Timeout t)
+    {
+        auto& st = account_test::state;
+        ++st.approvedExecutes;
+        st.lastApprovedMaximum = maxFee;
+        wallet_execute_transactionAsyncResult(requestId, cb, t);
     }
     QString wallet_list_saved() {
         if (!account_test::state.savedWalletsReply.isEmpty())

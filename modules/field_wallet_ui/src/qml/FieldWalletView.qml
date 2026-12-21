@@ -790,6 +790,15 @@ Rectangle {
         case "fee_review_invalid_payload":
         case "fee_review_missing_report":
             text = "LEZ returned an incomplete or inconsistent fee. Nothing was sent."; break
+        case "public_review_requires_user_maximum":
+            text = "Public sends are reviewed with a maximum fee you choose; nothing is simulated or signed before you confirm."; break
+        case "fee_maximum_invalid":
+            text = "Enter the maximum fee you approve as a whole number of base units greater than zero."; break
+        case "approved_maximum_required":
+        case "approved_maximum_mismatch":
+            text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
+        case "fee_state_unavailable":
+            text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "fee_review_would_revert":
             text = "The simulation shows this transfer would fail. Nothing was sent."; break
         case "fee_review_account_not_found":
@@ -4686,16 +4695,26 @@ Text {
         }
 
 
-        // Dry-run fee review for the prepared request (gate 4). Nothing is
-        // signed for submission or broadcast while reviewing.
+        // Fee review for the prepared request (gate 4). Public Send: the
+        // maximum the user approves, checked without signing or a dry run.
+        // Shielding: the unsigned dry-run preview. Nothing is broadcast.
         readonly property var feeReview: {
             if (!preparedTransaction || !root.backend
                     || !root.backend.sendFeeReviewJson)
                 return null
             try {
                 var review = JSON.parse(root.backend.sendFeeReviewJson)
-                return review.requestId === preparedTransaction.requestId
-                    ? review : null
+                if (review.requestId !== preparedTransaction.requestId)
+                    return null
+                // A Public Send review is the user's own maximum, reviewed
+                // without signing. Editing the maximum voids it.
+                if (preparedTransaction.kind === "public_native_transfer")
+                    return review.estimateUnavailable === true
+                        && review.limitChosenBy === "user"
+                        && review.tip === "0"
+                        && review.maxCharge === maximumFeeValue
+                        ? review : null
+                return review
             } catch (error) {
                 return null
             }
@@ -4727,8 +4746,11 @@ Text {
                 + "\nAmount · " + root.formatBaseUnits(
                     root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
-                + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
-                + "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge)
+                + (feeReview.estimateUnavailable === true
+                    ? "\nNetwork fee estimate unavailable"
+                        + "\nMaximum fee you approve · " + root.formatBaseUnits(feeReview.maxCharge)
+                    : "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
+                        + "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge))
                 + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit)
         }
 
@@ -4835,6 +4857,21 @@ Text {
             ? "public_to_owned_private_native_transfer"
             : "public_native_transfer"
 
+        readonly property bool publicSend:
+            !ownedPrivateRecipient
+
+        // Canonical maximum fee the user approves, or "" when invalid.
+        readonly property string maximumFeeValue: {
+            var value = sendMaxFee.text.trim()
+            if (!/^[1-9][0-9]*$/.test(value))
+                return ""
+            var maximum = "340282366920938463463374607431768211455"
+            if (value.length > maximum.length
+                    || (value.length === maximum.length && value > maximum))
+                return ""
+            return value
+        }
+
         readonly property bool amountValid: {
             var value = sendAmount.text.trim()
 
@@ -4865,6 +4902,7 @@ Text {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            sendMaxFee.text = ""
         }
 
         background: Rectangle {
@@ -5237,6 +5275,38 @@ Text {
                     wrapMode: Text.WrapAnywhere
                 }
 
+                TextField {
+                    id: sendMaxFee
+                    objectName: "sendMaxFeeField"
+                    Layout.fillWidth: true
+                    visible: sendDialog.preparedTransaction !== null
+                        && sendDialog.preparedTransaction.kind === "public_native_transfer"
+                        && !sendDialog.reviewBlocked
+                    placeholderText: "Maximum fee you approve (integer base units)"
+                    selectByMouse: true
+                    enabled: !sendDialog.feeReviewBusy && !sendDialog.executePending
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: "#171c22"
+                        radius: 9
+                        border.color: sendMaxFee.activeFocus ? "#329A88" : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "sendMaxFeeNotice"
+                    Layout.fillWidth: true
+                    visible: sendMaxFee.visible
+                    text: "Network fee estimate unavailable. LEZ can only estimate this fee by signing the transaction, so nothing is signed until you confirm. "
+                        + "The fee charged can never exceed the maximum you approve; if the network needs more, nothing is sent."
+                        + (sendDialog.maximumFeeValue.length
+                            ? " = " + root.formatBaseUnits(sendDialog.maximumFeeValue) : "")
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
                 Button {
                     objectName: "sendReviewFeeButton"
                     Layout.fillWidth: true
@@ -5249,6 +5319,8 @@ Text {
                 palette.buttonText: "#e5f7f1"
                     enabled: !!root.backend
                         && sendDialog.preparedTransaction !== null
+                        && (sendDialog.preparedTransaction.kind !== "public_native_transfer"
+                            || sendDialog.maximumFeeValue.length > 0)
                         && !sendDialog.feeReviewBusy
                         && !sendDialog.executePending
                         && !(root.backend.sendExecuteBusy)
@@ -5257,15 +5329,24 @@ Text {
                         if (sendDialog.executeOutcome
                                 && sendDialog.executeOutcome.state === "refused")
                             sendDialog.executeAttempt = ""
-                        root.backend.reviewWalletSend(
-                            Number(sendDialog.preparedTransaction.requestId))
+                        var id = Number(sendDialog.preparedTransaction.requestId)
+                        // Public Send has one review: the user's maximum,
+                        // checked without signing. The signing preview is
+                        // never offered for it.
+                        if (sendDialog.preparedTransaction.kind === "public_native_transfer")
+                            root.backend.reviewWalletSendWithMaximum(id, sendDialog.maximumFeeValue)
+                        else
+                            root.backend.reviewWalletSend(id)
                     }
                 }
 
                 Text {
                     Layout.fillWidth: true
                     visible: sendDialog.feeReviewBusy
-                    text: "Simulating this exact transaction. Nothing is signed for submission or sent."
+                    text: sendDialog.preparedTransaction
+                            && sendDialog.preparedTransaction.kind === "public_native_transfer"
+                        ? "Checking your balance against the amount plus your maximum fee. Nothing is signed or sent."
+                        : "Simulating this exact transaction. Nothing is signed for submission or sent."
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -5332,7 +5413,9 @@ Text {
                         objectName: "sendFeeMaximum"
                         Layout.fillWidth: true
                         text: sendDialog.feeReview
-                            ? "Maximum fee · " + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
+                            ? (sendDialog.feeReview.estimateUnavailable === true
+                                ? "Maximum fee you approve · " : "Maximum fee · ")
+                                + root.formatBaseUnits(sendDialog.feeReview.maxCharge)
                             : ""
                         color: root.primary
                         font.pixelSize: 14
@@ -5345,7 +5428,7 @@ Text {
                         Layout.fillWidth: true
                         visible: text.length > 0
                         text: sendDialog.maximumDebit.length
-                            ? "Amount + maximum fee · " + root.formatBaseUnits(sendDialog.maximumDebit)
+                            ? "Total maximum debit · " + root.formatBaseUnits(sendDialog.maximumDebit)
                             : ""
                         color: root.primary
                         font.pixelSize: 13
@@ -5366,10 +5449,13 @@ Text {
 
                     Text {
                         Layout.fillWidth: true
-                        text: sendDialog.feeReview
-                            ? "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
-                                + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
-                            : ""
+                        objectName: "sendFeeEstimate"
+                        text: !sendDialog.feeReview ? ""
+                            : sendDialog.feeReview.estimateUnavailable === true
+                                ? "Network fee estimate unavailable · Tip · "
+                                    + root.formatBaseUnits(sendDialog.feeReview.tip)
+                                : "Fee at current state · " + root.formatBaseUnits(sendDialog.feeReview.feeAtHead)
+                                    + " · Tip · " + root.formatBaseUnits(sendDialog.feeReview.tip)
                         color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.WrapAnywhere
