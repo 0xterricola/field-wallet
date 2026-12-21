@@ -2308,6 +2308,92 @@ private slots:
         QCOMPARE(walletById(savedWallets(older), "default").value("shared").toBool(false), true);
         QCOMPARE(walletById(savedWallets(older), "trip").value("shared").toBool(true), false);
     }
+    // The wallet list is shown before unlock and for wallets that are not
+    // open: it never carries an account identity, whatever was remembered
+    // or sent. Synthetic fixtures only.
+    static void verifyNoAccountIdentity(const FieldWalletBackend& backend,
+                                        const QStringList& ids) {
+        const QString raw = backend.savedWalletsJson();
+        for (const auto& value : savedWallets(backend)) {
+            QVERIFY(!value.toObject().contains("accountId"));
+            QVERIFY(!value.toObject().contains("accountKind"));
+        }
+        for (const QString& id : ids) {
+            QVERIFY(!raw.contains(id, Qt::CaseInsensitive));
+            QVERIFY(!raw.contains(id.left(16), Qt::CaseInsensitive));
+        }
+    }
+    void savedWalletListNeverCarriesCachedAccountAddresses() {
+        auto& st = account_test::state;
+        const QString tripStorage = "/test/wallets/trip/storage.json";
+        st.savedWalletsReply = savedWalletsReply(true);
+        st.inventories[st.storage] = {account_test::account(publicId, "public"),
+                                      account_test::account(privateId, "private")};
+        st.inventories[tripStorage] = {account_test::account(otherId, "public")};
+
+        {   // Use both wallets so each remembers a selected account.
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.selectAccount(privateId);
+            QCOMPARE(backend.accountId(), privateId);
+            verifyNoAccountIdentity(backend, {publicId, privateId, otherId});
+            backend.switchWallet("ignored", tripStorage, "test-unlock-phrase");
+            QCOMPARE(backend.accountId(), otherId);
+            // The previously selected wallet's account is not listed.
+            verifyNoAccountIdentity(backend, {publicId, privateId, otherId});
+        }
+        QVERIFY(QFileInfo::exists(st.displayFile));
+
+        {   // Restart with every wallet locked.
+            st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+                {"configPath", "/test/vault-a/config.json"}, {"storagePath", st.storage}});
+            FieldWalletBackend locked;
+            locked.refreshWallet();
+            QCOMPARE(locked.walletState(), QString("configured"));
+            QVERIFY(locked.accountId().isEmpty());
+            QCOMPARE(locked.accountsJson(), QString("[]"));
+            QVERIFY(locked.balanceRaw().isEmpty());
+            QCOMPARE(savedWallets(locked).size(), 2);
+            QCOMPARE(walletById(savedWallets(locked), "default").value("name").toString(),
+                     QString("LEZ Wallet"));
+            QCOMPARE(walletById(savedWallets(locked), "trip").value("storagePath").toString(),
+                     tripStorage);
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+
+            // Failed unlock: nothing about either wallet's accounts appears.
+            st.statusReply = account_test::encode({{"ok", false}, {"code", "wallet_open_failed"}});
+            locked.openWalletAttempt("bad", "ignored", st.storage, "wrong");
+            QVERIFY(locked.accountId().isEmpty());
+            QCOMPARE(locked.accountsJson(), QString("[]"));
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+
+            // Successful unlock of the right wallet: its remembered account
+            // and normal details come back.
+            st.statusReply.clear();
+            st.storage = "/test/vault-a/storage.json";
+            locked.openWalletAttempt("good", "ignored", st.storage, "test-unlock-phrase");
+            QCOMPARE(locked.walletState(), QString("open"));
+            QCOMPARE(locked.accountId(), privateId);
+            QCOMPARE(locked.accountKind(), QString("private"));
+            QCOMPARE(QJsonDocument::fromJson(locked.accountsJson().toUtf8()).array().size(), 2);
+            QVERIFY(!locked.balanceRaw().isEmpty());
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+        }
+    }
+    void savedWalletListDropsAccountFieldsSentByTheCore() {
+        // Even a core that lists account identities cannot put them here.
+        QJsonObject shared{{"id", "default"}, {"kind", "shared_default"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"accountId", publicId}, {"accountKind", "public"}};
+        account_test::state.savedWalletsReply =
+            account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared}}});
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(savedWallets(backend).size(), 1);
+        verifyNoAccountIdentity(backend, {publicId});
+    }
     void userWalletLabelsAreKeptForSharedAndNamedWallets() {
         account_test::state.savedWalletsReply = savedWalletsReply(true);
         FieldWalletBackend backend;

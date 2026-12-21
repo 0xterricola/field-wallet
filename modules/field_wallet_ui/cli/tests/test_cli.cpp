@@ -179,6 +179,27 @@ private slots:
         QCOMPARE(run(cli, "nonsense").code, int(field_cli::kUsage));
     }
 
+    void walletsListLabelsWithoutCachedAccountAddresses() {
+        // The selected account is remembered per wallet for after unlock;
+        // the wallet list (shown for locked wallets too) never carries it.
+        auto& state = account_test::state;
+        state.savedWalletsReply = account_test::encode({{"ok", true}, {"wallets", QJsonArray{
+            QJsonObject{{"id", "default"}, {"kind", "shared_default"},
+                        {"configPath", state.storage + ".config"}, {"storagePath", state.storage},
+                        {"accountId", QString(64, 'e')}, {"accountKind", "public"}}}}});
+        restartBackend();
+        QCOMPARE(replica->accountId(), publicId);   // the open wallet keeps its account
+        CliSession cli(replica.get(), 5000);
+        const auto wallets = run(cli, "wallets");
+        QCOMPARE(wallets.code, int(field_cli::kOk));
+        const QByteArray raw = QJsonDocument(wallets.json).toJson();
+        QCOMPARE(wallets.json.value("wallets").toArray().size(), 1);
+        QVERIFY(raw.contains("LEZ Wallet"));
+        QVERIFY(!raw.contains("accountId"));
+        QVERIFY(!raw.contains(publicId.toUtf8()));
+        QVERIFY(!raw.contains(QString(64, 'e').toUtf8()));
+    }
+
     void closedCommandsNeverAskForReviewOrExecution() {
         CliSession cli(replica.get(), 5000);
         for (const char* command : {"send", "approve", "create", "account-new", "reject", "shield", "send-token"})

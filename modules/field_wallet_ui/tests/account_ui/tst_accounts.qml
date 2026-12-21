@@ -1821,6 +1821,102 @@ Item {
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }
+        // The wallet selector shows labels only. Synthetic wallets carry
+        // cached account fields here (as an older backend sent them), and
+        // none may be shown or copied, locked or not.
+        function verifyNoCachedAddress(item, forbidden) {
+            if (item.text !== undefined && typeof item.text === "string") {
+                for (var f = 0; f < forbidden.length; ++f)
+                    verify(item.text.indexOf(forbidden[f]) === -1,
+                           "cached address in selector: " + item.text)
+                verify(item.text.indexOf(" account · ") === -1)
+                verify(item.text.indexOf("Copy") === -1, "copy control in selector")
+            }
+            var children = item.children || []
+            for (var i = 0; i < children.length; ++i)
+                verifyNoCachedAddress(children[i], forbidden)
+        }
+        function selectorWallets() {
+            return JSON.stringify([
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 accountId: "a1".repeat(32), accountKind: "private",
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"},
+                {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 accountId: "b2".repeat(32), accountKind: "public",
+                 configPath: "/w/config.json", storagePath: "/w/storage.json"}])
+        }
+        function checkSelector(forbidden) {
+            var sharedInfo = null, namedInfo = null
+            tryVerify(function() {
+                sharedInfo = findChild(view, "walletInfo_default")
+                namedInfo = findChild(view, "walletInfo_trip")
+                return sharedInfo !== null && namedInfo !== null
+                    && laidOut(sharedInfo) && laidOut(namedInfo)
+            })
+            // Safe labels stay.
+            verify(findChild(view, "walletName_default").text.indexOf("LEZ Wallet") === 0)
+            verify(findChild(view, "walletName_trip").text.indexOf("trip") === 0)
+            verifyNoCachedAddress(sharedInfo, forbidden)
+            verifyNoCachedAddress(namedInfo, forbidden)
+        }
+        function test_walletSelectorNeverShowsCachedAccountAddresses() {
+            var forbidden = ["a1a1a1a1", "b2b2b2b2",
+                             view.base58FromAccountHex("a1".repeat(32)).slice(0, 8),
+                             view.base58FromAccountHex("b2".repeat(32)).slice(0, 8),
+                             view.base58FromAccountHex("b2".repeat(32)).slice(-6)]
+            var dialog = findChild(view, "unlockWalletDialog")
+            try {
+                // Locked at start (also what a restart shows).
+                fakeBackend.walletState = "configured"
+                fakeBackend.savedWalletsJson = selectorWallets()
+                checkSelector(forbidden)
+                view.advancedMode = true
+                checkSelector(forbidden)
+                view.advancedMode = false
+
+                // Selecting a wallet unlocks that wallet, not another.
+                var open = null
+                tryVerify(function() {
+                    open = findChild(view, "walletOpen_trip")
+                    return open !== null && laidOut(open)
+                })
+                mouseClick(open)
+                tryCompare(dialog, "opened", true)
+                compare(dialog.storagePath, "/w/wallets/trip/storage.json")
+                compare(dialog.configPath, "/w/wallets/trip/config.json")
+                verifyNoCachedAddress(dialog.contentItem, forbidden)
+
+                // Failed unlock: still locked, still no cached address.
+                fakeBackend.openAttempts = 0
+                findChild(view, "unlockPassword").text = "wrong"
+                mouseClick(findChild(view, "unlockWalletButton"))
+                compare(fakeBackend.openAttempts, 1)
+                fakeBackend.finishOpen(false, "wallet_open_failed")
+                tryVerify(function() { return findChild(view, "unlockError").text.length > 0 })
+                verifyNoCachedAddress(dialog.contentItem, forbidden)
+                dialog.close()
+                tryCompare(dialog, "opened", false)
+                checkSelector(forbidden)
+
+                // Another wallet open (the previously selected one for the
+                // other card): neither card shows an address.
+                fakeBackend.walletState = "open"
+                fakeBackend.configPath = "/w/config.json"
+                fakeBackend.storagePath = "/w/storage.json"
+                view.walletHomeVisible = true
+                checkSelector(forbidden)
+            } finally {
+                if (dialog.opened)
+                    dialog.close()
+                view.walletHomeVisible = false
+                view.advancedMode = false
+                fakeBackend.savedWalletsJson = "[]"
+                fakeBackend.configPath = "/test/config.json"
+                fakeBackend.storagePath = "/test/storage.json"
+                fakeBackend.walletError = ""
+                fakeBackend.walletState = "open"
+            }
+        }
         function test_openingFilesAndRestoringAPhraseAreSeparate() {
             fakeBackend.walletState = "uninitialized"
             fakeBackend.savedWalletsJson = "[]"

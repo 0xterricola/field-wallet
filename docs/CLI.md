@@ -25,7 +25,8 @@ regular owner-only file and use host options before the command:
 
 Use \`balance ACCOUNT_ID\` to select an owned account for this inspection.
 \`zone\` inspects the binding and cannot change it. \`wallets\` may include local
-paths and names, so do not publish its output. Opening a wallet uses the same
+paths and names, so do not publish its output. It lists labels only: no wallet's
+account address is listed, open or locked. Opening a wallet uses the same
 backend checks and synchronization as the UI. Keep its files and password
 separate from the release/test evidence.
 

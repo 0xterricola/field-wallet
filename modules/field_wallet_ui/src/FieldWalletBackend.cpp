@@ -505,12 +505,10 @@ void FieldWalletBackend::loadSavedWallets()
                 walletMetadataKey(
                     storagePath);
 
-            const QString accountId =
-                stored(prefix + QStringLiteral("accountId"));
-
-            const QString accountKind =
-                stored(prefix + QStringLiteral("accountKind"));
-
+            // The account last selected in each wallet stays in the display
+            // metadata only to reselect it after that wallet is unlocked; it
+            // is never listed here. The wallet list is shown before unlock
+            // and for wallets that are not open, so it carries labels only.
             const QString walletId =
                 wallet.value(
                     QStringLiteral("id"))
@@ -568,18 +566,11 @@ void FieldWalletBackend::loadSavedWallets()
                     displayName;
             }
 
-            if (!accountId.isEmpty())
-                wallet[
-                    QStringLiteral(
-                        "accountId")] =
-                    accountId;
-
-            if (!accountKind.isEmpty())
-                wallet[
-                    QStringLiteral(
-                        "accountKind")] =
-                    accountKind;
         }
+
+        // Whatever the core sends, no account identity leaves this list.
+        wallet.remove(QStringLiteral("accountId"));
+        wallet.remove(QStringLiteral("accountKind"));
 
         wallets.append(wallet);
     }
