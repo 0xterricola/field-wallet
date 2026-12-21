@@ -42,6 +42,11 @@
       Atomically write the testnet live-isolation authorization that Field's
       core reads (src/testnet_activation.h): owner-only, heartbeat = now.
       STATE is authorized or revoked.
+  checks.py download-source REPOSITORIES_JSON...
+      Package Manager download source of each package_downloader instance
+      (repositories.json). Exit 0 only if there is at least one and every one
+      is "http" (GitHub only): Basecamp then never starts storage_module's
+      network node.
   checks.py foreign-holders LSOF_F_OUTPUT ALLOWED_PID...
       LSOF_F_OUTPUT is `lsof -F p` output for the profile and wallet folders.
       Print every holding PID not in ALLOWED_PID; exit 1 if there is any.
@@ -302,10 +307,191 @@ def write_authorization(path, session, state, monitor_pid, basecamp_pid, check, 
     return doc
 
 
+def download_sources(paths):
+    """[(path, source or reason)] and whether every one is GitHub only."""
+    import json
+    found = []
+    for path in paths:
+        try:
+            with open(path) as f:
+                doc = json.load(f)
+            source = doc.get("downloadSource") if isinstance(doc, dict) else None
+            found.append((path, source if isinstance(source, str) else "unset"))
+        except (OSError, ValueError):
+            found.append((path, "unreadable"))
+    ok = bool(found) and all(source == "http" for _, source in found)
+    return found, ok
+
+
 def foreign_holders(lsof_output, allowed):
     allowed = {str(p) for p in allowed}
     holders = {line[1:] for line in lsof_output.splitlines() if line.startswith("p") and line[1:].isdigit()}
     return sorted(holders - allowed, key=int)
+
+
+
+def open_activation_directory(path):
+    import os
+    # Open each component relative to a pinned parent descriptor.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.split("/"):
+            if not component:
+                continue
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+def prepare_activation_files(sandbox, disposable):
+    """Replace activation files without following symlinks or hardlinks."""
+    import os
+    import secrets
+    import stat
+
+    sandbox = os.path.abspath(sandbox)
+    disposable = os.path.abspath(disposable)
+
+    if (sandbox == disposable or
+            os.path.commonpath([sandbox, disposable]) != sandbox):
+        raise ValueError("disposable root is outside sandbox")
+
+    def validate_leaf(fd, name):
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+
+        if (not stat.S_ISREG(info.st_mode) or
+                info.st_uid != os.geteuid() or
+                info.st_nlink != 1):
+            raise ValueError("unsafe activation file: " + name)
+
+    def atomic_replace(fd, name, contents):
+        temp = "." + name + ".tmp-" + secrets.token_hex(16)
+        flags = (os.O_WRONLY | os.O_CREAT |
+                 os.O_EXCL | os.O_NOFOLLOW)
+
+        raw_fd = os.open(temp, flags, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(raw_fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(contents)
+                f.flush()
+                os.fsync(f.fileno())
+                info = os.fstat(f.fileno())
+                identity = "%d:%d" % (info.st_dev, info.st_ino)
+
+            # Recheck the destination immediately before replacement.
+            validate_leaf(fd, name)
+            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            return identity
+        finally:
+            try:
+                os.unlink(temp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+    sandbox_fd = open_activation_directory(sandbox)
+    try:
+        disposable_fd = open_activation_directory(disposable)
+        try:
+            entries = (
+                (disposable_fd, ".field-wallet-v04-disposable",
+                 b"field-wallet-v04-disposable\n"),
+                (sandbox_fd, "testnet-monitor.txt", b""),
+            )
+
+            # Refuse either unsafe leaf before changing either file.
+            for fd, name, _ in entries:
+                validate_leaf(fd, name)
+
+            for fd, name, contents in entries:
+                identity = atomic_replace(fd, name, contents)
+
+            # The monitor file is the final entry.
+            return identity
+        finally:
+            os.close(disposable_fd)
+    finally:
+        os.close(sandbox_fd)
+
+
+
+def access_monitor_file(sandbox, expected, operation, message=None):
+    """Access only the regular file created for this activation session."""
+    import os
+    import stat
+    import sys
+    import shutil
+
+    if operation not in ("verify", "append", "read"):
+        raise ValueError("unsupported monitor operation")
+
+    if operation == "append" and message is None:
+        raise ValueError("missing monitor message")
+
+    directory = open_activation_directory(os.path.abspath(sandbox))
+
+    try:
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        flags |= (os.O_WRONLY | os.O_APPEND
+                  if operation == "append" else os.O_RDONLY)
+
+        # No creation or truncation on subsequent access.
+        fd = os.open("testnet-monitor.txt", flags, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            identity = "%d:%d" % (info.st_dev, info.st_ino)
+
+            if (not stat.S_ISREG(info.st_mode) or
+                    info.st_uid != os.geteuid() or
+                    info.st_nlink != 1 or
+                    stat.S_IMODE(info.st_mode) != 0o600 or
+                    identity != expected):
+                raise ValueError("monitor file identity changed")
+
+            if operation == "append":
+                with os.fdopen(os.dup(fd), "ab") as stream:
+                    stream.write((message + "\n").encode("utf-8"))
+                    stream.flush()
+            elif operation == "read":
+                with os.fdopen(os.dup(fd), "rb") as stream:
+                    shutil.copyfileobj(stream, sys.stdout.buffer)
+
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+
+def write_guarded_authorization(path, session, monitor_pid,
+                                basecamp_pid, check, sandbox, expected):
+    """Issue authorization only with verified monitor identity."""
+    access_monitor_file(sandbox, expected, "verify")
+
+    doc = write_authorization(
+        path, session, "authorized", monitor_pid, basecamp_pid, check
+    )
+
+    try:
+        access_monitor_file(sandbox, expected, "verify")
+    except (OSError, ValueError):
+        # Do not return a successful renewal when the monitor changed
+        # during checkpoint publication. Revoke before returning failure.
+        # The shell also revokes, marks the session permanently revoked,
+        # and terminates Basecamp if revocation cannot be persisted.
+        write_authorization(
+            path, session, "revoked", monitor_pid, basecamp_pid, check
+        )
+        raise
+
+    return doc
 
 
 def main(argv):
@@ -374,13 +560,47 @@ def main(argv):
         for f in found:
             print("COMPETITOR  " + f)
         return 1 if found else 0
+    if cmd == "activation-files":
+        try:
+            print(prepare_activation_files(argv[2], argv[3]))
+        except (OSError, ValueError, IndexError) as e:
+            print("activation-files: %s" % e, file=sys.stderr)
+            return 2
+        return 0
+    if cmd == "monitor-file":
+        try:
+            access_monitor_file(
+                argv[2], argv[3], argv[4],
+                argv[5] if len(argv) > 5 else None
+            )
+        except (OSError, ValueError, IndexError) as e:
+            print("monitor-file: %s" % e, file=sys.stderr)
+            return 2
+        return 0
     if cmd == "authorization-write":
         try:
-            write_authorization(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
+            if len(argv) == 10 and argv[4] == "authorized":
+                write_guarded_authorization(
+                    argv[2], argv[3], argv[5], argv[6], argv[7],
+                    argv[8], argv[9]
+                )
+            elif len(argv) == 8:
+                write_authorization(
+                    argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]
+                )
+            else:
+                raise ValueError("invalid authorization-write arguments")
         except (OSError, ValueError, IndexError) as e:
             print("authorization-write: %s" % e, file=sys.stderr)
             return 2
         return 0
+    if cmd == "download-source":
+        found, ok = download_sources(argv[2:])
+        if not found:
+            print("no package_downloader settings (download source never set)")
+        for path, source in found:
+            print("%s: %s" % (path, source))
+        return 0 if ok else 1
     if cmd == "foreign-holders":
         try:
             found = foreign_holders(open(argv[2]).read(), argv[3:])
