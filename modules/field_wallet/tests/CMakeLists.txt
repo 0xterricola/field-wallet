@@ -42,6 +42,7 @@ logos_test(
         test_zone_binding_store.cpp
         test_recovery_backup.cpp
         test_durable_file.cpp
+        test_wallet_discovery.cpp
         test_process_lock.cpp
         test_entry_point_guards.cpp
         test_wallet_display.cpp

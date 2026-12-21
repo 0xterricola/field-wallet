@@ -29,6 +29,7 @@
 #include "zone_binding.h"
 #include "zone_binding_store.h"
 #include "recovery_backup.h"
+#include "wallet_discovery.h"
 #include "transaction_status_view.h"
 #include "transaction_request_persistence.h"
 #include "durable_file.h"
@@ -275,6 +276,14 @@ WalletPaths namedWalletPaths(
     );
 }
 
+using field::WalletEntryState;
+using field::walletEntryState;
+
+std::string sharedWalletState(const WalletPaths& paths)
+{
+    return field::sharedWalletState(paths.config, paths.storage);
+}
+
 struct ManagedWallet {
     std::string id;
     std::string name;
@@ -288,14 +297,24 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
 {
     std::vector<ManagedWallet> wallets;
 
-    if (std::filesystem::exists(default_paths.config) &&
-        std::filesystem::exists(default_paths.storage))
+    const auto shared_state = sharedWalletState(default_paths);
+    if (shared_state == "error")
+        return std::nullopt;
+    if (shared_state == "available")
         wallets.push_back({field::kSharedDefaultWalletId, "LEZ Wallet", default_paths});
 
     const std::filesystem::path wallets_root = managedWalletsRoot(default_paths);
     std::error_code ec;
-    if (!std::filesystem::exists(wallets_root, ec) || ec)
+    const auto root_status =
+        std::filesystem::symlink_status(wallets_root, ec);
+    if (ec == std::errc::no_such_file_or_directory)
         return wallets;
+    if (ec)
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return wallets;
+    if (!std::filesystem::is_directory(root_status))
+        return std::nullopt;
 
     std::vector<std::filesystem::path> directories;
     std::filesystem::directory_iterator iterator(wallets_root, ec);
@@ -304,7 +323,9 @@ std::optional<std::vector<ManagedWallet>> listManagedWallets(
         const std::filesystem::directory_entry entry = *iterator;
         std::error_code status_error;
         const std::filesystem::file_status status = entry.symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(entry.path());
         iterator.increment(ec);
@@ -543,8 +564,12 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     const std::filesystem::path root = managedWalletsRoot(defaults);
     std::error_code ec;
     const std::filesystem::file_status root_status = std::filesystem::symlink_status(root, ec);
-    if (ec)
+    if (ec == std::errc::no_such_file_or_directory)
         return found;  // no named wallets yet
+    if (ec)
+        return std::nullopt;
+    if (root_status.type() == std::filesystem::file_type::not_found)
+        return found;
     if (!std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status))
         return std::nullopt;
     std::vector<std::filesystem::path> directories;
@@ -553,7 +578,9 @@ std::optional<std::vector<QuarantinedRestore>> listQuarantinedRestores(
     while (!ec && iterator != end) {
         std::error_code status_error;
         const std::filesystem::file_status status = iterator->symlink_status(status_error);
-        if (!status_error && std::filesystem::is_directory(status) &&
+        if (status_error)
+            return std::nullopt;
+        if (std::filesystem::is_directory(status) &&
             !std::filesystem::is_symlink(status))
             directories.push_back(iterator->path());
         iterator.increment(ec);
@@ -589,23 +616,10 @@ bool writeWalletConfig(
     const std::string& sequencer_addr,
     const std::optional<WalletPaths>& defaults)
 {
+    // Creation only: an existing destination is never read, merged or
+    // replaced (the exclusive create below refuses it).
     nlohmann::json config =
         nlohmann::json::object();
-
-    {
-        std::ifstream input(config_path);
-
-        if (input) {
-            const nlohmann::json parsed =
-                nlohmann::json::parse(
-                    input,
-                    nullptr,
-                    false);
-
-            if (parsed.is_object())
-                config = parsed;
-        }
-    }
 
     const std::string effective_sequencer =
         sequencer_addr.empty()
@@ -627,7 +641,7 @@ bool writeWalletConfig(
     const auto anchored = anchoredWalletPath(config_path, defaults);
     if (!anchored.has_value())
         return false;
-    return field::writeFileDurablyUnder(
+    return field::createFileDurablyUnder(
         anchored->anchor, anchored->target, config.dump(2) + "\n");
 }
 
@@ -642,17 +656,7 @@ bool writeRecoveryMarkerFor(
 
 // Failure cleanup. Every removal is anchored like the writes: a wallet
 // folder swapped for a symlink makes cleanup do nothing rather than delete
-// files elsewhere.
-void removeWalletFileAnchored(
-    const std::filesystem::path& file,
-    const std::optional<WalletPaths>& defaults)
-{
-    const auto anchored = anchoredWalletPath(file.string(), defaults);
-    bool removed = false;
-    if (anchored.has_value())
-        field::removeRegularFileUnder(anchored->anchor, anchored->target, removed);
-}
-
+// files elsewhere. Wallet creation removes nothing after a partial failure.
 void removeWalletDirectoryAnchored(
     const std::filesystem::path& directory,
     const std::optional<WalletPaths>& defaults)
@@ -1412,6 +1416,7 @@ std::string FieldWalletModule::wallet_list_saved()
     }
 
     out["ok"] = true;
+    out["sharedWalletState"] = sharedWalletState(*paths);
     out["wallets"] = wallets;
 
     return out.dump();
@@ -1570,12 +1575,25 @@ std::string FieldWalletModule::wallet_create_named(
         return diagnosticDump("create_named", out);
     }
 
-    if (std::filesystem::exists(paths.config) ||
-        std::filesystem::exists(paths.storage)) {
+    // Any entry at the wallet's folder (file, folder or symlink) is an
+    // existing destination: refused, never reused or followed.
+    if (walletEntryState(
+            std::filesystem::path(paths.storage).parent_path())
+            != WalletEntryState::Absent) {
         out["ok"] = false;
         out["code"] = "wallet_already_exists";
         out["walletId"] = wallet_name;
         out["storagePath"] = paths.storage;
+        return diagnosticDump("create_named", out);
+    }
+
+    const auto folder = anchoredWalletFolder(paths, *default_paths);
+
+    if (!folder.has_value() ||
+        !field::createDirectoryExclusivelyUnder(
+            folder->anchor, folder->target)) {
+        out["ok"] = false;
+        out["code"] = "wallet_directory_reservation_failed";
         return diagnosticDump("create_named", out);
     }
 
@@ -1591,10 +1609,8 @@ std::string FieldWalletModule::wallet_create_named(
     if (!writeRecoveryMarkerFor(
             paths.storage,
             *default_paths)) {
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-
+        // The reserved folder and new config stay: discovery reports them,
+        // and nothing is removed after a partial creation.
         out["ok"] = false;
         out["code"] =
             "recovery_marker_write_failed";
@@ -1614,23 +1630,8 @@ std::string FieldWalletModule::wallet_create_named(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths.storage),
-                *default_paths);
-        }
-
-
-        removeWalletFileAnchored(
-                paths.config,
-                *default_paths);
-
-        removeWalletFileAnchored(
-                paths.storage,
-                *default_paths);
-
-
+        // Preserve all artifacts after an ambiguous creation failure: LEZ
+        // Core may have written a vault whose phrase was never shown.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create_named", out);
@@ -2025,26 +2026,20 @@ std::string FieldWalletModule::wallet_create(
         return diagnosticDump("create", out);
     }
 
-    if (std::filesystem::exists(
-            paths->storage)) {
+    // Create only where no part of a wallet exists. A symlink or other
+    // unsafe entry is refused as such; a leftover legacy v0.3 config as
+    // legacy; anything else as an existing wallet. Nothing is overwritten.
+    const auto shared_state = sharedWalletState(*paths);
+    if (shared_state != "absent") {
         out["ok"] = false;
-        out["code"] = "wallet_already_exists";
-        out["storagePath"] =
-            paths->storage;
-        return diagnosticDump("create", out);
-    }
-
-    const bool config_existed =
-        std::filesystem::exists(
-            paths->config);
-
-    // Never write over an existing config: a leftover legacy v0.3 config is
-    // refused as such, any other existing config as an existing wallet.
-    if (config_existed) {
-        out["ok"] = false;
-        out["code"] = walletConfigIsLegacyV03(paths->config)
-            ? "legacy_wallet_unsupported"
-            : "wallet_already_exists";
+        out["code"] =
+            shared_state == "error"
+                ? "wallet_storage_unsafe"
+                : walletEntryState(paths->config) == WalletEntryState::Regular &&
+                  walletConfigIsLegacyV03(paths->config)
+                    ? "legacy_wallet_unsupported"
+                    : "wallet_already_exists";
+        out["storagePath"] = paths->storage;
         out["configPath"] = paths->config;
         return diagnosticDump("create", out);
     }
@@ -2061,12 +2056,7 @@ std::string FieldWalletModule::wallet_create(
     if (!writeRecoveryMarkerFor(
             paths->storage,
             *paths)) {
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
-
+        // The new config stays (discovery reports "incomplete").
         out["ok"] = false;
         out["code"] =
             "recovery_marker_write_failed";
@@ -2086,19 +2076,7 @@ std::string FieldWalletModule::wallet_create(
 
     if (!create_error.ok() ||
         mnemonic.empty()) {
-        {
-            removeWalletFileAnchored(
-                field::recoveryMarkerPath(
-                    paths->storage),
-                *paths);
-        }
-
-        if (!config_existed) {
-            removeWalletFileAnchored(
-                paths->config,
-                *paths);
-        }
-
+        // Preserve all artifacts after an ambiguous creation failure.
         out["ok"] = false;
         out["code"] = "wallet_create_failed";
         return diagnosticDump("create", out);

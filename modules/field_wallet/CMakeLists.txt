@@ -79,4 +79,5 @@ logos_module(
         src/transaction_request_repository.h
         src/transaction_state.h
         src/local_devnet.h
+        src/wallet_discovery.h
 )
