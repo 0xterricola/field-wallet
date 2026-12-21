@@ -1,0 +1,185 @@
+#include "../examples/testimonial-demo/src/testimonial_demo_flow.hpp"
+
+#include <iostream>
+
+using namespace field::provider;
+using field::testimonial_demo::Stage;
+using field::testimonial_demo::TestimonialDemoFlow;
+
+namespace {
+
+int failures = 0;
+int passed = 0;
+
+void check(bool condition, const char* label)
+{
+    if (condition) { ++passed; return; }
+    ++failures;
+    std::cout << "FAIL: " << label << '\n';
+}
+
+const std::string kPublic(64, 'a');
+const std::string kOtherPublic(64, 'b');
+const std::string kPrivate(64, 'c');
+const std::string kZone(64, 'd');
+
+struct FakeClient {
+    int connections = 0, proposals = 0, statusReads = 0;
+    std::vector<Capability> requested;
+    TestimonialIntent lastIntent;
+    Result<ConnectionAcknowledgement> ack =
+        ConnectionAcknowledgement{std::string(32, '1'), {}, ConnectionStatus::Pending};
+    Result<ConnectionOutcome> connection =
+        ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Pending};
+    Result<std::vector<Account>> accounts = std::vector<Account>{
+        {kPublic, AccountKind::Public}, {kPrivate, AccountKind::Private}};
+    Result<PublicProgramProposal> proposal = PublicProgramProposal{"21"};
+    Result<TransactionOutcome> status = TransactionOutcome{"21", TransactionStatus::Pending};
+    Result<std::optional<std::string>> pending = std::optional<std::string>{};
+
+    Result<ConnectionAcknowledgement> requestConnection(const std::vector<Capability>& c)
+    { ++connections; requested = c; return ack; }
+    Result<ConnectionOutcome> getConnectionStatus(std::string_view) { return connection; }
+    Result<std::vector<Account>> getAccounts() { return accounts; }
+    Result<PublicProgramProposal> requestTestimonial(const TestimonialIntent& intent)
+    { ++proposals; lastIntent = intent; return proposal; }
+    Result<TransactionOutcome> getTransactionStatus(std::string_view)
+    { ++statusReads; return status; }
+    Result<std::optional<std::string>> getPendingTestimonial() { return pending; }
+};
+
+void setStatus(FakeClient& c, TransactionStatus s) { c.status = TransactionOutcome{"21", s}; }
+
+} // namespace
+
+int main()
+{
+    {   // Happy path: connect, approve, select, propose, follow status.
+        FakeClient client;
+        TestimonialDemoFlow flow(client);
+        check(!flow.propose(kZone, "Field works", ""), "no proposal before connecting");
+        check(flow.connect() && flow.stage() == Stage::AwaitingConnection, "connection requested");
+        check(client.requested == std::vector<Capability>{Capability::AccountIdentityRead,
+                                                          Capability::PublicProgramPropose},
+              "asks only for identity and Testimonial proposal");
+        check(flow.refreshConnection() && flow.stage() == Stage::AwaitingConnection,
+              "pending connection keeps waiting");
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        check(flow.refreshConnection() && flow.stage() == Stage::Connected, "approved connection");
+        check(flow.accounts() == std::vector<std::string>{kPublic}, "only public accounts listed");
+        check(!flow.selectAccount(kPrivate) && flow.lastError() == "account_not_authorized",
+              "private account cannot be selected");
+        check(!flow.selectAccount(kOtherPublic), "unauthorized account cannot be selected");
+        check(flow.selectAccount(kPublic), "authorized public account selected");
+        check(flow.propose(kZone, "Field works", "terricola") &&
+              flow.stage() == Stage::AwaitingApproval && flow.requestId() == "21", "proposal queued");
+        check(client.lastIntent.selectedAccount == kPublic && client.lastIntent.text == "Field works" &&
+              client.lastIntent.username == "terricola" && client.lastIntent.zoneId == kZone,
+              "intent carries only account, zone, text and username");
+        // Duplicate approval/proposal from the app: refused locally.
+        check(!flow.propose(kZone, "Field works", "terricola") &&
+              flow.lastError() == "proposal_in_progress" && client.proposals == 1,
+              "second proposal blocked while the first is open");
+        check(!flow.selectAccount(kOtherPublic) && flow.lastError() == "selection_locked",
+              "account locked while a proposal is open");
+        // A status read can race Field's publication gate. The app must keep
+        // the same request and reconcile it later, without another proposal.
+        client.status = Error{ErrorKind::WalletRefusal, "operation_in_progress"};
+        check(!flow.refreshStatus() && flow.lastError() == "operation_in_progress" &&
+              flow.stage() == Stage::AwaitingApproval && flow.requestId() == "21" &&
+              client.proposals == 1, "busy status keeps the original proposal");
+        check(!flow.propose(kZone, "Field works", "terricola") &&
+              client.proposals == 1, "busy status cannot trigger a duplicate proposal");
+        setStatus(client, TransactionStatus::Executing);
+        check(flow.refreshStatus() && flow.stage() == Stage::Publishing, "publishing");
+        setStatus(client, TransactionStatus::Submitted);
+        check(flow.refreshStatus() && flow.stage() == Stage::Submitted, "submitted is not included");
+        client.status = Error{ErrorKind::TransportFailure, "transport_failure"};
+        check(!flow.refreshStatus() && flow.stage() == Stage::Submitted && client.proposals == 1,
+              "status read failure keeps the stage and resends nothing");
+        setStatus(client, TransactionStatus::Included);
+        check(flow.refreshStatus() && flow.stage() == Stage::Included, "included");
+        check(!flow.propose(kZone, "again", "") && client.proposals == 1, "no proposal after inclusion");
+    }
+    {   // Rejection frees the app to propose again (a new request).
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        TestimonialDemoFlow flow(client);
+        flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        flow.propose(kZone, "first", "");
+        setStatus(client, TransactionStatus::Rejected);
+        check(flow.refreshStatus() && flow.stage() == Stage::Rejected, "rejected in Field");
+        client.proposal = PublicProgramProposal{"22"};
+        check(flow.propose(kZone, "second", "") && flow.requestId() == "22" && client.proposals == 2,
+              "new proposal after rejection");
+    }
+    {   // A restarted app recovers the durable request through the generated API.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        client.pending = std::optional<std::string>{"21"};
+        TestimonialDemoFlow restarted(client);
+        check(restarted.connect() && restarted.refreshConnection() &&
+              restarted.stage() == Stage::AwaitingApproval &&
+              restarted.requestId() == "21" && client.proposals == 0,
+              "restart recovers the same pending request without proposing");
+        check(restarted.refreshStatus() && restarted.stage() == Stage::AwaitingApproval &&
+              client.statusReads == 1 && client.proposals == 0,
+              "restart refreshes the same request without resending");
+    }
+    {   // Unknown outcomes lock the flow: never resent.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        client.proposal = Error{ErrorKind::UnknownOutcome, "proposal_outcome_unknown"};
+        TestimonialDemoFlow flow(client);
+        flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        check(!flow.propose(kZone, "Field works", "") && flow.stage() == Stage::Unknown,
+              "unclear proposal reply is unknown");
+        check(!flow.propose(kZone, "Field works", "") &&
+              flow.lastError() == "outcome_unknown_do_not_resend" && client.proposals == 1,
+              "unknown proposal never resent");
+
+        FakeClient indeterminate;
+        indeterminate.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        TestimonialDemoFlow second(indeterminate);
+        second.connect(); second.refreshConnection(); second.selectAccount(kPublic);
+        second.propose(kZone, "x", "");
+        setStatus(indeterminate, TransactionStatus::Indeterminate);
+        check(second.refreshStatus() && second.stage() == Stage::Unknown, "indeterminate is unknown");
+        check(!second.propose(kZone, "x", "") && indeterminate.proposals == 1,
+              "indeterminate never resent");
+    }
+    {   // Refusals and revocation.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        TestimonialDemoFlow flow(client);
+        flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        client.proposal = Error{ErrorKind::WalletRefusal, "permission_denied"};
+        check(!flow.propose(kZone, "x", "") && flow.stage() == Stage::Connected &&
+              flow.lastError() == "permission_denied", "permission refusal keeps the app connected");
+        // The account's grant is revoked: it disappears and the selection drops.
+        client.accounts = std::vector<Account>{{kOtherPublic, AccountKind::Public}};
+        check(flow.loadAccounts() && flow.selectedAccount().empty(), "revoked account deselected");
+        const auto before = client.proposals;
+        check(!flow.propose(kZone, "x", "") && client.proposals == before,
+              "no proposal for a revoked account");
+
+        FakeClient rejectedConnection;
+        rejectedConnection.connection =
+            ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Rejected};
+        TestimonialDemoFlow denied(rejectedConnection);
+        denied.connect();
+        check(!denied.refreshConnection() && denied.stage() == Stage::Idle,
+              "rejected connection returns to idle");
+
+        FakeClient lost;
+        lost.connection = Error{ErrorKind::WalletRefusal, "request_not_found"};
+        TestimonialDemoFlow restarted(lost);
+        restarted.connect();
+        check(!restarted.refreshConnection() && restarted.stage() == Stage::Idle &&
+              restarted.connect(), "lost session-only connection can be requested again");
+    }
+
+    std::cout << (failures ? "FAILED: " : "PASS: ") << passed << " passed, "
+              << failures << " failed\n";
+    return failures ? 1 : 0;
+}

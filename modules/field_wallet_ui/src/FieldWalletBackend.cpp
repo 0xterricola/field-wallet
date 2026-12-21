@@ -293,6 +293,11 @@ FieldWalletBackend::FieldWalletBackend(
     setApprovalBusy(false);
     setApprovalError(QString());
     setApprovalResult(QString());
+    setConnectionRequestsJson(QStringLiteral("[]"));
+    setConnectionBusy(false);
+    setConnectionError(QString());
+    setTestimonialSourceJson(QString());
+    setTestimonialSourceBusy(false);
 
     setWalletFolderSelection(QString());
     setWalletFolderHasConfig(false);
@@ -312,6 +317,14 @@ QString FieldWalletBackend::ping()
 
 void FieldWalletBackend::clearAccountData()
 {
+    ++m_requestContextGeneration;
+    setApprovalTransactionsJson(QStringLiteral("[]"));
+    setApprovalBusy(false);
+    setApprovalError(QString());
+    setConnectionRequestsJson(QStringLiteral("[]"));
+    setConnectionBusy(false);
+    setTestimonialSourceJson(QString());
+    setTestimonialSourceBusy(false);
     invalidateSendPreparation();
     setWalletExecutionAvailable(false);
     setWalletExecutionBlocker(QStringLiteral("wallet_not_open"));
@@ -1793,13 +1806,18 @@ void FieldWalletBackend::refreshApprovals()
     if (approvalBusy())
         return;
 
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+
     setApprovalBusy(true);
     setApprovalError(QString());
 
     m_logos
         ->field_wallet
         .approval_list_transaction_requestsAsyncResult(
-            [this](logos::AsyncResult<QString> outcome) {
+            [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+                if (generation != m_requestContextGeneration || wallet != storagePath())
+                    return;
                 if (!outcome.ok()) {
                     setApprovalError(
                         QStringLiteral(
@@ -1858,6 +1876,103 @@ void FieldWalletBackend::refreshApprovals()
                 setApprovalBusy(false);
             },
             Timeout(30000));
+}
+
+void FieldWalletBackend::refreshConnections()
+{
+    if (connectionBusy() || walletState() != QStringLiteral("open"))
+        return;
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+    setConnectionBusy(true);
+    setConnectionError(QString());
+    m_logos->field_wallet.approval_list_connection_requestsAsyncResult(
+        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+            if (generation != m_requestContextGeneration || wallet != storagePath())
+                return;
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).isBool() ||
+                !result.value(QStringLiteral("ok")).toBool() ||
+                !result.value(QStringLiteral("requests")).isArray()) {
+                setConnectionRequestsJson(QStringLiteral("[]"));
+                setConnectionError(QStringLiteral("Connection requests could not be refreshed."));
+            } else {
+                setConnectionRequestsJson(QString::fromUtf8(QJsonDocument(
+                    result.value(QStringLiteral("requests")).toArray())
+                    .toJson(QJsonDocument::Compact)));
+            }
+            setConnectionBusy(false);
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::approveConnection(QString requestId, QString accountId)
+{
+    finishConnection(std::move(requestId), std::move(accountId), true);
+}
+
+void FieldWalletBackend::rejectConnection(QString requestId)
+{
+    finishConnection(std::move(requestId), QString(), false);
+}
+
+void FieldWalletBackend::finishConnection(QString requestId, QString accountId,
+                                           bool approve)
+{
+    if (connectionBusy() || walletState() != QStringLiteral("open") ||
+        requestId.isEmpty() || (approve && accountId.isEmpty()))
+        return;
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+    setConnectionBusy(true);
+    setConnectionError(QString());
+    auto complete = [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+        if (generation != m_requestContextGeneration || wallet != storagePath())
+            return;
+        QJsonObject result;
+        if (!outcome.ok() || !parseObject(outcome.value, result) ||
+            !result.value(QStringLiteral("ok")).isBool() ||
+            !result.value(QStringLiteral("ok")).toBool()) {
+            setConnectionError(outcome.ok()
+                ? resultCode(result, QStringLiteral("connection_update_failed"))
+                : QStringLiteral("Connection update failed."));
+            setConnectionBusy(false);
+            return;
+        }
+        setConnectionBusy(false);
+        refreshConnections();
+    };
+    if (approve)
+        m_logos->field_wallet.approval_approve_connectionAsyncResult(
+            requestId, accountId, complete, Timeout(30000));
+    else
+        m_logos->field_wallet.approval_reject_connectionAsyncResult(
+            requestId, complete, Timeout(30000));
+}
+
+void FieldWalletBackend::verifyTestimonialSource(qulonglong requestId)
+{
+    if (testimonialSourceBusy() || walletState() != QStringLiteral("open"))
+        return;
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+    setTestimonialSourceJson(QString());
+    setTestimonialSourceBusy(true);
+    m_logos->field_wallet.approval_verify_testimonial_sourceAsyncResult(
+        requestId, [this, generation, wallet, requestId](logos::AsyncResult<QString> outcome) {
+            if (generation != m_requestContextGeneration || wallet != storagePath())
+                return;
+            QJsonObject result;
+            if (outcome.ok() && parseObject(outcome.value, result) &&
+                result.value(QStringLiteral("ok")).isBool() &&
+                result.value(QStringLiteral("ok")).toBool() &&
+                result.value(QStringLiteral("requestId")).toVariant().toULongLong() == requestId) {
+                setTestimonialSourceJson(outcome.value);
+            } else {
+                setTestimonialSourceJson(QStringLiteral("{\"ok\":false,\"artifactStatus\":\"verification_unavailable\"}"));
+            }
+            setTestimonialSourceBusy(false);
+        }, Timeout(30000));
 }
 
 void FieldWalletBackend::rejectTransaction(

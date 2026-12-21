@@ -112,6 +112,10 @@ public slots:
     void refreshPendingWalletTransactions() override;
     void syncPrivateBalance() override;
     void refreshApprovals() override;
+    void refreshConnections() override;
+    void approveConnection(QString requestId, QString accountId) override;
+    void rejectConnection(QString requestId) override;
+    void verifyTestimonialSource(qulonglong requestId) override;
     void refreshExecutionAvailability() override;
     void rejectTransaction(qulonglong requestId) override;
     void executeTransaction(qulonglong requestId) override;
@@ -120,6 +124,7 @@ public slots:
 private:
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
+    void finishConnection(QString requestId, QString accountId, bool approve);
     void clearAccountData();
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);
@@ -144,6 +149,7 @@ private:
     LogosAPI* m_logosAPI;
     QString m_displaySettingsFile;
     LogosModules* m_logos;
+    quint64 m_requestContextGeneration = 0;
 
     quint64 m_sendContextGeneration = 0;
     bool m_sendPreparedForContext = false;

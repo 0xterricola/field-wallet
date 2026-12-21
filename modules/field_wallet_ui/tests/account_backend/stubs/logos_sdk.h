@@ -96,6 +96,13 @@ struct State {
     QString approvalRejectReply;
     QString approvalExecuteReply;
     QString approvalKeycardExecuteReply;
+    QString connectionListReply;
+    QString connectionApprovalReply;
+    QString testimonialSourceReply;
+    int connectionApprovals = 0;
+    int connectionRejections = 0;
+    int sourceVerifications = 0;
+    QString lastConnectionAccount;
 
     int approvalRejects = 0;
     int approvalExecutes = 0;
@@ -691,6 +698,48 @@ struct TestFieldWallet {
                 })
                 : s.approvalListReply;
 
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_list_connection_requestsAsyncResult(Callback cb, Timeout)
+    {
+        const auto reply = account_test::state.connectionListReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"requests", QJsonArray{}}})
+            : account_test::state.connectionListReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_approve_connectionAsyncResult(const QString&, const QString& account,
+                                                 Callback cb, Timeout)
+    {
+        ++account_test::state.connectionApprovals;
+        account_test::state.lastConnectionAccount = account;
+        const auto reply = account_test::state.connectionApprovalReply.isEmpty()
+            ? account_test::encode({{"ok", true}})
+            : account_test::state.connectionApprovalReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_reject_connectionAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.connectionRejections;
+        cb(logos::AsyncResult<QString>{account_test::encode({{"ok", true}}), {}});
+    }
+
+    template<class Callback>
+    void approval_verify_testimonial_sourceAsyncResult(qulonglong requestId,
+                                                        Callback cb, Timeout)
+    {
+        ++account_test::state.sourceVerifications;
+        const auto reply = account_test::state.testimonialSourceReply.isEmpty()
+            ? account_test::encode({{"ok", true},
+                {"requestId", static_cast<qint64>(requestId)},
+                {"artifactStatus", "artifact_match_immutable"},
+                {"executionAuthorized", false}})
+            : account_test::state.testimonialSourceReply;
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

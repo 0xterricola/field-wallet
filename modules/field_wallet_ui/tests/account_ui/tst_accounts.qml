@@ -44,6 +44,27 @@ Item {
         property bool approvalBusy: false
         property string approvalError: ""
         property string approvalResult: ""
+        property string connectionRequestsJson: "[]"
+        property bool connectionBusy: false
+        property string connectionError: ""
+        property string testimonialSourceJson: ""
+        property bool testimonialSourceBusy: false
+        property int connectionApprovals: 0
+        property int connectionRejections: 0
+        property string approvedConnectionAccount: ""
+        property int sourceVerifications: 0
+        function refreshConnections() {}
+        function approveConnection(id, account) {
+            connectionApprovals++
+            approvedConnectionAccount = account
+        }
+        function rejectConnection(id) { connectionRejections++ }
+        function verifyTestimonialSource(id) {
+            sourceVerifications++
+            testimonialSourceJson = JSON.stringify({ok: true,
+                requestId: id, artifactStatus: "artifact_match_immutable",
+                executionAuthorized: false})
+        }
         property string accountId: "aaaaaaaaaaaaaaaa"
         property string accountKind: "public"
         property string balanceRaw: "0"
@@ -1204,6 +1225,38 @@ Item {
             compare(fakeBackend.executes, 0)
             fakeBackend.approvalTransactionsJson = "[]"
             tryVerify(function() { return !view.approvalVisible })
+        }
+        function test_testimonialConnectionAndReviewRemainReadOnly() {
+            var account = "aa".repeat(32)
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: account, accountKind: "public"},
+                {accountId: "bb".repeat(32), accountKind: "private"}])
+            fakeBackend.connectionRequestsJson = JSON.stringify([{
+                requestId: "a".repeat(32), moduleName: "testimonial_demo",
+                moduleInstance: "", capabilities: ["account_identity_read", "public_program_propose"]}])
+            tryVerify(function() { return findChild(view, "testimonialConnectionDialog").visible })
+            verify(!findChild(view, "connectionApproveButton").enabled)
+            mouseClick(findChild(view, "connectionAccountMouse"))
+            compare(view.selectedConnectionAccount, account)
+            mouseClick(findChild(view, "connectionApproveButton"))
+            compare(fakeBackend.connectionApprovals, 1)
+            compare(fakeBackend.approvedConnectionAccount, account)
+            fakeBackend.connectionRequestsJson = "[]"
+
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: 9, type: "testimonial_review", moduleName: "testimonial_demo",
+                moduleInstance: "", accountId: account, accountKind: "public",
+                text: "Exact post", username: "test", publicationAvailable: false}])
+            tryVerify(function() { return view.approvalIsTestimonial })
+            compare(findChild(view, "testimonialPostText").text, "Exact post")
+            tryVerify(function() { return fakeBackend.sourceVerifications > 0 })
+            tryVerify(function() {
+                return findChild(view, "testimonialSourceLabel").text.indexOf("artifact_match_immutable") >= 0
+            })
+            verify(!findChild(view, "approvalExecuteMouse").enabled)
+            compare(fakeBackend.executes, 0)
+            fakeBackend.approvalTransactionsJson = "[]"
+            fakeBackend.accountsJson = '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
         }
         function test_executionCapabilityMirrorsTheCorePolicy() {
             // Only wallet-originated, software-signed sends are ever

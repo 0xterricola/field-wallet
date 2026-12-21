@@ -23,6 +23,8 @@ inline const char* transactionKindName(
         return "public_to_owned_private_native_transfer";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private_native_transfer";
+    case TransactionRequestKind::TestimonialReview:
+        return "testimonial_review";
     }
 
     return "";
@@ -45,6 +47,9 @@ parseTransactionKind(const std::string& value)
     if (value == "private_to_owned_private_native_transfer")
         return TransactionRequestKind::
             PrivateToOwnedPrivateNativeTransfer;
+
+    if (value == "testimonial_review")
+        return TransactionRequestKind::TestimonialReview;
 
     return std::nullopt;
 }
@@ -152,7 +157,7 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 6;
+    root["version"] = 7;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -176,6 +181,9 @@ inline std::string transactionStoreToJsonString(
              request.destination_account_id},
             {"amountLe16Hex",
              request.amount_le16_hex},
+            {"testimonialZoneId", request.testimonial_zone_id},
+            {"testimonialProgramId", request.testimonial_program_id},
+            {"testimonialInstructionHex", request.testimonial_instruction_hex},
             {"status",
              transactionStatusName(
                  request.status)},
@@ -211,7 +219,8 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 3 &&
          root["version"].get<int>() != 4 &&
          root["version"].get<int>() != 5 &&
-         root["version"].get<int>() != 6) ||
+         root["version"].get<int>() != 6 &&
+         root["version"].get<int>() != 7) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -373,6 +382,16 @@ transactionStoreFromJsonString(
         request.amount_le16_hex =
             value["amountLe16Hex"].
                 get<std::string>();
+        if (version >= 7) {
+            for (const char* key : {"testimonialZoneId", "testimonialProgramId",
+                                    "testimonialInstructionHex"})
+                if (!value.contains(key) || !value[key].is_string())
+                    return std::nullopt;
+            request.testimonial_zone_id = value["testimonialZoneId"].get<std::string>();
+            request.testimonial_program_id = value["testimonialProgramId"].get<std::string>();
+            request.testimonial_instruction_hex =
+                value["testimonialInstructionHex"].get<std::string>();
+        }
         request.status = *status;
         request.result =
             value["result"].get<std::string>();

@@ -43,6 +43,8 @@ inline const char* capabilityName(Capability capability)
         return "account.balance.read";
     case Capability::TransactionPropose:
         return "transaction.propose";
+    case Capability::PublicProgramPropose:
+        return "public_program.propose";
     }
 
     return "";
@@ -58,6 +60,8 @@ inline std::optional<Capability> parseCapability(std::string_view value)
 
     if (value == "transaction.propose")
         return Capability::TransactionPropose;
+    if (value == "public_program.propose")
+        return Capability::PublicProgramPropose;
 
     return std::nullopt;
 }
@@ -65,7 +69,7 @@ inline std::optional<Capability> parseCapability(std::string_view value)
 inline nlohmann::json permissionStoreToJson(const PermissionStore& store)
 {
     nlohmann::json root;
-    root["schemaVersion"] = 2;
+    root["schemaVersion"] = 3;
     root["grants"] = nlohmann::json::array();
 
     for (const PermissionGrant& grant : store.all()) {
@@ -78,6 +82,7 @@ inline nlohmann::json permissionStoreToJson(const PermissionStore& store)
             {"callerKey", grant.caller_key},
             {"accountId", grant.account_id},
             {"walletStoragePath", grant.wallet_storage_path},
+            {"zoneId", grant.zone_id},
             {"accountKind", accountKindName(grant.account_kind)},
             {"capabilities", std::move(capabilities)},
             {"revoked", grant.revoked},
@@ -103,7 +108,8 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
         if (!root.contains("schemaVersion") ||
             !root["schemaVersion"].is_number_integer() ||
             (root["schemaVersion"].get<int>() != 1 &&
-             root["schemaVersion"].get<int>() != 2))
+             root["schemaVersion"].get<int>() != 2 &&
+             root["schemaVersion"].get<int>() != 3))
             return std::nullopt;
 
         const int version = root["schemaVersion"].get<int>();
@@ -134,12 +140,24 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
             grant.account_id = item["accountId"].get<std::string>();
             grant.revoked = item["revoked"].get<bool>();
 
-            if (version == 2) {
+            if (version >= 2) {
                 if (!item.contains("walletStoragePath") ||
                     !item["walletStoragePath"].is_string())
                     return std::nullopt;
                 grant.wallet_storage_path =
                     item["walletStoragePath"].get<std::string>();
+            }
+
+            if (version == 3) {
+                if (!item.contains("zoneId") ||
+                    !item["zoneId"].is_string())
+                    return std::nullopt;
+
+                grant.zone_id = item["zoneId"].get<std::string>();
+
+                if (!grant.zone_id.empty() &&
+                    !validPermissionZone(grant.zone_id))
+                    return std::nullopt;
             }
 
             const auto kind = parseAccountKind(
@@ -173,7 +191,8 @@ inline std::optional<PermissionStore> permissionStoreFromJson(
             if (store.find(
                     grant.caller_key,
                     grant.account_id,
-                    grant.wallet_storage_path).has_value())
+                    grant.wallet_storage_path,
+                    grant.zone_id).has_value())
                 return std::nullopt;
 
             if (!store.put(std::move(grant)))

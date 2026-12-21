@@ -1,0 +1,18 @@
+class TestimonialDemoBackend
+{
+    // Latest state from the testimonial_demo module, as compact JSON:
+    // {ok, stage, accounts[], selectedAccount, requestId, error?}.
+    PROP(QString stateJson READONLY)
+    PROP(bool busy READONLY)
+    // Set when a proposal's reply was lost: the view offers no Propose until
+    // a read-only refresh shows what the module holds.
+    PROP(bool proposalLocked READONLY)
+
+    SLOT(void connectApp())
+    SLOT(void refreshConnection())
+    SLOT(void loadAccounts())
+    SLOT(void selectAccount(QString accountId))
+    SLOT(void propose(QString text, QString username))
+    SLOT(void refreshStatus())
+    SLOT(void refreshState())
+};

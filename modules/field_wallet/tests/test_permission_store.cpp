@@ -169,7 +169,7 @@ LOGOS_TEST(permission_store_grant_capability_rejects_account_kind_change) {
             field::Capability::AccountBalanceRead));
 }
 
-LOGOS_TEST(permission_store_explicit_reapproval_unrevokes_grant) {
+LOGOS_TEST(permission_store_reapproval_restores_only_explicit_capability) {
     field::PermissionStore store;
 
     LOGOS_ASSERT_TRUE(
@@ -197,7 +197,7 @@ LOGOS_TEST(permission_store_explicit_reapproval_unrevokes_grant) {
             field::AccountKind::Public,
             field::Capability::AccountBalanceRead));
 
-    LOGOS_ASSERT_TRUE(
+    LOGOS_ASSERT_FALSE(
         store.allows(
             "module|5:app_a|0:",
             "account-a",

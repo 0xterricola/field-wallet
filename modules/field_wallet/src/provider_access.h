@@ -18,7 +18,8 @@ inline std::optional<PermissionGrant> authorizedGrant(
     const PermissionStore& store,
     const std::string& account_id,
     Capability capability,
-    const std::string& wallet_storage_path = {})
+    const std::string& wallet_storage_path = {},
+    const std::string& zone_id = {})
 {
     if (wallet_storage_path.empty() ||
         !isDappCallerEligible(caller))
@@ -30,7 +31,7 @@ inline std::optional<PermissionGrant> authorizedGrant(
         return std::nullopt;
 
     const auto grant = store.find(*key, account_id,
-                                  wallet_storage_path);
+                                  wallet_storage_path, zone_id);
 
     if (!grant.has_value())
         return std::nullopt;
@@ -45,7 +46,8 @@ inline std::vector<PermissionGrant> authorizedGrants(
     const logos::LogosCaller& caller,
     const PermissionStore& store,
     Capability capability,
-    const std::string& wallet_storage_path = {})
+    const std::string& wallet_storage_path = {},
+    const std::string& zone_id = {})
 {
     std::vector<PermissionGrant> result;
 
@@ -61,6 +63,7 @@ inline std::vector<PermissionGrant> authorizedGrants(
     for (const PermissionGrant& grant : store.all()) {
         if (grant.caller_key == *caller_key &&
             grant.wallet_storage_path == wallet_storage_path &&
+            grant.zone_id == zone_id &&
             grant.allows(capability)) {
             result.push_back(grant);
         }
@@ -74,14 +77,15 @@ inline bool callerHasPermission(
     const PermissionStore& store,
     const std::string& account_id,
     Capability capability,
-    const std::string& wallet_storage_path = {})
+    const std::string& wallet_storage_path = {},
+    const std::string& zone_id = {})
 {
     return authorizedGrant(
         caller,
         store,
         account_id,
         capability,
-        wallet_storage_path).has_value();
+        wallet_storage_path, zone_id).has_value();
 }
 
 } // namespace field

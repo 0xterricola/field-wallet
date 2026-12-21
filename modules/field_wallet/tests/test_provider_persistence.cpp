@@ -83,14 +83,20 @@ LOGOS_TEST(permission_store_rejects_malformed_json) {
     LOGOS_ASSERT_FALSE(restored.has_value());
 }
 
-LOGOS_TEST(permission_store_rejects_unknown_schema_version) {
+LOGOS_TEST(permission_store_rejects_unknown_schema_version)
+{
     field::PermissionStore store;
+    auto root = field::permissionStoreToJson(store);
 
-    auto json = field::permissionStoreToJson(store);
-    json["schemaVersion"] = 3;
+    LOGOS_ASSERT_TRUE(
+        field::permissionStoreFromJson(root).has_value());
 
-    LOGOS_ASSERT_FALSE(
-        field::permissionStoreFromJson(json).has_value());
+    for (const int version : {0, 4, 99}) {
+        root["schemaVersion"] = version;
+
+        LOGOS_ASSERT_FALSE(
+            field::permissionStoreFromJson(root).has_value());
+    }
 }
 
 LOGOS_TEST(permission_store_rejects_unknown_capability) {
@@ -145,7 +151,7 @@ LOGOS_TEST(permission_store_scopes_same_account_across_wallets) {
         field::Capability::TransactionPropose, second));
 
     const auto json = field::permissionStoreToJson(store);
-    LOGOS_ASSERT_EQ(json["schemaVersion"].get<int>(), 2);
+    LOGOS_ASSERT_EQ(json["schemaVersion"].get<int>(), 3);
     const auto restored = field::permissionStoreFromJson(json);
     LOGOS_ASSERT_TRUE(restored.has_value());
     LOGOS_ASSERT_EQ(restored->size(), static_cast<std::size_t>(2));

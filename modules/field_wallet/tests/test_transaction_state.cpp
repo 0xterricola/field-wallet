@@ -5,6 +5,9 @@
 #include "transaction_state.h"
 #include "wallet_recovery_policy.h"
 #include "transaction_signing_policy.h"
+#include "builtin_program_artifacts.h"
+#include "builtin_program_reference.h"
+#include "testimonial_review.h"
 
 #include <filesystem>
 #include <fstream>
@@ -152,6 +155,85 @@ LOGOS_TEST(transaction_state_persists_requests_and_ids) {
     std::filesystem::remove_all(dir, ec);
 }
 
+LOGOS_TEST(testimonial_review_survives_restart_and_blocks_duplicate)
+{
+    const auto dir = cleanDir("field_testimonial_review_restart");
+    field::TransactionRequest request;
+    request.kind = field::TransactionRequestKind::TestimonialReview;
+    request.caller_key = "module|11:Testimonial|0:";
+    request.module_name = "Testimonial";
+    request.wallet_storage_path = "/disposable/testimonial/wallet.json";
+    request.account_id = std::string(64, 'a');
+    request.account_kind = field::AccountKind::Public;
+    request.signing_source = field::SigningSource::Software;
+    request.testimonial_zone_id = std::string(field::kTestimonialTestnetV1.zone);
+    request.testimonial_program_id = std::string(field::kTestimonialTestnetV1.program);
+    request.testimonial_instruction_hex =
+        *field::encodeTestimonialInstruction("a test post", "test", 123);
+
+    field::TransactionState first;
+    first.initialize(dir);
+    const auto created = first.createTestimonialReview(request);
+    LOGOS_ASSERT_TRUE(created.id.has_value());
+    LOGOS_ASSERT_FALSE(first.createTestimonialReview(request).id.has_value());
+    auto differentAccount = request;
+    differentAccount.account_id = std::string(64, 'b');
+    LOGOS_ASSERT_FALSE(first.createTestimonialReview(differentAccount).id.has_value());
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto restored = restarted.find(*created.id);
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_EQ(restored->testimonial_instruction_hex,
+                    request.testimonial_instruction_hex);
+    LOGOS_ASSERT_FALSE(restarted.createTestimonialReview(request).id.has_value());
+    LOGOS_ASSERT_FALSE(restarted.beginExecution(*created.id));
+
+    std::ifstream in(dir / "transactions.json");
+    const std::string raw(std::istreambuf_iterator<char>{in},
+                          std::istreambuf_iterator<char>{});
+    auto tampered = nlohmann::json::parse(raw);
+    tampered["requests"][0]["testimonialZoneId"] = std::string(64, 'f');
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    tampered = nlohmann::json::parse(raw);
+    tampered["requests"][0]["testimonialInstructionHex"] = "deadbeef";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+LOGOS_TEST(testimonial_source_refuses_wrong_zone_and_mismatched_chain_header)
+{
+    const auto& pin = field::kTestimonialTestnetV1;
+    unsigned reads = 0;
+    bool context = true;
+    const auto read = [&](std::string_view) -> std::optional<std::string> {
+        ++reads;
+        // Structurally valid loader header with a wrong image identity.
+        const std::string header = "00" + std::string(64, '0') +
+            std::string(pin.segment_accounts[0]) + "01";
+        return nlohmann::json{{"nonce", "0"}, {"actor_states",
+            nlohmann::json::array({{{"program", std::string(pin.loader)},
+                {"data", header}}})}}.dump();
+    };
+    const auto current = [&] { return context; };
+    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
+        std::string(64, 'f'), pin.program, read, current)),
+        std::string("not_registered"));
+    LOGOS_ASSERT_EQ(reads, 0u);
+    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
+        pin.zone, pin.program, read, current)),
+        std::string("artifact_mismatch"));
+    LOGOS_ASSERT_EQ(reads, 1u);
+    context = false;
+    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
+        pin.zone, pin.program, read, current)),
+        std::string("context_unavailable"));
+    LOGOS_ASSERT_EQ(reads, 1u);
+}
+
 LOGOS_TEST(transaction_state_recovers_executing_as_indeterminate) {
     const auto dir =
         cleanDir(
@@ -263,7 +345,7 @@ LOGOS_TEST(transaction_signing_source_keycard_round_trip) {
     const auto raw = field::transactionStoreToJsonString(store);
     const auto json = nlohmann::json::parse(raw);
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 6);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 7);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["signingSource"].get<std::string>(),
         std::string("keycard"));
@@ -461,7 +543,7 @@ LOGOS_TEST(transaction_origin_v3_defaults_to_provider) {
     auto json = nlohmann::json::parse(
         field::transactionStoreToJsonString(store));
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 6);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 7);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["origin"].get<std::string>(),
         std::string("provider"));

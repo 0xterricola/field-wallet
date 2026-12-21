@@ -5,6 +5,8 @@
 #include "provider_validation.h"
 
 #include "provider_permissions.h"
+#include "builtin_program_artifacts.h"
+#include "testimonial_review.h"
 
 #include <cstdint>
 #include <limits>
@@ -32,7 +34,8 @@ enum class TransactionRequestKind {
     PublicNativeTransfer,
     PrivateToPublicNativeTransfer,
     PublicToOwnedPrivateNativeTransfer,
-    PrivateToOwnedPrivateNativeTransfer
+    PrivateToOwnedPrivateNativeTransfer,
+    TestimonialReview
 };
 
 enum class TransactionOrigin {
@@ -77,6 +80,11 @@ struct TransactionRequest {
 
     std::string destination_account_id;
     std::string amount_le16_hex;
+
+    // App-origin, review-only Testimonial. Never an execution route.
+    std::string testimonial_zone_id;
+    std::string testimonial_program_id;
+    std::string testimonial_instruction_hex;
 
     TransactionRequestStatus status =
         TransactionRequestStatus::Pending;
@@ -234,6 +242,16 @@ inline bool isValidWalletExecutionRequest(
 
 class TransactionRequestStore {
 public:
+
+    std::optional<std::uint64_t> createTestimonialReview(TransactionRequest request)
+    {
+        request.id = next_id_;
+        if (request.kind != TransactionRequestKind::TestimonialReview ||
+            request.status != TransactionRequestStatus::Pending ||
+            !restore(request))
+            return std::nullopt;
+        return request.id;
+    }
 
     std::optional<std::uint64_t> createWalletShieldingTransfer(
         const std::string& account_id,
@@ -561,6 +579,7 @@ public:
         const auto it = requests_.find(id);
 
         if (it == requests_.end() ||
+            it->second.kind == TransactionRequestKind::TestimonialReview ||
             it->second.status !=
                 TransactionRequestStatus::Pending) {
             return false;
@@ -743,6 +762,49 @@ public:
     bool restore(
         const TransactionRequest& request)
     {
+        const bool testimonial =
+            request.kind == TransactionRequestKind::TestimonialReview;
+        if (testimonial) {
+            if (request.origin != TransactionOrigin::Provider ||
+                request.account_kind != AccountKind::Public ||
+                request.signing_source != SigningSource::Software ||
+                request.wallet_storage_path.empty() ||
+                request.caller_key.empty() || request.module_name.empty() ||
+                !isAccountIdHex(request.account_id) ||
+                request.testimonial_zone_id.size() != 64 ||
+                request.testimonial_program_id.size() != 64 ||
+                request.testimonial_instruction_hex.empty() ||
+                request.testimonial_instruction_hex.size() > 1244 ||
+                request.testimonial_instruction_hex.size() % 2 != 0 ||
+                request.testimonial_zone_id != kTestimonialTestnetV1.zone ||
+                request.testimonial_program_id != kTestimonialTestnetV1.program ||
+                !testimonialEffectOf(request.testimonial_instruction_hex) ||
+                !request.destination_account_id.empty() ||
+                !request.amount_le16_hex.empty() ||
+                (request.status != TransactionRequestStatus::Pending &&
+                 request.status != TransactionRequestStatus::Rejected) ||
+                request.fee_review || request.user_maximum_review)
+                return false;
+            for (const auto& value : {request.testimonial_zone_id,
+                    request.testimonial_program_id,
+                    request.testimonial_instruction_hex})
+                for (char c : value)
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                        return false;
+            if (request.id == 0 || request.id ==
+                    std::numeric_limits<std::uint64_t>::max())
+                return false;
+            const auto [it, inserted] = requests_.emplace(request.id, request);
+            if (!inserted)
+                return false;
+            if (request.id >= next_id_)
+                next_id_ = request.id + 1;
+            return true;
+        }
+        if (!request.testimonial_zone_id.empty() ||
+            !request.testimonial_program_id.empty() ||
+            !request.testimonial_instruction_hex.empty())
+            return false;
         if (request.id == 0 ||
             request.id ==
                 std::numeric_limits<std::uint64_t>::max() ||

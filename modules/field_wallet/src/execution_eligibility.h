@@ -55,6 +55,8 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
         return kDeshieldingSubmissionEnabled;
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return kPrivateTransferSubmissionEnabled;
+    case TransactionRequestKind::TestimonialReview:
+        return false;
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return kShieldingSubmissionEnabled;
     }

@@ -1,0 +1,30 @@
+{
+  "name": "testimonial_demo_ui",
+  "display_name": "Testimonial Demo",
+  "version": "0.1.0-sandbox",
+  "type": "ui_qml",
+  "category": "example",
+  "description": "Reference mini-app view: proposes a Testimonial through Field Wallet. Field reviews, approves and publishes it.",
+  "author": "Terricola",
+  "main": "testimonial_demo_ui_plugin",
+  "view": "qml/TestimonialDemoView.qml",
+  "dependencies": [
+    "testimonial_demo"
+  ],
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": [
+        "qt6.qtdeclarative"
+      ]
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  },
+  "icon": "icon.png"
+}
