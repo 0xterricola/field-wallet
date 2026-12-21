@@ -267,7 +267,8 @@ private slots:
         // The selected account is remembered per wallet for after unlock;
         // the wallet list (shown for locked wallets too) never carries it.
         auto& state = account_test::state;
-        state.savedWalletsReply = account_test::encode({{"ok", true}, {"wallets", QJsonArray{
+        state.savedWalletsReply = account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                                        {"wallets", QJsonArray{
             QJsonObject{{"id", "default"}, {"kind", "shared_default"},
                         {"configPath", state.storage + ".config"}, {"storagePath", state.storage},
                         {"accountId", QString(64, 'e')}, {"accountKind", "public"}}}}});
@@ -282,6 +283,24 @@ private slots:
         QVERIFY(!raw.contains("accountId"));
         QVERIFY(!raw.contains(publicId.toUtf8()));
         QVERIFY(!raw.contains(QString(64, 'e').toUtf8()));
+        QCOMPARE(wallets.json.value("sharedWalletState").toString(), QString("available"));
+    }
+
+    void walletsRefusesAnUnverifiedInventory() {
+        // A failed or inconsistent discovery is an error, not "no wallets".
+        auto& state = account_test::state;
+        for (const QString& reply : {QStringLiteral(R"({"ok":false,"code":"wallet_directory_read_failed"})"),
+                                     QStringLiteral(R"({"ok":true,"wallets":[]})"),
+                                     QStringLiteral(R"({"ok":true,"sharedWalletState":"available","wallets":[]})")}) {
+            state.savedWalletsReply = reply;
+            restartBackend();
+            CliSession cli(replica.get(), 5000);
+            const auto wallets = run(cli, "wallets");
+            QCOMPARE(wallets.code, int(field_cli::kRefused));
+            QCOMPARE(wallets.json.value("error").toString(), QString("wallet_discovery_failed"));
+            QVERIFY(!wallets.json.contains("wallets"));
+        }
+        state.savedWalletsReply.clear();
     }
 
     void closedCommandsNeverAskForReviewOrExecution() {

@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QFileInfo>
 #include <QDir>
+#include <QSet>
 #include <QCryptographicHash>
 #include <QSettings>
 #include <QDebug>
@@ -221,6 +222,9 @@ FieldWalletBackend::FieldWalletBackend(
     setStoragePath(QString());
     setRecoveryPhrase(QString());
     setSavedWalletsJson(QStringLiteral("[]"));
+    setWalletDiscoveryState(QStringLiteral("loading"));
+    setSharedWalletState(QStringLiteral("error"));
+    setPreferredWalletKey(QString());
 
     clearAccountData();
     setAccountBusy(false);
@@ -454,8 +458,81 @@ void FieldWalletBackend::applySyncState(const QJsonObject& result)
     setSyncIncomplete(!(complete.isBool() && complete.toBool()));
 }
 
+// The wallet last opened successfully in this profile, as a SHA-256 of its
+// storage path: kept only in this profile's display settings, read only
+// after a verified discovery, and never anything about accounts.
+void FieldWalletBackend::loadWalletPreference()
+{
+    setPreferredWalletKey(QString());
+
+    const auto settings = openDisplaySettings();
+    if (!settings ||
+        settings->value(QStringLiteral("onboarding/version")).toInt() != 1)
+        return;
+
+    const QString key =
+        settings->value(QStringLiteral("onboarding/preferredWalletKey")).toString();
+    if (key.size() != 64)
+        return;
+    for (const QChar ch : key) {
+        if (!((ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+              (ch >= QLatin1Char('a') && ch <= QLatin1Char('f'))))
+            return;
+    }
+    if (settings->status() == QSettings::NoError)
+        setPreferredWalletKey(key);
+}
+
+// Records the open wallet as this profile's preference, only after it
+// opened, its backup is confirmed, and discovery listed it as an ordinary
+// wallet (not a pending recovery or a quarantined restore).
+void FieldWalletBackend::rememberOpenedWallet()
+{
+    if (walletState() != QStringLiteral("open") ||
+        !recoveryPhrase().isEmpty() ||
+        walletDiscoveryState() != QStringLiteral("ready") ||
+        storagePath().isEmpty())
+        return;
+
+    const auto wallets =
+        QJsonDocument::fromJson(savedWalletsJson().toUtf8()).array();
+    for (const auto& value : wallets) {
+        const auto wallet = value.toObject();
+        if (wallet.value(QStringLiteral("storagePath")).toString() != storagePath() ||
+            wallet.value(QStringLiteral("configPath")).toString() != configPath() ||
+            !wallet.value(QStringLiteral("recoveryPending")).isBool() ||
+            wallet.value(QStringLiteral("recoveryPending")).toBool() ||
+            wallet.contains(QStringLiteral("restoreState")))
+            continue;
+
+        const QString key = QString::fromLatin1(QCryptographicHash::hash(
+            storagePath().toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto settings = openDisplaySettings();
+        if (!settings)
+            return;
+        settings->setValue(QStringLiteral("onboarding/version"), 1);
+        settings->setValue(QStringLiteral("onboarding/preferredWalletKey"), key);
+        settings->sync();
+        if (settings->status() == QSettings::NoError)
+            setPreferredWalletKey(key);
+        return;
+    }
+}
+
 void FieldWalletBackend::loadSavedWallets()
 {
+    // Discovery is "ready" only for an inventory the core verified and that
+    // is consistent with itself; anything else is an "error", never an empty
+    // list that would read as "no wallet here".
+    setWalletDiscoveryState(QStringLiteral("loading"));
+    setPreferredWalletKey(QString());
+    setSharedWalletState(QStringLiteral("error"));
+    const auto discoveryFailed = [this] {
+        setSavedWalletsJson(QStringLiteral("[]"));
+        setSharedWalletState(QStringLiteral("error"));
+        setWalletDiscoveryState(QStringLiteral("error"));
+    };
+
     const QString raw =
         m_logos
             ->field_wallet
@@ -463,17 +540,10 @@ void FieldWalletBackend::loadSavedWallets()
 
     QJsonObject result;
 
-    if (!parseObject(raw, result)) {
-        setSavedWalletsJson(
-            QStringLiteral("[]"));
-        return;
-    }
-
-    if (!result
-             .value(QStringLiteral("ok"))
-             .toBool()) {
-        setSavedWalletsJson(
-            QStringLiteral("[]"));
+    if (!parseObject(raw, result) ||
+        !result.value(QStringLiteral("ok")).toBool() ||
+        !result.value(QStringLiteral("wallets")).isArray()) {
+        discoveryFailed();
         return;
     }
 
@@ -481,6 +551,45 @@ void FieldWalletBackend::loadSavedWallets()
         result.value(
             QStringLiteral("wallets"))
             .toArray();
+
+    const QString sharedState =
+        result.value(QStringLiteral("sharedWalletState")).toString();
+    if (sharedState != QStringLiteral("absent") &&
+        sharedState != QStringLiteral("available") &&
+        sharedState != QStringLiteral("incomplete")) {
+        discoveryFailed();
+        return;
+    }
+
+    QSet<QString> walletIds;
+    QSet<QString> storagePaths;
+    int sharedCount = 0;
+    for (const QJsonValue& value : sourceWallets) {
+        const QJsonObject wallet = value.toObject();
+        const QString id = wallet.value(QStringLiteral("id")).toString();
+        const QString config = wallet.value(QStringLiteral("configPath")).toString();
+        const QString storage = wallet.value(QStringLiteral("storagePath")).toString();
+        const QString kind = wallet.value(QStringLiteral("kind")).toString();
+        const bool isDefault = id == QStringLiteral("default");
+        if (!value.isObject() || id.isEmpty() ||
+            !QDir::isAbsolutePath(config) || !QDir::isAbsolutePath(storage) ||
+            walletIds.contains(id) || storagePaths.contains(QDir::cleanPath(storage)) ||
+            (!kind.isEmpty() && kind != QStringLiteral("shared_default") &&
+             kind != QStringLiteral("named")) ||
+            (!kind.isEmpty() && (kind == QStringLiteral("shared_default")) != isDefault)) {
+            discoveryFailed();
+            return;
+        }
+        walletIds.insert(id);
+        storagePaths.insert(QDir::cleanPath(storage));
+        if (isDefault)
+            ++sharedCount;
+    }
+    // The shared wallet is listed exactly when the core found it available.
+    if (sharedCount != (sharedState == QStringLiteral("available") ? 1 : 0)) {
+        discoveryFailed();
+        return;
+    }
 
     QJsonArray wallets;
     // Without a profile-local location nothing is read or written; wallets
@@ -501,6 +610,10 @@ void FieldWalletBackend::loadSavedWallets()
                 .toString();
 
         if (!storagePath.isEmpty()) {
+            wallet[QStringLiteral("walletKey")] =
+                QString::fromLatin1(QCryptographicHash::hash(
+                    storagePath.toUtf8(), QCryptographicHash::Sha256).toHex());
+
             const QString prefix =
                 walletMetadataKey(
                     storagePath);
@@ -580,6 +693,9 @@ void FieldWalletBackend::loadSavedWallets()
             QJsonDocument(wallets)
                 .toJson(
                     QJsonDocument::Compact)));
+    setSharedWalletState(sharedState);
+    loadWalletPreference();
+    setWalletDiscoveryState(QStringLiteral("ready"));
 }
 
 void FieldWalletBackend::loadAccountsAndBalance(
@@ -1085,6 +1201,7 @@ void FieldWalletBackend::restoreNamedWallet(
                 loadSavedWallets();
                 clearAccountData();
                 loadAccountsAndBalance();
+                rememberOpenedWallet();
 
                 setWalletBusy(false);
             },
@@ -1221,6 +1338,7 @@ QString FieldWalletBackend::openWalletWithOutcome(
 
     loadSavedWallets();
     loadAccountsAndBalance();
+    rememberOpenedWallet();
     return QString();
 }
 
@@ -1311,6 +1429,7 @@ void FieldWalletBackend::switchWallet(
                 // data refreshes so the old wallet never flashes through.
                 loadSavedWallets();
                 loadAccountsAndBalance();
+                rememberOpenedWallet();
 
                 setWalletSwitchBusy(false);
             },
@@ -1355,6 +1474,7 @@ void FieldWalletBackend::clearRecoveryPhrase()
 
     setRecoveryPhrase(QString());
     refreshWallet();
+    rememberOpenedWallet();
 }
 
 void FieldWalletBackend::confirmWalletBackup(QString storagePath)
