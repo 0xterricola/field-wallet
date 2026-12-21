@@ -1,10 +1,10 @@
-# Field Wallet inspection CLI
+# Field Wallet CLI
 
 The Apple-silicon macOS CLI is a headless host for the same Field Wallet UI
 backend. It uses the existing module credential and official LEZ Core pin.
 It exposes wallet status, wallet listing, accounts, balance and zone
-inspection. It does not create wallets or accounts, prepare or sign a
-transaction, approve it, bind a zone, or submit anything.
+inspection plus approval-gated public TestToken sends. It does not create
+wallets or accounts or change the zone binding.
 
 From the repository root, build and show help:
 
@@ -31,3 +31,31 @@ separate from the release/test evidence.
 
 The focused command-layer smoke uses a stubbed Field Core behind a real Qt
 Remote Objects backend; it does not open a real wallet or make a transaction.
+
+## Public TestToken sends (testnet)
+
+Use a dedicated owner-only CLI session and an existing disposable test wallet.
+Review and approval must use the same session and wallet. Keep credentials out
+of command arguments, terminal logs and shared evidence.
+
+```text
+send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS --max-fee BASE_UNITS
+approve REQUEST_ID --accept-max-charge BASE_UNITS
+poll REQUEST_ID
+```
+
+Use 64-character hexadecimal public account IDs and positive whole base-unit
+amounts.
+
+- `send` prepares the request and shows unsigned review terms. Exit 2 with
+  `approval_required` is expected; nothing was submitted. The network fee
+  estimate is unavailable. Review the amount, payer and maximum fee.
+- `approve` requires the exact maximum shown at review. The CLI checks the saved
+  request and its fee terms before dispatching once. A submitted transaction
+  hash does not mean the transfer was included.
+- `poll` only checks status. An unknown outcome is not permission to resend.
+  Keep the session and use the original request ID to reconcile.
+
+Private routes, public tokens and Testimonial are outside this CLI flow.
+Focused mock-IPC tests cover the approval path. A real disposable-sequencer
+acceptance run is separate.
