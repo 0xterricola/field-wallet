@@ -52,7 +52,8 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"outcome", walletOutcomeLabel(request.status)},
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},
-        {"feeReviewed", request.fee_review.has_value()},
+        {"feeReviewed", request.fee_review.has_value() ||
+                            request.user_maximum_review.has_value()},
     };
 }
 

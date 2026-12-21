@@ -650,6 +650,19 @@ public:
             });
     }
 
+    bool attachUserMaximumReview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const UserMaximumReview& review)
+    {
+        if (isQuarantined(id))
+            return false;
+        return persistMutation(
+            [&](TransactionRequestStore& store) {
+                return store.attachUserMaximumReview(id, wallet_storage_path, review);
+            });
+    }
+
     bool markIncluded(std::uint64_t id)
     {
         return persistMutation(

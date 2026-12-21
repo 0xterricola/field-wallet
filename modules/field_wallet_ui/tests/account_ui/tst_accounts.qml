@@ -91,7 +91,13 @@ Item {
             lastExecuteRequest = String(id)
             sendExecuteBusy = true
         }
-        function reviewWalletSend(id) { reviews++ }
+        property int signingReviews: 0
+        property int maximumReviews: 0
+        property string lastReviewMaximum: ""
+        function reviewWalletSend(id) { reviews++; signingReviews++ }
+        function reviewWalletSendWithMaximum(id, maxFee) {
+            reviews++; maximumReviews++; lastReviewMaximum = maxFee
+        }
         function resumePendingWalletSend(id) { resumedRequest = String(id) }
         function finishExecute(attempt, state, code) {
             sendExecuteBusy = false
@@ -257,6 +263,9 @@ Item {
             fakeBackend.sendPendingTransactionsJson = "[]"
             fakeBackend.walletExecutes = 0
             fakeBackend.reviews = 0
+            fakeBackend.signingReviews = 0
+            fakeBackend.maximumReviews = 0
+            fakeBackend.lastReviewMaximum = ""
             fakeBackend.resumedRequest = ""
             fakeBackend.sendReviewUnresolvedJson = ""
             fakeBackend.reconciles = 0
@@ -808,6 +817,13 @@ Item {
         }
         // ---- Wallet-owned execution confirmation ----
         readonly property string sendRecipientId: "dd".repeat(32)
+        // The only Public Send review: the user's maximum, checked without
+        // signing; Core reports that no network estimate is available.
+        function publicReview(maxCharge, height, requestId) {
+            return JSON.stringify({requestId: requestId || "42", kind: "public",
+                maxCharge: maxCharge, tip: "0", payer: "P", estimateUnavailable: true,
+                limitChosenBy: "user", height: height || "5"})
+        }
         function openReviewedSend(kind) {
             fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
                 pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
@@ -824,8 +840,8 @@ Item {
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            findChild(view, "sendMaxFeeField").text = "1200"
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
             tryVerify(function() { return send.feeReview !== null })
             return send
         }
@@ -919,8 +935,10 @@ Item {
             verify(summary.text.indexOf("Recipient · " + sendRecipientId) >= 0)
             verify(summary.text.indexOf("Amount · 256 base units") >= 0)
             verify(summary.text.indexOf("Network · devnet") >= 0)
-            verify(summary.text.indexOf("Estimated fee · 900 base units") >= 0)
-            verify(summary.text.indexOf("Maximum fee · 1,200 base units") >= 0)
+            verify(summary.text.indexOf("Network fee estimate unavailable") >= 0)
+            verify(summary.text.indexOf("Estimated fee") < 0)
+            verify(summary.text.indexOf("Maximum fee you approve · 1,200 base units") >= 0)
+            verify(findChild(view, "sendFeeEstimate").text.indexOf("Network fee estimate unavailable") === 0)
             verify(summary.text.indexOf("Total maximum debit · 1,456 base units") >= 0)
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
@@ -1033,15 +1051,13 @@ Item {
             send = openReviewedSend()
             verify(send.canConfirm)
             // A review of another request is not a valid review.
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "41", kind: "public",
-                maxCharge: "1", tip: "0", feeAtHead: "1", payer: "P", height: "5"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200", "5", "41")
             tryVerify(function() { return !send.canConfirm })
             compare(findChild(view, "sendConfirmSummary").text, "")
             fakeBackend.sendFeeReviewJson = ""
             tryVerify(function() { return !send.canConfirm })
             fakeBackend.walletExecutionUnsafe = true
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
             tryVerify(function() { return send.feeReview !== null })
             verify(!send.canConfirm)
             compare(fakeBackend.walletExecutes, 0)
@@ -1134,14 +1150,18 @@ Item {
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             try {
-                // Above the removed 20000 limit: shown, and the user decides.
-                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "20001", tip: "0", feeAtHead: "19000", payer: "P", height: "5"})
+                // Above the removed 20000 limit: the user's maximum is
+                // reviewed and the user decides.
+                findChild(view, "sendMaxFeeField").text = "20001"
+                verify(!send.canConfirm)  // the 1200 review no longer applies
+                mouseClick(findChild(view, "sendReviewFeeButton"))
+                compare(fakeBackend.lastReviewMaximum, "20001")
+                compare(fakeBackend.signingReviews, 0)
+                fakeBackend.sendFeeReviewJson = publicReview("20001")
                 tryVerify(function() { return send.canConfirm })
                 verify(send.confirmationSummary.indexOf(
-                    "Maximum fee · " + view.formatBaseUnits("20001")) > 0)
-                verify(send.confirmationSummary.indexOf(
-                    "Estimated fee · " + view.formatBaseUnits("19000")) > 0)
+                    "Maximum fee you approve · " + view.formatBaseUnits("20001")) > 0)
+                verify(send.confirmationSummary.indexOf("Network fee estimate unavailable") > 0)
                 mouseClick(findChild(view, "sendConfirmButton"))
                 compare(fakeBackend.walletExecutes, 1)
                 // The network fee rose past the approval: nothing sent, and a
@@ -1153,7 +1173,8 @@ Item {
                 verify(outcome.text.indexOf("above the maximum fee you approved") >= 0)
                 verify(!findChild(view, "sendConfirmButton").enabled)
                 mouseClick(findChild(view, "sendReviewFeeButton"))
-                compare(fakeBackend.reviews, 1)
+                compare(fakeBackend.reviews, 2)
+                compare(fakeBackend.signingReviews, 0)
             } finally {
                 send.close()
             }
@@ -1191,8 +1212,7 @@ Item {
             mouseClick(findChild(view, "sendReviewFeeButton"))
             compare(fakeBackend.reviews, 1)
             compare(send.executeAttempt, "")
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200", "6")
             tryVerify(function() { return confirm.enabled })
 
             mouseClick(confirm)
@@ -1200,6 +1220,66 @@ Item {
             tryVerify(function() { return outcome.text.indexOf("Rejected") === 0 })
             verify(outcome.text.indexOf("not executed") >= 0)
             verify(!findChild(view, "sendConfirmButton").visible)
+        }
+        function test_publicSendIsReviewedWithTheUsersMaximumWithoutSigning() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            var field = findChild(view, "sendMaxFeeField")
+            var review = findChild(view, "sendReviewFeeButton")
+            verify(field.visible)
+            verify(findChild(view, "sendMaxFeeNotice").text.indexOf(
+                "Network fee estimate unavailable") === 0)
+            for (var bad of ["", "0", "01", "-1", "1.5", "9".repeat(40)]) {
+                field.text = bad
+                verify(!review.enabled)
+            }
+            field.text = "1200"
+            verify(review.enabled)
+            mouseClick(review)
+            // Only the unsigned review; the signing preview is never used.
+            compare(fakeBackend.maximumReviews, 1)
+            compare(fakeBackend.lastReviewMaximum, "1200")
+            compare(fakeBackend.signingReviews, 0)
+            fakeBackend.sendReviewBusy = true
+            verify(findChild(view, "sendReviewFeeButton").text.indexOf("Reviewing") === 0)
+            fakeBackend.sendReviewBusy = false
+            compare(fakeBackend.walletExecutes, 0)
+        }
+        function test_publicSendIgnoresSigningPreviewsAndEditedMaximums() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            verify(send.canConfirm)
+            // A signed dry-run preview is not a Public Send review.
+            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            tryVerify(function() { return send.feeReview === null })
+            verify(!send.canConfirm)
+            compare(findChild(view, "sendConfirmSummary").text, "")
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
+            tryVerify(function() { return send.canConfirm })
+            // Approval binds the exact maximum: editing it voids the review.
+            findChild(view, "sendMaxFeeField").text = "1201"
+            verify(send.feeReview === null)
+            verify(!send.canConfirm)
+            send.confirmExecution()
+            compare(fakeBackend.walletExecutes, 0)
+            findChild(view, "sendMaxFeeField").text = "1200"
+            tryVerify(function() { return send.canConfirm })
+        }
+        function test_publicSendMaximumRefusalsAreExplained() {
+            var send = openReviewedSend()
+            fakeBackend.sendFeeReviewJson = ""
+            var refusal = findChild(view, "sendReviewRefusal")
+            fakeBackend.sendReviewError = "review: fee_maximum_invalid"
+            tryVerify(function() { return refusal.text.indexOf("maximum fee you approve") >= 0 })
+            fakeBackend.sendReviewError = "review: insufficient_balance_for_fee"
+            tryVerify(function() { return refusal.text.indexOf("plus the maximum fee") >= 0 })
+            fakeBackend.sendReviewError = "review: fee_state_unavailable"
+            tryVerify(function() { return refusal.text.indexOf("Nothing was signed or sent") >= 0 })
+            fakeBackend.sendReviewError = ""
         }
         function test_staleOutcomeIsNotShownAfterReopening() {
             fakeBackend.walletExecutionAvailable = true
@@ -1290,8 +1370,7 @@ Item {
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200")
             tryVerify(function() { return send.feeReview !== null })
             verify(!send.canConfirm)
             verify(!findChild(view, "sendReviewFeeButton").visible)
@@ -1343,8 +1422,7 @@ Item {
             mouseClick(review)
             compare(fakeBackend.reviews, 1)
             fakeBackend.sendReviewUnresolvedJson = ""
-            fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "6"})
+            fakeBackend.sendFeeReviewJson = publicReview("1200", "6")
             tryVerify(function() { return send.canConfirm })
 
             // Not sent but no longer the same request: nothing to review.

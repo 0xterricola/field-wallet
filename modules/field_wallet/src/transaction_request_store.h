@@ -87,6 +87,8 @@ struct TransactionRequest {
     // one, including every request written before journal v5, are not
     // eligible for execution.
     std::optional<FeeReview> fee_review;
+    // Public Send: the user's approved maximum, reviewed without signing.
+    std::optional<UserMaximumReview> user_maximum_review;
 };
 
 // The hash a submitted or indeterminate request can be polled by: the
@@ -428,6 +430,28 @@ public:
         }
 
         it->second.fee_review = review;
+        return true;
+    }
+
+    // A pending request records the maximum fee its owner approved, without
+    // any LEZ transfer call. Replaces any earlier maximum.
+    bool attachUserMaximumReview(
+        std::uint64_t id,
+        const std::string& wallet_storage_path,
+        const UserMaximumReview& review)
+    {
+        const auto it = requests_.find(id);
+
+        if (it == requests_.end() ||
+            it->second.status != TransactionRequestStatus::Pending ||
+            it->second.kind != TransactionRequestKind::PublicNativeTransfer ||
+            wallet_storage_path.empty() ||
+            it->second.wallet_storage_path != wallet_storage_path ||
+            !userMaximumReviewValid(review)) {
+            return false;
+        }
+
+        it->second.user_maximum_review = review;
         return true;
     }
 

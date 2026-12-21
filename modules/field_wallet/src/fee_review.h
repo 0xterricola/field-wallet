@@ -416,6 +416,80 @@ inline FeeCheck checkFreshReview(const FeeReview& stored, const FeeReview& fresh
     return compareDeclaredFees(stored.fee, fresh.fee);
 }
 
+// Public Send review without signing. Official LEZ Core 0.8.1 has no unsigned
+// per-transaction quote: its public dry run signs the transaction with the
+// payer's key before returning the report (lez wallet lib.rs,
+// WitnessSet::sign before the dry-run return). Field therefore runs no dry
+// run before approval. The user chooses the maximum fee, which is declared
+// as max_fee at the single submission; LEZ measures gas without signing,
+// signs once, and the sequencer refuses admission when the reserve at head
+// is above max_fee (lez programs/fee/core/src/validity.rs). The network never
+// charges more than the declared max_fee.
+inline constexpr const char* kNetworkFeeEstimateUnavailable =
+    "official_core_quote_signs_transaction";
+
+struct UserMaximumReview {
+    std::string payer;              // canonical Base58 id of the sender
+    std::string max_fee;            // u128 decimal, nonzero: the approved maximum
+    std::string fee_state_height;   // from get_fee_state at review (unsigned read)
+};
+
+inline bool isUserMaximumFee(const std::string& value)
+{
+    return isU128Decimal(value) && value != "0";
+}
+
+inline bool userMaximumReviewValid(const UserMaximumReview& review)
+{
+    return detail::isAccountText(review.payer) && isUserMaximumFee(review.max_fee) &&
+           isU64Decimal(review.fee_state_height);
+}
+
+// The only fee parameters of the submission: the approved maximum and a zero
+// tip. No gas limit: LEZ measures it without signing, within its own cap.
+inline std::string userMaximumFeeParamsJson(const UserMaximumReview& review)
+{
+    return nlohmann::json{{"max_fee", review.max_fee}, {"tip", "0"}}.dump();
+}
+
+// The fee LEZ declared in the submission result must be exactly the approved
+// terms: a public fee paid by the sender, zero tip, max_fee equal to the
+// approved maximum. The gas limit is LEZ's measured value.
+inline FeeCheck checkUserMaximumSubmittedFee(
+    const UserMaximumReview& review, const nlohmann::json& submitted_fee)
+{
+    const auto declared = detail::parseDeclaredFee(submitted_fee);
+    if (!declared.has_value())
+        return FeeCheck::MissingFee;
+    if (declared->kind != FeeKind::Public)
+        return FeeCheck::KindChanged;
+    if (declared->payer != review.payer)
+        return FeeCheck::PayerChanged;
+    if (declared->tip != "0")
+        return FeeCheck::TipChanged;
+    if (declared->max_fee != review.max_fee)
+        return FeeCheck::ChargeExceedsReview;
+    return FeeCheck::Match;
+}
+
+inline nlohmann::json userMaximumReviewToJson(const UserMaximumReview& review)
+{
+    return {{"payer", review.payer}, {"max_fee", review.max_fee},
+            {"fee_state_height", review.fee_state_height}};
+}
+
+inline std::optional<UserMaximumReview> userMaximumReviewFromJson(const nlohmann::json& value)
+{
+    if (!value.is_object() || value.size() != 3)
+        return std::nullopt;
+    UserMaximumReview review;
+    if (!detail::read(value, "payer", review.payer, detail::isAccountText) ||
+        !detail::read(value, "max_fee", review.max_fee, isUserMaximumFee) ||
+        !detail::read(value, "fee_state_height", review.fee_state_height, isU64Decimal))
+        return std::nullopt;
+    return review;
+}
+
 // Journal persistence.
 inline nlohmann::json feeReviewToJson(const FeeReview& review)
 {

@@ -2482,6 +2482,14 @@ void FieldWalletBackend::reviewWalletSend(
         return;
     }
 
+    // Public Send is never dry run before approval (official Core's public
+    // dry run signs): it is reviewed only with the user's maximum fee.
+    if (prepared.value(QStringLiteral("kind")).toString() !=
+            QStringLiteral("public_to_owned_private_native_transfer")) {
+        setSendReviewError(QStringLiteral("review: public_review_requires_user_maximum"));
+        return;
+    }
+
     setSendReviewBusy(true);
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
@@ -2588,6 +2596,96 @@ void FieldWalletBackend::reviewWalletSend(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
             Timeout(120000));
+}
+
+void FieldWalletBackend::reviewWalletSendWithMaximum(
+    qulonglong requestId,
+    QString maxFee)
+{
+    if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
+        return;
+
+    QJsonObject prepared;
+    if (!parseObject(sendPreparedJson(), prepared) ||
+        prepared.value(QStringLiteral("requestId")).toString() !=
+            QString::number(requestId) ||
+        prepared.value(QStringLiteral("kind")).toString() !=
+            QStringLiteral("public_native_transfer")) {
+        setSendReviewError(QStringLiteral(
+            "review: the request is not the prepared transaction"));
+        return;
+    }
+
+    if (!isCanonicalDecimal(QJsonValue(maxFee), 39) || maxFee == QStringLiteral("0")) {
+        setSendReviewError(QStringLiteral("review: fee_maximum_invalid"));
+        return;
+    }
+
+    setSendReviewBusy(true);
+    setSendReviewError(QString());
+    setSendFeeReviewJson(QString());
+    setSendReviewUnresolvedJson(QString());
+
+    const quint64 generation = m_sendContextGeneration;
+
+    // Nothing is signed or sent: the core reads only the balance and the
+    // fee-state height and records the maximum the user approves.
+    m_logos
+        ->field_wallet
+        .wallet_review_transfer_unsignedAsyncResult(
+            requestId,
+            maxFee,
+            [this, generation, requestId, maxFee](logos::AsyncResult<QString> outcome) {
+                if (generation != m_sendContextGeneration)
+                    return;
+                setSendReviewBusy(false);
+
+                QJsonObject result;
+                if (!outcome.ok() ||
+                    !parseLogged("review_transfer_unsigned", outcome.value, result)) {
+                    setSendReviewError(QStringLiteral("review: fee_review_response_lost"));
+                    return;
+                }
+                const QJsonValue id = result.value(QStringLiteral("requestId"));
+                if (!id.isDouble() || id.toDouble() != static_cast<double>(requestId)) {
+                    setSendReviewError(QStringLiteral("review: fee_review_response_uncorrelated"));
+                    return;
+                }
+                if (!result.value(QStringLiteral("ok")).toBool()) {
+                    setSendReviewError(QStringLiteral("review: ") +
+                        resultCode(result, QStringLiteral("unknown error")));
+                    return;
+                }
+
+                const QJsonObject review =
+                    result.value(QStringLiteral("feeReview")).toObject();
+                const QString payer = review.value(QStringLiteral("payer")).toString();
+                if (review.value(QStringLiteral("kind")).toString() != QStringLiteral("public") ||
+                    review.value(QStringLiteral("maxCharge")).toString() != maxFee ||
+                    review.value(QStringLiteral("tip")).toString() != QStringLiteral("0") ||
+                    review.value(QStringLiteral("limitChosenBy")).toString() !=
+                        QStringLiteral("user") ||
+                    review.value(QStringLiteral("estimateUnavailable")).toString().isEmpty() ||
+                    review.contains(QStringLiteral("feeAtHead")) ||
+                    payer.isEmpty() || payer.size() > 64) {
+                    setSendReviewError(QStringLiteral("review: fee_review_response_malformed"));
+                    return;
+                }
+
+                QJsonObject shown;
+                shown.insert(QStringLiteral("requestId"), QString::number(requestId));
+                shown.insert(QStringLiteral("kind"), QStringLiteral("public"));
+                shown.insert(QStringLiteral("maxCharge"), maxFee);
+                shown.insert(QStringLiteral("tip"), QStringLiteral("0"));
+                shown.insert(QStringLiteral("payer"), payer);
+                shown.insert(QStringLiteral("estimateUnavailable"), true);
+                shown.insert(QStringLiteral("limitChosenBy"), QStringLiteral("user"));
+                shown.insert(QStringLiteral("height"),
+                    review.value(QStringLiteral("height")).toString());
+                setSendFeeReviewJson(QString::fromUtf8(
+                    QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+            },
+            Timeout(30000));
 }
 
 void FieldWalletBackend::publishReviewUnresolved(
@@ -2892,16 +2990,24 @@ void FieldWalletBackend::executeWalletSend(
         return;
     }
 
+    // Public Send: only a review without signing, executed at exactly the
+    // maximum the user approved.
+    const QString approvedMaximum = review.value(QStringLiteral("maxCharge")).toString();
+    if (!shieldingRoute &&
+        (review.value(QStringLiteral("estimateUnavailable")) != QJsonValue(true) ||
+         !isCanonicalDecimal(QJsonValue(approvedMaximum), 39) ||
+         approvedMaximum == QStringLiteral("0"))) {
+        refuse(QStringLiteral("fee_review_required"));
+        return;
+    }
+
     setSendExecuteBusy(true);
     setSendExecuteOutcome(QString());
 
     const quint64 generation = m_sendContextGeneration;
     const QString expectedStorage = storagePath();
 
-    m_logos
-        ->field_wallet
-        .wallet_execute_transactionAsyncResult(
-            requestId,
+    const std::function<void(logos::AsyncResult<QString>)> onExecuted =
             [this, attemptId, requestId, attemptKey, generation, expectedStorage](
                 logos::AsyncResult<QString> outcome) {
                 // Never dropped, even after a wallet or account change: the
@@ -2986,9 +3092,15 @@ void FieldWalletBackend::executeWalletSend(
                     refreshWalletTransactions();
                     refreshPendingWalletTransactions();
                 }
-            },
-            // Shielding proves inside LEZ Core, which can take minutes.
-            Timeout(shieldingRoute ? 20 * 60 * 1000 : 180000));
+            };
+
+    if (shieldingRoute)
+        // Shielding proves inside LEZ Core, which can take minutes.
+        m_logos->field_wallet.wallet_execute_transactionAsyncResult(
+            requestId, onExecuted, Timeout(20 * 60 * 1000));
+    else
+        m_logos->field_wallet.wallet_execute_transfer_approvedAsyncResult(
+            requestId, approvedMaximum, onExecuted, Timeout(180000));
 }
 
 void FieldWalletBackend::resumePendingWalletSend(

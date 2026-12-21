@@ -1,6 +1,8 @@
 #include <logos_test.h>
 
+#include <functional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -89,7 +91,7 @@ LOGOS_TEST(journal_v5_round_trips_fee_reviews)
 
     const std::string raw = field::transactionStoreToJsonString(store);
     const json doc = json::parse(raw);
-    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 5);
+    LOGOS_ASSERT_EQ(doc["version"].get<int>(), 6);
 
     const auto restored = field::transactionStoreFromJsonString(raw);
     LOGOS_ASSERT_TRUE(restored.has_value());
@@ -141,7 +143,7 @@ LOGOS_TEST(journal_v5_rejects_missing_or_tampered_reviews)
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(wrongType.dump()).has_value());
 
     json future = good;
-    future["version"] = 6;
+    future["version"] = 7;
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(future.dump()).has_value());
 }
 
@@ -216,4 +218,66 @@ LOGOS_TEST(included_status_persists_only_in_journal_v5)
 
     doc["version"] = 4;
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(doc.dump()).has_value());
+}
+
+namespace {
+field::UserMaximumReview approvedMaximum(const char* max_fee = "20001")
+{
+    return field::UserMaximumReview{"Payer1111", max_fee, "1667"};
+}
+} // namespace
+
+LOGOS_TEST(user_maximum_attaches_only_to_pending_public_sends_of_the_open_wallet)
+{
+    field::TransactionRequestStore store;
+    const auto id = walletRequest(store);
+    LOGOS_ASSERT_FALSE(store.attachUserMaximumReview(id, "", approvedMaximum()));
+    LOGOS_ASSERT_FALSE(store.attachUserMaximumReview(id, "/other/storage.json", approvedMaximum()));
+    LOGOS_ASSERT_FALSE(store.attachUserMaximumReview(id, kWallet, approvedMaximum("0")));
+    LOGOS_ASSERT_TRUE(store.attachUserMaximumReview(id, kWallet, approvedMaximum()));
+    LOGOS_ASSERT_TRUE(store.attachUserMaximumReview(id, kWallet, approvedMaximum("30000")));
+    LOGOS_ASSERT_EQ(store.find(id)->user_maximum_review->max_fee, std::string("30000"));
+
+    // Once executing, the approved maximum can no longer be swapped.
+    LOGOS_ASSERT_TRUE(store.beginExecution(id));
+    LOGOS_ASSERT_FALSE(store.attachUserMaximumReview(id, kWallet, approvedMaximum("1")));
+    LOGOS_ASSERT_EQ(store.find(id)->user_maximum_review->max_fee, std::string("30000"));
+}
+
+LOGOS_TEST(journal_v6_round_trips_and_rejects_tampered_user_maximums)
+{
+    field::TransactionRequestStore store;
+    const auto id = walletRequest(store);
+    const auto unreviewed = walletRequest(store);
+    LOGOS_ASSERT_TRUE(store.attachUserMaximumReview(id, kWallet, approvedMaximum("8390525")));
+
+    const std::string raw = field::transactionStoreToJsonString(store);
+    const json good = json::parse(raw);
+    LOGOS_ASSERT_EQ(good["version"].get<int>(), 6);
+    const auto restored = field::transactionStoreFromJsonString(raw);
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_EQ(restored->find(id)->user_maximum_review->max_fee, std::string("8390525"));
+    LOGOS_ASSERT_FALSE(restored->find(unreviewed)->user_maximum_review.has_value());
+
+    const auto index = good["requests"][0]["id"].get<std::uint64_t>() == id ? 0 : 1;
+    for (const auto& tamper : std::vector<std::function<void(json&)>>{
+             [](json& r) { r["userMaximumReview"]["max_fee"] = "0"; },
+             [](json& r) { r["userMaximumReview"]["max_fee"] = "01"; },
+             [](json& r) { r["userMaximumReview"]["extra"] = "1"; },
+             [](json& r) { r["userMaximumReview"].erase("fee_state_height"); },
+             [](json& r) { r.erase("userMaximumReview"); },
+             [](json& r) { r["kind"] = "public_to_owned_private_native_transfer"; }}) {
+        json bad = good;
+        tamper(bad["requests"][index]);
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(bad.dump()).has_value());
+    }
+
+    // A v5 journal (no user maximums) still loads, without one.
+    json v5 = good;
+    v5["version"] = 5;
+    for (auto& r : v5["requests"])
+        r.erase("userMaximumReview");
+    const auto older = field::transactionStoreFromJsonString(v5.dump());
+    LOGOS_ASSERT_TRUE(older.has_value());
+    LOGOS_ASSERT_FALSE(older->find(id)->user_maximum_review.has_value());
 }

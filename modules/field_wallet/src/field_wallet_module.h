@@ -149,6 +149,14 @@ public:
     /// broadcasts. Requests must be reviewed before they can execute.
     std::string wallet_review_transfer(uint64_t request_id);
 
+    /// Public Send review without signing: record the maximum fee the user
+    /// approves for this exact pending request (payer, recipient, amount).
+    /// Calls no LEZ transfer and no dry run; reads only the balance and the
+    /// fee-state height. The network fee estimate is unavailable.
+    std::string wallet_review_transfer_unsigned(
+        uint64_t request_id,
+        const std::string& max_fee);
+
     /// Every wallet-owned request of the open wallet with its outcome label
     /// (pending, executing, submitted, included, failed, rejected,
     /// indeterminate). Survives restarts via the journal.
@@ -170,6 +178,12 @@ public:
 
     /// Execute a wallet-owned transaction with its persisted software signer.
     std::string wallet_execute_transaction(uint64_t request_id);
+
+    /// Execute a Public Send reviewed without signing, once, at exactly the
+    /// maximum fee the user approved (`approved_max_fee` must equal it).
+    std::string wallet_execute_transfer_approved(
+        uint64_t request_id,
+        const std::string& approved_max_fee);
 
     /// Execute a wallet-owned transaction using its persisted Keycard signer.
     std::string wallet_execute_transaction_keycard(
@@ -201,7 +215,7 @@ protected:
     void onContextReady() override;
 
 private:
-    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin);
+    std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
     // Gate 2: re-evaluate zone binding for the open wallet's config.
     void refreshZoneBinding();
