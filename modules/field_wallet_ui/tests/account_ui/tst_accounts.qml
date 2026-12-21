@@ -960,7 +960,7 @@ Item {
 
             fakeBackend.walletExecutionBlocker = "fee_policy_unapproved"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("fee limits") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("no fee review for this route") >= 0 })
             verify(!confirm.enabled)
 
             // Testnet-only build outside its environment: explained, disabled.
@@ -1129,15 +1129,61 @@ Item {
                 send.close()
             }
         }
+        function test_publicSendAboveTheOldCapIsShownAndLeftToTheUser() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            try {
+                // Above the removed 20000 limit: shown, and the user decides.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "20001", tip: "0", feeAtHead: "19000", payer: "P", height: "5"})
+                tryVerify(function() { return send.canConfirm })
+                verify(send.confirmationSummary.indexOf(
+                    "Maximum fee · " + view.formatBaseUnits("20001")) > 0)
+                verify(send.confirmationSummary.indexOf(
+                    "Estimated fee · " + view.formatBaseUnits("19000")) > 0)
+                mouseClick(findChild(view, "sendConfirmButton"))
+                compare(fakeBackend.walletExecutes, 1)
+                // The network fee rose past the approval: nothing sent, and a
+                // fresh review is required before confirming again.
+                fakeBackend.finishExecute(send.executeAttempt, "refused",
+                    "fee_review_cap_below_reserve")
+                var outcome = findChild(view, "sendExecuteOutcomeText")
+                tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+                verify(outcome.text.indexOf("above the maximum fee you approved") >= 0)
+                verify(!findChild(view, "sendConfirmButton").enabled)
+                mouseClick(findChild(view, "sendReviewFeeButton"))
+                compare(fakeBackend.reviews, 1)
+            } finally {
+                send.close()
+            }
+        }
+        function test_regressedFeeDataAsksForFreshReview() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            try {
+                mouseClick(findChild(view, "sendConfirmButton"))
+                compare(fakeBackend.walletExecutes, 1)
+                fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_state_regressed")
+                var outcome = findChild(view, "sendExecuteOutcomeText")
+                tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+                verify(outcome.text.indexOf("older than your review") >= 0)
+                verify(outcome.text.indexOf("Review the fee again") >= 0)
+                verify(!findChild(view, "sendConfirmButton").enabled)
+            } finally {
+                send.close()
+            }
+        }
         function test_refusedAndRejectedOutcomesAreExplained() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             mouseClick(findChild(view, "sendConfirmButton"))
-            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_review_stale")
+            fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_exceeds_review")
             var outcome = findChild(view, "sendExecuteOutcomeText")
             tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
-            verify(outcome.text.indexOf("too old") >= 0)
+            verify(outcome.text.indexOf("The fee changed since your review") >= 0)
             // Refused: still pending, but a new review is needed first.
             var confirm = findChild(view, "sendConfirmButton")
             verify(confirm.visible)

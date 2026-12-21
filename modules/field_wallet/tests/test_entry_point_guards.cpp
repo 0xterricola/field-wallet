@@ -537,6 +537,20 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
 }
 
 
+LOGOS_TEST(no_field_fee_ceiling_or_review_age_remains)
+{
+    // Field sets no fee ceiling and no review age on any route. A reviewed
+    // fee is the user's approval; nothing may reintroduce a wallet limit.
+    for (const char* banned : {"productionFeeSafetyPolicy", "kApprovedAbsoluteMaxFee",
+                               "kApprovedMaxReviewAgeBlocks", "absolute_max_fee",
+                               "max_review_age_blocks", "isReviewStale",
+                               "fee_exceeds_ceiling", "fee_review_stale"}) {
+        LOGOS_ASSERT_EQ(countOf(kModuleSource, banned), std::size_t(0));
+    }
+    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::executionFeeSafetyPolicy(request->kind)"),
+                    std::size_t(1));
+}
+
 LOGOS_TEST(wallet_request_reports_carry_the_route_kind)
 {
     // The UI verifies the route of every prepared, listed and resumed

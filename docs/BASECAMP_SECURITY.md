@@ -186,7 +186,7 @@ Ordinary packages enable wallet-owned, software-signed public native
 transfers on the reviewed LEZ testnet. Normal Basecamp launches require
 no activation environment, disposable root or external monitor.
 
-Field retains caller authorization, transaction review, fee limits,
+Field retains caller authorization, transaction review, the user's approved fee terms,
 wallet scope, exclusive execution, durable journaling, quarantine and
 equivalent-transfer protection. Other execution routes remain disabled.
 
@@ -394,54 +394,34 @@ Field's execution path enforces these fee rules for public transfers
   uses (gas limit, maximum fee, tip);
 - only a public fee with a zero tip is accepted, and its payer must be the
   sender, compared in LEZ Core's canonical Base58 form;
-- the review is fresh: its fee-state height may be at most a set number of
-  blocks behind the final dry run's height; a missing or invalid height on
-  either side refuses;
+- the final dry run is the fresh check: there is no review age, but its
+  fee-state height must not be lower than the review's (`fee_state_regressed`:
+  a lagging, rolled-back or different chain view is not current), and a
+  missing or invalid height on either side refuses;
 - the final dry run must declare the reviewed fee unchanged, and the reserve
   it reports must fit under the reviewed maximum, with the fee at head no
   higher than the reserve;
 - the sender's public balance must cover the amount plus the maximum fee,
-  computed in 128-bit integers with overflow refused;
-- the maximum fee must not exceed an absolute ceiling.
+  computed in 128-bit integers with overflow refused.
 
-#### Approved fee policy
+#### User-approved fee terms
 
-The review age limit and the absolute ceiling are Field policy values, not
-upstream protocol limits. The approved values are experimental limits for
-testnet use (`productionFeeSafetyPolicy()` in `public_fee_safety.h`):
+Field sets no fee ceiling and no review age of its own
+(`userApprovedFeePolicy()` in `public_fee_safety.h`, used for public native
+transfers and for shielding to an owned private account). The user sees the
+network fee at review and decides; execution pins that review's gas limit
+and `max_fee`. LEZ never charges above the declared `max_fee`, and v0.4.1
+charges a publicly paid privacy transaction through the same declared fee as
+a public one (`lez/chain_state/src/classify.rs`: "A public signer's
+declaration pays like a public transaction"). An older review stays valid
+while the final dry run at the pinned terms passes on fee state at least as
+new as the review's. If that dry run's fee
+differs from the review, or the current network fee needs more than the
+approved maximum (`fee_exceeds_review`, or `fee_review_cap_below_reserve`
+from LEZ), nothing is sent and the request needs a fresh review.
 
-| Value | Approved | Boundary |
-|---|---|---|
-| Maximum review age (`max_review_age_blocks`) | 2 blocks | accepted when the review's fee-state height is 0, 1 or 2 blocks behind the final dry run's verified height; 3 or more behind, or a final height below the review's, refuses with `fee_review_stale` |
-| Absolute maximum fee (`absolute_max_fee`) | 20000 base units | a reviewed `max_fee` of 20000 is accepted; 20001 or more refuses with `fee_exceeds_ceiling`, checked on the stored review before the final dry run |
-
-Rationale:
-
-- **Two blocks** keeps the fee the user confirmed close to the fee state the
-  submission actually meets, while allowing for the blocks that normally
-  pass between reviewing a fee and confirming it. An older review must be
-  reviewed again; it is never silently refreshed.
-- **20000 base units** caps the most any single transfer can be charged in
-  fees, whatever a review or the network proposes, so a faulty or
-  manipulated fee estimate cannot drain an account. It is a fixed backstop,
-  not an estimate of typical fees, and it is applied on top of the
-  per-transfer checks above (exact pinned fee, reserve under the reviewed
-  maximum, balance covering amount plus maximum fee).
-
-Both values are for experimental testnet use and are expected to be
-revisited before any wider release. They apply to public transfers only.
-
-Shielding to an owned private account (`userApprovedFeePolicy()`) has no
-Field fee ceiling and no review age. The user sees the network fee at review
-and decides; execution pins that review's gas limit and `max_fee`. LEZ
-v0.4.1 charges a publicly paid privacy transaction through the same declared
-fee as a public one (`lez/chain_state/src/classify.rs`: "A public signer's
-declaration pays like a public transaction"), so the approved `max_fee`
-bounds the charge. If the final dry run's fee differs from the review, or the
-current network fee needs more than the approved maximum
-(`fee_exceeds_review`, or `fee_review_cap_below_reserve` from LEZ), nothing
-is sent and the request needs a fresh review. An unset or malformed value still blocks
-execution (`fee_policy_unapproved`). The approved policy does not open
+A route without a fee review in this build has no approved fee policy and
+stays blocked (`fee_policy_unapproved`). The approved policy does not open
 execution on its own: the master submission switch
 (`kTransactionSubmissionEnabled`) must also be open. It is open only in the
 isolated testnet build and in the ordinary testnet release mode; any other

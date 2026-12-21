@@ -4851,9 +4851,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         return diagnosticDump("execute_transaction", out);
     }
 
-    // Fee safety on the stored review, before the barrier: an approved fee
-    // policy, public fee, zero tip, the sender as payer, within the route's
-    // ceiling.
+    // Fee safety on the stored review, before the barrier: a supported route,
+    // public fee, zero tip, the sender as payer. The reviewed max_fee is the
+    // one the user approved; Field adds no ceiling.
     const field::FeeSafetyPolicy fee_policy =
         field::executionFeeSafetyPolicy(request->kind);
     if (const char* fee_error =
@@ -4930,10 +4930,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             return diagnosticDump("execute_transaction", out);
         }
 
-        // A proven dry run at the pinned fee: check freshness, reserve
-        // consistency, the ceiling and that the sender can pay amount plus
-        // maximum fee. A balance read sends nothing, so any refusal here
-        // returns the request to Pending.
+        // A proven dry run at the pinned fee: check the pinned terms are
+        // unchanged, that the current reserve fits under the approved maximum
+        // and that the sender can pay amount plus maximum fee. A balance read
+        // sends nothing, so any refusal here returns the request to Pending.
         logos::CallError balance_error;
         const std::string sender_balance =
             modules().lez_core.get_balance(request->account_id, true, &balance_error);

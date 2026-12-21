@@ -243,14 +243,6 @@ LOGOS_TEST(stale_or_changed_reviews_are_refused)
     LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, reviewOf(payer, report())) ==
                       field::FeeCheck::PayerChanged);
     LOGOS_ASSERT_TRUE(field::checkFreshReview(stored, stored) == field::FeeCheck::Match);
-
-    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1667, 10));
-    LOGOS_ASSERT_FALSE(field::isReviewStale(stored, 1677, 10));
-    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1678, 10));
-    LOGOS_ASSERT_TRUE(field::isReviewStale(stored, 1600, 10));  // review from the future
-    json noHeight = report();
-    noHeight.erase("fee_state");
-    LOGOS_ASSERT_TRUE(field::isReviewStale(reviewOf(publicFee(), noHeight), 1667, 10));
 }
 
 LOGOS_TEST(fee_review_round_trips_through_journal_json)

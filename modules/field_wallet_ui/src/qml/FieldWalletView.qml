@@ -739,7 +739,7 @@ Rectangle {
         case "testnet_pin_unavailable":
             text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
         case "fee_policy_unapproved":
-            text = "Sending stays off until the wallet's fee limits (a maximum fee and a maximum review age) are approved."; break
+            text = "Sending stays off: this build has no fee review for this route."; break
         case "execution_status_unavailable":
             text = "Field Wallet could not confirm that sending is allowed, so it stays off."; break
         case "wallet_not_open":
@@ -755,8 +755,6 @@ Rectangle {
             text = "Prepare the transaction again before confirming."; break
         case "fee_review_required":
             text = "Review the fee before confirming."; break
-        case "fee_review_stale":
-            text = "The fee review is too old. Review the fee again."; break
         case "fee_review_changed":
         case "fee_exceeds_review":
         case "fee_kind_changed":
@@ -765,8 +763,8 @@ Rectangle {
         case "fee_refund_changed":
         case "fee_gas_limit_changed":
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
-        case "fee_exceeds_ceiling":
-            text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "fee_state_regressed":
+            text = "The network's fee data is older than your review, so the fee could not be confirmed as current. Nothing was sent. Review the fee again."; break
         case "fee_review_cap_below_reserve":
             text = "The network fee is now above the maximum fee you approved. Nothing was sent. Review the fee again to see and approve the current fee."; break
         case "insufficient_balance_for_fee":

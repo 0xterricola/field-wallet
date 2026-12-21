@@ -416,19 +416,6 @@ inline FeeCheck checkFreshReview(const FeeReview& stored, const FeeReview& fresh
     return compareDeclaredFees(stored.fee, fresh.fee);
 }
 
-// A review whose fee state is older than `max_age_blocks` before
-// `current_height` is stale. A review without a height is always stale.
-inline bool isReviewStale(const FeeReview& review, unsigned long long current_height,
-                          unsigned long long max_age_blocks)
-{
-    if (review.report.fee_state_height.empty())
-        return true;
-    const unsigned long long height = std::stoull(review.report.fee_state_height);
-    if (height > current_height)
-        return true;
-    return current_height - height > max_age_blocks;
-}
-
 // Journal persistence.
 inline nlohmann::json feeReviewToJson(const FeeReview& review)
 {

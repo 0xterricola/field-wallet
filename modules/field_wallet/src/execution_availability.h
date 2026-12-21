@@ -64,7 +64,8 @@ inline ExecutionAvailability productionExecutionAvailability(
     const TestnetSubmissionEnvironment& environment)
 {
     return executionAvailability(
-        kTransactionSubmissionEnabled, productionFeeSafetyPolicy(),
+        kTransactionSubmissionEnabled,
+        executionFeeSafetyPolicy(TransactionRequestKind::PublicNativeTransfer),
         kTransactionSubmissionEnabled
             ? configuredSubmissionRefusal(kTransactionSubmissionEnabled, environment)
             : nullptr);
