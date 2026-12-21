@@ -17,6 +17,19 @@ enum class Capability {
     TransactionPropose,
 };
 
+inline bool validPermissionZone(const std::string& zone)
+{
+    if (zone.size() != 64)
+        return false;
+
+    for (const char c : zone)
+        if (!((c >= '0' && c <= '9') ||
+              (c >= 'a' && c <= 'f')))
+            return false;
+
+    return true;
+}
+
 struct PermissionGrant {
     std::string caller_key;
     std::string account_id;
@@ -25,6 +38,9 @@ struct PermissionGrant {
     AccountKind account_kind = AccountKind::Public;
     std::set<Capability> capabilities;
     bool revoked = false;
+
+    // Empty only for legacy grants. Never infer a zone.
+    std::string zone_id;
 
     bool allows(Capability capability) const
     {

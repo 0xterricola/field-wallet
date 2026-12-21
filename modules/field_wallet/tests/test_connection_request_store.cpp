@@ -419,3 +419,137 @@ LOGOS_TEST(connection_request_ids_use_secure_entropy)
     LOGOS_ASSERT_TRUE(validConnectionRequestId(*second));
     LOGOS_ASSERT_TRUE(*first != *second);
 }
+
+#include "provider_access.h"
+
+LOGOS_TEST(connection_permission_isolates_zones)
+{
+    PermissionStore store;
+
+    const std::string a(64, 'a');
+    const std::string b(64, 'b');
+
+    LOGOS_ASSERT_TRUE(store.replaceCapabilities(
+        "app", "account", AccountKind::Public,
+        {Capability::AccountIdentityRead}, "wallet", a));
+
+    LOGOS_ASSERT_TRUE(store.replaceCapabilities(
+        "app", "account", AccountKind::Public,
+        {Capability::TransactionPropose}, "wallet", b));
+
+    LOGOS_ASSERT_TRUE(store.allows(
+        "app", "account",
+        Capability::AccountIdentityRead, "wallet", a));
+
+    LOGOS_ASSERT_FALSE(store.allows(
+        "app", "account",
+        Capability::TransactionPropose, "wallet", a));
+
+    LOGOS_ASSERT_FALSE(store.allows(
+        "app", "account",
+        Capability::AccountIdentityRead, "wallet", b));
+
+    LOGOS_ASSERT_FALSE(store.allows(
+        "app", "account",
+        Capability::AccountIdentityRead, "wallet"));
+
+    LOGOS_ASSERT_TRUE(store.revoke(
+        "app", "account", "wallet", a));
+
+    LOGOS_ASSERT_TRUE(store.allows(
+        "app", "account",
+        Capability::TransactionPropose, "wallet", b));
+}
+
+LOGOS_TEST(connection_permission_legacy_zone_is_not_inferred)
+{
+    PermissionStore store;
+
+    logos::LogosCaller caller;
+    caller.kind = logos::CallerKind::Module;
+    caller.name = "app";
+
+    const auto key = callerKey(caller);
+    LOGOS_ASSERT_TRUE(key.has_value());
+
+    LOGOS_ASSERT_TRUE(store.replaceCapabilities(
+        *key, "account", AccountKind::Public,
+        {Capability::AccountIdentityRead}, "wallet"));
+
+    auto legacy = permissionStoreToJson(store);
+    legacy["schemaVersion"] = 2;
+    legacy["grants"][0].erase("zoneId");
+
+    const auto migrated = permissionStoreFromJson(legacy);
+
+    LOGOS_ASSERT_TRUE(migrated.has_value());
+
+    LOGOS_ASSERT_FALSE(authorizedGrant(
+        caller, *migrated, "account",
+        Capability::AccountIdentityRead,
+        "wallet", std::string(64, 'a')).has_value());
+
+    LOGOS_ASSERT_TRUE(authorizedGrants(
+        caller, *migrated,
+        Capability::AccountIdentityRead,
+        "wallet", std::string(64, 'a')).empty());
+}
+
+LOGOS_TEST(connection_permission_rejects_invalid_zone)
+{
+    PermissionStore store;
+
+    LOGOS_ASSERT_FALSE(store.replaceCapabilities(
+        "app", "account", AccountKind::Public,
+        {Capability::AccountIdentityRead},
+        "wallet", "invalid-zone"));
+
+    LOGOS_ASSERT_TRUE(store.replaceCapabilities(
+        "app", "account", AccountKind::Public,
+        {Capability::AccountIdentityRead},
+        "wallet", std::string(64, 'a')));
+
+    auto malformed = permissionStoreToJson(store);
+
+    malformed["grants"][0]["zoneId"] = "invalid";
+
+    LOGOS_ASSERT_FALSE(
+        permissionStoreFromJson(malformed).has_value());
+
+    malformed["grants"][0].erase("zoneId");
+
+    LOGOS_ASSERT_FALSE(
+        permissionStoreFromJson(malformed).has_value());
+}
+
+LOGOS_TEST(connection_permission_zone_revocation_survives_restart)
+{
+    ConnectionPermissionFixture fixture;
+    const std::string a(64, 'a');
+    const std::string b(64, 'b');
+
+    ProviderState state;
+    state.initialize(fixture.path);
+
+    for (const auto& zone : {a, b}) {
+        LOGOS_ASSERT_TRUE(state.replaceCapabilities(
+            "app", "account", AccountKind::Public,
+            {Capability::AccountIdentityRead}, "wallet", zone));
+    }
+
+    LOGOS_ASSERT_TRUE(state.revokePermission(
+        "app", "account", "wallet", a));
+
+    ProviderState restarted;
+    restarted.initialize(fixture.path);
+
+    LOGOS_ASSERT_TRUE(restarted.ready());
+
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows(
+        "app", "account",
+        Capability::AccountIdentityRead, "wallet", a));
+
+    LOGOS_ASSERT_TRUE(restarted.permissions().allows(
+        "app", "account",
+        Capability::AccountIdentityRead, "wallet", b));
+}

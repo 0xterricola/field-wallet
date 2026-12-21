@@ -117,7 +117,8 @@ public:
         const std::string& account_id,
         AccountKind account_kind,
         const std::set<Capability>& capabilities,
-        const std::string& wallet_storage_path)
+        const std::string& wallet_storage_path,
+        const std::string& zone_id = {})
     {
         if (!ready() || !repository_.has_value())
             return false;
@@ -129,7 +130,8 @@ public:
                 account_id,
                 account_kind,
                 capabilities,
-                wallet_storage_path))
+                wallet_storage_path,
+                zone_id))
             return false;
 
         // A failed replacement may also represent failed
@@ -146,7 +148,8 @@ public:
     bool revokePermission(
         const std::string& caller_key,
         const std::string& account_id,
-        const std::string& wallet_storage_path = {})
+        const std::string& wallet_storage_path = {},
+        const std::string& zone_id = {})
     {
         if (!ready() || !repository_.has_value())
             return false;
@@ -156,7 +159,8 @@ public:
         if (!candidate.revoke(
                 caller_key,
                 account_id,
-                wallet_storage_path))
+                wallet_storage_path,
+                zone_id))
             return false;
 
         // A revocation that cannot be saved must not leave the grant usable:
