@@ -60,6 +60,8 @@ Item {
         // provider approval path counted by executes.
         property bool walletExecutionAvailable: false
         property bool walletShieldingAvailable: false
+        property bool walletPrivateTransferAvailable: false
+        property bool walletDeshieldingAvailable: false
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -261,6 +263,8 @@ Item {
             fakeBackend.openAttempts = 0
             fakeBackend.walletExecutionAvailable = false
             fakeBackend.walletShieldingAvailable = false
+            fakeBackend.walletPrivateTransferAvailable = false
+            fakeBackend.walletDeshieldingAvailable = false
             fakeBackend.privateSyncs = 0
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
@@ -1006,13 +1010,17 @@ Item {
             tryVerify(function() { return !view.approvalVisible })
         }
         function test_executionCapabilityMirrorsTheCorePolicy() {
-            // Only wallet-originated, software-signed public transfers are
-            // ever executable, and nothing is while submission is disabled.
+            // Only wallet-originated, software-signed sends are ever
+            // executable, and nothing is while submission is disabled.
             verify(view.executionPolicyAllows("wallet", "public", "software"))
             verify(!view.executionPolicyAllows("provider", "public", "software"))
             verify(!view.executionPolicyAllows("wallet", "public", "keycard"))
             verify(!view.executionPolicyAllows("wallet", "public", "unknown"))
-            verify(!view.executionPolicyAllows("wallet", "private", "software"))
+            // A private software sender is allowed; its route is checked on
+            // the prepared request (owned recipients only).
+            verify(view.executionPolicyAllows("wallet", "private", "software"))
+            verify(!view.executionPolicyAllows("provider", "private", "software"))
+            verify(!view.executionPolicyAllows("wallet", "private", "keycard"))
             verify(!view.executionPolicyAllows("wallet", "deshielded", "software"))
             verify(!view.executionPolicyAllows("wallet", "", "software"))
             verify(!view.executionPolicyAllows("wallet", undefined, "software"))
@@ -1068,7 +1076,10 @@ Item {
                 signingSource: "software", status: "pending"})
             findChild(view, "sendMaxFeeField").text = "1200"
             fakeBackend.sendFeeReviewJson = publicReview("1200")
-            tryVerify(function() { return send.feeReview !== null })
+            // From a private account a public request is never the prepared
+            // route, so there is no review to wait for.
+            if (send.accountKind === "public")
+                tryVerify(function() { return send.feeReview !== null })
             return send
         }
         function test_shieldingConfirmationRequiresExplicitCapability() {
@@ -1122,6 +1133,72 @@ Item {
                 compare(fakeBackend.walletExecutes, executions + 1)
             } finally {
                 fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
+        function test_privateSenderRoutesConfirmOnlyWithTheirCapabilityAndAReserve() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var originalAccounts = fakeBackend.accountsJson
+            var send = openReviewedSend("private")
+            try {
+                // From a private account, a recipient outside the wallet is
+                // not a route at all.
+                compare(send.expectedTransferKind, "")
+                verify(!send.recipientValid)
+                verify(findChild(view, "sendPrivateSourceNotice").text
+                    .indexOf("only to another of this wallet's own accounts") > 0)
+
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "private"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                compare(send.expectedTransferKind, "private_to_owned_private_native_transfer")
+                verify(send.recipientValid)
+
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "private_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                // A private reserve, which the core marks as not a maximum.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.feeReview !== null })
+                verify(send.confirmationSummary.indexOf(
+                    "Route · Private transfer to your own private account") === 0)
+                verify(send.confirmationSummary.indexOf("The reserve is not a maximum") > 0)
+                verify(send.confirmationSummary.indexOf("Maximum fee") < 0)
+
+                var executions = fakeBackend.walletExecutes
+                verify(!send.canConfirm)            // no route capability yet
+                fakeBackend.walletShieldingAvailable = true
+                verify(!send.canConfirm)            // another route's capability
+                fakeBackend.walletPrivateTransferAvailable = true
+                verify(send.canConfirm)
+
+                // A review that presents the reserve as a maximum never confirms.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: true})
+                verify(!send.canConfirm)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "9",
+                    chargeIsMaximum: false})
+                tryVerify(function() { return send.canConfirm })
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions + 1)
+
+                // To an owned public account it is deshielding, with its own capability.
+                accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "public"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                compare(send.expectedTransferKind, "private_to_public_native_transfer")
+                verify(!send.canConfirm)            // prepared route no longer matches
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.walletPrivateTransferAvailable = false
+                fakeBackend.walletDeshieldingAvailable = false
                 fakeBackend.accountsJson = originalAccounts
                 send.close()
             }

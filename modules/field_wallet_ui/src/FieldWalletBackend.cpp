@@ -165,20 +165,67 @@ void rememberWalletAccount(
 
 // True only when LEZ Core's account inventory, as last loaded, lists
 // `accountId` as one of this wallet's private accounts.
-bool isOwnedPrivateAccount(const QString& accountsJson, const QString& accountId)
+// The kind of one of this wallet's own accounts, or empty.
+QString ownedAccountKind(const QString& accountsJson, const QString& accountId)
 {
     const QJsonDocument inventory = QJsonDocument::fromJson(accountsJson.toUtf8());
     if (!inventory.isArray())
-        return false;
+        return QString();
     for (const QJsonValue& value : inventory.array()) {
         const QJsonObject account = value.toObject();
         if (account.value(QStringLiteral("accountId")).toString().toLower() ==
-                accountId.toLower() &&
-            account.value(QStringLiteral("accountKind")).toString() ==
-                QStringLiteral("private"))
-            return true;
+                accountId.toLower()) {
+            const QString kind = account.value(QStringLiteral("accountKind")).toString();
+            if (kind == QStringLiteral("public") || kind == QStringLiteral("private"))
+                return kind;
+        }
     }
-    return false;
+    return QString();
+}
+
+// The wallet send route from a sender of `senderKind` to `recipient`, as the
+// core names it, or empty when this build does not offer that send:
+//   public sender:  owned private recipient -> shielding; else Public Send;
+//   private sender: owned private recipient -> owned private transfer;
+//                   owned public recipient  -> deshielding; else none.
+// The core re-checks every account kind from its own inventory.
+QString walletSendRoute(const QString& senderKind, const QString& accountsJson,
+                        const QString& sender, const QString& recipient)
+{
+    const QString recipientKind = ownedAccountKind(accountsJson, recipient);
+    if (senderKind == QStringLiteral("public"))
+        return recipientKind == QStringLiteral("private")
+            ? QStringLiteral("public_to_owned_private_native_transfer")
+            : QStringLiteral("public_native_transfer");
+    if (senderKind != QStringLiteral("private") ||
+        sender.compare(recipient, Qt::CaseInsensitive) == 0)
+        return QString();
+    if (recipientKind == QStringLiteral("private"))
+        return QStringLiteral("private_to_owned_private_native_transfer");
+    if (recipientKind == QStringLiteral("public"))
+        return QStringLiteral("private_to_public_native_transfer");
+    return QString();
+}
+
+// Routes reviewed by an unsigned dry run before confirmation (everything but
+// Public Send, which is reviewed only with the user's maximum fee).
+bool isDryRunReviewedRoute(const QString& kind)
+{
+    return kind == QStringLiteral("public_to_owned_private_native_transfer") ||
+           kind == QStringLiteral("private_to_owned_private_native_transfer") ||
+           kind == QStringLiteral("private_to_public_native_transfer");
+}
+
+// Routes whose fee is a private reserve paid inside the proof by the sender.
+bool isPrivateSenderRoute(const QString& kind)
+{
+    return kind == QStringLiteral("private_to_owned_private_native_transfer") ||
+           kind == QStringLiteral("private_to_public_native_transfer");
+}
+
+bool isSendingAccountKind(const QString& kind)
+{
+    return kind == QStringLiteral("public") || kind == QStringLiteral("private");
 }
 
 QString resultCode(
@@ -1889,7 +1936,7 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
         sendRecoveryBusy() ||
         sendBusy() ||
         !accountsLoaded() ||
-        accountKind() != QStringLiteral("public")) {
+        !isSendingAccountKind(accountKind())) {
         setSendCancelError(QStringLiteral(
             "Wallet is not ready to cancel this request."));
         return;
@@ -2110,10 +2157,10 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
         walletSwitchBusy() ||
         accountBusy() ||
         !accountsLoaded() ||
-        accountKind() != QStringLiteral("public") ||
+        !isSendingAccountKind(accountKind()) ||
         accountId().isEmpty()) {
         setSendRecoveryError(QStringLiteral(
-            "Select an available public account to view pending requests."));
+            "Select an available account to view pending requests."));
         return;
     }
 
@@ -2182,11 +2229,16 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
                     const QString kind = request.value(
                         QStringLiteral("kind")).toString();
+                    // Only the routes a sender of the selected kind may use.
+                    const bool privateSender =
+                        accountKind() == QStringLiteral("private");
                     const bool shielding =
                         kind == QStringLiteral("public_to_owned_private_native_transfer");
-
-                    if (!shielding && kind != QStringLiteral("public_native_transfer"))
+                    if (privateSender != isPrivateSenderRoute(kind) ||
+                        (!privateSender && !shielding &&
+                         kind != QStringLiteral("public_native_transfer")))
                         continue;
+                    const bool dryRunRoute = isDryRunReviewedRoute(kind);
 
                     auto isHex = [](const QString& text, int length) {
                         if (text.size() != length)
@@ -2204,7 +2256,7 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     if (sender != expectedAccount ||
                         !isHex(sender, 64) ||
                         !isHex(recipient, 64) ||
-                        (shielding && (sender == recipient ||
+                        (dryRunRoute && (sender == recipient ||
                             signer != QStringLiteral("software"))) ||
                         !isHex(amount, 32) ||
                         amount == QString(32, QChar('0')) ||
@@ -2229,7 +2281,7 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     // Keep a request whose recipient no longer matches its
                     // route visible for cancellation, but never for review.
                     display.insert(QStringLiteral("routeMismatch"),
-                        shielding != isOwnedPrivateAccount(accountsJson(), recipient));
+                        walletSendRoute(accountKind(), accountsJson(), sender, recipient) != kind);
                     selected.append(display);
                 }
 
@@ -2356,12 +2408,12 @@ void FieldWalletBackend::prepareWalletSend(
         walletSwitchBusy() ||
         accountBusy() ||
         !accountsLoaded() ||
-        accountKind() != QStringLiteral("public") ||
+        !isSendingAccountKind(accountKind()) ||
         senderId.compare(
             accountId(),
             Qt::CaseInsensitive) != 0) {
         setSendError(QStringLiteral(
-            "Select an available public software account."));
+            "Select an available software account."));
         return;
     }
 
@@ -2369,12 +2421,19 @@ void FieldWalletBackend::prepareWalletSend(
     const QString expectedRecipient = recipientId.toLower();
     const QString expectedAmount = *amount;
 
-    // A recipient that is one of this wallet's own private accounts is a
-    // shielding transfer; the core re-checks both account kinds itself.
-    const bool shielding = isOwnedPrivateAccount(accountsJson(), expectedRecipient);
-    const QString expectedKind = shielding
-        ? QStringLiteral("public_to_owned_private_native_transfer")
-        : QStringLiteral("public_native_transfer");
+    // From a public account: to one of this wallet's own private accounts is
+    // shielding, anything else a Public Send. From a private account: only to
+    // this wallet's own accounts (owned private transfer or deshielding).
+    // The core re-checks both account kinds itself.
+    const QString expectedKind = walletSendRoute(
+        accountKind(), accountsJson(), expectedSender, expectedRecipient);
+    if (expectedKind.isEmpty()) {
+        setSendError(QStringLiteral(
+            "A private account can send only to another of this wallet's own accounts."));
+        return;
+    }
+    const bool shielding =
+        expectedKind == QStringLiteral("public_to_owned_private_native_transfer");
 
     const QString expectedStorage = storagePath();
     const quint64 expectedGeneration = m_sendContextGeneration;
@@ -2555,6 +2614,14 @@ void FieldWalletBackend::prepareWalletSend(
         m_logos->field_wallet.wallet_prepare_shielding_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(30000));
+    else if (expectedKind == QStringLiteral("private_to_owned_private_native_transfer"))
+        m_logos->field_wallet.wallet_prepare_private_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(60000));
+    else if (expectedKind == QStringLiteral("private_to_public_native_transfer"))
+        m_logos->field_wallet.wallet_prepare_deshielding_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(60000));
     else
         m_logos->field_wallet.wallet_prepare_public_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
@@ -2602,9 +2669,10 @@ void FieldWalletBackend::reviewWalletSend(
     }
 
     // Public Send is never dry run before approval (official Core's public
-    // dry run signs): it is reviewed only with the user's maximum fee.
-    if (prepared.value(QStringLiteral("kind")).toString() !=
-            QStringLiteral("public_to_owned_private_native_transfer")) {
+    // dry run signs): it is reviewed only with the user's maximum fee. The
+    // other routes' dry runs are unproven and unsigned.
+    const QString preparedKind = prepared.value(QStringLiteral("kind")).toString();
+    if (!isDryRunReviewedRoute(preparedKind)) {
         setSendReviewError(QStringLiteral("review: public_review_requires_user_maximum"));
         return;
     }
@@ -2690,9 +2758,14 @@ void FieldWalletBackend::reviewWalletSend(
                 const QString kind = review.value(QStringLiteral("kind")).toString();
                 const QString payer = review.value(QStringLiteral("payer")).toString();
 
+                // A private-sender route pays a private reserve, which the
+                // core marks as not a maximum; every other route a public cap.
+                const bool privateFee = isPrivateSenderRoute(
+                    prepared.value(QStringLiteral("kind")).toString());
+                const QJsonValue isMaximum = review.value(QStringLiteral("chargeIsMaximum"));
                 if (!id.isDouble() ||
-                    (kind != QStringLiteral("public") &&
-                     kind != QStringLiteral("private")) ||
+                    kind != (privateFee ? QStringLiteral("private") : QStringLiteral("public")) ||
+                    !isMaximum.isBool() || isMaximum.toBool() == privateFee ||
                     !isCanonicalDecimal(review.value(QStringLiteral("maxCharge")), 39) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("tip")), 20) ||
                     !isCanonicalDecimal(review.value(QStringLiteral("feeAtHead")), 39) ||
@@ -2710,11 +2783,14 @@ void FieldWalletBackend::reviewWalletSend(
                 shown.insert(QStringLiteral("feeAtHead"), review.value(QStringLiteral("feeAtHead")));
                 shown.insert(QStringLiteral("payer"), payer);
                 shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
+                shown.insert(QStringLiteral("chargeIsMaximum"), !privateFee);
 
                 setSendFeeReviewJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
-            Timeout(120000));
+            // A private-sender dry run executes the circuit unproven, which
+            // can take minutes.
+            Timeout(isPrivateSenderRoute(preparedKind) ? 15 * 60 * 1000 : 120000));
 }
 
 void FieldWalletBackend::reviewWalletSendWithMaximum(
@@ -2951,6 +3027,8 @@ void FieldWalletBackend::refreshExecutionAvailability()
     QJsonObject status;
     if (!parseObject(m_logos->field_wallet.wallet_status(), status)) {
         setWalletShieldingAvailable(false);
+        setWalletPrivateTransferAvailable(false);
+        setWalletDeshieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
@@ -2967,16 +3045,25 @@ void FieldWalletBackend::refreshExecutionAvailability()
         !value.isObject() || !submission.isBool() || !policy.isBool() ||
         !blockerValue.isString()) {
         setWalletShieldingAvailable(false);
+        setWalletPrivateTransferAvailable(false);
+        setWalletDeshieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
     }
 
     const bool available = submission.toBool() && policy.toBool() && blocker.isEmpty();
-    // Shielding needs its own explicit true on top of general availability.
+    // Shielding and each private-sender route need their own explicit true
+    // on top of general availability.
     setWalletShieldingAvailable(
         available &&
         execution.value(QStringLiteral("shieldingSubmissionEnabled")) == QJsonValue(true));
+    setWalletPrivateTransferAvailable(
+        available &&
+        execution.value(QStringLiteral("privateTransferSubmissionEnabled")) == QJsonValue(true));
+    setWalletDeshieldingAvailable(
+        available &&
+        execution.value(QStringLiteral("deshieldingSubmissionEnabled")) == QJsonValue(true));
     setWalletExecutionAvailable(available);
     if (available)
         setWalletExecutionBlocker(QString());
@@ -3064,7 +3151,7 @@ void FieldWalletBackend::executeWalletSend(
 
     if (walletState() != QStringLiteral("open") || walletBusy() ||
         walletSwitchBusy() || accountBusy() || !accountsLoaded() ||
-        accountKind() != QStringLiteral("public")) {
+        !isSendingAccountKind(accountKind())) {
         refuse(QStringLiteral("wallet_not_ready"));
         return;
     }
@@ -3091,11 +3178,20 @@ void FieldWalletBackend::executeWalletSend(
     const QString route = prepared.value(QStringLiteral("kind")).toString();
     const bool shieldingRoute =
         route == QStringLiteral("public_to_owned_private_native_transfer");
+    const bool privateRoute = isPrivateSenderRoute(route);
+    const bool routeAvailable =
+        route == QStringLiteral("public_native_transfer") ||
+        (shieldingRoute && walletShieldingAvailable()) ||
+        (route == QStringLiteral("private_to_owned_private_native_transfer") &&
+         walletPrivateTransferAvailable()) ||
+        (route == QStringLiteral("private_to_public_native_transfer") &&
+         walletDeshieldingAvailable());
 
-    if (route != QStringLiteral("public_native_transfer") &&
-        !(shieldingRoute && walletShieldingAvailable() &&
-          isOwnedPrivateAccount(accountsJson(),
-              prepared.value(QStringLiteral("destinationAccountId")).toString()))) {
+    // The selected account and recipient must still give the prepared route.
+    if (!routeAvailable ||
+        walletSendRoute(accountKind(), accountsJson(),
+            prepared.value(QStringLiteral("accountId")).toString(),
+            prepared.value(QStringLiteral("destinationAccountId")).toString()) != route) {
         refuse(QStringLiteral("execution_route_unsupported"));
         return;
     }
@@ -3104,7 +3200,8 @@ void FieldWalletBackend::executeWalletSend(
     if (!parseObject(sendFeeReviewJson(), review) ||
         review.value(QStringLiteral("requestId")).toString() !=
             QString::number(requestId) ||
-        review.value(QStringLiteral("kind")).toString() != QStringLiteral("public")) {
+        review.value(QStringLiteral("kind")).toString() !=
+            (privateRoute ? QStringLiteral("private") : QStringLiteral("public"))) {
         refuse(QStringLiteral("fee_review_required"));
         return;
     }
@@ -3112,7 +3209,7 @@ void FieldWalletBackend::executeWalletSend(
     // Public Send: only a review without signing, executed at exactly the
     // maximum the user approved.
     const QString approvedMaximum = review.value(QStringLiteral("maxCharge")).toString();
-    if (!shieldingRoute &&
+    if (!isDryRunReviewedRoute(route) &&
         (review.value(QStringLiteral("estimateUnavailable")) != QJsonValue(true) ||
          !isCanonicalDecimal(QJsonValue(approvedMaximum), 39) ||
          approvedMaximum == QStringLiteral("0"))) {
@@ -3213,8 +3310,9 @@ void FieldWalletBackend::executeWalletSend(
                 }
             };
 
-    if (shieldingRoute)
-        // Shielding proves inside LEZ Core, which can take minutes.
+    if (isDryRunReviewedRoute(route))
+        // Shielding and the private-sender routes prove inside LEZ Core,
+        // which can take minutes.
         m_logos->field_wallet.wallet_execute_transactionAsyncResult(
             requestId, onExecuted, Timeout(20 * 60 * 1000));
     else
@@ -3244,8 +3342,8 @@ void FieldWalletBackend::resumePendingWalletSend(
 
     if (walletState() != QStringLiteral("open") || walletBusy() ||
         walletSwitchBusy() || accountBusy() || !accountsLoaded() ||
-        accountKind() != QStringLiteral("public") || accountId().isEmpty()) {
-        setSendError(QStringLiteral("Select an available public software account."));
+        !isSendingAccountKind(accountKind()) || accountId().isEmpty()) {
+        setSendError(QStringLiteral("Select an available software account."));
         return;
     }
 
@@ -3309,12 +3407,9 @@ void FieldWalletBackend::resumePendingWalletSend(
                 };
 
                 const QString kind = status.value(QStringLiteral("kind")).toString();
-                const bool shielding =
-                    kind == QStringLiteral("public_to_owned_private_native_transfer");
 
-                if ((!shielding && kind != QStringLiteral("public_native_transfer")) ||
-                    shielding != isOwnedPrivateAccount(accountsJson(), recipient) ||
-                    (shielding && sender == recipient) ||
+                if (kind.isEmpty() ||
+                    walletSendRoute(accountKind(), accountsJson(), sender, recipient) != kind ||
                     !id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||
                     !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
