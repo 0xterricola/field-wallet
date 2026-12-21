@@ -63,7 +63,7 @@ Still needs integration and Basecamp acceptance:
 - Integrate the Field connection, proposal, source-verification and Requests
   review APIs; ship a fixed official Core package before enabling Publish.
   Then validate both modules with Field in a disposable Basecamp profile.
-- The view was tested on Qt 6.4 with the Basic style, not in Basecamp's
-  theme or window sizes.
+- This branch's native QML suite passed on macOS Qt 6.11.2 with the Basic
+  style. It has not been visually accepted in Basecamp.
 
 Attribution: Terricola (0xterricola).
