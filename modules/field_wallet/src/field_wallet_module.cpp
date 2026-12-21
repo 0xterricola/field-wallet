@@ -23,6 +23,8 @@
 #include "diagnostic_log.h"
 #include "submission_gate.h"
 #include "execution_eligibility.h"
+#include "activity_sync_policy.h"
+#include "activity_read_view.h"
 #include "execution_availability.h"
 #include "testnet_activation.h"
 #include "public_fee_safety.h"
@@ -5001,6 +5003,541 @@ std::string FieldWalletModule::wallet_bind_zone(
     out["code"] = code;
     out["reopenRequired"] = true;
     return diagnosticDump("bind_zone", out);
+}
+
+// Network activity (T32): read-only, wallet- and zone-scoped evidence of
+// public native transfers observed on the sequencer. Never submits, retries,
+// approves or changes a local request; it only reads and journals evidence.
+std::string FieldWalletModule::wallet_sync_activity(
+    const std::string& first_block)
+{
+    if (auto refused = refuseIfNotOperational("wallet_sync_activity"))
+        return *refused;
+
+    return wallet_sync_activity_batch(first_block, "1");
+}
+
+std::string FieldWalletModule::wallet_sync_activity_batch(
+    const std::string& first_block,
+    const std::string& max_blocks)
+{
+    if (auto refused = refuseIfNotOperational("wallet_sync_activity_batch"))
+        return *refused;
+
+    return syncActivityImpl(first_block, max_blocks, false);
+}
+
+std::string FieldWalletModule::wallet_rescan_activity_batch(
+    const std::string& first_block,
+    const std::string& max_blocks)
+{
+    if (auto refused = refuseIfNotOperational("wallet_rescan_activity_batch"))
+        return *refused;
+
+    return syncActivityImpl(first_block, max_blocks, true);
+}
+
+std::string FieldWalletModule::syncActivityImpl(
+    const std::string& first_block,
+    const std::string& max_blocks,
+    bool rescan)
+{
+    if (auto refused = refuseIfNotOperational("syncActivityImpl"))
+        return *refused;
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("sync_activity",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("sync_activity");
+
+    const field::ActivityScope scope{
+        activeWalletScope(), verified_zone_id_
+    };
+
+    const auto first = field::activityParseU64(first_block);
+    const auto limit = field::activityScanBatchLimit(max_blocks);
+
+    if (!limit)
+        return fail("activity_batch_limit_invalid");
+
+    if (!first || *first == 0)
+        return fail("activity_start_invalid");
+
+    if (!wallet_open_ || !wallet_lock_.held() ||
+        sync_incomplete_ || zone_bound_pending_reopen_ ||
+        !field::activityValidScope(scope) ||
+        !field::activityCanonicalId(scope.zone))
+        return fail("wallet_not_ready");
+
+    const auto keycard = keycard_account_id_;
+    const auto config = current_config_path_;
+
+    const auto same_context = [&]() {
+        return wallet_open_ && wallet_lock_.held() &&
+            !sync_incomplete_ && !zone_bound_pending_reopen_ &&
+            activeWalletScope() == scope.wallet &&
+            verified_zone_id_ == scope.zone &&
+            keycard_account_id_ == keycard &&
+            current_config_path_ == config;
+    };
+
+    logos::CallError capability_error;
+
+    if (!field::activityDiscoveryAvailable(
+            modules().lez_core, capability_error))
+        return fail("activity_discovery_unavailable");
+
+    logos::CallError ready_error;
+
+    if (!lezDependencyReady(modules(), ready_error))
+        return fail("dependency_not_ready");
+
+    logos::CallError endpoint_error;
+
+    const auto sequencer =
+        modules().lez_core.get_sequencer_addr(&endpoint_error);
+
+    const auto pin =
+        field::activityRuntimePin(scope.zone, sequencer);
+
+    if (!endpoint_error.ok() || !pin || !same_context())
+        return fail("activity_endpoint_unverified");
+
+    logos::CallError account_error;
+
+    const auto accounts =
+        loadOwnedAccounts(modules(), account_error, keycard);
+
+    if (!accounts || !same_context())
+        return fail("activity_accounts_unavailable");
+
+    const auto inventory = field::activityPublicAccountIds(*accounts);
+
+    if (!inventory || inventory->empty())
+        return fail("activity_public_accounts_unavailable");
+
+    const auto directory = field::activityRuntimeDirectory(scope);
+
+    if (!directory)
+        return fail("activity_storage_unavailable");
+
+    auto previous =
+        field::loadActivitySnapshot(*directory, scope);
+
+    if (previous.status != field::ActivityLoadStatus::Missing &&
+        previous.status != field::ActivityLoadStatus::Ready)
+        return fail("activity_storage_unavailable");
+
+    const auto query = [&](field::ActivityRemoteMethod method,
+                           const std::string& id = {}) {
+        logos::CallError error;
+
+        const auto raw = field::activityRemoteRead(
+            modules().lez_core, error, method, id);
+
+        if (!error.ok() || !same_context())
+            return std::optional<nlohmann::json>{};
+
+        return field::parseActivityRemoteJson(raw);
+    };
+
+    const auto head_response =
+        query(field::ActivityRemoteMethod::Head);
+
+    if (!head_response)
+        return fail("activity_head_unavailable");
+
+    const auto head =
+        field::activityRemoteHeader(scope, *head_response, true);
+
+    if (!head)
+        return fail("activity_head_unavailable");
+
+    // Endpoint identity comes from the locally selected Core session.
+    // The reviewed runtime URL is checked independently; this identity
+    // is used only for consistency across the scan's responses.
+    const auto endpoint = head->endpoint_id;
+
+
+    std::string snapshot_name = field::kActivitySnapshotFile;
+    std::string archive_name;
+    std::string baseline_bytes;
+    std::string target_hash;
+    std::optional<field::ActivityRescanPlan> rescan_plan;
+    bool rescan_promoted = false;
+
+    std::uint64_t scan_head = head->block_id;
+
+    if (rescan) {
+        if (previous.status != field::ActivityLoadStatus::Ready ||
+            !previous.cursor ||
+            previous.cursor->first_block != *first)
+            return fail("activity_rescan_baseline_required");
+
+        rescan_plan = field::makeActivityRescanPlan(
+            *previous.cursor, endpoint, *inventory, head->block_id);
+
+        if (!rescan_plan)
+            return fail("activity_rescan_unavailable");
+
+        scan_head = rescan_plan->target_block;
+
+        const auto target_response = query(
+            field::ActivityRemoteMethod::Header,
+            std::to_string(scan_head));
+
+        if (!target_response)
+            return fail("activity_rescan_target_unavailable");
+
+        const auto target = field::activityRemoteHeader(
+            scope, *target_response, false, endpoint);
+
+        if (!target || target->block_id != scan_head ||
+            (scan_head == head->block_id &&
+             target->hash != head->hash))
+            return fail("activity_chain_discontinuity");
+
+        target_hash = target->hash;
+        baseline_bytes = previous.original_bytes;
+
+        const auto baseline_id =
+            field::sha256Hex(baseline_bytes);
+
+        archive_name =
+            "activity-rescan-archive-" + baseline_id + ".json";
+
+        const auto candidate_id = field::sha256Hex(
+            nlohmann::json::array({
+                baseline_id,
+                endpoint,
+                *inventory,
+                scan_head,
+                target_hash
+            }).dump());
+
+        snapshot_name =
+            "activity-rescan-candidate-" +
+            candidate_id + ".json";
+
+        previous = field::loadActivitySnapshot(
+            *directory, scope, snapshot_name);
+
+        if ((previous.status != field::ActivityLoadStatus::Missing &&
+             previous.status != field::ActivityLoadStatus::Ready) ||
+            (previous.status == field::ActivityLoadStatus::Ready &&
+             !previous.cursor))
+            return fail("activity_rescan_candidate_unavailable");
+    }
+
+    const auto promote = [&]() -> const char* {
+        if (!rescan_plan)
+            return nullptr;
+
+        const auto fresh = query(
+            field::ActivityRemoteMethod::Header,
+            std::to_string(scan_head));
+
+        if (!fresh)
+            return "activity_rescan_target_unavailable";
+
+        const auto target = field::activityRemoteHeader(
+            scope, *fresh, false, endpoint);
+
+        if (!target || target->block_id != scan_head ||
+            target->hash != target_hash)
+            return "activity_chain_discontinuity";
+
+        logos::CallError account_error;
+        const auto final_accounts =
+            loadOwnedAccounts(modules(), account_error, keycard);
+
+        if (!final_accounts ||
+            field::activityPublicAccountIds(*final_accounts) !=
+                inventory ||
+            !same_context())
+            return "activity_context_changed";
+
+        logos::CallError endpoint_error;
+
+        const auto final_sequencer =
+            modules().lez_core.get_sequencer_addr(&endpoint_error);
+
+        if (!endpoint_error.ok() ||
+            final_sequencer != sequencer ||
+            !same_context())
+            return "activity_context_changed";
+
+        const auto saved = field::promoteActivityRescan(
+            *directory, scope, *rescan_plan,
+            baseline_bytes, snapshot_name, archive_name,
+            target_hash, head->block_id);
+
+        if (saved != field::ActivitySaveStatus::Saved)
+            return "activity_rescan_promotion_unverified";
+
+        rescan_promoted = true;
+        return nullptr;
+    };
+
+    std::uint64_t blocks_scanned = 0;
+    std::size_t total_discovered = 0;
+
+    const auto started = std::chrono::steady_clock::now();
+
+    const auto report = [&](const char* status,
+                            std::uint64_t through,
+                            std::size_t discovered,
+                            std::uint64_t unsupported) {
+        return diagnosticDump("sync_activity", nlohmann::json{
+            {"ok", true},
+            {"status", status},
+            {"firstBlock", first_block},
+            {"scannedThrough", std::to_string(through)},
+            {"observedHead", std::to_string(head->block_id)},
+            {"discovered", discovered},
+            {"blocksScanned", std::to_string(blocks_scanned)},
+            {"rescan", rescan},
+            {"rescanPending", rescan && !rescan_promoted},
+            {"unsupportedUserTransactions", std::to_string(unsupported)},
+            {"scope", "public_native_transfer_intents"},
+            {"reportedBy", "sequencer"},
+            {"finality", "unproven"},
+            {"creditDelivery", "unverified"}
+        });
+    };
+
+    std::uint64_t next = *first;
+
+    if (rescan && previous.cursor &&
+        previous.cursor->last_block == scan_head) {
+
+        if (const auto error = promote())
+            return fail(error);
+
+        return report(
+            scan_head == head->block_id
+                ? "up_to_observed_head" : "partial",
+            scan_head, 0,
+            previous.cursor->unsupported_user_transactions);
+    }
+
+    if (previous.cursor) {
+        const auto& cursor = *previous.cursor;
+
+        if (cursor.endpoint_id != endpoint ||
+            cursor.public_accounts != *inventory ||
+            cursor.first_block != *first ||
+            cursor.last_block > scan_head)
+            return fail("activity_rescan_required");
+
+        if (cursor.last_block == head->block_id) {
+            if (cursor.last_hash != head->hash)
+                return fail("activity_chain_discontinuity");
+
+            return report("up_to_observed_head",
+                cursor.last_block, 0,
+                cursor.unsupported_user_transactions);
+        }
+
+        const auto header_response = query(
+            field::ActivityRemoteMethod::Header,
+            std::to_string(cursor.last_block));
+
+        if (!header_response)
+            return fail("activity_previous_block_unavailable");
+
+        const auto header = field::activityRemoteHeader(
+            scope, *header_response, false, endpoint);
+
+        if (!header || header->block_id != cursor.last_block ||
+            header->hash != cursor.last_hash)
+            return fail("activity_chain_discontinuity");
+
+        next = cursor.last_block + 1;
+    }
+
+    if (next > scan_head)
+        return fail("activity_start_beyond_head");
+
+    while (true) {
+        const auto response = query(
+            field::ActivityRemoteMethod::Block,
+            std::to_string(next));
+
+        if (!response)
+            return fail("activity_block_unavailable");
+
+        const auto batch = field::decodeActivityBlock(
+            scope, endpoint, next, *accounts, *response);
+
+        if (!batch)
+            return fail("activity_block_unavailable");
+
+        if ((next == 1 && batch->block_hash != pin->genesis_hash) ||
+            (next == head->block_id &&
+             batch->block_hash != head->hash))
+            return fail("activity_chain_discontinuity");
+
+        const auto cursor = field::nextActivityScanCursor(
+            scope, endpoint, *accounts, *first,
+            previous.cursor, *batch);
+
+        if (!cursor)
+            return fail("activity_chain_discontinuity");
+
+        // Re-read account inventory and endpoint before persistence.
+        logos::CallError final_account_error;
+
+        const auto final_accounts =
+            loadOwnedAccounts(modules(), final_account_error, keycard);
+
+        if (!final_accounts ||
+            field::activityPublicAccountIds(*final_accounts) != inventory ||
+            !same_context())
+            return fail("activity_context_changed");
+
+        logos::CallError final_endpoint_error;
+
+        const auto final_sequencer =
+            modules().lez_core.get_sequencer_addr(&final_endpoint_error);
+
+        if (!final_endpoint_error.ok() ||
+            final_sequencer != sequencer ||
+            !same_context())
+            return fail("activity_context_changed");
+
+        const auto saved = field::appendActivityScanBatch(
+            *directory, scope, endpoint, *accounts,
+            *first, *batch, snapshot_name);
+
+        switch (saved) {
+        case field::ActivitySaveStatus::Saved:
+            break;
+        case field::ActivitySaveStatus::ScanDiscontinuity:
+            return fail("activity_chain_discontinuity");
+        case field::ActivitySaveStatus::InvalidInput:
+            return fail("activity_snapshot_capacity_or_invalid");
+        default:
+            return fail("activity_storage_write_unverified");
+        }
+
+
+        ++blocks_scanned;
+        total_discovered += batch->transfers.size();
+        previous.cursor = *cursor;
+
+        if (rescan && next == scan_head) {
+            if (const auto error = promote())
+                return fail(error);
+        }
+
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started);
+
+        if (!field::activityScanBatchContinue(
+                blocks_scanned, *limit, elapsed,
+                next, scan_head)) {
+            return report(
+                next == head->block_id
+                    ? "up_to_observed_head" : "partial",
+                next, total_discovered,
+                cursor->unsupported_user_transactions);
+        }
+
+        ++next;
+    }
+}
+
+std::string FieldWalletModule::wallet_list_activity()
+{
+    if (auto refused = refuseIfNotOperational("wallet_list_activity"))
+        return *refused;
+
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("list_activity",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("permission_denied");
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("list_activity");
+
+    const field::ActivityScope scope{
+        activeWalletScope(), verified_zone_id_
+    };
+
+    if (!wallet_open_ || !wallet_lock_.held() ||
+        sync_incomplete_ || zone_bound_pending_reopen_ ||
+        !field::activityValidScope(scope) ||
+        !field::activityCanonicalId(scope.zone))
+        return fail("wallet_not_ready");
+
+    const auto keycard = keycard_account_id_;
+    const auto config = current_config_path_;
+
+    logos::CallError error;
+
+    const auto accounts =
+        loadOwnedAccounts(modules(), error, keycard);
+
+    if (!accounts || !wallet_open_ || !wallet_lock_.held() ||
+        sync_incomplete_ || zone_bound_pending_reopen_ ||
+        activeWalletScope() != scope.wallet ||
+        verified_zone_id_ != scope.zone ||
+        current_config_path_ != config ||
+        keycard_account_id_ != keycard)
+        return fail("activity_context_unavailable");
+
+    bool absent = false;
+
+    const auto directory =
+        field::activityRuntimeDirectory(scope, false, &absent);
+
+    if (!directory && !absent)
+        return fail("activity_storage_unavailable");
+
+    field::ActivityObservations observations;
+    std::optional<field::ActivityScanCursor> cursor;
+
+    if (directory) {
+        auto loaded = field::loadActivitySnapshot(
+            *directory, scope);
+
+        if (loaded.status != field::ActivityLoadStatus::Missing &&
+            loaded.status != field::ActivityLoadStatus::Ready)
+            return fail("activity_storage_unavailable");
+
+        observations = std::move(loaded.observations);
+        cursor = std::move(loaded.cursor);
+    }
+
+    auto view = field::activityReadView(
+        scope, *accounts, observations, cursor);
+
+    if (!view)
+        return fail("activity_projection_invalid");
+
+    logos::CallError capability_error;
+
+    (*view)["discoverySdkAvailable"] =
+        field::activityDiscoveryAvailable(
+            modules().lez_core, capability_error);
+
+    // Do not log the wallet's full transaction history.
+    return view->dump();
 }
 
 std::string FieldWalletModule::wallet_list_transactions()
