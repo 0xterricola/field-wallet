@@ -27,21 +27,11 @@ build() {  # build MODULE_DIR NAME PLUGIN
   ok "$name built: $(basename "$lgx") ($(du -h "$OUT/$name.lgx" | cut -f1)), sha256 $(shasum -a 256 "$OUT/$name.lgx" | cut -d' ' -f1)"
   nix run "${LGX_REF:-github:logos-co/logos-package}#lgx" --accept-flake-config -- verify "$OUT/$name.lgx" > "$OUT/verify-$name.log" 2>&1 &&
     ok "$name: lgx verify" || fail "$name: lgx verify (see $OUT/verify-$name.log)"
-  tar -tzf "$OUT/$name.lgx" > "$OUT/contents-$name.txt" 2>/dev/null || { fail "$name: cannot list archive"; return; }
-  grep -q "variants/$VARIANT/$plugin" "$OUT/contents-$name.txt" && ok "$name: variants/$VARIANT/$plugin present" ||
-    fail "$name: variants/$VARIANT/$plugin missing"
-  local x="$OUT/extract-$name"; rm -rf "$x"; mkdir -p "$x"; tar -xzf "$OUT/$name.lgx" -C "$x"
-  local man; man="$(find "$x" -maxdepth 2 -name manifest.json | head -1)"
-  [ -n "$man" ] && python3 - "$man" <<'PY' | tee -a "$R"
-import json, sys
-m = json.load(open(sys.argv[1]))
-print(f"      manifest: name={m.get('name')} version={m.get('version')} type={m.get('type')} "
-      f"manifestVersion={m.get('manifestVersion')} deps={m.get('dependencies')} main={m.get('main')}")
-PY
-  local refs; refs="$(find "$x" -type f \( -name '*.dylib' -o -name '*.so' \) -exec otool -L {} \; 2>/dev/null | grep -c '/nix/store' || true)"
-  [ "$refs" = 0 ] && ok "$name: no /nix/store library references (portable)" || fail "$name: $refs /nix/store library references"
-  grep -a -r -l -E 'QmlInspector|QML_INSPECTOR_PORT|InspectorServer' "$x" >/dev/null 2>&1 &&
-    fail "$name: inspector markers in package" || ok "$name: no inspector markers"
+  if bash "$WT/scripts/basecamp/check-lgx.sh" "$name" "$OUT/$name.lgx" "$plugin" "$VARIANT" "$OUT" | tee -a "$R"; then
+    :
+  else
+    fail "$name: post-build package checks failed"
+  fi
 }
 
 build modules/field_wallet field_wallet field_wallet_plugin.dylib
