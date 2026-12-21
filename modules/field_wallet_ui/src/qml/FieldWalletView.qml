@@ -8,7 +8,25 @@ Rectangle {
     focus: true
     implicitWidth: 900
     implicitHeight: 620
-    color: "#0b0d10"
+    color: fieldTheme.background
+
+    // Self-contained Field palette; it does not change Basecamp's theme.
+    QtObject {
+        id: fieldTheme
+        readonly property color background: "#060B15"
+        readonly property color dialog: "#0A1525"
+        readonly property color surface: "#101D2E"
+        readonly property color raised: "#13243B"
+        readonly property color inset: "#080F1B"
+        readonly property color hover: "#203850"
+        readonly property color selection: "#304965"
+        readonly property color border: "#243C56"
+        readonly property color interactive: "#426887"
+        readonly property color text: "#E6F3FA"
+        readonly property color secondary: "#B7CDDE"
+        readonly property color accent: "#52D2F1"
+        readonly property color violet: "#9c7cff"
+    }
 
 
     readonly property var backend: logos ? logos.module("field_wallet_ui") : null
@@ -972,12 +990,17 @@ Rectangle {
         }
     }
 
-    readonly property color panel: "#12161b"
-    readonly property color line: "#252c35"
-    readonly property color primary: "#f4f7fa"
-    readonly property color secondary: "#8c98a7"
-    readonly property color cyan: "#45e5d0"
-    readonly property color violet: "#9c7cff"
+
+    readonly property color panel: fieldTheme.surface
+
+    readonly property color line: fieldTheme.border
+
+    readonly property color primary: fieldTheme.text
+
+    readonly property color secondary: fieldTheme.secondary
+
+    readonly property color cyan: fieldTheme.accent
+    readonly property color violet: fieldTheme.violet
 
     Image {
         id: openWalletHero
@@ -1212,37 +1235,81 @@ Rectangle {
         }
 
         Rectangle {
+            id: accountSummaryPanel
+            objectName: "accountSummaryPanel"
             Layout.fillWidth: true
-            Layout.preferredHeight: 168
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: Math.max(0, openWalletContent.width)
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredHeight: Math.max(168, accountSummaryLayout.implicitHeight + 36)
             radius: 22
-            color: "#D912161B"
+            color: fieldTheme.surface
+
+            readonly property bool stacked: width < 560
             border.width: 1
             border.color: root.line
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 22
+            GridLayout {
+                id: accountSummaryLayout
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                columns: accountSummaryPanel.stacked ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 12
 
                 ColumnLayout {
+                    id: accountSummaryIdentity
+                    objectName: "accountSummaryIdentity"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+
                     RowLayout {
+                        Layout.fillWidth: true
                         spacing: 10
 
                         Button {
                             id: accountSelector
                             visible: !root.showKeycardDetails
                             objectName: "accountSelector"
-                            text: "Accounts (" + root.accounts.length + ")  ▾"
+                            readonly property string accountName: root.selectedAccountName()
+                            text: accountName
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: implicitWidth
+                            Accessible.name: "Active account: " + accountName + ". Choose an account."
+                            hoverEnabled: true
                             enabled: root.accountControlsEnabled
                             onClicked: accountMenu.open()
-                            contentItem: Text {
-                                text: parent.text
-                                color: root.primary
-                                font.pixelSize: 19
-                                font.weight: Font.DemiBold
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: RowLayout {
+                                spacing: 8
+                                Text {
+                                    objectName: "accountSelectorName"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: accountSelector.accountName
+                                    textFormat: Text.PlainText
+                                    color: root.primary
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 19
+                                    font.weight: Font.DemiBold
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    objectName: "accountSelectorChevron"
+                                    Layout.preferredWidth: 16
+                                    text: "▾"
+                                    color: root.secondary
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
                             }
                             background: Rectangle {
-                                color: accountSelector.hovered ? "#273039" : "transparent"
+                                color: accountSelector.down || accountSelector.hovered
+                                    ? fieldTheme.hover : "transparent"
+                                border.width: accountSelector.activeFocus ? 1 : 0
+                                border.color: root.cyan
                                 radius: 8
                             }
 
@@ -1251,12 +1318,12 @@ Rectangle {
                                 popupType: Popup.Item
                                 objectName: "accountMenu"
                                 y: accountSelector.height
-                                width: 310
+                                width: Math.min(360, Math.max(200, root.width - 48))
                                 palette.window: root.panel
                                 palette.text: root.primary
                                 palette.windowText: root.primary
                                 palette.buttonText: root.primary
-                                palette.highlight: "#285C54"
+                                palette.highlight: fieldTheme.selection
                                 palette.highlightedText: root.primary
 
                                 Instantiator {
@@ -1317,9 +1384,9 @@ Rectangle {
                             }
                             background: Rectangle {
                                 radius: 10
-                                color: addAccountButton.hovered ? "#23453F" : "#18332F"
+                                color: addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
                                 border.width: 1
-                                border.color: "#285C54"
+                                border.color: fieldTheme.interactive
                             }
 
                             Menu {
@@ -1332,7 +1399,7 @@ Rectangle {
                                 palette.text: root.primary
                                 palette.windowText: root.primary
                                 palette.buttonText: root.primary
-                                palette.highlight: "#285C54"
+                                palette.highlight: fieldTheme.selection
                                 palette.highlightedText: root.primary
 
                                 MenuItem {
@@ -1354,6 +1421,10 @@ Rectangle {
                     }
                     Text {
                         objectName: "activeWalletLabel"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
                         visible: !root.showKeycardDetails
                         text: "Active wallet · " + root.currentWalletLabel
                             + (root.activeWalletShared()
@@ -1364,9 +1435,13 @@ Rectangle {
                     }
                     Text {
                         objectName: "activeAccountLabel"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
                         text: root.showKeycardDetails
                             ? "Keycard · Hardware-backed account"
-                            : "Active account · " + root.selectedAccountName() + " · " + root.accountSummary()
+                            : "Active account · " + root.accountSummary()
                         color: root.primary
                         font.pixelSize: 12
                     }
@@ -1383,7 +1458,7 @@ Rectangle {
                         radius: 12
                         color: "#18332F"
                         border.width: 1
-                        border.color: "#285C54"
+                        border.color: fieldTheme.interactive
 
                         Text {
                             id: accountKindText
@@ -1398,19 +1473,29 @@ Rectangle {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
-
                 ColumnLayout {
+                    id: accountSummaryBalance
+                    objectName: "accountSummaryBalance"
+                    Layout.fillWidth: accountSummaryPanel.stacked
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: Math.max(0, (accountSummaryPanel.width - 36)
+                        * (accountSummaryPanel.stacked ? 1 : 0.48))
+                    Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
                     Text {
                         objectName: "balanceText"
-                        Layout.alignment: Qt.AlignRight
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: accountSummaryPanel.stacked ? Text.AlignLeft : Text.AlignRight
                         text: root.groupDigits(root.displayedBalanceRaw)
                         color: root.primary
-                        font.pixelSize: 36
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 14
+                        font.pixelSize: accountSummaryPanel.stacked ? 30 : 36
+                        elide: Text.ElideRight
                         font.weight: Font.DemiBold
                     }
                     Text {
-                        Layout.alignment: Qt.AlignRight
+                        Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
                         text: "LEZ balance · base units"
                         color: root.secondary
                         font.pixelSize: 12
@@ -1457,6 +1542,7 @@ Rectangle {
             }
 
             Rectangle {
+                objectName: "receiveButton"
                 Layout.preferredWidth: 150
                 Layout.fillHeight: true
                 radius: 15
@@ -1473,7 +1559,7 @@ Rectangle {
                             return
 
                         receiveDialog.accountId = root.liveAccountId
-                        receiveDialog.accountKind = root.accountKindLabel()
+                        receiveDialog.accountKind = root.liveAccountKind
                         receiveDialog.open()
                     }
                 }
@@ -1896,13 +1982,14 @@ Rectangle {
                 Layout.preferredHeight: 54
 
                 radius: 27
-                color: "#BF10151C"
+                color: fieldTheme.raised
 
                 border.width: 1
-                border.color: "#405ce7e7"
+                border.color: fieldTheme.interactive
 
                 Text {
                     id: fieldWalletTitle
+                    objectName: "onboardingTitle"
                     anchors.centerIn: parent
 
                     text: "Field Wallet"
@@ -1973,10 +2060,9 @@ Rectangle {
 
                 text:
                     root.hasSavedWallets && root.createKind !== "choose"
-                        ? "Field found these wallets in this profile. Open one, or create, "
-                          + "open or restore another."
-                        : "Choose where your new wallet is kept. Nothing is created until "
-                          + "you choose and set a password."
+                        ? "Open a wallet found in this profile, or choose another setup option."
+                        : "Choose where to keep your new wallet. Field creates it only "
+                          + "after you set a password and confirm."
 
                 color: root.secondary
                 font.pixelSize: 14
@@ -4168,7 +4254,7 @@ Text {
         property var wallet: null
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -4222,7 +4308,7 @@ Text {
         property var wallet: null
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -4354,7 +4440,7 @@ Text {
         }
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -5557,7 +5643,7 @@ Text {
         readonly property string shownZone: root.zoneBinding.zoneId || ""
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -5662,20 +5748,27 @@ Text {
 
     Popup {
         id: receiveDialog
+        objectName: "receiveDialog"
         modal: true
         focus: true
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         padding: 24
         closePolicy: Popup.CloseOnEscape
-        onClosed: expanded = false
+        onClosed: {
+            expanded = false
+            copied = false
+        }
+        onAccountIdChanged: copied = false
 
         property string accountId: ""
         property string accountKind: ""
         property bool expanded: false
+        property bool copied: false
+        readonly property bool publicAccount: accountKind === "public"
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -5692,7 +5785,9 @@ Text {
             }
 
             Text {
-                text: receiveDialog.accountKind + " identifier"
+                objectName: "receiveAccountLabel"
+                text: receiveDialog.publicAccount
+                    ? "Public account identifier" : "Private account identifier"
                 color: root.secondary
                 font.pixelSize: 13
             }
@@ -5705,7 +5800,7 @@ Text {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 46
                     radius: 8
-                    color: "#10151B"
+                    color: fieldTheme.inset
                     border.color: root.line
 
                     RowLayout {
@@ -5784,7 +5879,7 @@ Text {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 42
                         radius: 8
-                        color: "#10151B"
+                        color: fieldTheme.inset
                         border.color: root.cyan
                         clip: true
 
@@ -5800,7 +5895,7 @@ Text {
 
                             Text {
                                 id: receiveAddressText
-                                text: receiveDialog.accountId
+                                text: root.privacyMode ? "" : receiveDialog.accountId
                                 color: root.primary
                                 font.family: "Monospace"
                                 font.pixelSize: 13
@@ -5843,7 +5938,10 @@ Text {
 
             Text {
                 Layout.fillWidth: true
-                text: "Verify the receiving format before transferring funds."
+                objectName: "receiveGuidance"
+                text: receiveDialog.publicAccount
+                    ? "Share this public identifier only with a sender that supports this receiving format."
+                    : "This private identifier is not a public receiving address. Do not use it for Public Send."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
@@ -5855,8 +5953,9 @@ Text {
 
                 Button {
                     id: receiveCopyButton
-                    text: "Copy"
-                    implicitWidth: 110
+                    objectName: "receiveCopyButton"
+                    text: receiveDialog.copied ? "Copied" : "Copy identifier"
+                    implicitWidth: 138
                     implicitHeight: 38
 
                     enabled: !root.privacyMode
@@ -5865,9 +5964,10 @@ Text {
                     background: Rectangle {
                         radius: 10
                         color: receiveCopyButton.enabled
-                            ? "#164039" : "#252B31"
-                        border.color: receiveCopyButton.enabled
-                            ? "#329A88" : root.line
+                            ? (receiveCopyButton.hovered ? fieldTheme.hover : fieldTheme.raised)
+                            : fieldTheme.inset
+                        border.color: receiveCopyButton.activeFocus ? root.cyan
+                            : receiveCopyButton.enabled ? fieldTheme.interactive : root.line
                     }
 
                     contentItem: Text {
@@ -5882,7 +5982,7 @@ Text {
 
                     onClicked: {
                         root.copyToClipboard(receiveDialog.accountId)
-                        text = "Copied"
+                        receiveDialog.copied = true
                     }
                 }
 
@@ -5894,8 +5994,8 @@ Text {
 
                     background: Rectangle {
                         radius: 10
-                        color: "#252B31"
-                        border.color: root.line
+                        color: receiveCloseButton.hovered ? fieldTheme.hover : fieldTheme.raised
+                        border.color: receiveCloseButton.activeFocus ? root.cyan : root.line
                     }
 
                     contentItem: Text {
