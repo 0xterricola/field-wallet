@@ -1,0 +1,35 @@
+{
+  "name": "testimonial_demo",
+  "display_name": "Testimonial Demo",
+  "version": "0.1.0-sandbox",
+  "description": "Reference mini-app: proposes a Testimonial through Field Wallet's provider SDK for separate review.",
+  "author": "Terricola",
+  "type": "core",
+  "category": "example",
+  "interface": "universal",
+  "codegen": {
+    "impl_header": "src/testimonial_demo.h",
+    "impl_class": "TestimonialDemo"
+  },
+  "main": "testimonial_demo_plugin",
+  "dependencies": [
+    "field_wallet"
+  ],
+  "capabilities": [],
+  "include": [],
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": [
+        "nlohmann_json"
+      ]
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}
