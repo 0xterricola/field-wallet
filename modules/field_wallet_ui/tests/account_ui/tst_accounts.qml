@@ -1304,16 +1304,35 @@ Item {
             send.confirmExecution()
             compare(fakeBackend.walletExecutes, 1)
         }
+        function test_publicRecipientGuidanceChecksFormatOnly() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            var hint = findChild(view, "sendPublicRecipientGuidance")
+            field.text = "bad address"
+            tryCompare(hint, "visible", false)
+            field.text = sendRecipientId
+            tryCompare(hint, "visible", true)
+            verify(hint.text.indexOf("format checked only") >= 0)
+            var accounts = JSON.parse(fakeBackend.accountsJson)
+            accounts.push({accountId: sendRecipientId, accountKind: "private"})
+            fakeBackend.accountsJson = JSON.stringify(accounts)
+            tryCompare(hint, "visible", false)
+        }
         function test_indeterminateOutcomeOffersNoRetryOrCancel() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             mouseClick(findChild(view, "sendConfirmButton"))
-            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "execution_response_lost")
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "fee_review_changed")
             var outcome = findChild(view, "sendExecuteOutcomeText")
             tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
             verify(outcome.text.indexOf("Do not resend") >= 0)
             verify(outcome.text.indexOf("cannot be retried or cancelled") >= 0)
+            verify(outcome.text.indexOf("Check Activity") >= 0)
+            verify(outcome.text.indexOf("Nothing was sent") < 0)
             verify(!findChild(view, "sendConfirmButton").visible)
             verify(!send.canConfirm)
             // The prepared request is gone, so no review or cancel control.

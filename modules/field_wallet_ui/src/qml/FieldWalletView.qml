@@ -4845,8 +4845,7 @@ Text {
                 return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
             case "indeterminate":
                 return "Unknown outcome · Request " + o.requestId + ". "
-                    + root.executionCodeText(o.code)
-                    + " It cannot be retried or cancelled; check its status in Activity."
+                    + "Do not resend. Check Activity. This request cannot be retried or cancelled."
             }
             return "Not sent. " + root.executionCodeText(o.code)
         }
@@ -5157,6 +5156,16 @@ Text {
                     text: "= " + root.formatBaseUnits(sendAmount.text.trim())
                     color: root.secondary
                     font.pixelSize: 11
+                }
+
+                Text {
+                    objectName: "sendPublicRecipientGuidance"
+                    Layout.fillWidth: true
+                    visible: sendDialog.recipientValid && !sendDialog.ownedPrivateRecipient
+                    text: "Address format checked only. Confirm it with the recipient before sending."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
