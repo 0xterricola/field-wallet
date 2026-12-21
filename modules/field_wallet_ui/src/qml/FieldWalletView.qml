@@ -675,6 +675,8 @@ Rectangle {
             accountMenu.close()
             addAccountMenu.close()
             accountManager.close()
+            // Keyboard focus leaves the hidden controls for the toggle.
+            privacyButton.forceActiveFocus(Qt.OtherFocusReason)
         }
     }
 
@@ -7551,9 +7553,36 @@ Text {
             }
         }
 
-        // Always-available privacy toggle.
+        // Always-available privacy toggle. Visual privacy only: LEZ cannot
+        // close an open wallet, so this never claims to lock it.
         Rectangle {
             id: privacyButton
+            objectName: "privacyButton"
+
+            readonly property string actionLabel:
+                root.privacyMode
+                    ? "Show wallet contents"
+                    : "Hide wallet contents"
+
+            Accessible.role: Accessible.Button
+            Accessible.name: actionLabel
+            Accessible.description:
+                "Visual privacy only. Does not lock the wallet."
+            Accessible.onPressAction: root.togglePrivacyMode()
+
+            ToolTip.visible: privacyMouse.containsMouse || activeFocus
+            ToolTip.delay: 500
+            ToolTip.text:
+                actionLabel + " — the wallet stays open"
+
+            activeFocusOnTab: true
+            Keys.onSpacePressed: root.togglePrivacyMode()
+            Keys.onReturnPressed: root.togglePrivacyMode()
+            Keys.onEnterPressed: root.togglePrivacyMode()
+            // While the screen is hidden, keyboard focus cannot reach the
+            // wallet controls underneath.
+            Keys.onTabPressed: function(event) { event.accepted = root.privacyMode }
+            Keys.onBacktabPressed: function(event) { event.accepted = root.privacyMode }
 
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -7565,19 +7594,24 @@ Text {
             radius: 10
 
             color:
-                privacyMouse.containsMouse
+                privacyMouse.containsMouse || activeFocus
                     ? "#401B2229"
                     : "transparent"
 
             border.width:
-                privacyMouse.containsMouse
-                    ? 1
-                    : 0
+                activeFocus
+                    ? 2
+                    : privacyMouse.containsMouse ? 1 : 0
 
-            border.color: "#48545E"
+            border.color: activeFocus ? root.cyan : "#48545E"
 
             Canvas {
                 id: privacyIcon
+                objectName: "privacyIcon"
+
+                // "eye" while contents are shown, "eye-off" while hidden.
+                readonly property string glyph:
+                    root.privacyMode ? "eye-off" : "eye"
 
                 anchors.centerIn: parent
 
@@ -7586,94 +7620,33 @@ Text {
 
                 onPaint: {
                     var ctx = getContext("2d")
-
-                    ctx.clearRect(
-                        0,
-                        0,
-                        width,
-                        height)
+                    ctx.clearRect(0, 0, width, height)
 
                     ctx.strokeStyle = "#B8C3CB"
                     ctx.lineWidth = 1.5
                     ctx.lineCap = "round"
                     ctx.lineJoin = "round"
 
-                    // Padlock body.
+                    // Eye outline.
                     ctx.beginPath()
-                    ctx.rect(
-                        3.5,
-                        9,
-                        11,
-                        8.5)
+                    ctx.moveTo(1, 10)
+                    ctx.bezierCurveTo(5, 3, 13, 3, 17, 10)
+                    ctx.bezierCurveTo(13, 17, 5, 17, 1, 10)
+                    ctx.closePath()
                     ctx.stroke()
 
-                    // Small keyhole.
+                    // Iris.
                     ctx.beginPath()
-                    ctx.arc(
-                        9,
-                        12.5,
-                        1,
-                        0,
-                        Math.PI * 2)
+                    ctx.arc(9, 10, 2.7, 0, Math.PI * 2)
                     ctx.stroke()
 
-                    ctx.beginPath()
-                    ctx.moveTo(
-                        9,
-                        13.5)
-                    ctx.lineTo(
-                        9,
-                        15.5)
-                    ctx.stroke()
-
-                    // Shackle.
-                    ctx.beginPath()
-
+                    // Slash while the privacy screen is active.
                     if (root.privacyMode) {
-                        // Closed lock.
-                        ctx.moveTo(
-                            5.5,
-                            9)
-
-                        ctx.lineTo(
-                            5.5,
-                            6)
-
-                        ctx.bezierCurveTo(
-                            5.5,
-                            2.5,
-                            12.5,
-                            2.5,
-                            12.5,
-                            6)
-
-                        ctx.lineTo(
-                            12.5,
-                            9)
-                    } else {
-                        // Open lock.
-                        ctx.moveTo(
-                            5.5,
-                            9)
-
-                        ctx.lineTo(
-                            5.5,
-                            6)
-
-                        ctx.bezierCurveTo(
-                            5.5,
-                            2.5,
-                            12.5,
-                            2.5,
-                            12.5,
-                            6)
-
-                        ctx.lineTo(
-                            12.5,
-                            7)
+                        ctx.beginPath()
+                        ctx.moveTo(2, 3)
+                        ctx.lineTo(16, 17)
+                        ctx.stroke()
                     }
-
-                    ctx.stroke()
                 }
 
                 Connections {

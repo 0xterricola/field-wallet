@@ -408,6 +408,54 @@ Item {
             verify(!receive.visualFocus)
             compare(receive.background.border.width, 1)
         }
+        function test_privacyToggleIsAnEyeAndNeverLocksTheWallet() {
+            var button = findChild(view, "privacyButton")
+            var icon = findChild(view, "privacyIcon")
+            compare(icon.glyph, "eye")
+            compare(button.Accessible.name, "Hide wallet contents")
+            compare(button.Accessible.description, "Visual privacy only. Does not lock the wallet.")
+            var opens = fakeBackend.opens
+            mouseClick(button)
+            tryCompare(view, "privacyMode", true)
+            compare(icon.glyph, "eye-off")
+            compare(button.Accessible.name, "Show wallet contents")
+            // The wallet session is unchanged: still open, nothing reopened.
+            compare(view.walletState, "open")
+            compare(fakeBackend.walletState, "open")
+            compare(fakeBackend.opens, opens)
+            mouseClick(button)
+            tryCompare(view, "privacyMode", false)
+            compare(icon.glyph, "eye")
+        }
+        function test_privacyToggleWorksFromTheKeyboardAndHoldsFocus() {
+            var button = findChild(view, "privacyButton")
+            var receive = findChild(view, "receiveButton")
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(!button.activeFocus)
+            verify(button.border.width < 2)     // no focus ring without focus
+            mouseMove(button, button.width / 2, button.height / 2)
+            tryVerify(function() { return button.border.width === 1 })   // hover outline
+            button.forceActiveFocus(Qt.TabFocusReason)
+            verify(button.activeFocus)
+            compare(button.border.width, 2)
+            verify(Qt.colorEqual(button.border.color, view.cyan))
+            keyClick(Qt.Key_Space)
+            tryCompare(view, "privacyMode", true)
+            // Hidden controls cannot be reached with Tab.
+            keyClick(Qt.Key_Tab)
+            verify(button.activeFocus)
+            keyClick(Qt.Key_Backtab)
+            verify(button.activeFocus)
+            keyClick(Qt.Key_Return)
+            tryCompare(view, "privacyMode", false)
+            // Turning privacy on from anywhere moves focus to the toggle.
+            receive.forceActiveFocus(Qt.TabFocusReason)
+            view.privacyMode = true
+            verify(button.activeFocus)
+            view.privacyMode = false
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(button.border.width < 2)
+        }
         function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
             var panel = findChild(view, "accountSummaryPanel")
             var identity = findChild(view, "accountSummaryIdentity")
