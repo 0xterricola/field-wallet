@@ -3,6 +3,11 @@
 #include "provider_permissions.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <set>
+#include <unistd.h>
+#include <stdlib.h>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -60,6 +65,36 @@ inline bool validConnectionRequestId(const std::string& id)
     return nonzero;
 }
 
+// Generate 128 bits of randomness through the operating system.
+// A failed entropy request must never fall back to predictable IDs.
+inline std::optional<std::string> secureConnectionRequestId()
+{
+    std::array<unsigned char, 16> bytes{};
+
+#if defined(__APPLE__)
+    ::arc4random_buf(bytes.data(), bytes.size());
+#elif defined(__linux__)
+    if (::getentropy(bytes.data(), bytes.size()) != 0)
+        return std::nullopt;
+#else
+    return std::nullopt;
+#endif
+
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    id.reserve(32);
+
+    for (const auto byte : bytes) {
+        id.push_back(hex[byte >> 4]);
+        id.push_back(hex[byte & 15]);
+    }
+
+    if (!validConnectionRequestId(id))
+        return std::nullopt;
+
+    return id;
+}
+
 inline bool validConnectionCapability(Capability capability)
 {
     switch (capability) {
@@ -85,6 +120,7 @@ public:
             request.caller_key.empty() ||
             request.module_name.empty() ||
             !request.context.valid() ||
+            request.context.generation != generation_ ||
             request.capabilities.empty() ||
             request.status != ConnectionStatus::Pending)
             return false;
@@ -185,9 +221,21 @@ public:
         return false;
     }
 
+    std::uint64_t generation() const
+    {
+        return generation_;
+    }
+
     void invalidate()
     {
         requests_.clear();
+
+        // Generation exhaustion permanently closes the session.
+        if (generation_ != 0) {
+            generation_ =
+                generation_ == std::numeric_limits<std::uint64_t>::max()
+                ? 0 : generation_ + 1;
+        }
     }
 
     std::size_t size() const
@@ -196,6 +244,7 @@ public:
     }
 
 private:
+    std::uint64_t generation_ = 1;
     std::vector<ConnectionRequest> requests_;
 };
 

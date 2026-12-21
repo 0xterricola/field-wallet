@@ -385,3 +385,37 @@ LOGOS_TEST(connection_permission_persistence_failure_closes_provider)
         "app", "account",
         Capability::TransactionPropose, "wallet"));
 }
+
+LOGOS_TEST(connection_request_generation_rejects_stale_creation)
+{
+    ConnectionRequestStore store;
+    auto request = makeRequest();
+
+    LOGOS_ASSERT_TRUE(store.create(request));
+
+    const auto old_generation = store.generation();
+
+    store.invalidate();
+
+    LOGOS_ASSERT_TRUE(store.generation() != old_generation);
+
+    LOGOS_ASSERT_FALSE(store.create(request));
+
+    request.context.generation = store.generation();
+    request.id = std::string(32, 'b');
+
+    LOGOS_ASSERT_TRUE(store.create(request));
+}
+
+LOGOS_TEST(connection_request_ids_use_secure_entropy)
+{
+    const auto first = secureConnectionRequestId();
+    const auto second = secureConnectionRequestId();
+
+    LOGOS_ASSERT_TRUE(first.has_value());
+    LOGOS_ASSERT_TRUE(second.has_value());
+
+    LOGOS_ASSERT_TRUE(validConnectionRequestId(*first));
+    LOGOS_ASSERT_TRUE(validConnectionRequestId(*second));
+    LOGOS_ASSERT_TRUE(*first != *second);
+}

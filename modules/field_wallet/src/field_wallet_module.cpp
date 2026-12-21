@@ -52,6 +52,21 @@ FieldWalletModule::FieldWalletModule() = default;
 
 FieldWalletModule::~FieldWalletModule() = default;
 
+field::ConnectionContext FieldWalletModule::connectionContext() const
+{
+    return {
+        activeWalletScope(),
+        verified_zone_id_,
+        connection_requests_.generation()
+    };
+}
+
+void FieldWalletModule::invalidateConnectionSession()
+{
+    connection_requests_.invalidate();
+    access_requests_ = field::AccessRequestStore{};
+}
+
 std::string FieldWalletModule::activeWalletScope() const
 {
     if (!wallet_open_ || current_storage_path_.empty())
@@ -1520,6 +1535,8 @@ std::string FieldWalletModule::wallet_create_named(
     if (!exclusive.acquired())
         return operationInProgressRefusal("create_named");
 
+    invalidateConnectionSession();
+
     const auto disposable_root =
         configuredDisposableRoot();
 
@@ -1748,6 +1765,8 @@ std::string FieldWalletModule::wallet_restore_named(
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("restore_named");
+
+    invalidateConnectionSession();
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -1992,6 +2011,8 @@ std::string FieldWalletModule::wallet_create(
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("create");
+
+    invalidateConnectionSession();
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -2267,6 +2288,8 @@ std::string FieldWalletModule::wallet_open(
     if (!exclusive.acquired())
         return operationInProgressRefusal("open");
 
+    invalidateConnectionSession();
+
     const auto disposable_root =
         configuredDisposableRoot();
 
@@ -2479,6 +2502,8 @@ std::string FieldWalletModule::wallet_switch(
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("switch");
+
+    invalidateConnectionSession();
 
     const auto disposable_root =
         configuredDisposableRoot();
@@ -3060,6 +3085,10 @@ std::string FieldWalletModule::provider_request_capability(
     if (auto refused = refuseIfNotOperational("provider_request_capability"))
         return *refused;
 
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_request_capability");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -3123,6 +3152,10 @@ std::string FieldWalletModule::provider_get_accounts()
     if (auto refused = refuseIfNotOperational("provider_get_accounts"))
         return *refused;
 
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_get_accounts");
+
     const auto account_read = account_persistence_.read();
     if (!account_read.verified)
         return accountPersistenceRefusal("provider_get_accounts", account_read.status);
@@ -3173,6 +3206,10 @@ std::string FieldWalletModule::provider_get_balance(
 {
     if (auto refused = refuseIfNotOperational("provider_get_balance"))
         return *refused;
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_get_balance");
 
     const auto account_read = account_persistence_.read();
     if (!account_read.verified)
@@ -4138,6 +4175,10 @@ std::string FieldWalletModule::approval_list_requests()
     if (auto refused = refuseIfNotOperational("approval_list_requests"))
         return *refused;
 
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_list_requests");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -4953,6 +4994,8 @@ std::string FieldWalletModule::wallet_bind_zone(
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("bind_zone");
+
+    invalidateConnectionSession();
 
     if (!wallet_open_ || current_config_path_.empty()) {
         out["ok"] = false;
@@ -6364,6 +6407,10 @@ std::string FieldWalletModule::approval_grant_request(
     if (auto refused = refuseIfNotOperational("approval_grant_request"))
         return *refused;
 
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_grant_request");
+
     nlohmann::json out;
 
     if (!provider_state_.ready()) {
@@ -6514,6 +6561,10 @@ std::string FieldWalletModule::approval_revoke(
 {
     if (auto refused = refuseIfNotOperational("approval_revoke"))
         return *refused;
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_revoke");
 
     nlohmann::json out;
 

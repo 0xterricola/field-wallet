@@ -11,6 +11,7 @@
 #include "logos_sdk.h"
 #include "provider_state.h"
 #include "access_request_store.h"
+#include "connection_request_store.h"
 #include "transaction_state.h"
 #include "account_persistence.h"
 #include "restore_guard.h"
@@ -251,6 +252,8 @@ protected:
 private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
+    field::ConnectionContext connectionContext() const;
+    void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.
     void refreshZoneBinding();
     // Refusal for any entry point when this process may not operate.
@@ -299,6 +302,7 @@ private:
 
     field::ProviderState provider_state_;
     field::AccessRequestStore access_requests_;
+    field::ConnectionRequestStore connection_requests_;
     field::TransactionState transaction_state_;
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
