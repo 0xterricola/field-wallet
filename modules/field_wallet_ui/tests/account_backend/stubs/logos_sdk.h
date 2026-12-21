@@ -126,8 +126,24 @@ struct State {
     std::function<void()> pendingSendStatus;
 
     std::function<void()> pending;
+
+    // Receive details: replies are held until the test delivers them.
+    QString receiveDetailsReply;
+    bool receiveDetailsTransportFailure = false;
+    int receiveDetailsCalls = 0;
+    QString lastReceiveDetailsAccount;
+    std::vector<std::function<void()>> pendingReceiveDetails;
 };
 inline State state;
+
+inline void finishReceiveDetailsAt(std::size_t index) {
+    if (index >= state.pendingReceiveDetails.size())
+        return;
+    auto callback = std::move(state.pendingReceiveDetails[index]);
+    state.pendingReceiveDetails.erase(state.pendingReceiveDetails.begin() + index);
+    if (callback)
+        callback();
+}
 
 inline void finishSendPrepareAt(std::size_t index) {
     if (index >= state.pendingSendPrepares.size())
@@ -161,6 +177,22 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_get_receive_detailsAsyncResult(const QString& id, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.receiveDetailsCalls;
+        st.lastReceiveDetailsAccount = id;
+        const QString reply = st.receiveDetailsReply;
+        const bool fail = st.receiveDetailsTransportFailure;
+        st.pendingReceiveDetails.push_back([cb, reply, fail]() {
+            logos::AsyncResult<QString> result{reply, {}};
+            if (fail)
+                result.error.message = "transport";
+            cb(result);
+        });
+    }
 
     template<class Callback>
     void wallet_zone_binding_previewAsyncResult(Callback cb, Timeout)

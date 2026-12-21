@@ -5841,19 +5841,102 @@ Text {
         width: Math.min(520, root.width - 40)
         padding: 24
         closePolicy: Popup.CloseOnEscape
+        onOpened: requestDetails()
         onClosed: {
             expanded = false
             copied = false
+            clearDetails()
         }
-        onAccountIdChanged: copied = false
+        onAccountIdChanged: {
+            copied = false
+            clearDetails()
+            requestDetails()
+        }
+        onAccountKindChanged: {
+            clearDetails()
+            requestDetails()
+        }
 
         property string accountId: ""
         property string accountKind: ""
         property bool expanded: false
         property bool copied: false
+        property bool keyCopied: false
         readonly property bool publicAccount: accountKind === "public"
         readonly property string displayedAddress: publicAccount
             ? root.base58FromAccountHex(accountId) : accountId
+
+        // Read-only account details for the shown public account in the
+        // verified zone. Never shown in Privacy Mode or for another account:
+        // the backend clears them on account, wallet or zone changes and
+        // ignores late replies; this re-checks the account as well.
+        readonly property var details: {
+            if (!root.backend || !publicAccount || root.privacyMode
+                    || !root.backend.receiveDetailsJson)
+                return null
+            var parsed = null
+            try {
+                parsed = JSON.parse(root.backend.receiveDetailsJson)
+            } catch (error) {
+                return null
+            }
+            return parsed && parsed.accountId === accountId.toLowerCase() ? parsed : null
+        }
+        // The initial key is offered only when the backend verified that it
+        // derives this account in a verified zone.
+        readonly property string verifiedInitialKey: details
+                && typeof details.initialKey === "string"
+                && /^[0-9a-f]{66}$/.test(details.initialKey)
+                && typeof details.zoneId === "string"
+                && /^[0-9a-f]{64}$/.test(details.zoneId)
+            ? details.initialKey : ""
+        readonly property string statusText: {
+            if (!publicAccount)
+                return ""
+            if (root.privacyMode)
+                return "Account details hidden in Privacy Mode"
+            if (!details)
+                return "Account details not loaded"
+            switch (details.state) {
+            case "loading":
+                return "Checking this account on the verified network…"
+            case "funded":
+                return "Balance · " + root.formatBaseUnits(details.balance)
+            case "known_zero":
+                return "Balance · " + root.formatBaseUnits("0")
+                    + " · this account exists on the verified network"
+            case "unknown":
+                return details.code === "zone_unverified"
+                    ? "Account details are unavailable until this wallet's network is verified."
+                    : "Balance and account status unknown. LEZ cannot tell a new account from one it could not reach, so Field does not say this account is missing."
+            default:
+                return "Account details unavailable right now."
+            }
+        }
+
+        function requestDetails() {
+            keyCopied = false
+            // accountKind, not publicAccount: change handlers can run before
+            // dependent bindings are re-evaluated.
+            if (opened && accountKind === "public" && !root.privacyMode
+                    && accountId.length && root.backend)
+                root.backend.refreshReceiveDetails(accountId)
+        }
+        function clearDetails() {
+            keyCopied = false
+            if (root.backend)
+                root.backend.clearReceiveDetails()
+        }
+
+        Connections {
+            target: root
+            function onPrivacyModeChanged() {
+                if (root.privacyMode)
+                    receiveDialog.clearDetails()
+                else
+                    receiveDialog.requestDetails()
+            }
+        }
 
         background: Rectangle {
             color: fieldTheme.dialog
@@ -6024,6 +6107,33 @@ Text {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                visible: receiveDialog.publicAccount
+                spacing: 10
+
+                Text {
+                    objectName: "receiveAccountStatus"
+                    Layout.fillWidth: true
+                    text: receiveDialog.statusText
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Button {
+                    id: receiveRefreshButton
+                    objectName: "receiveRefreshButton"
+                    text: "Check again"
+                    implicitHeight: 30
+                    visible: !root.privacyMode
+                        && (!receiveDialog.details
+                            || receiveDialog.details.state === "unknown"
+                            || receiveDialog.details.state === "unavailable")
+                    onClicked: receiveDialog.requestDetails()
+                }
+            }
+
             Text {
                 Layout.fillWidth: true
                 objectName: "receiveGuidance"
@@ -6035,6 +6145,37 @@ Text {
                 wrapMode: Text.WordWrap
             }
 
+            ColumnLayout {
+                objectName: "receiveInitialKeySection"
+                Layout.fillWidth: true
+                spacing: 6
+                visible: receiveDialog.verifiedInitialKey.length > 0
+                    && !root.privacyMode
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Some senders name a new account by its initial public key. Field checked that this key belongs to this account on the verified network. Share the account address for ordinary transfers."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                Button {
+                    id: receiveKeyButton
+                    objectName: "receiveCopyInitialKeyButton"
+                    Layout.alignment: Qt.AlignRight
+                    text: receiveDialog.keyCopied ? "Copied initial public key"
+                        : "Copy verified initial public key"
+                    implicitHeight: 32
+                    enabled: receiveDialog.verifiedInitialKey.length > 0
+                        && !root.privacyMode
+                    onClicked: {
+                        root.copyToClipboard(receiveDialog.verifiedInitialKey)
+                        receiveDialog.keyCopied = true
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 12
@@ -6043,8 +6184,8 @@ Text {
                     id: receiveCopyButton
                     objectName: "receiveCopyButton"
                     text: receiveDialog.copied ? "Copied"
-                        : receiveDialog.publicAccount ? "Copy address" : "Copy identifier"
-                    implicitWidth: 138
+                        : receiveDialog.publicAccount ? "Copy account address" : "Copy identifier"
+                    implicitWidth: 168
                     implicitHeight: 38
 
                     enabled: !root.privacyMode

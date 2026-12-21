@@ -71,6 +71,12 @@ public:
     std::string wallet_get_balance(
         const std::string& account_id);
 
+    /// Receive details of one public account owned by this wallet, in the
+    /// verified zone: existence, balance and the verified initial public key
+    /// (receive_details.h). Read only.
+    std::string wallet_get_receive_details(
+        const std::string& account_id);
+
     /// Create one public account in the underlying LEZ wallet.
     std::string wallet_create_public_account();
 

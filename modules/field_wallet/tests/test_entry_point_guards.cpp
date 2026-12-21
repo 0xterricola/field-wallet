@@ -92,7 +92,7 @@ LOGOS_TEST(account_inventory_endpoints_hold_a_verified_read_guard)
 {
     for (const std::string method : {
              "wallet_status", "wallet_list_accounts", "wallet_get_balance",
-             "wallet_sync",
+             "wallet_get_receive_details", "wallet_sync",
              "provider_get_accounts", "provider_get_balance"}) {
         const auto start = kModuleSource.find("std::string FieldWalletModule::" + method + "(");
         LOGOS_ASSERT_TRUE(start != std::string::npos);
@@ -102,6 +102,43 @@ LOGOS_TEST(account_inventory_endpoints_hold_a_verified_read_guard)
         LOGOS_ASSERT_TRUE(body.find("account_persistence_.read()") != std::string::npos);
         LOGOS_ASSERT_TRUE(body.find("account_read.verified") != std::string::npos);
     }
+}
+
+LOGOS_TEST(receive_details_only_read_and_bind_the_answer_to_the_zone)
+{
+    const std::string name = "std::string FieldWalletModule::wallet_get_receive_details(";
+    const auto start = kModuleSource.find(name);
+    LOGOS_ASSERT_TRUE(start != std::string::npos);
+    const auto end = kModuleSource.find("\nstd::string FieldWalletModule::", start + 1);
+    const std::string b = kModuleSource.substr(start, end - start);
+
+    // Owned, public, trusted caller, open wallet.
+    for (const std::string guard : {"isTrustedApprovalCaller(", "if (!wallet_open_)",
+                                    "field::findOwnedAccount(", "\"account_not_public\""})
+        LOGOS_ASSERT_TRUE(b.find(guard) != std::string::npos);
+
+    // Exactly the three official LEZ Core 0.8.1 reads, plus the inventory.
+    std::size_t lez_calls = 0;
+    for (std::size_t at = b.find("lez_core."); at != std::string::npos; at = b.find("lez_core.", at + 1))
+        ++lez_calls;
+    LOGOS_ASSERT_EQ(lez_calls, std::size_t(3));
+    LOGOS_ASSERT_TRUE(b.find("lez_core.get_account_public(lower_id,") != std::string::npos);
+    LOGOS_ASSERT_TRUE(b.find("lez_core.get_balance(lower_id, true,") != std::string::npos);
+    LOGOS_ASSERT_TRUE(b.find("lez_core.get_public_account_initial_key(lower_id,") != std::string::npos);
+    for (const std::string forbidden : {"transfer", "send", "save(", "sign", "beginExecution",
+                                        "persistMutation", "create_account"})
+        LOGOS_ASSERT_TRUE(b.find("lez_core." + forbidden) == std::string::npos &&
+                          b.find(forbidden + "(") == std::string::npos);
+
+    // LEZ Core is asked only with a verified zone, and the answer stands only
+    // if the zone and the wallet are unchanged after the reads.
+    const auto before = b.find("const std::string zone_before = verified_zone_id_;");
+    const auto ask = b.find("if (!zone_before.empty() && !scope_before.empty()) {");
+    const auto after = b.find("verified_zone_id_ == zone_before &&\n        activeWalletScope() == scope_before;");
+    LOGOS_ASSERT_TRUE(before != std::string::npos && ask != std::string::npos && after != std::string::npos);
+    LOGOS_ASSERT_TRUE(before < ask && ask < b.find("lez_core.get_account_public(lower_id,"));
+    LOGOS_ASSERT_TRUE(b.find("reads.key_call_ok = key_error.ok();") < after);
+    LOGOS_ASSERT_TRUE(after < b.find("field::classifyReceiveDetails(reads, lower_id)"));
 }
 
 namespace {

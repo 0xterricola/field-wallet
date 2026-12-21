@@ -13,6 +13,7 @@
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
+#include "receive_details.h"
 #include "wallet_lifecycle_gate.h"
 #include "wallet_display.h"
 #include "wallet_config_schema.h"
@@ -2687,6 +2688,108 @@ std::string FieldWalletModule::wallet_get_balance(
 
     out["syncComplete"] = !sync_incomplete_;
     return diagnosticDump("get_balance", out);
+}
+
+// Receive details for one owned public account: existence, balance and the
+// verified initial public key, read only (receive_details.h). Nothing is
+// signed, stored or sent. Reported only for the verified zone and wallet that
+// held both before and after the reads; absence is never reported because
+// LEZ Core 0.8.1 cannot prove it.
+std::string FieldWalletModule::wallet_get_receive_details(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_receive_details"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_receive_details", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (!account.has_value()) {
+        out["ok"] = false;
+        out["code"] = "account_not_owned";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    // Private accounts have no public state, balance read or initial key here.
+    if (account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_receive_details", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    // The answers belong to this wallet and this verified zone only: LEZ Core
+    // is not asked without one, and nothing is reported if either changed.
+    const std::string scope_before = activeWalletScope();
+    const std::string zone_before = verified_zone_id_;
+
+    field::ReceiveReads reads;
+    if (!zone_before.empty() && !scope_before.empty()) {
+        logos::CallError account_error;
+        reads.account_raw = modules().lez_core.get_account_public(lower_id, &account_error);
+        reads.account_call_ok = account_error.ok();
+
+        logos::CallError balance_error;
+        reads.balance_raw = modules().lez_core.get_balance(lower_id, true, &balance_error);
+        reads.balance_call_ok = balance_error.ok();
+
+        logos::CallError key_error;
+        reads.key_commitment =
+            modules().lez_core.get_public_account_initial_key(lower_id, &key_error);
+        reads.key_call_ok = key_error.ok();
+    }
+
+    reads.zone_verified = !zone_before.empty() && !scope_before.empty() &&
+        wallet_open_ && verified_zone_id_ == zone_before &&
+        activeWalletScope() == scope_before;
+
+    const field::ReceiveDetails details = field::classifyReceiveDetails(reads, lower_id);
+    out = field::receiveDetailsToJson(details, lower_id, zone_before);
+    out["syncComplete"] = !sync_incomplete_;
+    return diagnosticDump("get_receive_details", out);
 }
 
 std::string FieldWalletModule::wallet_create_public_account()

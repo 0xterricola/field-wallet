@@ -76,6 +76,12 @@ Item {
         property bool sendReviewBusy: false
         property string sendReviewError: ""
         property string sendFeeReviewJson: ""
+        property string receiveDetailsJson: ""
+        property int receiveRequests: 0
+        property int receiveClears: 0
+        property string lastReceiveAccount: ""
+        function refreshReceiveDetails(id) { receiveRequests++; lastReceiveAccount = id }
+        function clearReceiveDetails() { receiveClears++; receiveDetailsJson = "" }
         property int walletExecutes: 0
         property string lastExecuteAttempt: ""
         property string lastExecuteRequest: ""
@@ -346,7 +352,7 @@ Item {
             try {
                 compare(label.text, "Public account address")
                 compare(dialog.displayedAddress, "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB")
-                compare(copy.text, "Copy address")
+                compare(copy.text, "Copy account address")
                 verify(guidance.text.indexOf("ordinary public transfers") >= 0)
                 verify(copy.enabled)
                 dialog.accountKind = "private"
@@ -360,6 +366,123 @@ Item {
             }
             tryCompare(dialog, "opened", false)
             compare(copy.text, "Copy identifier")
+        }
+
+        readonly property string receiveKeyedId:
+            "05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809"
+        function receiveReply(state, extra) {
+            var r = {accountId: receiveKeyedId, state: state, zoneId: "cc".repeat(32), exists: true}
+            for (var k in extra) r[k] = extra[k]
+            return JSON.stringify(r)
+        }
+        function openReceive() {
+            var dialog = findChild(view, "receiveDialog")
+            fakeBackend.receiveRequests = 0
+            fakeBackend.receiveClears = 0
+            dialog.accountKind = "public"
+            dialog.accountId = receiveKeyedId
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            return dialog
+        }
+        function test_receiveShowsVerifiedDetailsAndKeepsAddressPrimary() {
+            var dialog = openReceive()
+            var status = findChild(view, "receiveAccountStatus")
+            var copy = findChild(view, "receiveCopyButton")
+            var key = findChild(view, "receiveCopyInitialKeyButton")
+            var section = findChild(view, "receiveInitialKeySection")
+            try {
+                compare(fakeBackend.receiveRequests, 1)
+                compare(fakeBackend.lastReceiveAccount, receiveKeyedId)
+                compare(copy.text, "Copy account address")
+                verify(!section.visible)
+                fakeBackend.receiveDetailsJson = receiveReply("loading", {})
+                verify(status.text.indexOf("Checking") === 0)
+
+                fakeBackend.receiveDetailsJson = receiveReply("known_zero",
+                    {balance: "0", initialKey: "00" + "07".repeat(32)})
+                verify(status.text.indexOf("exists on the verified network") > 0)
+                verify(section.visible)
+                compare(key.text, "Copy verified initial public key")
+                mouseClick(key)
+                compare(key.text, "Copied initial public key")
+                // The address stays the primary action and is unchanged.
+                compare(dialog.displayedAddress, view.base58FromAccountHex(receiveKeyedId))
+                verify(copy.enabled)
+
+                fakeBackend.receiveDetailsJson = receiveReply("funded",
+                    {balance: "1200", initialKey: "00" + "07".repeat(32)})
+                compare(status.text, "Balance · " + view.formatBaseUnits("1200"))
+
+                // Unknown: never "missing", no balance; the key needs a zone.
+                fakeBackend.receiveDetailsJson = receiveReply("unknown",
+                    {code: "existence_ambiguous", exists: false})
+                verify(status.text.indexOf("unknown") > 0)
+                verify(status.text.indexOf("does not say this account is missing") > 0)
+                verify(findChild(view, "receiveRefreshButton").visible)
+                verify(!section.visible)
+                fakeBackend.receiveDetailsJson = JSON.stringify({accountId: receiveKeyedId,
+                    state: "unknown", code: "zone_unverified", initialKey: "00" + "07".repeat(32)})
+                verify(status.text.indexOf("network is verified") > 0)
+                verify(!section.visible)
+                fakeBackend.receiveDetailsJson = JSON.stringify({accountId: receiveKeyedId,
+                    state: "unavailable", code: "receive_details_malformed"})
+                compare(status.text, "Account details unavailable right now.")
+            } finally {
+                dialog.close()
+            }
+            tryCompare(dialog, "opened", false)
+            verify(fakeBackend.receiveClears >= 1)
+            compare(fakeBackend.receiveDetailsJson, "")
+        }
+        function test_receiveNeverShowsDetailsForAnotherAccountOrInPrivacyMode() {
+            var dialog = openReceive()
+            var status = findChild(view, "receiveAccountStatus")
+            var section = findChild(view, "receiveInitialKeySection")
+            try {
+                // A reply naming another account is not shown.
+                fakeBackend.receiveDetailsJson = JSON.stringify({accountId: "aa".repeat(32),
+                    state: "funded", balance: "5", zoneId: "cc".repeat(32),
+                    initialKey: "00" + "07".repeat(32)})
+                compare(dialog.details, null)
+                verify(!section.visible)
+
+                fakeBackend.receiveDetailsJson = receiveReply("funded",
+                    {balance: "5", initialKey: "00" + "07".repeat(32)})
+                verify(section.visible)
+
+                // Privacy Mode clears and hides; turning it off asks again.
+                var clears = fakeBackend.receiveClears
+                view.privacyMode = true
+                verify(fakeBackend.receiveClears > clears)
+                compare(fakeBackend.receiveDetailsJson, "")
+                fakeBackend.receiveDetailsJson = receiveReply("funded",
+                    {balance: "5", initialKey: "00" + "07".repeat(32)})   // late reply
+                compare(dialog.details, null)
+                verify(!section.visible)
+                compare(status.text, "Account details hidden in Privacy Mode")
+                var requests = fakeBackend.receiveRequests
+                view.privacyMode = false
+                compare(fakeBackend.receiveRequests, requests + 1)
+
+                // Another account: cleared, and asked for the new one.
+                clears = fakeBackend.receiveClears
+                dialog.accountId = "aa".repeat(32)
+                verify(fakeBackend.receiveClears > clears)
+                compare(fakeBackend.lastReceiveAccount, "aa".repeat(32))
+                compare(dialog.details, null)
+
+                // Private accounts: no details request, no key.
+                requests = fakeBackend.receiveRequests
+                dialog.accountKind = "private"
+                compare(fakeBackend.receiveRequests, requests)
+                compare(dialog.details, null)
+                verify(!findChild(view, "receiveAccountStatus").visible)
+            } finally {
+                view.privacyMode = false
+                dialog.close()
+            }
+            tryCompare(dialog, "opened", false)
         }
 
         function test_privateActionAvailableWithExistingPublicAccount() {

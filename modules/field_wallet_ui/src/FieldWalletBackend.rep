@@ -78,6 +78,15 @@ class FieldWalletBackend
     PROP(QString sendReviewUnresolvedJson READONLY)
     PROP(QString sendExecuteOutcome READONLY)
 
+    // Receive details of the selected public account, compact JSON:
+    // {"accountId", "state", ...} with state loading | funded | known_zero |
+    // unknown | unavailable. funded and known_zero carry "balance" and
+    // "zoneId"; "initialKey" is present only when it derives "accountId" in
+    // that verified zone. Confirmed absence is never reported: LEZ Core 0.8.1
+    // cannot prove it. Cleared on account, wallet or zone changes and by
+    // clearReceiveDetails(), and a late reply never restores it.
+    PROP(QString receiveDetailsJson READONLY)
+
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
     PROP(QString approvalError READONLY)
@@ -99,6 +108,8 @@ class FieldWalletBackend
     SLOT(void renameAccount(QString accountId, QString displayName))
     SLOT(void createPublicAccount())
     SLOT(void createPrivateAccount())
+    SLOT(void refreshReceiveDetails(QString accountId))
+    SLOT(void clearReceiveDetails())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))
