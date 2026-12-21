@@ -103,6 +103,7 @@ public slots:
     void cancelPendingWalletTransaction(
         qulonglong requestId) override;
     void refreshPendingWalletTransactions() override;
+    void syncPrivateBalance() override;
     void refreshApprovals() override;
     void refreshExecutionAvailability() override;
     void rejectTransaction(qulonglong requestId) override;

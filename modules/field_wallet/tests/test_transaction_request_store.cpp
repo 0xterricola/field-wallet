@@ -662,3 +662,56 @@ LOGOS_TEST(approval_policy_excludes_completed_requests) {
     request.status = field::TransactionRequestStatus::ExecutionFailed;
     LOGOS_ASSERT_FALSE(field::isPendingProviderApproval(request));
 }
+
+
+LOGOS_TEST(wallet_shielding_request_restores_without_execution) {
+    field::TransactionRequestStore store;
+    const auto id = store.createWalletShieldingTransfer(
+        std::string(64, 'a'), std::string(64, 'b'),
+        "e8030000000000000000000000000000", "/test/wallet");
+
+    LOGOS_ASSERT_TRUE(id.has_value());
+    const auto request = store.find(*id);
+    LOGOS_ASSERT_TRUE(request.has_value());
+    LOGOS_ASSERT_TRUE(field::isValidWalletShieldingRequest(*request));
+    LOGOS_ASSERT_TRUE(request->origin == field::TransactionOrigin::Wallet);
+    LOGOS_ASSERT_TRUE(request->kind ==
+        field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer);
+    LOGOS_ASSERT_TRUE(request->signing_source == field::SigningSource::Software);
+    LOGOS_ASSERT_FALSE(field::isValidWalletExecutionRequest(*request));
+
+    field::TransactionRequestStore restored;
+    LOGOS_ASSERT_TRUE(restored.restore(*request));
+    LOGOS_ASSERT_TRUE(restored.find(*id).has_value());
+}
+
+LOGOS_TEST(wallet_shielding_request_rejects_invalid_fields) {
+    field::TransactionRequestStore store;
+    const std::string sender(64, 'a');
+    const std::string recipient(64, 'b');
+    const std::string amount = "e8030000000000000000000000000000";
+
+    LOGOS_ASSERT_FALSE(store.createWalletShieldingTransfer(
+        sender, sender, amount, "/test/wallet").has_value());
+    LOGOS_ASSERT_FALSE(store.createWalletShieldingTransfer(
+        sender, recipient, std::string(32, '0'), "/test/wallet").has_value());
+    LOGOS_ASSERT_FALSE(store.createWalletShieldingTransfer(
+        sender, "invalid", amount, "/test/wallet").has_value());
+    LOGOS_ASSERT_FALSE(store.createWalletShieldingTransfer(
+        sender, recipient, amount, "").has_value());
+
+    const auto id = store.createWalletShieldingTransfer(
+        sender, recipient, amount, "/test/wallet");
+    LOGOS_ASSERT_TRUE(id.has_value());
+    auto request = *store.find(*id);
+
+    request.signing_source = field::SigningSource::Keycard;
+    LOGOS_ASSERT_FALSE(field::isValidWalletShieldingRequest(request));
+    field::TransactionRequestStore restored;
+    LOGOS_ASSERT_FALSE(restored.restore(request));
+
+    request.signing_source = field::SigningSource::Software;
+    request.account_kind = field::AccountKind::Private;
+    LOGOS_ASSERT_FALSE(field::isValidWalletShieldingRequest(request));
+    LOGOS_ASSERT_FALSE(restored.restore(request));
+}

@@ -161,6 +161,24 @@ void rememberWalletAccount(
         accountKind);
 }
 
+// True only when LEZ Core's account inventory, as last loaded, lists
+// `accountId` as one of this wallet's private accounts.
+bool isOwnedPrivateAccount(const QString& accountsJson, const QString& accountId)
+{
+    const QJsonDocument inventory = QJsonDocument::fromJson(accountsJson.toUtf8());
+    if (!inventory.isArray())
+        return false;
+    for (const QJsonValue& value : inventory.array()) {
+        const QJsonObject account = value.toObject();
+        if (account.value(QStringLiteral("accountId")).toString().toLower() ==
+                accountId.toLower() &&
+            account.value(QStringLiteral("accountKind")).toString() ==
+                QStringLiteral("private"))
+            return true;
+    }
+    return false;
+}
+
 QString resultCode(
     const QJsonObject& object,
     const QString& fallback)
@@ -1807,6 +1825,8 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
         QStringLiteral("destinationAccountId")).toString().toLower();
     const QString expectedAmount = listedEntry.value(
         QStringLiteral("amountLe16Hex")).toString().toLower();
+    const QString expectedKind = listedEntry.value(
+        QStringLiteral("kind")).toString();
     const QString expectedSigner = listedEntry.value(
         QStringLiteral("signingSource")).toString();
 
@@ -1827,7 +1847,7 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
         .wallet_get_transaction_statusAsyncResult(
             requestId,
             [this, requestId, contextValid, expectedAccount,
-             expectedRecipient, expectedAmount, expectedSigner](
+             expectedRecipient, expectedAmount, expectedSigner, expectedKind](
                 logos::AsyncResult<QString> outcome) {
 
                 if (!contextValid())
@@ -1850,7 +1870,8 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
                     status.value(QStringLiteral("amountLe16Hex"))
                         .toString().toLower() == expectedAmount &&
                     status.value(QStringLiteral("signingSource"))
-                        .toString() == expectedSigner;
+                        .toString() == expectedSigner &&
+                    status.value(QStringLiteral("kind")).toString() == expectedKind;
 
                 if (!valid) {
                     setSendCancelError(QStringLiteral(
@@ -1903,6 +1924,61 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
                         Timeout(30000));
             },
             Timeout(30000));
+}
+
+void FieldWalletBackend::syncPrivateBalance()
+{
+    if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
+        walletBusy() || walletSwitchBusy() || accountBusy() ||
+        sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
+        sendExecuteBusy() ||
+        accountKind() != QStringLiteral("private") ||
+        accountId().isEmpty() || storagePath().isEmpty())
+        return;
+
+    invalidateSendPreparation();
+    setWalletError(QString());
+
+    const QString expectedAccount = accountId();
+    const QString expectedStorage = storagePath();
+
+    setAccountBusy(true);
+
+    // Incremental synchronization only: LEZ Core scans new blocks for this
+    // wallet's private state; nothing is restored or rescanned.
+    m_logos->field_wallet.wallet_syncAsyncResult(
+        expectedStorage,
+        [this, expectedAccount, expectedStorage](logos::AsyncResult<QString> outcome) {
+            if (storagePath() != expectedStorage ||
+                accountId() != expectedAccount) {
+                setWalletError(QStringLiteral(
+                    "Wallet context changed during synchronization. Sync again."));
+                setAccountBusy(false);
+                return;
+            }
+
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result)) {
+                setWalletError(QStringLiteral(
+                    "Private balance synchronization could not be verified. "
+                    "The displayed balance may be stale."));
+                setAccountBusy(false);
+                return;
+            }
+
+            if (!result.value(QStringLiteral("ok")).toBool(false) ||
+                !result.value(QStringLiteral("syncComplete")).toBool(false)) {
+                setWalletError(QStringLiteral(
+                    "Private balance synchronization failed; displayed balance may be stale: ") +
+                    resultCode(result, QStringLiteral("unknown error")));
+                setAccountBusy(false);
+                return;
+            }
+
+            loadAccountsAndBalance(expectedAccount);
+            setAccountBusy(false);
+        },
+        Timeout(22 * 60 * 1000));
 }
 
 void FieldWalletBackend::refreshPendingWalletTransactions()
@@ -1988,6 +2064,14 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     const QJsonValue id = request.value(
                         QStringLiteral("requestId"));
 
+                    const QString kind = request.value(
+                        QStringLiteral("kind")).toString();
+                    const bool shielding =
+                        kind == QStringLiteral("public_to_owned_private_native_transfer");
+
+                    if (!shielding && kind != QStringLiteral("public_native_transfer"))
+                        continue;
+
                     auto isHex = [](const QString& text, int length) {
                         if (text.size() != length)
                             return false;
@@ -2004,6 +2088,8 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     if (sender != expectedAccount ||
                         !isHex(sender, 64) ||
                         !isHex(recipient, 64) ||
+                        (shielding && (sender == recipient ||
+                            signer != QStringLiteral("software"))) ||
                         !isHex(amount, 32) ||
                         amount == QString(32, QChar('0')) ||
                         (signer != QStringLiteral("software") &&
@@ -2024,6 +2110,10 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     QJsonObject display = request;
                     display.insert(QStringLiteral("requestId"),
                                    QString::number(requestId));
+                    // Keep a request whose recipient no longer matches its
+                    // route visible for cancellation, but never for review.
+                    display.insert(QStringLiteral("routeMismatch"),
+                        shielding != isOwnedPrivateAccount(accountsJson(), recipient));
                     selected.append(display);
                 }
 
@@ -2160,18 +2250,21 @@ void FieldWalletBackend::prepareWalletSend(
     const QString expectedRecipient = recipientId.toLower();
     const QString expectedAmount = *amount;
 
+    // A recipient that is one of this wallet's own private accounts is a
+    // shielding transfer; the core re-checks both account kinds itself.
+    const bool shielding = isOwnedPrivateAccount(accountsJson(), expectedRecipient);
+    const QString expectedKind = shielding
+        ? QStringLiteral("public_to_owned_private_native_transfer")
+        : QStringLiteral("public_native_transfer");
+
     const QString expectedStorage = storagePath();
     const quint64 expectedGeneration = m_sendContextGeneration;
 
     setSendBusy(true);
 
-    m_logos->field_wallet
-        .wallet_prepare_public_transferAsyncResult(
-            expectedSender,
-            expectedRecipient,
-            expectedAmount,
+    const std::function<void(logos::AsyncResult<QString>)> onPrepared =
             [this, expectedSender, expectedRecipient,
-             expectedAmount, expectedStorage,
+             expectedAmount, expectedKind, expectedStorage,
              expectedGeneration](
                 logos::AsyncResult<QString> outcome) {
 
@@ -2240,7 +2333,7 @@ void FieldWalletBackend::prepareWalletSend(
                         requestId,
                         [this, expectedSender,
                          expectedRecipient, expectedAmount,
-                         expectedStorage, requestId,
+                         expectedKind, expectedStorage, requestId,
                          expectedGeneration](
                             logos::AsyncResult<QString> response) {
 
@@ -2279,7 +2372,9 @@ void FieldWalletBackend::prepareWalletSend(
                             const QJsonValue statusId =
                                 status.value(QStringLiteral("requestId"));
 
-                            if (!statusId.isDouble() ||
+                            if (status.value(QStringLiteral("kind")).toString()
+                                    != expectedKind ||
+                                !statusId.isDouble() ||
                                 statusId.toDouble() !=
                                     static_cast<double>(requestId) ||
                                 status.value(
@@ -2321,6 +2416,8 @@ void FieldWalletBackend::prepareWalletSend(
                             verified.insert(
                                 QStringLiteral("status"),
                                 QStringLiteral("pending"));
+                            verified.insert(
+                                QStringLiteral("kind"), expectedKind);
 
                             m_sendPreparedForContext = true;
 
@@ -2333,8 +2430,16 @@ void FieldWalletBackend::prepareWalletSend(
                             setSendBusy(false);
                         },
                         Timeout(30000));
-            },
-            Timeout(30000));
+            };
+
+    if (shielding)
+        m_logos->field_wallet.wallet_prepare_shielding_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(30000));
+    else
+        m_logos->field_wallet.wallet_prepare_public_transferAsyncResult(
+            expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(30000));
 }
 
 namespace {
@@ -2590,6 +2695,8 @@ void FieldWalletBackend::reconcileWalletReview(
                 // Pending: nothing was sent. Review controls come back only
                 // for the same eligible request in the same context.
                 const bool eligible =
+                    status.value(QStringLiteral("kind")) ==
+                        expected.value(QStringLiteral("kind")) &&
                     status.value(QStringLiteral("signingSource")).toString() ==
                         QStringLiteral("software") &&
                     status.value(QStringLiteral("accountId")).toString().toLower() ==
@@ -2626,6 +2733,7 @@ void FieldWalletBackend::refreshExecutionAvailability()
     // Only explicit booleans true with no blocker permit confirmation.
     QJsonObject status;
     if (!parseObject(m_logos->field_wallet.wallet_status(), status)) {
+        setWalletShieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
@@ -2641,12 +2749,17 @@ void FieldWalletBackend::refreshExecutionAvailability()
     if (status.value(QStringLiteral("ok")) != QJsonValue(true) ||
         !value.isObject() || !submission.isBool() || !policy.isBool() ||
         !blockerValue.isString()) {
+        setWalletShieldingAvailable(false);
         setWalletExecutionAvailable(false);
         setWalletExecutionBlocker(QStringLiteral("execution_status_unavailable"));
         return;
     }
 
     const bool available = submission.toBool() && policy.toBool() && blocker.isEmpty();
+    // Shielding needs its own explicit true on top of general availability.
+    setWalletShieldingAvailable(
+        available &&
+        execution.value(QStringLiteral("shieldingSubmissionEnabled")) == QJsonValue(true));
     setWalletExecutionAvailable(available);
     if (available)
         setWalletExecutionBlocker(QString());
@@ -2758,6 +2871,18 @@ void FieldWalletBackend::executeWalletSend(
         return;
     }
 
+    const QString route = prepared.value(QStringLiteral("kind")).toString();
+    const bool shieldingRoute =
+        route == QStringLiteral("public_to_owned_private_native_transfer");
+
+    if (route != QStringLiteral("public_native_transfer") &&
+        !(shieldingRoute && walletShieldingAvailable() &&
+          isOwnedPrivateAccount(accountsJson(),
+              prepared.value(QStringLiteral("destinationAccountId")).toString()))) {
+        refuse(QStringLiteral("execution_route_unsupported"));
+        return;
+    }
+
     QJsonObject review;
     if (!parseObject(sendFeeReviewJson(), review) ||
         review.value(QStringLiteral("requestId")).toString() !=
@@ -2862,7 +2987,8 @@ void FieldWalletBackend::executeWalletSend(
                     refreshPendingWalletTransactions();
                 }
             },
-            Timeout(180000));
+            // Shielding proves inside LEZ Core, which can take minutes.
+            Timeout(shieldingRoute ? 20 * 60 * 1000 : 180000));
 }
 
 void FieldWalletBackend::resumePendingWalletSend(
@@ -2951,7 +3077,14 @@ void FieldWalletBackend::resumePendingWalletSend(
                     return true;
                 };
 
-                if (!id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
+                const QString kind = status.value(QStringLiteral("kind")).toString();
+                const bool shielding =
+                    kind == QStringLiteral("public_to_owned_private_native_transfer");
+
+                if ((!shielding && kind != QStringLiteral("public_native_transfer")) ||
+                    shielding != isOwnedPrivateAccount(accountsJson(), recipient) ||
+                    (shielding && sender == recipient) ||
+                    !id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||
                     !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
                     status.value(QStringLiteral("signingSource")).toString() !=
@@ -2969,6 +3102,7 @@ void FieldWalletBackend::resumePendingWalletSend(
                 verified.insert(QStringLiteral("amountLe16Hex"), amount);
                 verified.insert(QStringLiteral("signingSource"), QStringLiteral("software"));
                 verified.insert(QStringLiteral("status"), QStringLiteral("pending"));
+                verified.insert(QStringLiteral("kind"), kind);
                 verified.insert(QStringLiteral("resumed"), true);
 
                 // The journal shows it Pending: any earlier unanswered

@@ -706,6 +706,10 @@ Rectangle {
     // on every execution whatever the UI shows.
     readonly property bool submissionEnabled:
         !!(backend && backend.walletExecutionAvailable === true)
+    // Shielding needs its own explicit capability on top of submission.
+    readonly property bool shieldingSubmissionEnabled:
+        submissionEnabled &&
+        !!(backend && backend.walletShieldingAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -763,10 +767,11 @@ Rectangle {
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
         case "fee_exceeds_ceiling":
             text = "The maximum fee is above the wallet's fee limit. Nothing was sent."; break
+        case "fee_review_cap_below_reserve":
+            text = "The network fee is now above the maximum fee you approved. Nothing was sent. Review the fee again to see and approve the current fee."; break
         case "insufficient_balance_for_fee":
         case "fee_review_insufficient_funds":
         case "fee_review_payer_cannot_fund":
-        case "fee_review_cap_below_reserve":
             text = "Your balance does not cover the amount plus the maximum fee. Nothing was sent."; break
         case "balance_unavailable":
             text = "Your balance could not be read, so nothing was sent."; break
@@ -1275,6 +1280,15 @@ Rectangle {
                                 MenuItem {
                                     text: "Refresh accounts"
                                     onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
+                                }
+                                MenuItem {
+                                    objectName: "syncPrivateBalanceItem"
+                                    text: "Sync private balance"
+                                    visible: root.liveAccountKind === "private"
+                                    height: visible ? implicitHeight : 0
+                                    enabled: root.accountControlsEnabled
+                                        && !!root.backend && !!root.backend.syncPrivateBalance
+                                    onTriggered: root.backend.syncPrivateBalance()
                                 }
                             }
                         }
@@ -4664,6 +4678,7 @@ Text {
                 var result = JSON.parse(root.backend.sendPreparedJson)
                 return result.status === "pending"
                     && result.signingSource === "software"
+                    && result.kind === expectedTransferKind
                     && result.accountId === accountId.toLowerCase()
                     && result.destinationAccountId === sendRecipient.text.trim().toLowerCase()
                     ? result : null
@@ -4708,7 +4723,9 @@ Text {
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
-            return "Recipient · " + preparedTransaction.destinationAccountId
+            return (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                    ? "Route · Shield to your own private account\n" : "")
+                + "Recipient · " + preparedTransaction.destinationAccountId
                 + "\nAmount · " + root.formatBaseUnits(
                     root.le16ToDecimal(preparedTransaction.amountLe16Hex))
                 + "\nNetwork · " + root.sendNetworkLabel
@@ -4718,14 +4735,19 @@ Text {
         }
 
         // Explicit confirmation is offered only for a wallet-owned,
-        // software-signed public transfer with a valid review of this exact
-        // request, while the core reports both execution gates open.
+        // software-signed public transfer, or shielding into an owned private
+        // account while the core reports that capability, with a valid
+        // review of this exact request and both execution gates open.
         readonly property bool canConfirm:
             !!root.backend
             && root.executionRouteSupported(
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
             && preparedTransaction !== null
+            && (preparedTransaction.kind === "public_native_transfer"
+                || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                    && ownedPrivateRecipient
+                    && root.shieldingSubmissionEnabled))
             && feeReview !== null
             && feeReview.kind === "public"
             && confirmationSummary.length > 0
@@ -4793,6 +4815,27 @@ Text {
 
         readonly property bool recipientValid:
             /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())
+
+        // One of this wallet's own private accounts, by the loaded account
+        // inventory. Sending to it is shielding; the core re-checks it.
+        readonly property bool ownedPrivateRecipient: {
+            if (!recipientValid || !root.backend || !root.backend.accountsJson)
+                return false
+            var recipient = sendRecipient.text.trim().toLowerCase()
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return Array.isArray(accounts) && accounts.some(function(account) {
+                    return String(account.accountId).toLowerCase() === recipient
+                        && account.accountKind === "private"
+                })
+            } catch (error) {
+                return false
+            }
+        }
+
+        readonly property string expectedTransferKind: ownedPrivateRecipient
+            ? "public_to_owned_private_native_transfer"
+            : "public_native_transfer"
 
         readonly property bool amountValid: {
             var value = sendAmount.text.trim()
@@ -4945,8 +4988,10 @@ Text {
 
                         Button {
                             objectName: "resumePendingButton"
-                            text: "Review and confirm"
+                            text: modelData.kind === "public_to_owned_private_native_transfer"
+                                ? "Review shielding" : "Review and confirm"
                             visible: modelData.signingSource === "software"
+                                && modelData.routeMismatch !== true
                                 && !sendDialog.requestReviewBlocked(modelData.requestId)
                             enabled: !!root.backend
                                 && !!root.backend.resumePendingWalletSend
@@ -5039,6 +5084,18 @@ Text {
                 }
 
                 Text {
+                    objectName: "sendShieldingNotice"
+                    Layout.fillWidth: true
+                    visible: sendDialog.ownedPrivateRecipient
+                    text: root.shieldingSubmissionEnabled
+                        ? "Shield funds into your own private account. Review the fee before confirming."
+                        : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled in this build."
+                    color: root.violet
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
                     Layout.fillWidth: true
                     visible: sendRecipient.text.length > 0
                         && !sendDialog.recipientValid
@@ -5081,8 +5138,11 @@ Text {
                 }
 
                 Text {
+                    objectName: "sendReviewRecipient"
                     Layout.fillWidth: true
-                    text: sendRecipient.text.trim()
+                    text: (sendDialog.ownedPrivateRecipient
+                        ? "Owned private account · " : "")
+                        + sendRecipient.text.trim()
                     color: root.primary
                     font.pixelSize: 11
                     wrapMode: Text.WrapAnywhere

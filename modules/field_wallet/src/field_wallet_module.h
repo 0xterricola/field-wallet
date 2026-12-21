@@ -64,6 +64,9 @@ public:
     /// List accounts owned by the underlying LEZ wallet for Field Wallet UI.
     std::string wallet_list_accounts();
 
+    /// Sync the open wallet's private state to the current chain height.
+    std::string wallet_sync(const std::string& expected_storage_path);
+
     /// Read the balance of one account owned by this wallet for Field Wallet UI.
     std::string wallet_get_balance(
         const std::string& account_id);
@@ -84,6 +87,12 @@ public:
     std::string provider_get_balance(const std::string& account_id);
 
     /// Prepare a wallet-owned public native transfer without executing it.
+    // Prepare a public-to-owned-private native transfer without submission.
+    std::string wallet_prepare_shielding_transfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
     std::string wallet_prepare_public_transfer(
         const std::string& account_id,
         const std::string& destination_account_id,

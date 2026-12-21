@@ -2,14 +2,14 @@
 
 // Execution eligibility policy (fail closed).
 //
-// The only transactions Field may ever submit are wallet-originated,
-// software-signed transfers from a public account to a public account
-// (lez_core transfer_public). Everything else is refused before any
-// execution-related LEZ call, including the fee re-check dry run:
+// Eligible native routes are wallet-originated software transfers
+// from public accounts to public accounts or owned private accounts.
+// All other native routes are refused before execution-related LEZ
+// calls, including the fee re-check dry run:
 //
 //   - provider (dApp) execution, from either execution entry point;
 //   - Keycard execution, by entry point or by persisted signing source;
-//   - private routes (deshielded, shielded, private-to-private);
+//   - private-source routes (deshielded, private-to-private);
 //   - any transaction kind not listed in supportedExecutionRoute(),
 //     including values this build does not know.
 //
@@ -27,6 +27,9 @@
 
 namespace field {
 
+// Wallet-owned shielding is eligible for guarded testnet execution.
+inline constexpr bool kShieldingSubmissionEnabled = true;
+
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.
 inline bool supportedExecutionRoute(TransactionRequestKind kind)
@@ -35,9 +38,10 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
     case TransactionRequestKind::PublicNativeTransfer:
         return true;
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
-    case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return false;
+    case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+        return kShieldingSubmissionEnabled;
     }
     return false;
 }
@@ -63,6 +67,10 @@ inline const char* executionEligibilityError(
     if (!supportedExecutionRoute(request.kind) ||
         request.account_kind != AccountKind::Public)
         return "execution_route_unsupported";
+
+    if (request.kind == TransactionRequestKind::PublicToOwnedPrivateNativeTransfer)
+        return isValidWalletShieldingRequest(request)
+            ? nullptr : "wallet_request_invalid";
 
     return nullptr;
 }

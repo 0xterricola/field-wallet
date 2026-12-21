@@ -160,6 +160,66 @@ public:
     }
 
     std::optional<std::uint64_t>
+    createWalletShieldingTransfer(
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (!writable())
+            return std::nullopt;
+
+        TransactionRequest proposed;
+        proposed.origin = TransactionOrigin::Wallet;
+        proposed.wallet_storage_path = wallet_storage_path;
+        proposed.kind =
+            TransactionRequestKind::PublicToOwnedPrivateNativeTransfer;
+        proposed.account_kind = AccountKind::Public;
+        proposed.signing_source = SigningSource::Software;
+        proposed.account_id = account_id;
+        proposed.destination_account_id = destination_account_id;
+        proposed.amount_le16_hex = amount_le16_hex;
+
+        if (!isValidWalletShieldingRequest(proposed))
+            return std::nullopt;
+
+        if (const auto blocking =
+                equivalentUnresolvedLocked(store_, proposed, 0)) {
+            if (equivalent_unresolved)
+                *equivalent_unresolved = blocking;
+            return std::nullopt;
+        }
+
+        for (const auto& request : store_.all()) {
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.kind == proposed.kind &&
+                request.account_kind == proposed.account_kind &&
+                request.account_id == account_id &&
+                request.destination_account_id == destination_account_id &&
+                request.amount_le16_hex == amount_le16_hex &&
+                request.signing_source == SigningSource::Software &&
+                request.wallet_storage_path == wallet_storage_path) {
+                return request.id;
+            }
+        }
+
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createWalletShieldingTransfer(
+            account_id, destination_account_id, amount_le16_hex,
+            wallet_storage_path);
+
+        if (!id.has_value() || !repository_->save(candidate))
+            return std::nullopt;
+
+        store_ = std::move(candidate);
+        return id;
+    }
+
+    std::optional<std::uint64_t>
     createWalletPublicTransfer(
         const std::string& account_id,
         const std::string& destination_account_id,
