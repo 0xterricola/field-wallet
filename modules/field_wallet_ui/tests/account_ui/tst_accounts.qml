@@ -456,6 +456,48 @@ Item {
             receive.forceActiveFocus(Qt.MouseFocusReason)
             verify(button.border.width < 2)
         }
+        function test_menusUseFieldDarkStatesAndKeyboardFocus() {
+            var add = findChild(view, "addAccountButton")
+            add.forceActiveFocus(Qt.TabFocusReason)
+            compare(add.background.border.width, 2)
+            verify(Qt.colorEqual(add.background.border.color, view.cyan))
+            findChild(view, "receiveButton").forceActiveFocus(Qt.MouseFocusReason)
+            add.forceActiveFocus(Qt.MouseFocusReason)
+            compare(add.background.border.width, 1)
+            var menu = findChild(view, "addAccountMenu")
+            menu.open()
+            tryCompare(menu, "opened", true)
+            verify(Qt.colorEqual(menu.background.color, view.panel))
+            var item = findChild(view, "createPublicAccountAction")
+            verify(Qt.colorEqual(item.background.color, "transparent"))
+            mouseMove(item, item.width / 2, item.height / 2)
+            tryVerify(function() { return item.hovered || item.highlighted })
+            verify(Qt.colorEqual(item.background.color, "#203850"))   // fieldTheme.hover, never a light fill
+            verify(Qt.colorEqual(item.contentItem.color, view.primary))
+            // Arrow keys move a cyan focus ring through the menu.
+            mouseMove(view, 2, 2)
+            keyClick(Qt.Key_Down)
+            var focused = null
+            tryVerify(function() {
+                for (var i = 0; i < menu.count; ++i)
+                    if (menu.itemAt(i).activeFocus) { focused = menu.itemAt(i); return true }
+                return false
+            })
+            compare(focused.background.border.width, 1)
+            verify(Qt.colorEqual(focused.background.border.color, view.cyan))
+            verify(Qt.colorEqual(focused.background.color, "#203850"))
+            menu.close()
+            tryCompare(menu, "opened", false)
+            compare(fakeBackend.publicCreates, 0)
+            // The selected account carries the check mark.
+            var accounts = findChild(view, "accountMenu")
+            accounts.open()
+            tryCompare(accounts, "opened", true)
+            verify(accounts.itemAt(0).checked)
+            verify(accounts.itemAt(0).indicator.visible)
+            compare(accounts.itemAt(0).indicator.text, "✓")
+            accounts.close()
+        }
         function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
             var panel = findChild(view, "accountSummaryPanel")
             var identity = findChild(view, "accountSummaryIdentity")

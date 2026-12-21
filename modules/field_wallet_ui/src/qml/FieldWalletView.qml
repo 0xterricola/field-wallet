@@ -28,6 +28,63 @@ Rectangle {
         readonly property color violet: "#9c7cff"
     }
 
+    // Menus draw their own dark states: host Qt styles must never supply a
+    // light hover fill. Keyboard focus adds a cyan ring.
+    component FieldMenu: Menu {
+        padding: 5
+        background: Rectangle {
+            implicitWidth: 200
+            radius: 10
+            color: root.panel
+            border.width: 1
+            border.color: root.line
+        }
+    }
+
+    component FieldMenuItem: MenuItem {
+        id: entry
+        hoverEnabled: true
+        leftPadding: entry.checkable ? 32 : 12
+        rightPadding: 12
+        topPadding: 10
+        bottomPadding: 10
+        background: Rectangle {
+            implicitHeight: 36
+            radius: 6
+            color: !entry.enabled ? "transparent"
+                : entry.down ? fieldTheme.selection
+                : entry.highlighted || entry.hovered || entry.activeFocus
+                    ? fieldTheme.hover : "transparent"
+            // Menus focus items by keyboard with varying reasons; activeFocus
+            // is the reliable cue for the ring.
+            border.width: entry.enabled && entry.activeFocus ? 1 : 0
+            border.color: root.cyan
+        }
+        contentItem: Text {
+            text: entry.text
+            color: entry.enabled ? root.primary : root.secondary
+            font: entry.font
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+        indicator: Text {
+            x: 12
+            y: (entry.height - height) / 2
+            visible: entry.checkable && entry.checked
+            text: "✓"
+            color: entry.enabled ? root.cyan : root.secondary
+            font.pixelSize: 14
+        }
+    }
+
+    component FieldMenuSeparator: MenuSeparator {
+        contentItem: Rectangle {
+            implicitHeight: 1
+            color: root.line
+        }
+    }
+
     // Dashboard action: Field's dark fill, hover and press states, and a cyan
     // ring for keyboard focus. Space and Return activate it.
     component DashboardActionTile: Button {
@@ -1567,7 +1624,7 @@ Rectangle {
                                 radius: 8
                             }
 
-                            Menu {
+                            FieldMenu {
                                 id: accountMenu
                                 popupType: Popup.Item
                                 objectName: "accountMenu"
@@ -1582,7 +1639,7 @@ Rectangle {
 
                                 Instantiator {
                                     model: root.accounts
-                                    delegate: MenuItem {
+                                    delegate: FieldMenuItem {
                                         required property var modelData
                                         text: (modelData.name || "Account")
                                             + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
@@ -1600,16 +1657,16 @@ Rectangle {
                                     onObjectRemoved: function(index, object) { accountMenu.removeItem(object) }
                                 }
 
-                                MenuSeparator {}
-                                MenuItem {
+                                FieldMenuSeparator {}
+                                FieldMenuItem {
                                     text: "Manage accounts…"
                                     onTriggered: accountManager.open()
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     text: "Refresh accounts"
                                     onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "syncPrivateBalanceItem"
                                     text: "Sync private balance"
                                     visible: root.liveAccountKind === "private"
@@ -1636,14 +1693,16 @@ Rectangle {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            hoverEnabled: true
                             background: Rectangle {
                                 radius: 10
-                                color: addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
-                                border.width: 1
-                                border.color: fieldTheme.interactive
+                                color: addAccountButton.down ? fieldTheme.selection
+                                    : addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
+                                border.width: addAccountButton.visualFocus ? 2 : 1
+                                border.color: addAccountButton.visualFocus ? root.cyan : fieldTheme.interactive
                             }
 
-                            Menu {
+                            FieldMenu {
                                 id: addAccountMenu
                                 popupType: Popup.Item
                                 objectName: "addAccountMenu"
@@ -1656,14 +1715,14 @@ Rectangle {
                                 palette.highlight: fieldTheme.selection
                                 palette.highlightedText: root.primary
 
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "createPrivateAccountAction"
                                     text: "Create private account"
                                     onTriggered: root.runOperation("Creating private account…", function() {
                                         root.backend.createPrivateAccount()
                                     })
                                 }
-                                MenuItem {
+                                FieldMenuItem {
                                     objectName: "createPublicAccountAction"
                                     text: "Create public account"
                                     onTriggered: root.runOperation("Creating public account…", function() {
