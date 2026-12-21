@@ -783,6 +783,26 @@ Item {
             compare(f2.text, "")
             tryVerify(function() { return !overlay.visible })
         }
+        function test_nativeAssetShowsExactBaseUnitsWithCompactBadge() {
+            var badge = findChild(view, "nativeAssetBadgeText")
+            var amount = findChild(view, "nativeAssetBalanceText")
+            var summary = findChild(view, "balanceText")
+            verify(badge !== null)
+            verify(amount !== null)
+            compare(badge.text, "LEZ")
+            verify(badge.contentWidth <= badge.parent.width)
+            var samples = [
+                ["0", "0"], ["1", "1"],
+                ["340282366920938463463374607431768211455",
+                 "340,282,366,920,938,463,463,374,607,431,768,211,455"]
+            ]
+            for (var i = 0; i < samples.length; ++i) {
+                fakeBackend.balanceRaw = samples[i][0]
+                tryCompare(findChild(view, "nativeAssetBalanceText"), "text", samples[i][1])
+                tryCompare(summary, "text", samples[i][1])
+            }
+            fakeBackend.balanceRaw = "0"
+        }
         function test_amountsAreExactAndGrouped() {
             compare(view.groupDigits("0"), "0")
             compare(view.groupDigits("1234567"), "1,234,567")
@@ -1284,16 +1304,35 @@ Item {
             send.confirmExecution()
             compare(fakeBackend.walletExecutes, 1)
         }
+        function test_publicRecipientGuidanceChecksFormatOnly() {
+            var send = findChild(view, "sendDialog")
+            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountKind = "public"
+            send.open()
+            var field = findChild(view, "sendRecipientField")
+            var hint = findChild(view, "sendPublicRecipientGuidance")
+            field.text = "bad address"
+            tryCompare(hint, "visible", false)
+            field.text = sendRecipientId
+            tryCompare(hint, "visible", true)
+            verify(hint.text.indexOf("format checked only") >= 0)
+            var accounts = JSON.parse(fakeBackend.accountsJson)
+            accounts.push({accountId: sendRecipientId, accountKind: "private"})
+            fakeBackend.accountsJson = JSON.stringify(accounts)
+            tryCompare(hint, "visible", false)
+        }
         function test_indeterminateOutcomeOffersNoRetryOrCancel() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             mouseClick(findChild(view, "sendConfirmButton"))
-            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "execution_response_lost")
+            fakeBackend.finishExecute(send.executeAttempt, "indeterminate", "fee_review_changed")
             var outcome = findChild(view, "sendExecuteOutcomeText")
             tryVerify(function() { return outcome.text.indexOf("Unknown outcome") === 0 })
             verify(outcome.text.indexOf("Do not resend") >= 0)
             verify(outcome.text.indexOf("cannot be retried or cancelled") >= 0)
+            verify(outcome.text.indexOf("Check Activity") >= 0)
+            verify(outcome.text.indexOf("Nothing was sent") < 0)
             verify(!findChild(view, "sendConfirmButton").visible)
             verify(!send.canConfirm)
             // The prepared request is gone, so no review or cancel control.

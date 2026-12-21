@@ -1579,7 +1579,7 @@ Rectangle {
                     }
                     Text {
                         Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
-                        text: "LEZ balance · base units"
+                        text: "LEZ native balance · base units"
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -1795,8 +1795,8 @@ Rectangle {
                     Repeater {
                         model: [
                             {
-                                symbol: "LGO",
-                                name: "Logos",
+                                symbol: "LEZ",
+                                name: "Native token",
                                 amount: root.groupDigits(root.displayedBalanceRaw)
                             }
                         ]
@@ -1816,6 +1816,7 @@ Rectangle {
 
                                 Text {
                                     anchors.centerIn: parent
+                                    objectName: "nativeAssetBadgeText"
                                     text: modelData.symbol
                                     color: root.cyan
                                     font.pixelSize: 9
@@ -1823,13 +1824,21 @@ Rectangle {
                                 }
                             }
                             Text {
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
                                 text: modelData.name
                                 color: root.primary
                                 font.pixelSize: 13
                                 font.weight: Font.Medium
                             }
-                            Item { Layout.fillWidth: true }
                             Text {
+                                objectName: "nativeAssetBalanceText"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                horizontalAlignment: Text.AlignRight
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 10
+                                elide: Text.ElideRight
                                 text: modelData.amount
                                 color: root.primary
                                 font.pixelSize: 13
@@ -1939,7 +1948,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: "#" + modelData.requestId + " · "
-                                        + root.groupDigits(root.le16ToDecimal(modelData.amountLe16Hex))
+                                        + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
                                         + " → " + root.shortAccount(modelData.destinationAccountId)
                                         + (modelData.txHash.length
                                             ? " · tx " + modelData.txHash.substring(0, 10) + "…"
@@ -4836,8 +4845,7 @@ Text {
                 return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
             case "indeterminate":
                 return "Unknown outcome · Request " + o.requestId + ". "
-                    + root.executionCodeText(o.code)
-                    + " It cannot be retried or cancelled; check its status in Activity."
+                    + "Do not resend. Check Activity. This request cannot be retried or cancelled."
             }
             return "Not sent. " + root.executionCodeText(o.code)
         }
@@ -5148,6 +5156,16 @@ Text {
                     text: "= " + root.formatBaseUnits(sendAmount.text.trim())
                     color: root.secondary
                     font.pixelSize: 11
+                }
+
+                Text {
+                    objectName: "sendPublicRecipientGuidance"
+                    Layout.fillWidth: true
+                    visible: sendDialog.recipientValid && !sendDialog.ownedPrivateRecipient
+                    text: "Address format checked only. Confirm it with the recipient before sending."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
