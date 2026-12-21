@@ -104,14 +104,8 @@ inline std::optional<std::string> pollableTxHash(const TransactionRequest& reque
         return std::nullopt;
 
     const std::string hash = doc["tx_hash"].get<std::string>();
-    if (hash.size() != 64)
+    if (!isCanonicalTxHash(hash))
         return std::nullopt;
-    for (const char c : hash) {
-        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                         (c >= 'A' && c <= 'F');
-        if (!hex)
-            return std::nullopt;
-    }
     return hash;
 }
 

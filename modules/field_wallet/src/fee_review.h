@@ -559,6 +559,19 @@ struct ExecutionClassification {
     std::string reason;
 };
 
+// Match the exact hash format accepted by transaction polling.
+inline bool isCanonicalTxHash(const std::string& hash)
+{
+    if (hash.size() != 64)
+        return false;
+    for (const char c : hash) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+
 // Classify a submission (dry_run = false) result.
 inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const std::string& payload)
 {
@@ -575,10 +588,16 @@ inline ExecutionClassification classifyExecutionOutcome(bool transport_ok, const
     const bool success = doc["success"].get<bool>();
     const std::string tx_hash = doc["tx_hash"].get<std::string>();
     const std::string error = doc["error"].get<std::string>();
-    const auto dry = doc.find("is_dry_run");
-    const bool is_dry_run = dry != doc.end() && dry->is_boolean() && dry->get<bool>();
+    // Preserve a valid hash for reconciliation even when the outcome is
+    // ambiguous, but never expose a malformed hash as a transaction ID.
+    if (!tx_hash.empty() && !isCanonicalTxHash(tx_hash))
+        return {ExecutionOutcome::Indeterminate, "", "invalid_result"};
 
-    if (is_dry_run) {
+    const auto dry = doc.find("is_dry_run");
+    if (dry == doc.end() || !dry->is_boolean())
+        return {ExecutionOutcome::Indeterminate, tx_hash, "invalid_result"};
+
+    if (dry->get<bool>()) {
         if (tx_hash.empty())
             return {ExecutionOutcome::Rejected, "", "dry_run_result_on_submit"};
         return {ExecutionOutcome::Indeterminate, tx_hash, "dry_run_with_tx_hash"};

@@ -279,9 +279,10 @@ LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
         return field::classifyExecutionOutcome(transport, payload).outcome;
     };
 
-    const auto accepted = field::classifyExecutionOutcome(true, submit(true, "ab12", "", false));
+    const std::string hash = std::string(32, 'a') + std::string(32, 'B');
+    const auto accepted = field::classifyExecutionOutcome(true, submit(true, hash, "", false));
     LOGOS_ASSERT_TRUE(accepted.outcome == ExecutionOutcome::Accepted);
-    LOGOS_ASSERT_EQ(accepted.tx_hash, std::string("ab12"));
+    LOGOS_ASSERT_EQ(accepted.tx_hash, hash);
 
     // Only failures lez_core raises locally, before signing or sending,
     // count as not sent.
@@ -300,20 +301,44 @@ LOGOS_TEST(execution_outcomes_fail_toward_indeterminate)
     LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "", true)) == ExecutionOutcome::Rejected);
 
     // Ambiguous: never treated as failed, never retried.
-    LOGOS_ASSERT_TRUE(outcome(false, submit(true, "ab12", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(false, submit(true, hash, "", false)) == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_TRUE(outcome(true, "") == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_TRUE(outcome(true, "{oops") == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_TRUE(outcome(true, submit(true, "", "", false)) == ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(outcome(true, submit(false, "ab12", "timeout", false)) == ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(outcome(true, submit(true, "ab12", "late error", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(false, hash, "timeout", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit(true, hash, "late error", false)) == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "", false)) == ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_TRUE(outcome(true, submit("true", "ab12", "", false)) == ExecutionOutcome::Indeterminate);
+    LOGOS_ASSERT_TRUE(outcome(true, submit("true", hash, "", false)) == ExecutionOutcome::Indeterminate);
     LOGOS_ASSERT_TRUE(outcome(true, submit(true, nullptr, "", false)) == ExecutionOutcome::Indeterminate);
-    // A malformed is_dry_run flag is not trusted as a dry run.
-    LOGOS_ASSERT_TRUE(outcome(true, submit(true, "ab12", "", "yes")) == ExecutionOutcome::Accepted);
-    const auto dryHash = field::classifyExecutionOutcome(true, submit(true, "ab12", "", true));
+    // A missing or malformed flag is never an ordinary success or rejection.
+    for (const json& flag : {json("yes"), json("false"), json(0), json(nullptr), json::array()}) {
+        const auto malformed = field::classifyExecutionOutcome(true, submit(true, hash, "", flag));
+        LOGOS_ASSERT_TRUE(malformed.outcome == ExecutionOutcome::Indeterminate);
+        LOGOS_ASSERT_EQ(malformed.tx_hash, hash);
+        LOGOS_ASSERT_TRUE(outcome(true, submit(false, "", "transfer_public: wallet FFI error 10", flag))
+                          == ExecutionOutcome::Indeterminate);
+    }
+    auto missing = json::parse(submit(true, hash, "", false));
+    missing.erase("is_dry_run");
+    LOGOS_ASSERT_TRUE(outcome(true, missing.dump()) == ExecutionOutcome::Indeterminate);
+    missing = json::parse(submit(false, "", "transfer_public: wallet FFI error 10", false));
+    missing.erase("is_dry_run");
+    LOGOS_ASSERT_TRUE(outcome(true, missing.dump()) == ExecutionOutcome::Indeterminate);
+
+    // Reject short, long, prefixed and non-hex identifiers, without losing
+    // the indeterminate outcome or allowing a malformed hash to be polled.
+    for (const auto& bad : {std::string("ab12"), std::string(63, 'a'),
+                           std::string(65, 'a'), "0x" + hash, std::string(64, 'g'),
+                           std::string(63, 'a') + " "}) {
+        for (const bool dry : {false, true}) {
+            const auto malformed = field::classifyExecutionOutcome(true, submit(true, bad, "", dry));
+            LOGOS_ASSERT_TRUE(malformed.outcome == ExecutionOutcome::Indeterminate);
+            LOGOS_ASSERT_TRUE(malformed.tx_hash.empty());
+        }
+    }
+    const auto dryHash = field::classifyExecutionOutcome(true, submit(true, hash, "", true));
     LOGOS_ASSERT_TRUE(dryHash.outcome == ExecutionOutcome::Indeterminate);
-    LOGOS_ASSERT_EQ(dryHash.tx_hash, std::string("ab12"));
+    LOGOS_ASSERT_EQ(dryHash.tx_hash, hash);
 }
 
 LOGOS_TEST(fee_review_maps_upstream_failure_shape_to_specific_codes)
