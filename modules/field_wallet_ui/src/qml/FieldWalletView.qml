@@ -458,6 +458,89 @@ Rectangle {
         return /^[A-Za-z0-9_-]+$/.test(name)
     }
 
+    // LEZ account addresses are Base58-encoded 32-byte identifiers.
+    // Keep the backend and approval identity in lowercase hexadecimal.
+    readonly property string base58Alphabet:
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    function base58FromAccountHex(hex) {
+        if (typeof hex !== "string" || !/^[0-9a-fA-F]{64}$/.test(hex))
+            return ""
+        var bytes = []
+        for (var i = 0; i < 64; i += 2)
+            bytes.push(parseInt(hex.substring(i, i + 2), 16))
+        var zeros = 0
+        while (zeros < bytes.length && bytes[zeros] === 0)
+            ++zeros
+        var digits = []   // base 58, least significant first
+        for (var b = 0; b < bytes.length; ++b) {
+            var carry = bytes[b]
+            for (var j = 0; j < digits.length; ++j) {
+                carry += digits[j] * 256
+                digits[j] = carry % 58
+                carry = Math.floor(carry / 58)
+            }
+            while (carry > 0) {
+                digits.push(carry % 58)
+                carry = Math.floor(carry / 58)
+            }
+        }
+        var out = ""
+        for (var z = 0; z < zeros; ++z)
+            out += "1"
+        for (var k = digits.length - 1; k >= 0; --k)
+            out += base58Alphabet.charAt(digits[k])
+        return out
+    }
+
+    function accountHexFromBase58(text) {
+        if (typeof text !== "string" || text.length === 0 || text.length > 44)
+            return ""
+        var number = []   // base 256, least significant first
+        var zeros = 0
+        var leading = true
+        for (var i = 0; i < text.length; ++i) {
+            var value = base58Alphabet.indexOf(text.charAt(i))
+            if (value < 0)
+                return ""
+            if (leading && value === 0) {
+                ++zeros
+                continue
+            }
+            leading = false
+            var carry = value
+            for (var j = 0; j < number.length; ++j) {
+                carry += number[j] * 58
+                number[j] = carry & 0xff
+                carry = carry >> 8
+            }
+            while (carry > 0) {
+                number.push(carry & 0xff)
+                carry = carry >> 8
+            }
+        }
+        if (zeros + number.length !== 32)
+            return ""
+        var hex = ""
+        for (var z = 0; z < zeros; ++z)
+            hex += "00"
+        for (var k = number.length - 1; k >= 0; --k)
+            hex += (number[k] < 16 ? "0" : "") + number[k].toString(16)
+        return hex
+    }
+
+    // Typed or pasted public recipient (64 hex either case, Base58, or the
+    // upstream CLI's "Public/<base58>") as the internal lowercase hex, or ""
+    // when it is not a valid address. "Private/..." is refused.
+    function accountIdFromAddress(text) {
+        var value = typeof text === "string" ? text.trim() : ""
+        if (value.indexOf("Public/") === 0)
+            return accountHexFromBase58(value.substring(7))
+        if (value.length === 64)
+            return /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : ""
+        return accountHexFromBase58(value)
+    }
+
     function shortAccount(accountId) {
         if (!accountId ||
             accountId.length === 0)
@@ -4773,7 +4856,7 @@ Text {
                     && result.signingSource === "software"
                     && result.kind === expectedTransferKind
                     && result.accountId === accountId.toLowerCase()
-                    && result.destinationAccountId === sendRecipient.text.trim().toLowerCase()
+                    && result.destinationAccountId === sendDialog.recipientAccountId
                     ? result : null
             } catch (error) {
                 return null
@@ -4919,15 +5002,18 @@ Text {
             }
         }
 
+        readonly property string recipientAccountId:
+            root.accountIdFromAddress(sendRecipient.text)
         readonly property bool recipientValid:
-            /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())
+            recipientAccountId.length === 64 &&
+            (!ownedPrivateRecipient || /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim()))
 
         // One of this wallet's own private accounts, by the loaded account
         // inventory. Sending to it is shielding; the core re-checks it.
         readonly property bool ownedPrivateRecipient: {
-            if (!recipientValid || !root.backend || !root.backend.accountsJson)
+            if (recipientAccountId.length !== 64 || !root.backend || !root.backend.accountsJson)
                 return false
-            var recipient = sendRecipient.text.trim().toLowerCase()
+            var recipient = recipientAccountId
             try {
                 var accounts = JSON.parse(root.backend.accountsJson)
                 return Array.isArray(accounts) && accounts.some(function(account) {
@@ -5167,7 +5253,7 @@ Text {
                     id: sendRecipient
                     objectName: "sendRecipientField"
                     Layout.fillWidth: true
-                    placeholderText: "Recipient account identifier (64 hex)"
+                    placeholderText: "Recipient public address or 64-character identifier"
                     selectByMouse: true
                     maximumLength: 64
                     color: root.primary
@@ -5208,7 +5294,7 @@ Text {
                 Text {
                     objectName: "sendShieldingNotice"
                     Layout.fillWidth: true
-                    visible: sendDialog.ownedPrivateRecipient
+                    visible: sendDialog.ownedPrivateRecipient && sendDialog.recipientValid
                     text: root.shieldingSubmissionEnabled
                         ? "Shield funds into your own private account. Review the fee before confirming."
                         : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled in this build."
@@ -5221,7 +5307,7 @@ Text {
                     Layout.fillWidth: true
                     visible: sendRecipient.text.length > 0
                         && !sendDialog.recipientValid
-                    text: "Enter a valid 64-character hexadecimal account identifier."
+                    text: "Enter a valid public address (Base58 or 64 hex characters). For your own private account, use its 64-character identifier."
                     color: "#ff8b8b"
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
@@ -5324,7 +5410,7 @@ Text {
 
                         root.backend.prepareWalletSend(
                             sendDialog.accountId,
-                            sendRecipient.text.trim(),
+                            sendDialog.recipientAccountId,
                             sendAmount.text.trim())
                     }
                 }
@@ -5766,6 +5852,8 @@ Text {
         property bool expanded: false
         property bool copied: false
         readonly property bool publicAccount: accountKind === "public"
+        readonly property string displayedAddress: publicAccount
+            ? root.base58FromAccountHex(accountId) : accountId
 
         background: Rectangle {
             color: fieldTheme.dialog
@@ -5787,7 +5875,7 @@ Text {
             Text {
                 objectName: "receiveAccountLabel"
                 text: receiveDialog.publicAccount
-                    ? "Public account identifier" : "Private account identifier"
+                    ? "Public account address" : "Private account identifier"
                 color: root.secondary
                 font.pixelSize: 13
             }
@@ -5813,11 +5901,11 @@ Text {
                             Layout.fillWidth: true
                             text: root.privacyMode
                                 ? "Hidden in Privacy Mode"
-                                : receiveDialog.accountId.length > 30
-                                    ? receiveDialog.accountId.slice(0, 18)
+                                : receiveDialog.displayedAddress.length > 30
+                                    ? receiveDialog.displayedAddress.slice(0, 18)
                                       + "…"
-                                      + receiveDialog.accountId.slice(-12)
-                                    : receiveDialog.accountId
+                                      + receiveDialog.displayedAddress.slice(-12)
+                                    : receiveDialog.displayedAddress
                             color: root.primary
                             font.family: "Monospace"
                             font.pixelSize: 13
@@ -5895,7 +5983,7 @@ Text {
 
                             Text {
                                 id: receiveAddressText
-                                text: root.privacyMode ? "" : receiveDialog.accountId
+                                text: root.privacyMode ? "" : receiveDialog.displayedAddress
                                 color: root.primary
                                 font.family: "Monospace"
                                 font.pixelSize: 13
@@ -5940,7 +6028,7 @@ Text {
                 Layout.fillWidth: true
                 objectName: "receiveGuidance"
                 text: receiveDialog.publicAccount
-                    ? "Share this public identifier only with a sender that supports this receiving format."
+                    ? "Share this address for ordinary public transfers. A new account may need separate first-time funding."
                     : "This private identifier is not a public receiving address. Do not use it for Public Send."
                 color: root.secondary
                 font.pixelSize: 12
@@ -5954,12 +6042,13 @@ Text {
                 Button {
                     id: receiveCopyButton
                     objectName: "receiveCopyButton"
-                    text: receiveDialog.copied ? "Copied" : "Copy identifier"
+                    text: receiveDialog.copied ? "Copied"
+                        : receiveDialog.publicAccount ? "Copy address" : "Copy identifier"
                     implicitWidth: 138
                     implicitHeight: 38
 
                     enabled: !root.privacyMode
-                        && receiveDialog.accountId.length > 0
+                        && receiveDialog.displayedAddress.length > 0
 
                     background: Rectangle {
                         radius: 10
@@ -5981,7 +6070,7 @@ Text {
                     }
 
                     onClicked: {
-                        root.copyToClipboard(receiveDialog.accountId)
+                        root.copyToClipboard(receiveDialog.displayedAddress)
                         receiveDialog.copied = true
                     }
                 }

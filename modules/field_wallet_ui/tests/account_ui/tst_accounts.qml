@@ -305,6 +305,35 @@ Item {
             }
         }
 
+        function test_publicAddressVectorsAndSendBoundary() {
+            var zero = "00".repeat(32)
+            var hex = "00" + "ff".repeat(31)
+            compare(view.base58FromAccountHex(zero), "1".repeat(32))
+            compare(view.accountIdFromAddress("1".repeat(32)), zero)
+            var encoded = view.base58FromAccountHex(hex)
+            compare(view.accountIdFromAddress("Public/" + encoded), hex)
+            compare(view.accountIdFromAddress(hex.toUpperCase()), hex)
+            compare(view.accountIdFromAddress("1" + encoded), "")
+            compare(view.accountIdFromAddress("Private/" + encoded), "")
+            compare(view.accountIdFromAddress("0" + encoded), "")
+            var send = findChild(view, "sendDialog")
+            var recipient = findChild(view, "sendRecipientField")
+            var oldAccounts = fakeBackend.accountsJson
+            try {
+                recipient.text = "Public/" + encoded
+                compare(send.recipientAccountId, hex)
+                verify(send.recipientValid)
+                fakeBackend.accountsJson = JSON.stringify([{accountId: hex, accountKind: "private"}])
+                verify(!send.recipientValid)
+                recipient.text = hex
+                verify(send.recipientValid)
+                verify(send.ownedPrivateRecipient)
+            } finally {
+                recipient.text = ""
+                fakeBackend.accountsJson = oldAccounts
+            }
+        }
+
         function test_receiveDistinguishesPublicAndPrivateAndRespectsPrivacy() {
             var dialog = findChild(view, "receiveDialog")
             var label = findChild(view, "receiveAccountLabel")
@@ -315,8 +344,10 @@ Item {
             dialog.open()
             tryCompare(dialog, "opened", true)
             try {
-                compare(label.text, "Public account identifier")
-                verify(guidance.text.indexOf("receiving format") >= 0)
+                compare(label.text, "Public account address")
+                compare(dialog.displayedAddress, "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB")
+                compare(copy.text, "Copy address")
+                verify(guidance.text.indexOf("ordinary public transfers") >= 0)
                 verify(copy.enabled)
                 dialog.accountKind = "private"
                 compare(label.text, "Private account identifier")
