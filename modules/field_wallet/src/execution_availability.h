@@ -49,6 +49,18 @@ inline const char* configuredSubmissionRefusal(
     if (!build_enabled || !kTransactionSubmissionEnabled)
         return "submission_disabled";
 
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    // Local devnet build: only the fresh preflight decides (local_devnet.h).
+    if (!environment.wallet_open || environment.config_path.empty() ||
+        environment.storage_path.empty())
+        return "devnet_wallet_not_open";
+    if (environment.devnet_refusal != nullptr)
+        return environment.devnet_refusal;
+    if (environment.verified_zone_id.empty())
+        return "devnet_zone_unverified";
+    return nullptr;
+#endif
+
     if constexpr (kTestnetReleaseBuild) {
         return testnetReleaseRefusal(
             environment.wallet_open,

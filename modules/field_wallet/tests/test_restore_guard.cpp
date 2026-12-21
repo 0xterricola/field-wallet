@@ -722,3 +722,36 @@ LOGOS_TEST(unproven_chain_sync_blocks_every_transaction_preparation_path)
     const std::string restore = body("wallet_restore_named");
     LOGOS_ASSERT_TRUE(restore.find(kSettle) != std::string::npos);
 }
+
+LOGOS_TEST(wallet_creation_refuses_existing_destinations_and_removes_nothing)
+{
+    // Shared wallet: created only where discovery finds nothing at all.
+    const std::string create = body("wallet_create");
+    const auto shared = create.find("sharedWalletState(*paths)");
+    const auto config = create.find("writeWalletConfig(");
+    LOGOS_ASSERT_TRUE(shared != std::string::npos && config != std::string::npos && shared < config);
+    LOGOS_ASSERT_TRUE(create.find("\"wallet_storage_unsafe\"") != std::string::npos);
+    // Every state but "absent" (available, incomplete, error) refuses.
+    LOGOS_ASSERT_TRUE(create.find("if (shared_state != \"absent\") {") != std::string::npos);
+    // Named wallet: any entry at the folder refuses; the folder is reserved
+    // exclusively before the config is written.
+    const std::string named = body("wallet_create_named");
+    const auto entry = named.find("walletEntryState(");
+    const auto reserve = named.find("field::createDirectoryExclusivelyUnder(");
+    const auto named_config = named.find("writeWalletConfig(");
+    LOGOS_ASSERT_TRUE(entry != std::string::npos && reserve != std::string::npos &&
+                      named_config != std::string::npos && entry < reserve && reserve < named_config);
+    // No cleanup after a partial or ambiguous creation.
+    LOGOS_ASSERT_TRUE(create.find("removeWallet") == std::string::npos);
+    LOGOS_ASSERT_TRUE(named.find("removeWallet") == std::string::npos);
+    // A new config is created exclusively and never merged with what is there.
+    const std::size_t start = kModuleSource.find("bool writeWalletConfig(");
+    const std::size_t end = kModuleSource.find("\n}\n", start);
+    const std::string writer = kModuleSource.substr(start, end - start);
+    LOGOS_ASSERT_TRUE(writer.find("field::createFileDurablyUnder(") != std::string::npos);
+    LOGOS_ASSERT_TRUE(writer.find("ifstream") == std::string::npos);
+    LOGOS_ASSERT_TRUE(writer.find("writeFileDurablyUnder(") == std::string::npos);
+    // Discovery never follows a symlink at the shared wallet and reports it.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("std::filesystem::exists(default_paths") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body("wallet_list_saved").find("\"sharedWalletState\"") != std::string::npos);
+}

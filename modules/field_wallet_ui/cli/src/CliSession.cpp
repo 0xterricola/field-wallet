@@ -318,10 +318,13 @@ CommandResult CliSession::wallets()
     m_backend->refreshWallet();
     if (!barrier() || !waitIdle())
         return fail(kTimeout, QStringLiteral("wallets_timeout"));
+    // An unverified inventory is refused, never shown as "no wallets".
+    if (m_backend->walletDiscoveryState() != QStringLiteral("ready"))
+        return fail(kRefused, QStringLiteral("wallet_discovery_failed"));
     const QJsonValue wallets = parseValue(m_backend->savedWalletsJson());
     if (!wallets.isArray())
         return fail(kRefused, QStringLiteral("wallet_list_unavailable"));
-    return ok({{"wallets", wallets}});
+    return ok({{"wallets", wallets}, {"sharedWalletState", m_backend->sharedWalletState()}});
 }
 
 CommandResult CliSession::openForInspection(const QString& config, const QString& storage,

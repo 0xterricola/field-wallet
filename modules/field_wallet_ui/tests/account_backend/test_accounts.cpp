@@ -2284,8 +2284,206 @@ private slots:
             shared["kind"] = "shared_default";
             named["kind"] = "named";
         }
-        return account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared, named}}});
+        return account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                     {"wallets", QJsonArray{shared, named}}});
     }
+    void discoveryDistinguishesEmptyInventoryFromFailure() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("absent"));
+        QVERIFY(savedWallets(backend).isEmpty());
+
+        const QStringList invalidReplies = {
+            QStringLiteral("invalid JSON"),
+            QStringLiteral(R"({"ok":false})"),
+            QStringLiteral(R"({"ok":true,"wallets":[]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent"})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"unknown","wallets":[]})")
+        };
+        for (const auto& reply : invalidReplies) {
+            st.savedWalletsReply = reply;
+            backend.refreshWallet();
+            QCOMPARE(backend.walletDiscoveryState(), QString("error"));
+            QCOMPARE(backend.sharedWalletState(), QString("error"));
+            QVERIFY(savedWallets(backend).isEmpty());
+        }
+
+        st.savedWalletsReply.clear();
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("absent"));
+    }
+
+    void discoveryRejectsContradictoryInventory() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        const QStringList replies = {
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"available","wallets":[]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[null]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[{"id":"default","configPath":"/c","storagePath":"/s"}]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[{"id":"a","configPath":"rel/c","storagePath":"/s"}]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[{"id":"a","configPath":"/a/c","storagePath":"/s"},{"id":"b","configPath":"/b/c","storagePath":"/s"}]})"),
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"absent","wallets":[{"id":"trip","kind":"shared_default","configPath":"/c","storagePath":"/s"}]})")
+        };
+        for (const auto& reply : replies) {
+            st.savedWalletsReply = reply;
+            backend.refreshWallet();
+            QCOMPARE(backend.walletDiscoveryState(), QString("error"));
+            QCOMPARE(backend.sharedWalletState(), QString("error"));
+            QVERIFY(savedWallets(backend).isEmpty());
+        }
+    }
+
+    void discoveryReportsIncompleteSharedStorage() {
+        account_test::state.savedWalletsReply =
+            QStringLiteral(R"({"ok":true,"sharedWalletState":"incomplete","wallets":[]})");
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        QCOMPARE(backend.sharedWalletState(), QString("incomplete"));
+    }
+
+    void discoveryFailureDropsTheEarlierListAndAnyIdentity() {
+        // A failed refresh never leaves an earlier wallet list (or anything
+        // account-related) on screen.
+        auto& st = account_test::state;
+        QJsonObject shared{{"id", "default"}, {"kind", "shared_default"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"accountId", publicId}, {"accountKind", "public"}};
+        st.savedWalletsReply = account_test::encode(
+            {{"ok", true}, {"sharedWalletState", "available"}, {"wallets", QJsonArray{shared}}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(savedWallets(backend).size(), 1);
+        verifyNoAccountIdentity(backend, {publicId});
+        st.savedWalletsReply = QStringLiteral(R"({"ok":false,"code":"wallet_directory_read_failed"})");
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("error"));
+        QVERIFY(savedWallets(backend).isEmpty());
+        QVERIFY(!backend.savedWalletsJson().contains(publicId));
+        verifyNoAccountIdentity(backend, {publicId});
+    }
+
+    void onboardingPreferenceRequiresSuccessfulOpen() {
+        auto& st = account_test::state;
+        QJsonObject wallet{{"id", "default"}, {"kind", "shared_default"}, {"name", "LEZ Wallet"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"recoveryPending", false}};
+        const auto inventory = [&] {
+            return account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                         {"wallets", QJsonArray{wallet}}});
+        };
+        st.savedWalletsReply = inventory();
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+            {"configPath", wallet.value("configPath")}, {"storagePath", wallet.value("storagePath")}});
+
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+        const QString key = savedWallets(backend).first().toObject().value("walletKey").toString();
+        QCOMPARE(key.size(), 64);
+
+        // A failed unlock records nothing.
+        st.statusReply = account_test::encode({{"ok", false}, {"code", "wallet_open_failed"}});
+        backend.openWallet("/test/vault-a/config.json", "/test/vault-a/storage.json", "wrong");
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+
+        // A pending recovery backup does not complete onboarding.
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", wallet.value("configPath")}, {"storagePath", wallet.value("storagePath")},
+            {"syncComplete", true}});
+        wallet["recoveryPending"] = true;
+        st.savedWalletsReply = inventory();
+        backend.openWallet("/test/vault-a/config.json", "/test/vault-a/storage.json", "test-unlock-phrase");
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+
+        wallet["recoveryPending"] = false;
+        st.savedWalletsReply = inventory();
+        backend.openWallet("/test/vault-a/config.json", "/test/vault-a/storage.json", "test-unlock-phrase");
+        QCOMPARE(backend.preferredWalletKey(), key);
+
+        // Kept across a restart of this profile...
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+            {"configPath", wallet.value("configPath")}, {"storagePath", wallet.value("storagePath")}});
+        FieldWalletBackend restarted;
+        restarted.refreshWallet();
+        QCOMPARE(restarted.preferredWalletKey(), key);
+        // ...and through a failed unlock.
+        st.statusReply = account_test::encode({{"ok", false}, {"code", "wallet_open_failed"}});
+        restarted.openWallet("/test/vault-a/config.json", "/test/vault-a/storage.json", "wrong");
+        QCOMPARE(restarted.preferredWalletKey(), key);
+        // Failed discovery hides it.
+        st.savedWalletsReply = QStringLiteral(R"({"ok":false})");
+        restarted.refreshWallet();
+        QVERIFY(restarted.preferredWalletKey().isEmpty());
+
+        // Another profile never inherits it.
+        st.displayFile = settingsDir.filePath("profile-b/display-metadata.ini");
+        st.savedWalletsReply = inventory();
+        FieldWalletBackend otherProfile;
+        otherProfile.refreshWallet();
+        QVERIFY(otherProfile.preferredWalletKey().isEmpty());
+    }
+
+    void confirmingABackupWithoutAnOpenWalletRecordsNothing() {
+        auto& st = account_test::state;
+        QJsonObject wallet{{"id", "default"}, {"kind", "shared_default"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"recoveryPending", false}};
+        st.savedWalletsReply = account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                                     {"wallets", QJsonArray{wallet}}});
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+            {"configPath", wallet.value("configPath")}, {"storagePath", wallet.value("storagePath")}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.walletDiscoveryState(), QString("ready"));
+        backend.clearRecoveryPhrase();
+        QVERIFY(backend.preferredWalletKey().isEmpty());
+        QSettings profile(st.displayFile, QSettings::IniFormat);
+        QVERIFY(!profile.contains("onboarding/preferredWalletKey"));
+    }
+
+    void walletSwitchMovesThePreferenceAndCarriesNoAccountData() {
+        auto& st = account_test::state;
+        QJsonObject a{{"id", "default"}, {"kind", "shared_default"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"recoveryPending", false}, {"accountId", publicId}};
+        QJsonObject b{{"id", "trip"}, {"kind", "named"},
+            {"configPath", "/test/vault-b/config.json"}, {"storagePath", "/test/vault-b/storage.json"},
+            {"recoveryPending", false}, {"accountId", otherId}};
+        st.savedWalletsReply = account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                                     {"wallets", QJsonArray{a, b}}});
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", a.value("configPath")}, {"storagePath", a.value("storagePath")},
+            {"syncComplete", true}});
+        FieldWalletBackend backend;
+        backend.openWallet("/test/vault-a/config.json", "/test/vault-a/storage.json", "test-unlock-phrase");
+        const auto keyOf = [&](const QString& id) {
+            return walletById(savedWallets(backend), id).value("walletKey").toString();
+        };
+        QCOMPARE(backend.preferredWalletKey(), keyOf("default"));
+
+        st.statusReply = account_test::encode({{"ok", true}, {"state", "open"},
+            {"configPath", b.value("configPath")}, {"storagePath", b.value("storagePath")},
+            {"syncComplete", true}});
+        backend.switchWallet("/test/vault-b/config.json", "/test/vault-b/storage.json", "test-unlock-phrase");
+        QTRY_COMPARE(backend.storagePath(), QString("/test/vault-b/storage.json"));
+        QTRY_COMPARE(backend.preferredWalletKey(), keyOf("trip"));
+        // The preference is a hash of a storage path, never an account, and
+        // neither wallet's account appears in the list or the key.
+        for (const QString& id : {publicId, otherId}) {
+            QVERIFY(!backend.savedWalletsJson().contains(id));
+            QVERIFY(backend.preferredWalletKey() != id);
+        }
+        // Written to this profile's display file only.
+        QSettings profileA(st.displayFile, QSettings::IniFormat);
+        QCOMPARE(profileA.value("onboarding/preferredWalletKey").toString(), keyOf("trip"));
+        QVERIFY(!QFile::exists(settingsDir.filePath("profile-b/display-metadata.ini")));
+    }
+
     void sharedDefaultWalletIsDistinguishedFromNamedWallets() {
         // The default LEZ wallet may have been created by any LEZ app, the
         // official LEZ Wallet included; Field's named wallets are its own.
@@ -2386,7 +2584,8 @@ private slots:
             {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
             {"accountId", publicId}, {"accountKind", "public"}};
         account_test::state.savedWalletsReply =
-            account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared}}});
+            account_test::encode({{"ok", true}, {"sharedWalletState", "available"},
+                                  {"wallets", QJsonArray{shared}}});
         account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
             {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"}});
         FieldWalletBackend backend;

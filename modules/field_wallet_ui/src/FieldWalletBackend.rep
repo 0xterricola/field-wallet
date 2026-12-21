@@ -8,6 +8,12 @@ class FieldWalletBackend
     PROP(QString storagePath READONLY)
     PROP(QString recoveryPhrase READONLY)
     PROP(QString savedWalletsJson READONLY)
+    // Wallet inventory discovery: loading | ready | error.
+    PROP(QString walletDiscoveryState READONLY)
+    // The shared default wallet: absent | available | incomplete | error.
+    PROP(QString sharedWalletState READONLY)
+    // SHA-256 of the storage path of the wallet last opened in this profile.
+    PROP(QString preferredWalletKey READONLY)
 
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)

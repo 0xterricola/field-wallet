@@ -39,6 +39,19 @@
         # Keep the LGX asset map the builder attaches to the plugin.
         // { lgxAssets = drv.lgxAssets or { }; };
 
+      # Loopback-only demo Core (src/local_devnet.h): both testnet modes off.
+      # Consumed only by field_wallet_ui#cli-devnet. Never release or catalog
+      # it; release checks refuse its plugin.
+      localDevnetFlag = "-DFIELD_WALLET_LOCAL_DEVNET=ON";
+      withLocalDevnet = drv:
+        (drv.overrideAttrs (old: {
+          cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+            localDevnetFlag
+            disableReleaseFlag
+          ];
+        }))
+        // { lgxAssets = drv.lgxAssets or { }; };
+
       # Same bundler the builder uses for lgx-portable.
       lgxBundlers = logos-module-builder.inputs.nix-bundle-lgx.bundlers;
     in
@@ -46,7 +59,9 @@
       packages = builtins.mapAttrs (system: pkgs:
         let
           testnetLib = withTestnetSubmission (pkgs.lib-portable or pkgs.lib);
+          devnetLib = withLocalDevnet (pkgs.lib-portable or pkgs.lib);
           carriesFlag = drv: builtins.elem testnetSubmissionFlag (drv.cmakeFlags or [ ]);
+          carriesDevnet = drv: builtins.elem localDevnetFlag (drv.cmakeFlags or [ ]);
         in
         # Evaluation fails if an ordinary plugin build ever carries the flag.
         assert !(carriesFlag pkgs.lib);
@@ -54,9 +69,18 @@
         assert carriesFlag testnetLib;
         assert builtins.elem disableReleaseFlag
           (testnetLib.cmakeFlags or [ ]);
+        # Only the devnet Core carries the devnet flag, never with a testnet mode.
+        assert !(carriesDevnet pkgs.lib);
+        assert !(pkgs ? lib-portable) || !(carriesDevnet pkgs.lib-portable);
+        assert !(carriesDevnet testnetLib);
+        assert carriesDevnet devnetLib;
+        assert !(carriesFlag devnetLib);
+        assert builtins.elem disableReleaseFlag (devnetLib.cmakeFlags or [ ]);
         pkgs // {
           testnet-submission-lib = testnetLib;
           testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
+          devnet-lib = devnetLib;
+          devnet-lgx-portable = lgxBundlers.${system}.portable devnetLib;
         }) module.packages;
     };
 }

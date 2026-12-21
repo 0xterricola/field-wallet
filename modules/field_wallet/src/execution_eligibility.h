@@ -23,12 +23,14 @@
 
 #include <optional>
 
+#include "submission_gate.h"
 #include "transaction_request_store.h"
 
 namespace field {
 
-// Wallet-owned shielding is eligible for guarded testnet execution.
-inline constexpr bool kShieldingSubmissionEnabled = true;
+// Wallet-owned shielding is eligible for guarded testnet execution. The
+// loopback devnet demo allows Public Send only.
+inline constexpr bool kShieldingSubmissionEnabled = !kLocalDevnetBuild;
 
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.

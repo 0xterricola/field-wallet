@@ -16,6 +16,11 @@ Use a fresh owner-only session (never an existing Basecamp profile):
     session="$(mktemp -d)"
     ./result/bin/field-wallet-cli --session "$session" status
 
+Each command prints exactly one JSON document on stdout, so
+`... status | jq .` works. Host, module and library diagnostics, including
+the module processes' own output that the host relays, go to stderr. `--help`
+prints its text on stdout.
+
 For inspection of an existing disposable wallet only, place the password in a
 regular owner-only file and use host options before the command:
 
@@ -26,7 +31,10 @@ regular owner-only file and use host options before the command:
 Use \`balance ACCOUNT_ID\` to select an owned account for this inspection.
 \`zone\` inspects the binding and cannot change it. \`wallets\` may include local
 paths and names, so do not publish its output. It lists labels only: no wallet's
-account address is listed, open or locked. Opening a wallet uses the same
+account address is listed, open or locked. It also reports
+\`sharedWalletState\` (\`absent\`, \`available\` or \`incomplete\`) and refuses
+with \`wallet_discovery_failed\` when the inventory cannot be verified, rather
+than listing nothing. Opening a wallet uses the same
 backend checks and synchronization as the UI. Keep its files and password
 separate from the release/test evidence.
 

@@ -2,6 +2,7 @@
 // Uses the packaged UI module credential; it defines no extra RPC surface.
 
 #include "CliSession.h"
+#include "JsonStdout.h"
 #include "ViewModuleHost.h"
 #include "logos_api.h"
 #include "logos_consumer.h"
@@ -103,9 +104,12 @@ bool prepareSession(const QString& session)
            st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700;
 }
 
+// The single result document of this invocation (see JsonStdout.h).
+field_cli::JsonStdout jsonStdout;
+
 void printJson(const QJsonObject& json)
 {
-    std::cout << QJsonDocument(json).toJson(QJsonDocument::Compact).toStdString() << std::endl;
+    jsonStdout.write(QJsonDocument(json).toJson(QJsonDocument::Compact).toStdString());
 }
 
 } // namespace
@@ -140,7 +144,14 @@ int main(int argc, char* argv[])
                        passwordFileOpt, timeoutOpt});
     parser.setOptionsAfterPositionalArgumentsMode(QCommandLineParser::ParseAsPositionalArguments);
     parser.addPositionalArgument(QStringLiteral("command"), QStringLiteral("Command and its arguments."));
-    parser.process(app);
+    parser.process(app);   // --help / --version print to stdout and exit here
+
+    // From here on stdout carries only this invocation's JSON result; module
+    // relay output, library logs and children go to stderr.
+    if (!jsonStdout.reserve()) {
+        printJson({{"ok", false}, {"error", "stdout_unavailable"}});
+        return field_cli::kUsage;
+    }
 
     const QStringList command = parser.positionalArguments();
     if (command.isEmpty() || !parser.isSet(sessionOpt) || !parser.isSet(uiOpt)) {

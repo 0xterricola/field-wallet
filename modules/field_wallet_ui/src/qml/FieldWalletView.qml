@@ -58,13 +58,50 @@ Rectangle {
     readonly property var namedWallets:
         savedWallets.filter(function(w) { return !!w && w.shared !== true })
     readonly property bool sharedWalletExists: sharedWallets.length > 0
+
+    // Discovery as the backend verified it (PR #7): wallets are created only
+    // from a "ready" inventory, and a shared wallet only where none exists,
+    // not even an incomplete one.
+    readonly property string walletDiscoveryState:
+        backend && backend.walletDiscoveryState
+            ? backend.walletDiscoveryState : "loading"
+    readonly property string sharedWalletState:
+        backend && backend.sharedWalletState
+            ? backend.sharedWalletState : "error"
+    readonly property string preferredWalletKey:
+        backend && backend.preferredWalletKey
+            ? backend.preferredWalletKey : ""
+    readonly property bool discoveryReady: walletDiscoveryState === "ready"
+    readonly property bool sharedCreationAllowed:
+        discoveryReady
+        && sharedWalletState === "absent"
+        && !sharedWalletExists
+        && !walletLifecycleLocked
+    readonly property string walletDiscoveryNotice:
+        walletDiscoveryState === "error"
+            ? "Field could not check this profile's wallets safely, so it will not "
+              + "create one now. Restart Field Wallet to check again."
+            : !discoveryReady
+                ? "Checking this profile's wallets…"
+                : sharedWalletState === "incomplete"
+                    ? "This profile's shared LEZ wallet is incomplete (an earlier setup "
+                      + "did not finish). Field leaves its files as they are and will not "
+                      + "create another shared wallet over them."
+                    : ""
+    // The wallet last opened in this profile (a hash of its storage path).
+    function isPreferredWallet(wallet) {
+        return discoveryReady && preferredWalletKey.length > 0
+            && !!wallet && wallet.walletKey === preferredWalletKey
+    }
+
     readonly property bool showCreateChoice:
-        setupState
+        discoveryReady
+        && chooserMode
         && !showCreateAnother
         && !showKeycardConnect
         && importMode.length === 0
         && (createKind === "choose"
-            || (createKind.length === 0 && !hasSavedWallets))
+            || (setupState && createKind.length === 0 && !hasSavedWallets))
     readonly property string walletSwitchExplanation:
         "Only one wallet can be open per session, because LEZ cannot close a wallet "
         + "once it is open. To switch, restart Field Wallet (in Basecamp, restart "
@@ -90,6 +127,16 @@ Rectangle {
         createKind = ""
         advancedCreateOptions = false
         showCreateAnother = false
+    }
+
+    // Back to the wallet chooser from an import, a creation form or the
+    // unlock dialog, with nothing of the abandoned flow kept.
+    function returnToWalletSetup() {
+        resetCreateFlow()
+        importMode = ""
+        showKeycardConnect = false
+        walletHomeNotice = ""
+        walletHomeVisible = true
     }
 
     function activeWalletShared() {
@@ -1214,9 +1261,7 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
 
                     onClicked: {
-                        root.importMode = ""
-                        root.showKeycardConnect = false
-                        root.walletHomeVisible = true
+                        root.returnToWalletSetup()
                     }
                 }
             }
@@ -2342,6 +2387,8 @@ Text {
                                                 + (modelData.recoveryPending === true
                                                     ? "  ·  backup not confirmed" : "")
                                                 + root.restoreStateLabel(modelData.restoreState)
+                                                + (root.isPreferredWallet(modelData)
+                                                    ? "  ·  last opened here" : "")
 
                                             visible: !walletCard.renaming
                                             color: root.primary
@@ -2556,6 +2603,8 @@ Text {
 
                 Rectangle {
                     objectName: "chooseSharedWallet"
+                    // Never offered over an incomplete or existing shared wallet.
+                    visible: root.sharedCreationAllowed
                     Layout.fillWidth: true
                     Layout.preferredHeight: chooseSharedWalletColumn.implicitHeight + 28
                     radius: 14
@@ -2873,7 +2922,7 @@ Text {
                             sharedPasswordConfirmField.text = ""
                             sequencerField.text = ""
                             root.resetCreateFlow()
-                            if (root.hasSavedWallets && !root.sharedWalletExists)
+                            if (root.hasSavedWallets && root.sharedCreationAllowed)
                                 root.createKind = "choose"
                         }
                     }
@@ -2883,6 +2932,25 @@ Text {
             // ------------------------------------------------------
             // Create another named wallet
             // ------------------------------------------------------
+
+            Text {
+                // Why a wallet cannot be created right now: discovery failed
+                // or is pending, or the shared wallet is incomplete. Shown
+                // with or without wallets in the list.
+                objectName: "walletDiscoveryNotice"
+                visible:
+                    root.chooserMode
+                    && root.walletDiscoveryNotice.length > 0
+                    && !root.showCreateAnother
+                    && !root.showKeycardConnect
+                    && root.importMode.length === 0
+                Layout.fillWidth: true
+                text: root.walletDiscoveryNotice
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+            }
 
             Text {
                 objectName: "walletHomeNotice"
@@ -2941,13 +3009,18 @@ Text {
                             root.walletHomeNotice = root.walletRestartNotice
                             return
                         }
+                        if (!root.discoveryReady) {
+                            root.walletHomeNotice = root.walletDiscoveryNotice
+                            return
+                        }
                         newWalletNameField.text = ""
                         newWalletPasswordField.text = ""
                         newWalletPasswordConfirmField.text = ""
                         newWalletSequencerField.text = ""
                         root.advancedCreateOptions = false
-                        // Without a shared LEZ wallet yet, offer both types.
-                        if (root.setupState && !root.sharedWalletExists) {
+                        // Without a shared LEZ wallet yet (also in a profile
+                        // that so far has only named wallets), offer both types.
+                        if (root.sharedCreationAllowed) {
                             root.createKind = "choose"
                             return
                         }
@@ -4460,11 +4533,13 @@ Text {
             Button {
                 objectName: "unlockCancelButton"
                 Layout.fillWidth: true
-                text: "Cancel"
+                text: "Back to wallet setup"
                 enabled: !unlockWalletDialog.pending
                 onClicked: {
-                    if (!unlockWalletDialog.pending)
+                    if (!unlockWalletDialog.pending) {
                         unlockWalletDialog.close()
+                        root.returnToWalletSetup()
+                    }
                 }
             }
         }

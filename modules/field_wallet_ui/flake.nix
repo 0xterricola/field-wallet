@@ -88,13 +88,41 @@
         };
       # Reuse the no-inspector release UI module; Core dependencies use their
       # portable host variants. Foundation targets Apple silicon only.
-      cliFor = system:
+      cliFor = system: cliWith system {
+        name = "field-wallet-cli";
+        portableField = inputs.field_wallet.packages.${system}.lgx-portable;
+        extra = "";
+      };
+      # Loopback-only demo CLI: the same host and official LEZ Core, with the
+      # devnet Field Core (devnet-lgx-portable). Never released or catalogued.
+      # Marks itself and records the evaluated official pins, which must be
+      # exactly the reviewed ones.
+      reviewedCoreRev = "6f12c2528ac9c113fbc40853dcde10f4eb12dbb2";
+      reviewedLezRev = "347821138182b9daf09b5a8472ef003d959f51b2";
+      cliDevnetFor = system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          coreRev = inputs.field_wallet.inputs.lez_core.rev;
+          lezRev = inputs.field_wallet.inputs.lez_core.inputs.logos-execution-zone.rev;
+          pins = pkgs.writeText "field-wallet-devnet-pins.json"
+            (builtins.toJSON { inherit coreRev lezRev; });
+        in
+        assert coreRev == reviewedCoreRev;
+        assert lezRev == reviewedLezRev;
+        cliWith system {
+          name = "field-wallet-cli-devnet";
+          portableField = inputs.field_wallet.packages.${system}.devnet-lgx-portable;
+          extra = "\n" + ''
+          printf 'devnet\n' > $out/share/FIELD_WALLET_LOCAL_DEVNET
+          cp ${pins} $out/share/FIELD_WALLET_DEVNET_PINS.json
+          chmod 0444 $out/share/FIELD_WALLET_LOCAL_DEVNET $out/share/FIELD_WALLET_DEVNET_PINS.json'';
+        };
+      cliWith = system: { name, portableField, extra }:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           portableHost = standalone.inputs.logos-liblogos.packages.${system}.portable;
           portableLez = inputs.field_wallet.inputs.lez_core.packages.${system}.lgx-portable;
-          portableField = inputs.field_wallet.packages.${system}.lgx-portable;
-        in pkgs.runCommand "field-wallet-cli" { nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.python3 ]; } ''
+        in pkgs.runCommand name { nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.python3 ]; } ''
           set -euo pipefail
           line=$(grep -o -- '--modules-dir "[^"]*" "[^"]*"' ${baseRelease.apps.${system}.default.program})
           ui=$(printf '%s' "$line" | cut -d'"' -f4)
@@ -122,7 +150,7 @@
         #!/bin/sh
         exec ${cliBin system}/bin/field-wallet-cli --modules-dir "$out/share/modules" --ui-module "$out/share/field_wallet_ui" "\$@"
         EOF
-          chmod +x $out/bin/field-wallet-cli
+          chmod +x $out/bin/field-wallet-cli${extra}
         '';
       # Isolation test for the packaged launcher (nix build .#release-launcher-test).
       launcherTest = system:
@@ -140,6 +168,7 @@
             release-security-check = securityCheck system;
           } // lib.optionalAttrs (system == "aarch64-darwin" && releaseFor system != null) {
             cli = cliFor system;
+            cli-devnet = cliDevnetFor system;
           })
         base.packages;
 

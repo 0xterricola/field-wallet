@@ -95,5 +95,27 @@ tar -czf "$T/field_wallet.lgx" -C "$d" .
 expect nonzero "Field package with a devnet marker fails" -- env OTOOL="$T/bin/otool-clean" \
   bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.dylib darwin-arm64 "$T/work"
 
+# The devnet build is refused whatever it is called and wherever the marker
+# sits: renamed packages and plugins, other libraries, and each marker.
+devnet_pkg() {  # devnet_pkg OUT PKG_NAME FILE MARKER
+  local d="$T/devnet-$RANDOM"; mkdir -p "$d/variants/darwin-arm64"
+  printf '{"name":"%s","version":"1.0.0"}\n' "$2" > "$d/manifest.json"
+  printf 'binary' > "$d/variants/darwin-arm64/${2}_plugin.dylib"
+  printf 'binary %s binary' "$4" >> "$d/variants/darwin-arm64/$3"
+  tar -czf "$1" -C "$d" .
+}
+for marker in lez-local-devnet FIELD_WALLET_DEVNET_SEQUENCER FIELD_WALLET_LOCAL_DEVNET_BUILD_NOT_FOR_RELEASE; do
+  devnet_pkg "$T/renamed.lgx" field_wallet_custom field_wallet_custom_plugin.dylib "$marker"
+  expect nonzero "renamed devnet package fails ($marker)" -- env OTOOL="$T/bin/otool-clean" \
+    bash "$CHECK" field_wallet_custom "$T/renamed.lgx" field_wallet_custom_plugin.dylib darwin-arm64 "$T/work"
+  must_not_pass_all "no local-devnet marker"
+  devnet_pkg "$T/sidelib.lgx" field_wallet field_wallet_helper.dylib "$marker"
+  expect nonzero "devnet marker in another library fails ($marker)" -- env OTOOL="$T/bin/otool-clean" \
+    bash "$CHECK" field_wallet "$T/sidelib.lgx" field_wallet_plugin.dylib darwin-arm64 "$T/work"
+done
+devnet_pkg "$T/ui.lgx" field_wallet_ui field_wallet_ui_plugin.dylib lez-local-devnet
+expect nonzero "devnet marker in any Field package fails" -- env OTOOL="$T/bin/otool-clean" \
+  bash "$CHECK" field_wallet_ui "$T/ui.lgx" field_wallet_ui_plugin.dylib darwin-arm64 "$T/work"
+
 [ "$FAILS" = 0 ] && echo "check-lgx tests: PASS" || echo "check-lgx tests: FAILED"
 exit "$FAILS"

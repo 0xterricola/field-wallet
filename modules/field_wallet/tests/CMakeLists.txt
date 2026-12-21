@@ -42,6 +42,7 @@ logos_test(
         test_zone_binding_store.cpp
         test_recovery_backup.cpp
         test_durable_file.cpp
+        test_wallet_discovery.cpp
         test_process_lock.cpp
         test_entry_point_guards.cpp
         test_wallet_display.cpp
@@ -57,6 +58,7 @@ logos_test(
         test_execution_availability.cpp
         test_equivalent_transfer.cpp
         test_testnet_activation.cpp
+        test_local_devnet.cpp
     EXTRA_INCLUDES
         ../src
 )
@@ -104,5 +106,24 @@ target_compile_definitions(
 
 set_target_properties(
     field_wallet_testnet_release_tests
+    PROPERTIES CXX_STANDARD 20
+)
+
+# The loopback demo configuration, compiled as the module is with
+# -DFIELD_WALLET_LOCAL_DEVNET=ON (both testnet modes off).
+logos_test(
+    NAME field_wallet_local_devnet_tests
+    TEST_SOURCES
+        main.cpp
+        test_local_devnet_build.cpp
+    EXTRA_INCLUDES
+        ../src
+)
+
+target_compile_definitions(
+    field_wallet_local_devnet_tests PRIVATE FIELD_WALLET_LOCAL_DEVNET_BUILD=1)
+
+set_target_properties(
+    field_wallet_local_devnet_tests
     PROPERTIES CXX_STANDARD 20
 )

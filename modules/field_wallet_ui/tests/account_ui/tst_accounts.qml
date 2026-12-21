@@ -19,6 +19,9 @@ Item {
         property string storagePath: "/test/storage.json"
         property string recoveryPhrase: ""
         property string savedWalletsJson: "[]"
+        property string walletDiscoveryState: "ready"
+        property string sharedWalletState: "absent"
+        property string preferredWalletKey: ""
         property string accountsJson: '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
         property bool accountsLoaded: true
         property bool accountBusy: false
@@ -244,6 +247,9 @@ Item {
             fakeBackend.polledRequest = ""
             fakeBackend.syncIncomplete = false
             fakeBackend.walletError = ""
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "absent"
+            fakeBackend.preferredWalletKey = ""
             view.createKind = ""
             view.advancedCreateOptions = false
             view.showCreateAnother = false
@@ -936,7 +942,8 @@ Item {
             var createsBefore = fakeBackend.namedCreates
             var restoresBefore = fakeBackend.restores
             fakeBackend.walletState = "open"
-            fakeBackend.savedWalletsJson = '[{"id":"default","name":"LEZ Wallet","configPath":"/c","storagePath":"/s"}]'
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson = '[{"id":"default","walletId":"default","name":"LEZ Wallet","shared":true,"configPath":"/c","storagePath":"/s"}]'
             view.walletHomeVisible = true
             var create = findChild(view, "homeCreateWalletButton")
             var importButton = findChild(view, "homeOpenFilesButton")
@@ -2108,6 +2115,117 @@ Item {
             // The lifecycle lock now applies to creating or importing another.
             verify(view.walletLifecycleLocked)
             fakeBackend.savedWalletsJson = "[]"
+        }
+        function test_unlockBackReturnsToWalletSetupWithNothingKept() {
+            view.createKind = "named"
+            view.showCreateAnother = true
+            view.importMode = "phrase"
+            view.walletHomeNotice = "stale"
+            var dialog = openUnlock()
+            var back = findChild(view, "unlockCancelButton")
+            compare(back.text, "Back to wallet setup")
+            mouseClick(back)
+            tryCompare(dialog, "opened", false)
+            verify(view.walletHomeVisible)
+            compare(view.createKind, "")
+            verify(!view.showCreateAnother)
+            compare(view.importMode, "")
+            compare(view.walletHomeNotice, "")
+            compare(fakeBackend.openAttempts, 0)
+        }
+        function test_creationWaitsForVerifiedDiscovery() {
+            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
+            var createsBefore = fakeBackend.namedCreates
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "error"
+            fakeBackend.sharedWalletState = "error"
+            verify(!view.discoveryReady)
+            verify(!view.sharedCreationAllowed)
+            // A failed discovery offers no creation at all, and says why.
+            var notice = findChild(view, "walletDiscoveryNotice")
+            tryVerify(function() { return laidOut(notice) })
+            verify(notice.text.indexOf("could not check") >= 0)
+            verify(!view.showCreateChoice)
+            verify(!findChild(view, "createChoice").visible)
+            compare(fakeBackend.namedCreates, createsBefore)
+            // With wallets listed, the create button explains instead of starting.
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            view.walletHomeVisible = true
+            var create = findChild(view, "homeCreateWalletButton")
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(view.createKind, "")
+            verify(!view.showCreateAnother)
+            compare(view.walletHomeNotice, view.walletDiscoveryNotice)
+            // An incomplete shared wallet is never created over: named only.
+            view.walletHomeNotice = ""
+            view.walletHomeVisible = false
+            fakeBackend.walletState = "uninitialized"
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletDiscoveryState = "ready"
+            fakeBackend.sharedWalletState = "incomplete"
+            verify(view.discoveryReady)
+            verify(!view.sharedCreationAllowed)
+            tryVerify(function() { return notice.text.indexOf("incomplete") >= 0 && laidOut(notice) })
+            tryVerify(function() { return findChild(view, "createChoice").visible })
+            verify(!findChild(view, "chooseSharedWallet").visible)
+            view.resetCreateFlow()
+            fakeBackend.walletState = "open"
+        }
+        function test_namedOnlyConfiguredProfileOffersSharedCreation() {
+            function laidOut(item) { return item.visible && item.width > 0 && item.height > 0 }
+            fakeBackend.walletState = "configured"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "trip", id: "trip", name: "trip", shared: false,
+                 configPath: "/w/wallets/trip/config.json", storagePath: "/w/wallets/trip/storage.json"}])
+            view.walletHomeVisible = true
+            verify(view.sharedCreationAllowed)
+            var create = findChild(view, "homeCreateWalletButton")
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(view.createKind, "choose")
+            tryVerify(function() { return laidOut(findChild(view, "chooseSharedWallet")) })
+            mouseClick(findChild(view, "chooseSharedWallet"))
+            compare(view.createKind, "shared")
+            view.resetCreateFlow()
+            // With a shared wallet available, creation is a named wallet.
+            fakeBackend.sharedWalletState = "available"
+            fakeBackend.savedWalletsJson = JSON.stringify([
+                {walletId: "default", id: "default", name: "LEZ Wallet", shared: true,
+                 configPath: "/w/config.json", storagePath: "/w/storage.json"}])
+            verify(!view.sharedCreationAllowed)
+            tryVerify(function() { return laidOut(create) })
+            mouseClick(create)
+            compare(view.createKind, "named")
+            view.resetCreateFlow()
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
+        }
+        function test_lastOpenedWalletIsMarkedWithoutAccountData() {
+            fakeBackend.walletState = "configured"
+            var wallets = JSON.parse(selectorWallets())
+            wallets[0].walletKey = "c3".repeat(32)
+            wallets[1].walletKey = "d4".repeat(32)
+            fakeBackend.savedWalletsJson = JSON.stringify(wallets)
+            fakeBackend.preferredWalletKey = "c3".repeat(32)
+            view.walletHomeVisible = true
+            tryVerify(function() {
+                var t = findChild(view, "walletName_trip")
+                return t !== null && t.text.indexOf("last opened here") > 0
+            })
+            verify(findChild(view, "walletName_default").text.indexOf("last opened here") === -1)
+            checkSelector(["a1".repeat(32), "b2".repeat(32)])
+            // Not while discovery is unverified.
+            fakeBackend.walletDiscoveryState = "error"
+            tryVerify(function() {
+                return findChild(view, "walletName_trip").text.indexOf("last opened here") === -1
+            })
+            fakeBackend.savedWalletsJson = "[]"
+            fakeBackend.walletState = "open"
         }
         function test_unlockCancelReturnsAfterFailure() {
             var dialog = openUnlock()
