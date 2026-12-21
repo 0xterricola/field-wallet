@@ -78,6 +78,12 @@ struct State {
     QString walletExecuteReply;
     bool walletExecuteTransportFailure = false;
     int walletExecutes = 0;
+    int activityLists = 0;
+    int activitySyncs = 0;
+    QString lastActivityBatch;
+    QString activityListReply;
+    QString activitySyncReply;
+    std::function<void()> pendingActivity;
     qulonglong lastWalletExecuteId = 0;
     std::function<void()> pendingWalletExecute;
     // Test-only: report the core execution gates as open in wallet_status.
@@ -179,6 +185,39 @@ inline void finish() {
 }
 
 struct TestFieldWallet {
+
+    template<class Callback>
+    void wallet_list_activityAsyncResult(Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.activityLists;
+        const QString reply = st.activityListReply;
+        st.pendingActivity = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+    }
+
+    template<class Callback>
+    void wallet_sync_activityAsyncResult(const QString& first, Callback cb, Timeout t)
+    {
+        wallet_sync_activity_batchAsyncResult(first, QStringLiteral("1"), cb, t);
+    }
+
+    template<class Callback>
+    void wallet_sync_activity_batchAsyncResult(
+        const QString&, const QString& batch, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.activitySyncs;
+        st.lastActivityBatch = batch;
+        const QString reply = st.activitySyncReply;
+        st.pendingActivity = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+    }
+
+    template<class Callback>
+    void wallet_rescan_activity_batchAsyncResult(
+        const QString& first, const QString& batch, Callback cb, Timeout t)
+    {
+        wallet_sync_activity_batchAsyncResult(first, batch, cb, t);
+    }
 
     template<class Callback>
     void wallet_get_receive_detailsAsyncResult(const QString& id, Callback cb, Timeout)

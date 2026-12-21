@@ -828,6 +828,55 @@ Rectangle {
         return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
     }
 
+    readonly property var remoteActivity: {
+        if (!root.backend ||
+                typeof root.backend.remoteActivityJson !== "string" ||
+                !root.backend.remoteActivityJson)
+            return null
+        try {
+            return JSON.parse(root.backend.remoteActivityJson)
+        } catch (e) {
+            return null
+        }
+    }
+
+    readonly property bool remoteActivityBusy:
+        !!(root.backend && root.backend.remoteActivityBusy)
+
+    function remoteActivityDescription(entry) {
+        if (entry.inclusionConflict || entry.receiptConflict ||
+                entry.transferConflict)
+            return "Conflicting network evidence (" +
+                   entry.observations.length + " observations)"
+
+        for (var i = 0; i < entry.observations.length; ++i) {
+            var observation = entry.observations[i]
+            var transfer = observation.nativeTransfer
+
+            if (!transfer || transfer.direction === "unrelated")
+                continue
+
+            var label = transfer.direction === "self"
+                ? "Self-transfer"
+                : transfer.direction === "incoming"
+                    ? "Incoming intent" : "Outgoing intent"
+
+            var fee = "Network fee: " +
+                      root.formatBaseUnits(observation.receipt.chargedFee)
+
+            if (transfer.feePayerOwned === true)
+                fee += " (wallet payer)"
+            else if (transfer.feePayerOwned === false)
+                fee += " (external payer)"
+
+            return label + " · " + root.formatBaseUnits(transfer.rawAmount) + "\n" +
+                   "Execution: " + observation.receipt.outcome +
+                   " · Credit delivery unverified\n" + fee
+        }
+
+        return "Transfer details unavailable"
+    }
+
     function refreshActivity() {
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -1956,6 +2005,153 @@ Rectangle {
                             ? root.backend.walletTransactionsError : ""
                         color: "#e0a458"
                         font.pixelSize: 11
+                    }
+
+                    Text {
+                        text: "Network Activity"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        objectName: "remoteActivityCoverage"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: {
+                            var view = root.remoteActivity
+                            if (!view)
+                                return root.remoteActivityBusy ? "Loading network history…"
+                                    : "Network history unavailable. Local transaction history is shown separately."
+                            if (!view.coverage)
+                                return "No blocks scanned yet."
+                            var coverage = view.coverage
+                            return "Scanned blocks " + coverage.firstBlock +
+                                "–" + coverage.lastBlock +
+                                (coverage.inventoryMatches
+                                    ? "" : " · Rescan required") +
+                                "\nPartial history · Finality unproven"
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !!root.remoteActivity &&
+                            root.remoteActivity.discoverySdkAvailable
+
+                        TextField {
+                            id: remoteStartBlock
+                            objectName: "remoteActivityStartBlock"
+                            Layout.fillWidth: true
+                            placeholderText: "Starting block"
+                            text: root.remoteActivity &&
+                                  root.remoteActivity.coverage
+                                ? root.remoteActivity.coverage.firstBlock
+                                : "1"
+                            readOnly: !!(root.remoteActivity &&
+                                         root.remoteActivity.coverage)
+                            enabled: !root.remoteActivityBusy
+                        }
+
+                        Button {
+                            objectName: "remoteActivitySyncButton"
+                            text: root.remoteActivityBusy
+                                ? "Working…" : "Sync history"
+                            enabled: root.walletState === "open" &&
+                                !!root.remoteActivity &&
+                                root.remoteActivity.discoverySdkAvailable &&
+                                !root.remoteActivityBusy &&
+                                (!root.remoteActivity.coverage ||
+                                 root.remoteActivity.coverage.inventoryMatches)
+                            onClicked: root.backend.syncRemoteActivity(
+                                remoteStartBlock.text)
+                        }
+                    }
+
+
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        visible: !!root.remoteActivity &&
+                            !!root.remoteActivity.coverage &&
+                            root.remoteActivity.discoverySdkAvailable
+
+                        Button {
+                            objectName: "remoteActivityRescanButton"
+                            text: "Rescan history"
+                            enabled: root.walletState === "open" &&
+                                !!root.remoteActivity &&
+                                !!root.remoteActivity.coverage &&
+                                !root.remoteActivityBusy
+
+                            onClicked: root.backend.rescanRemoteActivity(
+                                root.remoteActivity.coverage.firstBlock)
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: root.secondary
+                            font.pixelSize: 10
+                            text: "Rebuild saved coverage without deleting existing history."
+                        }
+                    }
+
+                    Text {
+                        objectName: "remoteActivityError"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: text.length > 0
+                        color: "#e0a458"
+                        font.pixelSize: 11
+                        text: root.backend &&
+                              root.backend.remoteActivityError
+                            ? root.backend.remoteActivityError : ""
+                    }
+
+                    Text {
+                        objectName: "remoteActivitySyncStatus"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: text.length > 0
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: root.backend &&
+                              root.backend.remoteActivitySyncStatus
+                            ? root.backend.remoteActivitySyncStatus : ""
+                    }
+
+                    ListView {
+                        objectName: "remoteActivityList"
+                        id: remoteActivityList
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(168, count * 68)
+                        visible: count > 0
+                        clip: true
+                        spacing: 8
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
+                        model: root.remoteActivity
+                            ? root.remoteActivity.transactions : []
+
+                        delegate: Text {
+                            required property var modelData
+                            width: Math.max(0, remoteActivityList.width - 12)
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
+                            color: root.primary
+                            text: root.remoteActivityDescription(modelData)
+                        }
+                    }
+
+                    Text {
+                        text: "Local transaction requests"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
                     }
 
                     Text {

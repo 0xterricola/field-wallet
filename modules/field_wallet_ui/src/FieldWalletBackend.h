@@ -97,6 +97,9 @@ public slots:
         qulonglong requestId) override;
 
     void refreshWalletTransactions() override;
+    void refreshRemoteActivity() override;
+    void syncRemoteActivity(QString firstBlock) override;
+    void rescanRemoteActivity(QString firstBlock) override;
     void inspectWalletHistory(QString attempt) override;
     void pollWalletTransaction(qulonglong requestId) override;
     void refreshZoneBinding() override;
@@ -115,6 +118,8 @@ public slots:
     void executeKeycardTransaction(qulonglong requestId, QString pin) override;
 
 private:
+    void syncRemoteActivityImpl(QString firstBlock, bool rescan);
+    void clearRemoteActivity();
     void clearAccountData();
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);

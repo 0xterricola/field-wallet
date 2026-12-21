@@ -1,3 +1,4 @@
+#include "../../src/ActivityRemoteView.h"
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
 #include <QJsonArray>
@@ -131,6 +132,175 @@ class AccountTests : public QObject {
     const QString privateId = QString(64, 'b');
     const QString otherId = QString(64, 'd');
 private slots:
+
+    // Network activity is fetched only from the core's read endpoints and
+    // never dispatches a review, execution, cancellation or preparation.
+    void remoteActivityIsReadOnlyAndScopedToTheSendContext() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+
+        st.activityListReply = account_test::encode({
+            {"ok", true}, {"source", "persisted_sequencer_observations"},
+            {"finality", "unproven"}, {"blockZoneBinding", "unbound"},
+            {"completeHistory", false}, {"zoneId", QString(64, 'a')},
+            {"discoverySdkAvailable", false},
+            {"coverage", QJsonValue(QJsonValue::Null)},
+            {"transactions", QJsonArray{}}});
+        backend.refreshRemoteActivity();
+        QCOMPARE(st.activityLists, 1);
+        QVERIFY(st.pendingActivity);
+        st.pendingActivity();
+        QVERIFY(backend.remoteActivityError().isEmpty());
+        QVERIFY(!backend.remoteActivityJson().isEmpty());
+
+        // Official Core: sync refuses as unavailable, and nothing else runs.
+        st.activitySyncReply = account_test::encode(
+            {{"ok", false}, {"code", "activity_discovery_unavailable"}});
+        backend.syncRemoteActivity("1");
+        QCOMPARE(st.activitySyncs, 1);
+        QCOMPARE(st.lastActivityBatch, QString("32"));
+        st.pendingActivity();
+        QCOMPARE(backend.remoteActivitySyncStatus(),
+                 QString("Synchronization not confirmed. Refresh to check saved coverage."));
+        QCOMPARE(st.reviews, 0);
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.approvalExecutes, 0);
+        QCOMPARE(st.sendPrepares, 0);
+        QCOMPARE(st.sendCancellations, 0);
+
+        // An invalid starting block is refused before the core.
+        const int syncs = st.activitySyncs;
+        backend.syncRemoteActivity("0");
+        backend.syncRemoteActivity("01");
+        QCOMPARE(st.activitySyncs, syncs);
+
+        // A wallet or account change drops the evidence and any late reply.
+        if (st.pendingActivity) st.pendingActivity();
+        backend.refreshRemoteActivity();
+        backend.selectAccount(otherId);
+        QVERIFY(backend.remoteActivityJson().isEmpty());
+        st.pendingActivity();
+        QVERIFY(backend.remoteActivityJson().isEmpty());
+    }
+
+    // A malformed or overclaiming view is never shown.
+    void remoteActivityRejectsOverclaimingViews() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        st.activityListReply = account_test::encode({
+            {"ok", true}, {"source", "persisted_sequencer_observations"},
+            {"finality", "confirmed"}, {"blockZoneBinding", "unbound"},
+            {"completeHistory", false}, {"zoneId", QString(64, 'a')},
+            {"discoverySdkAvailable", true},
+            {"coverage", QJsonValue(QJsonValue::Null)},
+            {"transactions", QJsonArray{}}});
+        backend.refreshRemoteActivity();
+        st.pendingActivity();
+        QVERIFY(backend.remoteActivityJson().isEmpty());
+        QCOMPARE(backend.remoteActivityError(), QString("Network Activity unavailable."));
+    }
+
+    void remoteActivityExactValues()
+    {
+        using namespace field_activity_ui;
+
+        const auto maximum = nativeAmount(
+            QJsonValue(QString(32, 'f')));
+
+        QVERIFY(maximum.has_value());
+        QCOMPARE(*maximum, QStringLiteral(
+            "340282366920938463463374607431768211455"));
+
+        const auto one = nativeAmount(QJsonValue(
+            QStringLiteral("01000000000000000000000000000000")));
+
+        QVERIFY(one.has_value());
+        QCOMPARE(*one, QStringLiteral("1"));
+
+        QVERIFY(!nativeAmount(QJsonValue(
+            QStringLiteral("invalid"))).has_value());
+
+        QVERIFY(!decimal(QJsonValue(123)));
+        QVERIFY(!u64(QJsonValue(QStringLiteral("01"))));
+        QVERIFY(!u64(QJsonValue(
+            QStringLiteral("18446744073709551616"))));
+    }
+
+
+    void remoteActivityBatchReport()
+    {
+        using namespace field_activity_ui;
+
+        QJsonObject result{
+            {"ok", true},
+            {"reportedBy", "sequencer"},
+            {"finality", "unproven"},
+            {"creditDelivery", "unverified"},
+            {"scope", "public_native_transfer_intents"},
+            {"firstBlock", "1"},
+            {"scannedThrough", "35"},
+            {"observedHead", "100"},
+            {"status", "partial"},
+            {"blocksScanned", "32"}
+        };
+
+        QVERIFY(validatedSyncReport(result, QStringLiteral("1")));
+
+        result["blocksScanned"] = "33";
+        QVERIFY(!validatedSyncReport(result, QStringLiteral("1")));
+
+        result["blocksScanned"] = "32";
+        result["scannedThrough"] = "101";
+        QVERIFY(!validatedSyncReport(result, QStringLiteral("1")));
+
+        result["scannedThrough"] = "35";
+        result["status"] = "up_to_observed_head";
+        QVERIFY(!validatedSyncReport(result, QStringLiteral("1")));
+
+        result["status"] = "partial";
+        result["blocksScanned"] = "0";
+        QVERIFY(!validatedSyncReport(result, QStringLiteral("1")));
+
+        result.remove("blocksScanned");
+        QVERIFY(validatedSyncReport(result, QStringLiteral("1")));
+        QVERIFY(!validatedSyncReport(result, QStringLiteral("2")));
+    }
+
+    void remoteActivityCoverageContract()
+    {
+        using namespace field_activity_ui;
+
+        QJsonObject view{
+            {"ok", true},
+            {"source", "persisted_sequencer_observations"},
+            {"finality", "unproven"},
+            {"blockZoneBinding", "unbound"},
+            {"completeHistory", false},
+            {"zoneId", QString(64, 'a')},
+            {"discoverySdkAvailable", true},
+            {"coverage", QJsonValue(QJsonValue::Null)},
+            {"transactions", QJsonArray{}}
+        };
+
+        const auto encoded = [&]() {
+            return QString::fromUtf8(
+                QJsonDocument(view).toJson(
+                    QJsonDocument::Compact));
+        };
+
+        QVERIFY(validatedView(encoded()).has_value());
+
+        view["completeHistory"] = true;
+        QVERIFY(!validatedView(encoded()).has_value());
+
+        view["completeHistory"] = false;
+        view["finality"] = "confirmed";
+        QVERIFY(!validatedView(encoded()).has_value());
+    }
+
+
     void initTestCase() {
         QVERIFY(settingsDir.isValid());
         QCoreApplication::setOrganizationName("FieldAccountTests");

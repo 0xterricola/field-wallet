@@ -1,3 +1,4 @@
+#include "ActivityRemoteView.h"
 #include "FieldWalletBackend.h"
 
 #include "InitialKeyCodec.h"
@@ -2300,6 +2301,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     // Every wallet or account context change also drops Receive details.
     clearReceiveDetails();
     ++m_sendContextGeneration;
+    clearRemoteActivity();
     m_sendPreparedForContext = false;
     setSendCancelBusy(false);
     setSendCancelError(QString());
@@ -3535,8 +3537,199 @@ void FieldWalletBackend::inspectWalletHistory(QString attempt)
         Timeout(30000));
 }
 
+namespace {
+
+// Older pinned/generated SDKs remain buildable and fail closed.
+template<class Core, class Callback>
+bool requestRemoteActivity(
+    Core& core, const QString* first,
+    bool rescan, Callback callback)
+{
+    if constexpr (requires {
+        core.wallet_list_activityAsyncResult(
+            callback, Timeout(30000));
+        core.wallet_sync_activityAsyncResult(
+            QString{}, callback, Timeout(180000));
+    }) {
+        if (first) {
+            if (rescan) {
+                if constexpr (requires {
+                    core.wallet_rescan_activity_batchAsyncResult(
+                        QString{}, QString{}, callback, Timeout(180000));
+                }) {
+                    core.wallet_rescan_activity_batchAsyncResult(
+                        *first, QStringLiteral("32"),
+                        callback, Timeout(180000));
+
+                    return true;
+                }
+
+                return false;
+            }
+
+            if constexpr (requires {
+                core.wallet_sync_activity_batchAsyncResult(
+                    QString{}, QString{}, callback, Timeout(180000));
+            }) {
+                core.wallet_sync_activity_batchAsyncResult(
+                    *first, QStringLiteral("32"),
+                    callback, Timeout(180000));
+            } else {
+                core.wallet_sync_activityAsyncResult(
+                    *first, callback, Timeout(180000));
+            }
+        } else {
+            core.wallet_list_activityAsyncResult(
+                callback, Timeout(30000));
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+} // namespace
+
+void FieldWalletBackend::clearRemoteActivity()
+{
+    setRemoteActivityJson(QString());
+    setRemoteActivityError(QString());
+    setRemoteActivitySyncStatus(QString());
+    setRemoteActivityBusy(false);
+}
+
+void FieldWalletBackend::refreshRemoteActivity()
+{
+    if (remoteActivityBusy())
+        return;
+
+    const quint64 generation = m_sendContextGeneration;
+
+    setRemoteActivityBusy(true);
+
+    const bool dispatched = requestRemoteActivity(
+        m_logos->field_wallet, nullptr, false,
+        [this, generation](logos::AsyncResult<QString> reply) {
+            if (generation != m_sendContextGeneration)
+                return;
+
+            setRemoteActivityBusy(false);
+
+            const auto result = reply.ok()
+                ? field_activity_ui::validatedView(reply.value)
+                : std::nullopt;
+
+            if (!result) {
+                setRemoteActivityJson(QString());
+                setRemoteActivityError(QStringLiteral(
+                    "Network Activity unavailable."));
+                return;
+            }
+
+            setRemoteActivityError(QString());
+
+            setRemoteActivityJson(QString::fromUtf8(
+                QJsonDocument(*result).toJson(
+                    QJsonDocument::Compact)));
+        });
+
+    if (!dispatched) {
+        setRemoteActivityBusy(false);
+        setRemoteActivityJson(QString());
+        setRemoteActivityError(QStringLiteral(
+            "Network discovery requires a newer LEZ SDK."));
+    }
+}
+
+void FieldWalletBackend::syncRemoteActivity(QString firstBlock)
+{
+    syncRemoteActivityImpl(firstBlock, false);
+}
+
+void FieldWalletBackend::rescanRemoteActivity(QString firstBlock)
+{
+    syncRemoteActivityImpl(firstBlock, true);
+}
+
+void FieldWalletBackend::syncRemoteActivityImpl(
+    QString firstBlock, bool rescan)
+{
+    if (remoteActivityBusy())
+        return;
+
+    if (!field_activity_ui::u64(QJsonValue(firstBlock)) ||
+        firstBlock == QStringLiteral("0")) {
+        setRemoteActivitySyncStatus(QStringLiteral(
+            "Enter a valid starting block."));
+        return;
+    }
+
+    const quint64 generation = m_sendContextGeneration;
+
+    setRemoteActivityBusy(true);
+    setRemoteActivitySyncStatus(QStringLiteral("Synchronizing network history..."));
+
+    const bool dispatched = requestRemoteActivity(
+        m_logos->field_wallet, &firstBlock, rescan,
+        [this, generation, firstBlock, rescan](logos::AsyncResult<QString> reply) {
+            if (generation != m_sendContextGeneration)
+                return;
+
+            setRemoteActivityBusy(false);
+
+            QJsonObject result;
+
+            if (reply.ok() && reply.value.size() <= 65536)
+                result = QJsonDocument::fromJson(
+                    reply.value.toUtf8()).object();
+
+            if (field_activity_ui::validatedSyncReport(
+                    result, firstBlock) &&
+                (!rescan ||
+                    (result.value("rescan") == QJsonValue(true) &&
+                     result.value("rescanPending").isBool()))) {
+
+                setRemoteActivitySyncStatus(
+                    (rescan
+                        ? (result.value("rescanPending").toBool()
+                            ? QStringLiteral("Staged rescan through block ")
+                            : QStringLiteral("Rescan promoted through block "))
+                        : QStringLiteral("Scanned through block ")) +
+                    result.value("scannedThrough").toString());
+
+            } else if (result.value("code") ==
+                       "activity_rescan_required") {
+
+                setRemoteActivitySyncStatus(QStringLiteral(
+                    "Account or network context changed. Rescan required."));
+
+            } else if (result.value("code") ==
+                       "activity_chain_discontinuity") {
+
+                setRemoteActivitySyncStatus(QStringLiteral(
+                    "Chain continuity check failed."));
+
+            } else {
+                setRemoteActivitySyncStatus(QStringLiteral(
+                    "Synchronization not confirmed. Refresh to check saved coverage."));
+            }
+
+            // Also reload after failure: a durable write may have
+            // published before its acknowledgement failed.
+            refreshRemoteActivity();
+        });
+
+    if (!dispatched) {
+        setRemoteActivityBusy(false);
+        setRemoteActivitySyncStatus(QStringLiteral(
+            "Network discovery unavailable in this SDK."));
+    }
+}
+
 void FieldWalletBackend::refreshWalletTransactions()
 {
+    refreshRemoteActivity();
     const quint64 generation = m_sendContextGeneration;
 
     m_logos

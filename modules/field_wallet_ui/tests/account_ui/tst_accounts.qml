@@ -62,6 +62,14 @@ Item {
         property bool walletShieldingAvailable: false
         property bool walletPrivateTransferAvailable: false
         property bool walletDeshieldingAvailable: false
+        property string remoteActivityJson: ""
+        property string remoteActivityError: ""
+        property string remoteActivitySyncStatus: ""
+        property bool remoteActivityBusy: false
+        property int remoteActivitySyncs: 0
+        function refreshRemoteActivity() {}
+        function syncRemoteActivity(first) { remoteActivitySyncs++ }
+        function rescanRemoteActivity(first) { remoteActivitySyncs++ }
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -1136,6 +1144,34 @@ Item {
                 fakeBackend.accountsJson = originalAccounts
                 send.close()
             }
+        }
+
+        function test_networkActivityIsShownApartFromLocalRequests() {
+            var coverage = findChild(view, "remoteActivityCoverage")
+            var sync = findChild(view, "remoteActivitySyncButton")
+            var rescan = findChild(view, "remoteActivityRescanButton")
+            fakeBackend.remoteActivityJson = ""
+            verify(coverage.text.indexOf("Network history unavailable") === 0)
+
+            // Official Core: listing works, discovery does not; no sync control.
+            fakeBackend.remoteActivityJson = JSON.stringify({ok: true,
+                source: "persisted_sequencer_observations", finality: "unproven",
+                blockZoneBinding: "unbound", completeHistory: false, zoneId: "ab".repeat(32),
+                discoverySdkAvailable: false, coverage: null, transactions: []})
+            compare(coverage.text, "No blocks scanned yet.")
+            verify(!sync.visible)
+            verify(!rescan.visible)
+
+            // With saved coverage it is labelled partial and unproven.
+            fakeBackend.remoteActivityJson = JSON.stringify({ok: true,
+                source: "persisted_sequencer_observations", finality: "unproven",
+                blockZoneBinding: "unbound", completeHistory: false, zoneId: "ab".repeat(32),
+                discoverySdkAvailable: true,
+                coverage: {firstBlock: "1", lastBlock: "32", inventoryMatches: true},
+                transactions: []})
+            verify(coverage.text.indexOf("Scanned blocks 1–32") === 0)
+            verify(coverage.text.indexOf("Partial history · Finality unproven") > 0)
+            fakeBackend.remoteActivityJson = ""
         }
 
         function test_privateSenderRoutesConfirmOnlyWithTheirCapabilityAndAReserve() {
