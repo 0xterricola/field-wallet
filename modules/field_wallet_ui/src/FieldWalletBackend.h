@@ -97,6 +97,7 @@ public slots:
         qulonglong requestId) override;
 
     void refreshWalletTransactions() override;
+    void inspectWalletHistory(QString attempt) override;
     void pollWalletTransaction(qulonglong requestId) override;
     void refreshZoneBinding() override;
     void bindWalletZone(QString zoneId) override;

@@ -45,6 +45,8 @@ class FieldWalletBackend
     PROP(QString sendFeeReviewJson READONLY)
     PROP(QString walletTransactionsJson READONLY)
     PROP(QString walletTransactionsError READONLY)
+    // Correlated snapshot for headless journal inspection; separate from the UI cache.
+    PROP(QString walletHistoryInspection READONLY)
     PROP(bool walletPollBusy READONLY)
     PROP(bool walletExecutionUnsafe READONLY)
     PROP(int walletUnmatchedQuarantine READONLY)
@@ -113,6 +115,7 @@ class FieldWalletBackend
     SLOT(void resumePendingWalletSend(qulonglong requestId))
     SLOT(void reconcileWalletReview(qulonglong requestId))
     SLOT(void refreshWalletTransactions())
+    SLOT(void inspectWalletHistory(QString attempt))
     SLOT(void pollWalletTransaction(qulonglong requestId))
     SLOT(void refreshZoneBinding())
     SLOT(void bindWalletZone(QString zoneId))

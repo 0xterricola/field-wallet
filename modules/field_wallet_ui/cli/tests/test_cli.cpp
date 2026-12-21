@@ -91,6 +91,76 @@ private slots:
         restartBackend();
     }
 
+    void receiveReturnsOnlyAnOwnedPublicAddress() {
+        auto& state = account_test::state;
+        const QString privateId(64, 'b');
+        state.inventories[state.storage].append(account_test::account(privateId, "private"));
+        restartBackend();
+        CliSession cli(replica.get(), 1000);
+        const auto explicitAddress = run(cli, "receive " + publicId.toUpper());
+        QCOMPARE(explicitAddress.code, 0);
+        QCOMPARE(explicitAddress.json.value("address").toString(), publicId);
+        QVERIFY(!explicitAddress.json.contains("initialPublicKey"));
+        QCOMPARE(run(cli, "receive " + privateId).json.value("error").toString(),
+                 QString("public_receive_account_required"));
+        QCOMPARE(run(cli, "receive " + QString(64, 'c')).json.value("error").toString(),
+                 QString("receive_account_not_owned"));
+        QCOMPARE(run(cli, "receive invalid").code, 1);
+        const auto selected = replica->accountId();
+        const auto inferred = run(cli, "receive");
+        QCOMPARE(selected, publicId);
+        QCOMPARE(inferred.json.value("address").toString(), publicId);
+        QCOMPARE(replica->accountId(), selected);
+    }
+
+    void historyDistinguishesVerifiedEmptyUnavailableAndInFlight() {
+        auto& st = account_test::state;
+        CliSession cli(replica.get(), 1000);
+        QCOMPARE(run(cli, "accounts").code, 0);
+        const auto empty = run(cli, "history");
+        QCOMPARE(empty.code, 0);
+        QVERIFY(empty.json.value("requests").isArray());
+        QVERIFY(empty.json.value("requests").toArray().isEmpty());
+
+        st.transactionsReply = account_test::encode({{"ok", true}, {"requests",
+            QJsonArray{QJsonObject{{"requestId", 42}, {"accountId", publicId},
+                {"destinationAccountId", QString(64, 'd')},
+                {"amountLe16Hex", "00010000000000000000000000000000"},
+                {"outcome", "pending"}, {"txHash", ""}, {"pollable", false},
+                {"feeReviewed", true}}}}});
+        const auto listed = run(cli, "history");
+        QCOMPARE(listed.code, 0);
+        const auto row = listed.json.value("requests").toArray().at(0).toObject();
+        QCOMPARE(row.value("requestId").toString(), QString("42"));
+        QCOMPARE(row.value("outcome").toString(), QString("pending"));
+        QCOMPARE(st.polls, 0);
+        QCOMPARE(st.approvedExecutes, 0);
+
+        st.transactionsReply = QStringLiteral("{\"ok\":true}");
+        const auto malformed = run(cli, "history");
+        QCOMPARE(malformed.code, 2);
+        QCOMPARE(malformed.json.value("error").toString(), QString("wallet_history_unavailable"));
+        QVERIFY(!malformed.json.contains("requests"));
+
+        st.transactionsReply = QStringLiteral("{\"ok\":false}");
+        QCOMPARE(run(cli, "history").code, 2);
+        QVERIFY(!run(cli, "history").json.contains("requests"));
+
+        st.transactionsReply.clear();
+        st.deferTransactionList = true;
+        CliSession shortTimeout(replica.get(), 200);
+        const auto inFlight = run(shortTimeout, "history");
+        QCOMPARE(inFlight.code, 4);
+        QCOMPARE(inFlight.json.value("error").toString(), QString("wallet_history_timeout"));
+        QVERIFY(!inFlight.json.contains("requests"));
+        QVERIFY(st.pendingTransactionList);
+        auto completeFirst = std::move(st.pendingTransactionList);
+        QTimer::singleShot(20, this, [completeFirst] { completeFirst(); });
+        const auto stale = run(shortTimeout, "history");
+        QCOMPARE(stale.code, 4);
+        QVERIFY(!stale.json.contains("requests"));
+    }
+
     void cleanup() {
         replica.reset();
         node.reset();

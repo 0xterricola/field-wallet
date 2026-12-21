@@ -204,7 +204,7 @@ QString CliSession::usage()
 {
     return QStringLiteral(
         "field-wallet-cli --session DIR [host options] <command> [args]\n"
-        "Inspect: status | wallets | accounts | balance [ACCOUNT_ID] | zone\n"
+        "Inspect: status | wallets | accounts | balance [ACCOUNT_ID] | receive [ACCOUNT_ID] | history | zone\n"
         "Public native TestToken only:\n"
         "  send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS --max-fee BASE_UNITS\n"
         "       Prepare and review without signing; returns approval_required.\n"
@@ -262,10 +262,11 @@ QString CliSession::usageError(const QStringList& args)
             return QStringLiteral("approve_requires_request_and_accepted_maximum");
     } else if (command == QStringLiteral("poll")) {
         if (count != 2) return QStringLiteral("poll_requires_request_id");
-    } else if (command == QStringLiteral("balance")) {
+    } else if (command == QStringLiteral("balance") || command == QStringLiteral("receive")) {
         if (count > 2) return QStringLiteral("unexpected_arguments");
     } else if (command == QStringLiteral("status") || command == QStringLiteral("wallets") ||
-               command == QStringLiteral("accounts") || command == QStringLiteral("zone")) {
+               command == QStringLiteral("accounts") || command == QStringLiteral("zone") ||
+               command == QStringLiteral("history")) {
         if (count != 1) return QStringLiteral("unexpected_arguments");
     } else {
         return QStringLiteral("unknown_command");
@@ -286,6 +287,8 @@ CommandResult CliSession::run(const QStringList& args)
     if (command == QStringLiteral("wallets")) return wallets();
     if (command == QStringLiteral("accounts")) return accounts();
     if (command == QStringLiteral("balance")) return balance(rest);
+    if (command == QStringLiteral("receive")) return receive(rest);
+    if (command == QStringLiteral("history")) return history();
     if (command == QStringLiteral("send")) return send(rest);
     if (command == QStringLiteral("approve")) return approve(rest);
     if (command == QStringLiteral("poll")) return poll(rest);
@@ -395,6 +398,45 @@ CommandResult CliSession::balance(const QStringList& args)
                {"accountKind", m_backend->accountKind()},
                {"balanceBaseUnits", m_backend->balanceRaw()},
                {"syncIncomplete", m_backend->syncIncomplete()}});
+}
+
+CommandResult CliSession::receive(const QStringList& args)
+{
+    if (m_backend->walletState() != QStringLiteral("open"))
+        return fail(kRefused, QStringLiteral("wallet_not_open"));
+    if (!waitUntil([this] { return m_backend->accountsLoaded(); }, m_timeoutMs))
+        return fail(kTimeout, QStringLiteral("account_inventory_timeout"));
+
+    const auto requested = args.isEmpty() ? m_backend->accountId().toLower()
+                                          : args.first().toLower();
+    if (!isHexId(requested))
+        return fail(args.isEmpty() ? kRefused : kUsage, QStringLiteral("invalid_receive_account"));
+    for (const auto& value : parseValue(m_backend->accountsJson()).toArray()) {
+        const auto account = value.toObject();
+        if (account.value("accountId").toString().compare(requested, Qt::CaseInsensitive) != 0)
+            continue;
+        if (account.value("accountKind").toString() != QStringLiteral("public"))
+            return fail(kRefused, QStringLiteral("public_receive_account_required"));
+        return ok({{"address", requested}, {"accountKind", "public"}});
+    }
+    return fail(kRefused, QStringLiteral("receive_account_not_owned"));
+}
+
+CommandResult CliSession::history()
+{
+    if (m_backend->walletState() != QStringLiteral("open"))
+        return fail(kRefused, QStringLiteral("wallet_not_open"));
+    const auto attempt = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_backend->inspectWalletHistory(attempt);
+    QJsonObject snapshot;
+    if (!barrier() || !waitUntil([this, &snapshot, &attempt] {
+            snapshot = parseObject(m_backend->walletHistoryInspection());
+            return snapshot.value("attempt").toString() == attempt;
+        }, m_timeoutMs))
+        return fail(kTimeout, QStringLiteral("wallet_history_timeout"));
+    if (!snapshot.value("ok").toBool() || !snapshot.value("requests").isArray())
+        return fail(kRefused, QStringLiteral("wallet_history_unavailable"));
+    return ok({{"requests", snapshot.value("requests")}});
 }
 
 CommandResult CliSession::zone()

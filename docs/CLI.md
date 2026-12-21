@@ -2,7 +2,7 @@
 
 The Apple-silicon macOS CLI is a headless host for the same Field Wallet UI
 backend. It uses the existing module credential and official LEZ Core pin.
-It exposes wallet status, wallet listing, accounts, balance and zone
+It exposes wallet status, wallet listing, accounts, balance, public receive address, request journal and zone
 inspection plus approval-gated public TestToken sends. It does not create
 wallets or accounts or change the zone binding.
 
@@ -28,6 +28,15 @@ Use \`balance ACCOUNT_ID\` to select an owned account for this inspection.
 paths and names, so do not publish its output. Opening a wallet uses the same
 backend checks and synchronization as the UI. Keep its files and password
 separate from the release/test evidence.
+
+- `receive [ACCOUNT_ID]` shows the public address of an owned public account
+  (the selected account if omitted). It does not change account selection,
+  expose an initial public key, or create or fund an account.
+- `history` reads the open wallet's saved transaction requests without polling
+  or submitting them. An empty `requests` array means the journal read
+  succeeded and found no entries. An unavailable journal or timed-out read
+  reports an error, not an empty history. This is Field's request journal,
+  not full chain activity or proof of payment.
 
 The focused command-layer smoke uses a stubbed Field Core behind a real Qt
 Remote Objects backend; it does not open a real wallet or make a transaction.

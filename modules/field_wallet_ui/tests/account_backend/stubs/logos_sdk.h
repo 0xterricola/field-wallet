@@ -57,6 +57,8 @@ struct State {
     int approvedExecutes = 0;
     QString lastApprovedMaximum;
     QString transactionsReply;
+    bool deferTransactionList = false;
+    std::function<void()> pendingTransactionList;
     QString zonePreviewReply;
     int backupConfirms = 0;
     QString lastBackupPath;
@@ -183,6 +185,10 @@ struct TestFieldWallet {
         const QString reply = st.transactionsReply.isEmpty()
             ? QStringLiteral("{\"ok\":true,\"requests\":[]}")
             : st.transactionsReply;
+        if (st.deferTransactionList) {
+            st.pendingTransactionList = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+            return;
+        }
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

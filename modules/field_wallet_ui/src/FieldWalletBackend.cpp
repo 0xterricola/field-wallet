@@ -2144,6 +2144,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
     setSendReviewUnresolvedJson(QString());
+    setWalletHistoryInspection(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
     setWalletExecutionUnsafe(false);
@@ -3290,6 +3291,36 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
 }
 
 } // namespace
+
+void FieldWalletBackend::inspectWalletHistory(QString attempt)
+{
+    if (attempt.isEmpty() || attempt.size() > 64 || walletState() != QStringLiteral("open"))
+        return;
+
+    const quint64 generation = m_sendContextGeneration;
+    m_logos->field_wallet.wallet_list_transactionsAsyncResult(
+        [this, generation, attempt](logos::AsyncResult<QString> outcome) {
+            if (generation != m_sendContextGeneration || walletState() != QStringLiteral("open"))
+                return;
+
+            QJsonObject result;
+            const bool readable = outcome.ok() &&
+                parseLogged("inspect_wallet_history", outcome.value, result) &&
+                result.value(QStringLiteral("ok")).isBool() &&
+                result.value(QStringLiteral("ok")).toBool() &&
+                result.value(QStringLiteral("requests")).isArray();
+            const auto verified = readable
+                ? verifiedWalletTransactions(result.value(QStringLiteral("requests")).toArray())
+                : std::nullopt;
+            QJsonObject snapshot{{QStringLiteral("attempt"), attempt},
+                                 {QStringLiteral("ok"), verified.has_value()}};
+            if (verified)
+                snapshot.insert(QStringLiteral("requests"), *verified);
+            setWalletHistoryInspection(QString::fromUtf8(
+                QJsonDocument(snapshot).toJson(QJsonDocument::Compact)));
+        },
+        Timeout(30000));
+}
 
 void FieldWalletBackend::refreshWalletTransactions()
 {

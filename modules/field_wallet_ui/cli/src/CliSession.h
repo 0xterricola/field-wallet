@@ -34,6 +34,8 @@ private:
     CommandResult wallets();
     CommandResult accounts();
     CommandResult balance(const QStringList& args);
+    CommandResult receive(const QStringList& args);
+    CommandResult history();
     CommandResult zone();
     CommandResult send(const QStringList& args);
     CommandResult approve(const QStringList& args);
