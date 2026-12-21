@@ -1129,6 +1129,8 @@ Rectangle {
             text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "fee_review_would_revert":
             text = "The simulation shows this transfer would fail. Nothing was sent."; break
+        case "fee_review_public_actor_not_admitted":
+            text = "The simulation shows that a public account in this transfer has not been admitted on chain, so it would fail. Nothing was sent."; break
         case "fee_review_account_not_found":
         case "fee_review_key_not_found":
             text = "LEZ could not find this account or its signing key. Nothing was sent."; break

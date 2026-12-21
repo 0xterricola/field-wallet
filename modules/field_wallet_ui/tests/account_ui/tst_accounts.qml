@@ -1849,6 +1849,11 @@ Item {
             tryVerify(function() { return refusal.visible })
             verify(refusal.text.indexOf("would fail") >= 0)
             verify(refusal.text.indexOf("fee_review_would_revert") >= 0)
+            fakeBackend.sendReviewError = "review: fee_review_public_actor_not_admitted"
+            tryVerify(function() { return refusal.text.indexOf("has not been admitted on chain") >= 0 })
+            verify(refusal.text.indexOf("Nothing was sent.") > 0)
+            verify(refusal.text.indexOf("first credit") < 0)    // not offered on Core 0.8.1
+            verify(!send.canConfirm)
             fakeBackend.sendReviewError = "review: fee_payer_mismatch"
             tryVerify(function() { return refusal.text.indexOf("zero-tip") >= 0 })
         }
