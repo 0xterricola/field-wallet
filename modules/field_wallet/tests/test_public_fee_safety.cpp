@@ -49,12 +49,11 @@ FeeReview review(const std::string& height = "1000", const std::string& max_fee 
     return v;
 }
 
-FeeSafetyPolicy policy(unsigned long long age = 10, const std::string& ceiling = "5000")
+// The public native transfer route's policy: the user's approved review only.
+FeeSafetyPolicy policy()
 {
-    FeeSafetyPolicy p;
-    p.max_review_age_blocks = age;
-    p.absolute_max_fee = ceiling;
-    return p;
+    return field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
 }
 
 std::string check(const FeeReview& reviewed, const FeeReview& fresh,
@@ -68,72 +67,94 @@ std::string check(const FeeReview& reviewed, const FeeReview& fresh,
 
 } // namespace
 
-LOGOS_TEST(production_fee_policy_has_the_approved_testnet_limits)
+LOGOS_TEST(public_send_fee_policy_is_the_users_approval_only)
 {
-    const auto production = field::productionFeeSafetyPolicy();
-    LOGOS_ASSERT_TRUE(production.max_review_age_blocks.has_value());
-    LOGOS_ASSERT_TRUE(production.absolute_max_fee.has_value());
-    LOGOS_ASSERT_TRUE(*production.max_review_age_blocks == 2ULL);
-    LOGOS_ASSERT_EQ(*production.absolute_max_fee, std::string("20000"));
-    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(production));
+    const auto p = policy();
+    LOGOS_ASSERT_TRUE(p.user_approved_terms_only);
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(p));
 }
 
-LOGOS_TEST(unset_or_malformed_fee_policy_still_blocks)
+LOGOS_TEST(unsupported_fee_policy_still_blocks)
 {
     LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(FeeSafetyPolicy{}));
     LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", FeeSafetyPolicy{}),
                     std::string("fee_policy_unapproved"));
-    // Half a policy is still unapproved; so is a malformed ceiling.
-    FeeSafetyPolicy half;
-    half.max_review_age_blocks = 10;
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(half));
-    FeeSafetyPolicy ceiling_only;
-    ceiling_only.absolute_max_fee = "20000";
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(ceiling_only));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "12x")));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "")));
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(policy(10, "-1")));
 }
 
-LOGOS_TEST(production_review_age_boundary_is_two_blocks)
+LOGOS_TEST(public_send_above_the_old_cap_works_when_the_user_approves_it)
 {
-    const auto production = field::productionFeeSafetyPolicy();
-    // Review at height 1000; the final dry run's verified height varies.
-    LOGOS_ASSERT_EQ(check(review(), review("1000"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1001"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1002"), "999999", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(review(), review("1003"), "999999", production),
-                    std::string("fee_review_stale"));
-    // A fresh height behind the review is never accepted.
-    LOGOS_ASSERT_EQ(check(review(), review("999"), "999999", production),
-                    std::string("fee_review_stale"));
-}
-
-LOGOS_TEST(production_fee_ceiling_boundary_is_20000)
-{
-    const auto production = field::productionFeeSafetyPolicy();
-    auto at = [](const std::string& max_fee) {
-        FeeReview v = review("1000", max_fee);
+    auto at = [](const std::string& max_fee, const std::string& reserve,
+                 const std::string& height = "1000") {
+        FeeReview v = review(height, max_fee);
         v.report.fee_at_head = "900";
-        v.report.reserve_at_head = "1000";
+        v.report.reserve_at_head = reserve;
         return v;
     };
-    // Balance covers amount (1000) + max_fee for every case below.
-    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "21000", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(at("19999"), at("19999"), "21000", production), std::string(""));
-    LOGOS_ASSERT_EQ(check(at("20001"), at("20001"), "999999", production),
-                    std::string("fee_exceeds_ceiling"));
-    LOGOS_ASSERT_EQ(check(at("340282366920938463463374607431768211455"),
-                          at("340282366920938463463374607431768211455"),
-                          "340282366920938463463374607431768211455", production),
-                    std::string("fee_exceeds_ceiling"));
-    // The ceiling is checked on the stored review before any dry run.
-    const char* stored = field::reviewedFeeSafetyError(request(), at("20001"), production);
-    LOGOS_ASSERT_TRUE(stored != nullptr && std::string(stored) == "fee_exceeds_ceiling");
-    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at("20000"), production) == nullptr);
-    // At the ceiling the balance check still applies: amount + max_fee.
-    LOGOS_ASSERT_EQ(check(at("20000"), at("20000"), "20999", production),
+    // The old 20000 ceiling and above: the reviewed max_fee is the user's.
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at("20001", "1000"), policy()) == nullptr);
+    LOGOS_ASSERT_EQ(check(at("20001", "1000"), at("20001", "1000"), "21001"), std::string());
+    LOGOS_ASSERT_EQ(check(at("8390525", "8390525"), at("8390525", "8390525"), "8391525"),
+                    std::string());
+    const std::string u128max = "340282366920938463463374607431768211455";
+    LOGOS_ASSERT_TRUE(field::reviewedFeeSafetyError(request(), at(u128max, "1000"), policy()) == nullptr);
+
+    // Still enforced: the sender covers amount (1000) + the approved maximum...
+    LOGOS_ASSERT_EQ(check(at("20001", "1000"), at("20001", "1000"), "21000"),
                     std::string("insufficient_balance_for_fee"));
+    LOGOS_ASSERT_EQ(check(at(u128max, "1000"), at(u128max, "1000"), u128max),
+                    std::string("amount_overflow"));
+    // ...the final dry run declares exactly the approved terms...
+    LOGOS_ASSERT_EQ(check(at("20001", "1000"), at("20002", "1000"), "999999"),
+                    std::string("fee_review_changed"));
+    // ...and a network fee now above the approval needs a fresh review.
+    LOGOS_ASSERT_EQ(check(at("20001", "1000"), at("20001", "20002"), "999999"),
+                    std::string("fee_exceeds_review"));
+}
+
+LOGOS_TEST(chain_regression_is_not_a_fresh_check)
+{
+    // Same block as the review: the fee state is current, so it confirms.
+    LOGOS_ASSERT_EQ(check(review("1000"), review("1000"), "999999"), std::string());
+
+    // The final dry run reports fee state from before the review (a lagging
+    // or rolled-back node). Even with identical pinned terms and a reserve
+    // that appears to fit, that data is stale: refused, nothing sent.
+    LOGOS_ASSERT_EQ(check(review("1000"), review("999"), "999999"),
+                    std::string("fee_state_regressed"));
+    auto cheap = review("1");
+    cheap.report.fee_at_head = "1";
+    cheap.report.reserve_at_head = "1";
+    LOGOS_ASSERT_EQ(check(review("1000"), cheap, "999999"),
+                    std::string("fee_state_regressed"));
+
+    // The regression is caught before the reserve: an older view never gets
+    // to argue that the fee still fits.
+    auto stale_and_high = review("999");
+    stale_and_high.report.reserve_at_head = "1201";
+    stale_and_high.report.fee_at_head = "1201";
+    LOGOS_ASSERT_EQ(check(review("1000"), stale_and_high, "999999"),
+                    std::string("fee_state_regressed"));
+}
+
+LOGOS_TEST(older_public_review_works_after_a_successful_fresh_check)
+{
+    // Reviewed and approved at height 1000; confirmed much later. The final
+    // dry run at the pinned terms passes, so the approval still holds.
+    LOGOS_ASSERT_EQ(check(review("1000"), review("1003"), "999999"), std::string());
+    LOGOS_ASSERT_EQ(check(review("1000"), review("6000"), "999999"), std::string());
+
+    // An older review never bypasses the fresh check: the pinned terms must
+    // still match and the current reserve must fit under the approval.
+    auto changed = review("6000");
+    changed.fee.gas_limit = "200001";
+    LOGOS_ASSERT_EQ(check(review("1000"), changed, "999999"), std::string("fee_review_changed"));
+    auto risen = review("6000");
+    risen.report.reserve_at_head = "1201";
+    risen.report.fee_at_head = "1201";
+    LOGOS_ASSERT_EQ(check(review("1000"), risen, "999999"), std::string("fee_exceeds_review"));
+    // And the final dry run must report its fee state.
+    LOGOS_ASSERT_EQ(check(review("1000"), review(""), "999999"),
+                    std::string("fee_state_height_unavailable"));
 }
 
 LOGOS_TEST(fee_payer_uses_lez_core_canonical_base58)
@@ -185,12 +206,11 @@ LOGOS_TEST(non_public_fee_nonzero_tip_or_foreign_payer_is_refused)
 
 LOGOS_TEST(review_freshness_uses_verified_heights_and_fails_closed)
 {
-    // Within the age limit (10 blocks), including the boundary.
+    // No age limit: the final dry run is the fresh check.
     LOGOS_ASSERT_EQ(check(review("1000"), review("1010")), std::string());
-    // Too old.
-    LOGOS_ASSERT_EQ(check(review("1000"), review("1011")), std::string("fee_review_stale"));
-    // A review "from the future" is stale.
-    LOGOS_ASSERT_EQ(check(review("1020"), review("1010")), std::string("fee_review_stale"));
+    LOGOS_ASSERT_EQ(check(review("1000"), review("1011")), std::string());
+    // A final dry run older than the review is not fresh.
+    LOGOS_ASSERT_EQ(check(review("1020"), review("1010")), std::string("fee_state_regressed"));
     // No height in the review or in the final dry run: refused.
     LOGOS_ASSERT_EQ(check(review(""), review("1010")), std::string("fee_state_height_unavailable"));
     LOGOS_ASSERT_EQ(check(review("1000"), review("")), std::string("fee_state_height_unavailable"));
@@ -231,15 +251,6 @@ LOGOS_TEST(reserve_must_fit_under_the_reviewed_maximum)
     auto at_max = review("1005");
     at_max.report.reserve_at_head = "1200";
     LOGOS_ASSERT_EQ(check(review(), at_max), std::string());
-}
-
-LOGOS_TEST(absolute_fee_ceiling_is_enforced)
-{
-    LOGOS_ASSERT_EQ(check(review(), review("1005"), "999999", policy(10, "1200")), std::string());
-    LOGOS_ASSERT_EQ(check(review(), review("1005"), "999999", policy(10, "1199")),
-                    std::string("fee_exceeds_ceiling"));
-    LOGOS_ASSERT_EQ(field::reviewedFeeSafetyError(request(), review(), policy(10, "1199")),
-                    std::string("fee_exceeds_ceiling"));
 }
 
 LOGOS_TEST(sender_balance_covers_amount_plus_maximum_fee_without_overflow)
@@ -294,23 +305,9 @@ LOGOS_TEST(shielding_fee_policy_has_no_wallet_chosen_limits) {
     LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(ordinary));
     LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(shielding));
 
-    // Shielding: only the user's approved review, no ceiling, no review age.
+    // Both routes: only the user's approved review.
     LOGOS_ASSERT_TRUE(shielding.user_approved_terms_only);
-    LOGOS_ASSERT_FALSE(shielding.absolute_max_fee.has_value());
-    LOGOS_ASSERT_FALSE(shielding.max_review_age_blocks.has_value());
-
-    // The public route keeps its own policy unchanged.
-    LOGOS_ASSERT_FALSE(ordinary.user_approved_terms_only);
-    LOGOS_ASSERT_TRUE(*ordinary.absolute_max_fee == "20000");
-    LOGOS_ASSERT_TRUE(*ordinary.max_review_age_blocks == 2);
-
-    // A user-approved-only policy that also carries a limit is malformed.
-    auto mixed = shielding;
-    mixed.absolute_max_fee = std::string("1");
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(mixed));
-    mixed = shielding;
-    mixed.max_review_age_blocks = 2;
-    LOGOS_ASSERT_FALSE(field::feeSafetyPolicyApproved(mixed));
+    LOGOS_ASSERT_TRUE(ordinary.user_approved_terms_only);
 }
 
 LOGOS_TEST(shielding_fee_policy_refuses_unsupported_routes) {
@@ -370,10 +367,9 @@ LOGOS_TEST(shielding_accepts_any_approved_fee_the_sender_can_pay) {
     LOGOS_ASSERT_TRUE(
         field::reviewedFeeSafetyError(request, review, shielding) == nullptr);
 
-    // The same review is still refused on the public route's ceiling.
+    // The public route has no ceiling either.
     LOGOS_ASSERT_TRUE(
-        std::string(field::reviewedFeeSafetyError(
-            request, shieldingReview(), ordinary)) == "fee_exceeds_ceiling");
+        field::reviewedFeeSafetyError(request, shieldingReview(), ordinary) == nullptr);
 
     // Protocol validity: the sender must cover amount + approved max_fee.
     const auto approved = shieldingReview();
@@ -444,18 +440,16 @@ LOGOS_TEST(shielding_has_no_wallet_chosen_review_age) {
         field::publicFeeSafetyError(
             request, approved, later, "100000000", shielding) == nullptr);
 
-    // The public route keeps its age limit (it also refuses the ceiling
-    // first, so check the age with a public-sized fee).
-    auto small = shieldingReview("100");
-    small.fee.max_fee = "1200";
-    small.report.reserve_at_head = "1200";
-    small.report.fee_at_head = "900";
-    auto small_later = small;
-    small_later.report.fee_state_height = "5000";
+    // The public route has no review age either.
+    LOGOS_ASSERT_TRUE(
+        field::publicFeeSafetyError(
+            request, approved, later, "100000000", ordinary) == nullptr);
+
+    // Shielding shares the same fresh check: older fee data is refused.
     LOGOS_ASSERT_TRUE(
         std::string(field::publicFeeSafetyError(
-            request, small, small_later, "100000000", ordinary)) ==
-            "fee_review_stale");
+            request, approved, shieldingReview("99"), "100000000", shielding)) ==
+            "fee_state_regressed");
 
     // A missing height still fails closed.
     auto no_height = shieldingReview("");

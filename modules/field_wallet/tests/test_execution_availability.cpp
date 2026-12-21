@@ -8,10 +8,8 @@ namespace {
 
 field::FeeSafetyPolicy approvedPolicy()
 {
-    field::FeeSafetyPolicy policy;
-    policy.max_review_age_blocks = 10;
-    policy.absolute_max_fee = "1000";
-    return policy;
+    return field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
 }
 
 bool blockerIs(const field::ExecutionAvailability& a, const char* code)
@@ -32,7 +30,7 @@ LOGOS_TEST(execution_availability_production_has_the_policy_but_submission_close
     LOGOS_ASSERT_FALSE(field::kTransactionSubmissionEnabled);
     // Were the switch open, the production policy would leave no blocker.
     LOGOS_ASSERT_TRUE(field::executionAvailability(
-        true, field::productionFeeSafetyPolicy()).blocker == nullptr);
+        true, approvedPolicy()).blocker == nullptr);
 }
 
 LOGOS_TEST(execution_availability_reports_the_first_closed_gate)
@@ -41,11 +39,6 @@ LOGOS_TEST(execution_availability_reports_the_first_closed_gate)
         field::executionAvailability(false, approvedPolicy()), "submission_disabled"));
     LOGOS_ASSERT_TRUE(blockerIs(
         field::executionAvailability(true, field::FeeSafetyPolicy{}), "fee_policy_unapproved"));
-
-    field::FeeSafetyPolicy partial;
-    partial.max_review_age_blocks = 10;
-    LOGOS_ASSERT_TRUE(blockerIs(
-        field::executionAvailability(true, partial), "fee_policy_unapproved"));
 }
 
 LOGOS_TEST(execution_availability_has_no_blocker_only_when_both_gates_open)

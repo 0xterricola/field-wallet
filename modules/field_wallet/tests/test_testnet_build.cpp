@@ -44,9 +44,11 @@ LOGOS_TEST(testnet_build_fails_closed_without_its_environment)
 
 LOGOS_TEST(testnet_build_keeps_the_approved_fee_policy)
 {
-    const auto policy = field::productionFeeSafetyPolicy();
-    LOGOS_ASSERT_TRUE(*policy.max_review_age_blocks == 2ULL);
-    LOGOS_ASSERT_EQ(*policy.absolute_max_fee, std::string("20000"));
+    // The user's approved review is the only fee term on the public route.
+    const auto policy = field::executionFeeSafetyPolicy(
+        field::TransactionRequestKind::PublicNativeTransfer);
+    LOGOS_ASSERT_TRUE(policy.user_approved_terms_only);
+    LOGOS_ASSERT_TRUE(field::feeSafetyPolicyApproved(policy));
 }
 
 LOGOS_TEST(isolated_build_does_not_inherit_release_authorization)

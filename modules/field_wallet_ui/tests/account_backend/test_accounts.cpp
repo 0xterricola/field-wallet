@@ -892,8 +892,8 @@ private slots:
         QTest::addColumn<QString>("state");
         QTest::addColumn<QString>("code");
         auto enc = [](const QJsonObject& o) { return account_test::encode(o); };
-        QTest::newRow("refusal-not-sent") << enc({{"ok", false}, {"code", "fee_review_stale"}})
-            << false << "refused" << "fee_review_stale";
+        QTest::newRow("refusal-not-sent") << enc({{"ok", false}, {"code", "fee_exceeds_review"}})
+            << false << "refused" << "fee_exceeds_review";
         QTest::newRow("rejected") << enc({{"ok", false}, {"code", "execution_failed"},
             {"status", "failed"}, {"requestId", 42}}) << false << "rejected" << "execution_failed";
         QTest::newRow("indeterminate") << enc({{"ok", false}, {"code", "execution_indeterminate"},
