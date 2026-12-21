@@ -42,6 +42,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          # package.sh builds from git+file://…?rev=HEAD; Nix refuses that rev in a
+          # shallow clone, so the build job needs the full history.
+          fetch-depth: 0
 
       - name: Install Nix
         uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd # v31.8.4
