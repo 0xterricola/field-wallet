@@ -429,7 +429,18 @@ Rationale:
   maximum, balance covering amount plus maximum fee).
 
 Both values are for experimental testnet use and are expected to be
-revisited before any wider release. An unset or malformed value still blocks
+revisited before any wider release. They apply to public transfers only.
+
+Shielding to an owned private account (`userApprovedFeePolicy()`) has no
+Field fee ceiling and no review age. The user sees the network fee at review
+and decides; execution pins that review's gas limit and `max_fee`. LEZ
+v0.4.1 charges a publicly paid privacy transaction through the same declared
+fee as a public one (`lez/chain_state/src/classify.rs`: "A public signer's
+declaration pays like a public transaction"), so the approved `max_fee`
+bounds the charge. If the final dry run's fee differs from the review, or the
+current network fee needs more than the approved maximum
+(`fee_exceeds_review`, or `fee_review_cap_below_reserve` from LEZ), nothing
+is sent and the request needs a fresh review. An unset or malformed value still blocks
 execution (`fee_policy_unapproved`). The approved policy does not open
 execution on its own: the master submission switch
 (`kTransactionSubmissionEnabled`) must also be open. It is open only in the

@@ -32,7 +32,7 @@ Status key:
 | --- | --- | --- |
 | Public accounts: create, list, rename, select | Validated | |
 | Private (shielded) accounts: create, list | Validated | Created in a live wallet. |
-| Private balance display | Present | Implemented; not validated live. |
+| Private balance display | Tested | "Sync private balance" on a private account runs bounded incremental LEZ synchronization (`wallet_sync`), then reloads the balance; a failed or unproven sync is reported as possibly stale. Not validated live. |
 | Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
 
@@ -53,7 +53,8 @@ Status key:
 | Fee review (dry run, nothing broadcast) | Validated | Unfunded: `fee_review_insufficient_funds`. Funded (2026-12-03): maximum fee, fee at current state, tip 0, paid by the sender; nothing broadcast. |
 | Pinned-fee execution, outcome classification | Tested | Behind the master switch. |
 | Public native transaction submission | Tested | Enabled in ordinary packages for wallet-owned public native transfers on the reviewed testnet zone. Tested on official Core 0.8.1; not yet exercised live on testnet with official Core. An earlier live testnet submission used a forked Core pin; see below. |
-| Private and shielded routes (deshielded, shielded, private-owned) | Present | Wired with v0.4 fee parameters. Not validated live. |
+| Shielding to an owned private account (public → owned private) | Tested | Wallet-owned, software-signed, sender-paid public fee. The fee is the network fee shown at review; Field sets no fee ceiling or review age for this route. Execution pins the approved gas limit and maximum fee, which LEZ enforces for a publicly paid privacy transaction as for a public one; a changed fee, or a network fee above the approved maximum, sends nothing and needs a fresh review. LEZ Core's account inventory must show a public sender and an owned private recipient at review, before the execution barrier and immediately before submission. Confirmation also needs the core's explicit `shieldingSubmissionEnabled`. Not yet exercised live with this code on official Core. |
+| Deshielding, private-to-private, external private | Disabled | Refused by the execution eligibility policy. |
 | Cancel pending request | Tested | |
 
 ### Public Send evidence

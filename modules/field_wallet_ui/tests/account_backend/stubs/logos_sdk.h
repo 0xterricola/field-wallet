@@ -103,6 +103,10 @@ struct State {
     QString sendSender;
     QString sendRecipient;
     QString sendAmount;
+    QString sendKind = "public_native_transfer";
+    int shieldingPrepares = 0;
+    int walletSyncs = 0;
+    QString walletSyncReply;
 
     QString sendPrepareReply;
     QString sendStatusReply;
@@ -227,6 +231,7 @@ struct TestFieldWallet {
         st.sendSender = sender;
         st.sendRecipient = recipient;
         st.sendAmount = amount;
+        st.sendKind = "public_native_transfer";
 
         const QString reply = st.sendPrepareReply.isEmpty()
             ? account_test::encode({
@@ -245,6 +250,30 @@ struct TestFieldWallet {
 
             cb(logos::AsyncResult<QString>{reply, {}});
         });
+    }
+
+    template<class Callback>
+    void wallet_prepare_shielding_transferAsyncResult(
+        const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        wallet_prepare_public_transferAsyncResult(
+            sender, recipient, amount, cb, t);
+        auto& st = account_test::state;
+        ++st.shieldingPrepares;
+        st.sendKind = "public_to_owned_private_native_transfer";
+    }
+
+    template<class Callback>
+    void wallet_syncAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.walletSyncs;
+        cb(logos::AsyncResult<QString>{
+            st.walletSyncReply.isEmpty()
+                ? account_test::encode({{"ok", true}, {"syncComplete", true}})
+                : st.walletSyncReply,
+            {}});
     }
 
     template<class Callback>
@@ -293,6 +322,7 @@ struct TestFieldWallet {
             ? account_test::encode({
                 {"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
+                {"kind", st.sendKind},
                 {"accountId", st.sendSender},
                 {"destinationAccountId", st.sendRecipient},
                 {"amountLe16Hex", st.sendAmount},

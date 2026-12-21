@@ -168,8 +168,15 @@ LOGOS_TEST(pinned_fee_params_follow_route_and_upstream_keys)
     LOGOS_ASSERT_FALSE(pubTx.contains("payer_is_public"));
     LOGOS_ASSERT_FALSE(pubTx.contains("allow_revert"));
 
+    auto proofReview = reviewOf(publicFee(), report());
+    proofReview.fee.gas_limit =
+        std::to_string(200000ULL + field::kPrivateVerifyGas);
+
     const auto ppPublicFee = json::parse(field::pinnedFeeParamsJson(
-        reviewOf(publicFee(), report()), field::TransferRoute::PrivacyPreserving));
+        proofReview, field::TransferRoute::PrivacyPreserving));
+    LOGOS_ASSERT_EQ(ppPublicFee["gas_limit"].get<std::string>(), std::string("200000"));
+    LOGOS_ASSERT_EQ(ppPublicFee["max_fee"].get<std::string>(), std::string("1200"));
+    LOGOS_ASSERT_EQ(ppPublicFee["tip"].get<std::string>(), std::string("5"));
     LOGOS_ASSERT_EQ(ppPublicFee["payer"].get<std::string>(), std::string("Payer1111"));
     LOGOS_ASSERT_TRUE(ppPublicFee["payer_is_public"].get<bool>());
 

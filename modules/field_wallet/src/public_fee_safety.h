@@ -13,10 +13,17 @@
 //   - pinning gas_limit and max_fee skips upstream simulation on submission;
 //   - the public payer is implicit (the sender, as the only signer).
 //
-// The review age limit and the absolute fee ceiling are explicit policy
-// decisions, not upstream protocol limits. An unset value blocks execution;
-// the production values below are the approved experimental testnet limits
-// (docs/BASECAMP_SECURITY.md, "Approved fee policy").
+// For public transfers, the review age limit and the absolute fee ceiling are
+// explicit policy decisions, not upstream protocol limits. An unset value
+// blocks execution; the production values below are the approved
+// experimental testnet limits (docs/BASECAMP_SECURITY.md, "Approved fee
+// policy").
+//
+// Shielding sets neither. The user's approval of the reviewed fee is the
+// only fee term: execution pins that review's gas limit and max_fee, LEZ
+// charges a publicly paid privacy transaction like a public one (never above
+// the declared max_fee), and any change, or a network fee now above the
+// approved maximum, sends nothing and needs a fresh review.
 
 #include <optional>
 #include <string>
@@ -28,6 +35,9 @@
 namespace field {
 
 struct FeeSafetyPolicy {
+    // True only for a route whose sole fee terms are the user's approved
+    // review. Such a policy sets no review age and no ceiling.
+    bool user_approved_terms_only = false;
     // A review whose fee-state height is more than this many blocks behind
     // the final dry run's verified height is stale.
     std::optional<unsigned long long> max_review_age_blocks;
@@ -54,8 +64,35 @@ inline FeeSafetyPolicy productionFeeSafetyPolicy()
     return policy;
 }
 
+// Shielding: no wallet-chosen fee ceiling or review age, only the reviewed
+// fee the user approves. Unsupported routes receive an unapproved policy.
+inline FeeSafetyPolicy userApprovedFeePolicy()
+{
+    FeeSafetyPolicy policy;
+    policy.user_approved_terms_only = true;
+    return policy;
+}
+
+inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
+{
+    switch (kind) {
+    case TransactionRequestKind::PublicNativeTransfer:
+        return productionFeeSafetyPolicy();
+
+    case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+        return userApprovedFeePolicy();
+
+    default:
+        return {};
+    }
+}
+
 inline bool feeSafetyPolicyApproved(const FeeSafetyPolicy& policy)
 {
+    if (policy.user_approved_terms_only)
+        return !policy.max_review_age_blocks.has_value() &&
+               !policy.absolute_max_fee.has_value();
+
     return policy.max_review_age_blocks.has_value() &&
            policy.absolute_max_fee.has_value() &&
            isU128Decimal(*policy.absolute_max_fee);
@@ -174,7 +211,8 @@ inline const char* previewFeeSafetyError(
 }
 
 // Checks on a stored review before the final dry run: an approved fee
-// policy, the review checks above, and max_fee within the ceiling.
+// policy, the review checks above, and max_fee within the ceiling when the
+// policy has one.
 inline const char* reviewedFeeSafetyError(
     const TransactionRequest& request,
     const FeeReview& reviewed,
@@ -186,11 +224,16 @@ inline const char* reviewedFeeSafetyError(
         return error;
 
     const auto max_fee = detail::parseU128Decimal(reviewed.fee.max_fee);
-    const auto ceiling = detail::parseU128Decimal(*policy.absolute_max_fee);
-    if (!max_fee.has_value() || !ceiling.has_value())
+    if (!max_fee.has_value())
         return "fee_invalid";
-    if (*max_fee > *ceiling)
-        return "fee_exceeds_ceiling";
+
+    if (policy.absolute_max_fee.has_value()) {
+        const auto ceiling = detail::parseU128Decimal(*policy.absolute_max_fee);
+        if (!ceiling.has_value())
+            return "fee_invalid";
+        if (*max_fee > *ceiling)
+            return "fee_exceeds_ceiling";
+    }
 
     return nullptr;
 }
@@ -222,17 +265,21 @@ inline const char* publicFeeSafetyError(
     if (fresh.report.fee_state_height.empty() ||
         !isU64Decimal(fresh.report.fee_state_height))
         return "fee_state_height_unavailable";
-    if (isReviewStale(reviewed, std::stoull(fresh.report.fee_state_height),
+    if (policy.max_review_age_blocks.has_value() &&
+        isReviewStale(reviewed, std::stoull(fresh.report.fee_state_height),
                       *policy.max_review_age_blocks))
         return "fee_review_stale";
 
-    // What admission holds now must fit under the reviewed maximum.
+    // What admission holds now must fit under the reviewed maximum; above it,
+    // the current fee is outside what the user approved.
     const auto max_fee = detail::parseU128Decimal(reviewed.fee.max_fee);
     const auto reserve = detail::parseU128Decimal(fresh.report.reserve_at_head);
     const auto at_head = detail::parseU128Decimal(fresh.report.fee_at_head);
     if (!max_fee.has_value() || !reserve.has_value() || !at_head.has_value() ||
-        *reserve > *max_fee || *at_head > *reserve)
+        *at_head > *reserve)
         return "fee_reserve_inconsistent";
+    if (*reserve > *max_fee)
+        return "fee_exceeds_review";
 
     // The sender pays both: amount + max_fee, without overflow.
     const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);

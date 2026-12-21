@@ -56,6 +56,7 @@ Item {
         // Wallet-owned execution (executeWalletSend), separate from the
         // provider approval path counted by executes.
         property bool walletExecutionAvailable: false
+        property bool walletShieldingAvailable: false
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -64,6 +65,8 @@ Item {
             executionAvailabilityRefreshes++
             if (queuedExecutionStatus !== null) {
                 walletExecutionAvailable = queuedExecutionStatus.available
+                walletShieldingAvailable =
+                    queuedExecutionStatus.shielding === true
                 walletExecutionBlocker = queuedExecutionStatus.blocker
                 queuedExecutionStatus = null
             }
@@ -149,6 +152,8 @@ Item {
             walletBusy = true
         }
         function refreshWallet() {}
+        property int privateSyncs: 0
+        function syncPrivateBalance() { privateSyncs++ }
         function refreshKeycard() {}
         function refreshApprovals() {}
         function refreshPendingWalletTransactions() {}
@@ -237,6 +242,8 @@ Item {
             fakeBackend.pendingOpens = []
             fakeBackend.openAttempts = 0
             fakeBackend.walletExecutionAvailable = false
+            fakeBackend.walletShieldingAvailable = false
+            fakeBackend.privateSyncs = 0
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
@@ -288,11 +295,38 @@ Item {
             mouseClick(button)
             var menu = findChild(view, "accountMenu")
             tryCompare(menu, "opened", true)
-            compare(menu.count, 5) // Two accounts, separator, management, refresh.
+            compare(menu.count, 6) // Two accounts, separator, management, refresh, private sync.
+            compare(menu.itemAt(5).objectName, "syncPrivateBalanceItem")
+            verify(!menu.itemAt(5).visible) // The selected account is public.
             compare(menu.itemAt(0).checked, true)
             verify(menu.itemAt(1).text.indexOf("Private") >= 0)
             mouseClick(menu.itemAt(1))
             tryCompare(fakeBackend, "selected", "bbbbbbbbbbbbbbbb")
+        }
+        function test_privateAccountOffersExplicitBalanceSync() {
+            fakeBackend.accountsJson = '[{"accountId":"bbbbbbbbbbbbbbbb","accountKind":"private"}]'
+            fakeBackend.accountId = "bbbbbbbbbbbbbbbb"
+            fakeBackend.accountKind = "private"
+            try {
+                mouseClick(findChild(view, "accountSelector"))
+                var menu = findChild(view, "accountMenu")
+                tryCompare(menu, "opened", true)
+                var sync = null
+                for (var i = 0; i < menu.count; ++i) {
+                    if (menu.itemAt(i).objectName === "syncPrivateBalanceItem")
+                        sync = menu.itemAt(i)
+                }
+                verify(sync !== null)
+                verify(sync.visible)
+                verify(sync.enabled)
+                compare(fakeBackend.privateSyncs, 0)
+                sync.triggered()
+                compare(fakeBackend.privateSyncs, 1)
+                menu.close()
+            } finally {
+                fakeBackend.accountKind = "public"
+                fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
+            }
         }
         function test_failedInventoryDoesNotShowFirstAccountPrompt() {
             fakeBackend.accountsLoaded = false
@@ -786,7 +820,7 @@ Item {
             findChild(view, "sendAmountField").text = "256"
             send.reviewing = true
             send.preparationRequested = true
-            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42", kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -795,6 +829,87 @@ Item {
             tryVerify(function() { return send.feeReview !== null })
             return send
         }
+        function test_shieldingConfirmationRequiresExplicitCapability() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            var originalAccounts = fakeBackend.accountsJson
+
+            try {
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({
+                    accountId: sendRecipientId,
+                    accountKind: "private"
+                })
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+
+                verify(send.ownedPrivateRecipient)
+                compare(send.expectedTransferKind,
+                        "public_to_owned_private_native_transfer")
+
+                // A public request must not match a private recipient.
+                verify(send.preparedTransaction === null)
+
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "public_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+
+                verify(send.preparedTransaction !== null)
+                verify(send.feeReview !== null)
+                verify(send.confirmationSummary.indexOf(
+                    "Route · Shield to your own private account") === 0)
+                verify(findChild(view, "sendReviewRecipient").text
+                    .indexOf("Owned private account · ") === 0)
+                verify(!send.canConfirm)
+
+                var executions = fakeBackend.walletExecutes
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions)
+
+                fakeBackend.walletShieldingAvailable = true
+                verify(send.canConfirm)
+
+                fakeBackend.walletShieldingAvailable = false
+                verify(!send.canConfirm)
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions)
+
+                fakeBackend.walletShieldingAvailable = true
+                verify(send.canConfirm)
+                send.confirmExecution()
+                compare(fakeBackend.walletExecutes, executions + 1)
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
+        function test_shieldingNeedsExecutionAvailabilityToo() {
+            // The shielding capability alone never opens confirmation.
+            fakeBackend.walletExecutionAvailable = false
+            fakeBackend.walletShieldingAvailable = true
+            var send = openReviewedSend()
+            var originalAccounts = fakeBackend.accountsJson
+            try {
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "private"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "public_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                verify(send.preparedTransaction !== null)
+                verify(!root_shielding())
+                verify(!send.canConfirm)
+                verify(findChild(view, "sendShieldingNotice").text.indexOf("Fee preview only") > 0)
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+        function root_shielding() { return view.shieldingSubmissionEnabled }
+
         function test_confirmationShowsEveryAmountBeforeConfirming() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
@@ -971,6 +1086,49 @@ Item {
             // Only pending requests are listed for review; this one is not.
             compare(send.recoveredPending.length, 0)
         }
+        function test_shieldingShowsNetworkFeeAndAsksAgainWhenItRises() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletShieldingAvailable = true
+            var send = openReviewedSend()
+            var originalAccounts = fakeBackend.accountsJson
+            try {
+                var accounts = JSON.parse(originalAccounts)
+                accounts.push({accountId: sendRecipientId, accountKind: "private"})
+                fakeBackend.accountsJson = JSON.stringify(accounts)
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "public_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                // A network fee far above any public-transfer limit is shown
+                // and left to the user; no wallet ceiling blocks it.
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "8390525", tip: "0", feeAtHead: "5163400", payer: "P", height: "5"})
+                tryVerify(function() { return send.canConfirm })
+                verify(send.confirmationSummary.indexOf(
+                    "Maximum fee · " + view.formatBaseUnits("8390525")) > 0)
+                verify(send.confirmationSummary.indexOf(
+                    "Estimated fee · " + view.formatBaseUnits("5163400")) > 0)
+
+                mouseClick(findChild(view, "sendConfirmButton"))
+                compare(fakeBackend.walletExecutes, 1)
+                fakeBackend.finishExecute(send.executeAttempt, "refused",
+                    "fee_review_cap_below_reserve")
+                var outcome = findChild(view, "sendExecuteOutcomeText")
+                tryVerify(function() { return outcome.text.indexOf("Not sent.") === 0 })
+                verify(outcome.text.indexOf("above the maximum fee you approved") >= 0)
+                verify(outcome.text.indexOf("Review the fee again") >= 0)
+                verify(outcome.text.indexOf("balance") < 0)
+                // Fresh approval is required: nothing can be confirmed until
+                // a new review arrives.
+                verify(!findChild(view, "sendConfirmButton").enabled)
+                mouseClick(findChild(view, "sendReviewFeeButton"))
+                compare(fakeBackend.reviews, 1)
+            } finally {
+                fakeBackend.walletShieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
         function test_refusedAndRejectedOutcomesAreExplained() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
@@ -1082,7 +1240,7 @@ Item {
             var check = findChild(view, "sendReviewReconcileButton")
             verify(!check.visible)
             // Even if a stale review value arrived, nothing can be confirmed.
-            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42", kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
@@ -1126,7 +1284,7 @@ Item {
 
             // Pending in the journal: the backend restores the prepared
             // request; confirmation still needs a fresh review.
-            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+            fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42", kind: "public_native_transfer",
                 accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
