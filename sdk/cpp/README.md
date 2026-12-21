@@ -18,9 +18,19 @@ or make synchronous calls on the UI thread.
 
 ## Main-branch integration boundary
 
-The SDK contract includes scoped connection, authorized account discovery,
-public actor reads, source-verification queries, Testimonial proposals and
-read-only request status. The current Field main base does not yet implement
+The SDK contract is Field's provider interface and nothing more: scoped
+connection and its status, the legacy capability request, authorized account
+discovery and balances, Testimonial proposals and pending-request recovery,
+native transfer proposals and read-only request status. It has no disconnect,
+public actor reads, source verification or generic program proposals,
+because Field does not offer those to apps; source review happens in Field's
+own approval view. Two checks hold the SDK to Field's real interface:
+`test_field_interface` compiles every transport member against a mirror
+generated from `field_wallet_module.h` and decodes Field-shaped replies, and
+the Testimonial example instantiates the whole transport against the
+bindings generated from Field.
+
+The current Field main base does not yet implement
 the connection-session or Testimonial endpoints. The standalone SDK tests and
 example tests can pass without those endpoints; they are not evidence that
 the example can connect to a main-branch Field package.

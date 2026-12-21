@@ -29,10 +29,31 @@ int main()
 {
     const auto capability = Capability::AccountIdentityRead;
 
+    // Field's provider_request_capability reply: no request ID, no status.
     check(std::holds_alternative<CapabilityAcknowledgement>(
         decodeCapabilityAcknowledgement(
-            R"({"ok":true,"requestId":"1234567890abcdef1234567890abcdef","status":"pending","capabilities":["account.identity.read"],"capability":"account.identity.read"})",
-            capability)), "capability acknowledgement");
+            R"({"ok":true,"capability":"account.identity.read"})",
+            capability)), "capability acknowledgement in Field's shape");
+
+    check(hasError(decodeCapabilityAcknowledgement(
+        R"({"ok":true,"requestId":"1234567890abcdef1234567890abcdef","status":"pending","capabilities":["account.identity.read"],"capability":"account.identity.read"})",
+        capability), ErrorKind::UnknownOutcome),
+        "connection-shaped reply is not a capability acknowledgement");
+
+    check(hasError(decodeCapabilityAcknowledgement(
+        R"({"ok":true})", capability), ErrorKind::UnknownOutcome),
+        "acknowledgement without its capability rejected");
+
+    for (const char* code : {"invalid_capability", "request_failed",
+                             "connection_required", "caller_not_eligible"})
+        check(hasError(decodeCapabilityAcknowledgement(
+            nlohmann::json{{"ok", false}, {"code", code}}.dump(),
+            Capability::PublicProgramPropose), ErrorKind::WalletRefusal),
+            code);
+
+    check(hasError(decodeCapabilityAcknowledgement(
+        R"({"ok":false,"code":"unexpected"})", capability),
+        ErrorKind::UnknownOutcome), "unrecognized refusal stays unknown");
 
     check(hasError(decodeCapabilityAcknowledgement(
         R"({"ok":true,"capability":"transaction.propose"})",
@@ -162,140 +183,6 @@ int main()
 
     check(hasError(decodeAccounts(std::string(262145, ' ')),
           ErrorKind::InvalidResponse), "oversized response rejected");
-
-    const PublicActorQuery query{std::string(64, 'a'), std::string(64, 'b'),
-        std::string(64, '0'), std::string(64, 'c')};
-    auto actor = nlohmann::json{{"ok", true}, {"connectionAccountId", query.connectionAccountId},
-        {"accountId", query.accountId}, {"programId", query.programId}, {"zoneId", query.zoneId},
-        {"found", true}, {"dataHex", ""}};
-
-    {
-        const ProgramSourceQuery q{
-            query.connectionAccountId,
-            query.programId,
-            query.zoneId
-        };
-
-        using S = ProgramArtifactStatus;
-
-        const std::pair<const char*, S> statuses[] = {
-            {"artifact_match_immutable", S::MatchImmutable},
-            {"artifact_match_mutable", S::MatchMutable},
-            {"not_registered", S::NotRegistered},
-            {"evidence_unavailable", S::EvidenceUnavailable},
-            {"context_unavailable", S::ContextUnavailable},
-            {"context_mismatch", S::ContextMismatch},
-            {"artifact_mismatch", S::ArtifactMismatch}
-        };
-
-        nlohmann::json response{
-            {"ok", true},
-            {"connectionAccountId", q.connectionAccountId},
-            {"programId", q.programId},
-            {"zoneId", q.zoneId},
-            {"artifactStatus", "artifact_match_immutable"},
-            {"executionAuthorized", false}
-        };
-
-        const auto baseline = response;
-
-        for (const auto& [name, expected] : statuses) {
-            response["artifactStatus"] = name;
-
-            auto result = decodeProgramSourceVerification(
-                response.dump(), q);
-
-            const auto* verified =
-                std::get_if<ProgramSourceVerification>(&result);
-
-            check(verified &&
-                  verified->artifactStatus == expected &&
-                  !verified->executionAuthorized,
-                  name);
-        }
-
-        auto rejected = [&](const nlohmann::json& bad) {
-            return hasError(
-                decodeProgramSourceVerification(bad.dump(), q),
-                ErrorKind::InvalidResponse);
-        };
-
-        for (const char* key : {
-            "connectionAccountId", "programId", "zoneId"
-        }) {
-            response = baseline;
-            response[key] = "wrong";
-            check(rejected(response), key);
-        }
-
-        response = baseline;
-        response["executionAuthorized"] = true;
-
-        check(rejected(response),
-              "verification cannot authorize execution");
-
-        response["executionAuthorized"] = "false";
-
-        check(rejected(response),
-              "nonboolean authorization rejected");
-
-        response = baseline;
-        response.erase("executionAuthorized");
-
-        check(rejected(response),
-              "missing authorization field rejected");
-
-        response = baseline;
-        response["artifactStatus"] = "verified_and_safe";
-
-        check(rejected(response),
-              "unknown verification status rejected");
-
-        response["artifactStatus"] = 1;
-
-        check(rejected(response),
-              "nonstring verification status rejected");
-
-        response = baseline;
-        response["sourceVerified"] = true;
-
-        check(rejected(response),
-              "unexpected verification claim rejected");
-
-        auto invalid = q;
-        invalid.zoneId = "wrong";
-
-        check(hasError(
-              decodeProgramSourceVerification(
-                  baseline.dump(), invalid),
-              ErrorKind::InvalidInput),
-              "invalid verification query rejected");
-    }
-
-    const auto present = decodePublicActorState(actor.dump(), query);
-    check(std::holds_alternative<PublicActorState>(present) &&
-        std::get<PublicActorState>(present).dataHex == "", "present empty actor bytes");
-    for (const auto* key : {"connectionAccountId", "accountId", "programId", "zoneId"}) {
-        auto wrong = actor;
-        wrong[key] = std::string(64, 'd');
-        check(hasError(decodePublicActorState(wrong.dump(), query), ErrorKind::InvalidResponse),
-            "actor response correlation mismatch refused");
-    }
-    for (const auto& bytes : {std::string("0"), std::string("AA"), std::string("zz"), std::string(131074, 'a')}) {
-        auto wrong = actor;
-        wrong["dataHex"] = bytes;
-        check(hasError(decodePublicActorState(wrong.dump(), query), ErrorKind::InvalidResponse),
-            "invalid actor data refused");
-    }
-    actor["found"] = false;
-    check(hasError(decodePublicActorState(actor.dump(), query), ErrorKind::InvalidResponse),
-        "missing actor cannot include data");
-    actor.erase("dataHex");
-    const auto missing = decodePublicActorState(actor.dump(), query);
-    check(std::holds_alternative<PublicActorState>(missing) &&
-        !std::get<PublicActorState>(missing).dataHex, "absent actor distinct from empty bytes");
-    check(hasError(decodePublicActorState(R"({"ok":false,"code":"public_state_unavailable"})", query),
-        ErrorKind::WalletRefusal), "account query failure distinct from absent actor");
 
     const auto recovered = decodePendingTestimonial(R"({"ok":true,"requestId":21})");
     check(std::holds_alternative<std::optional<std::string>>(recovered) &&

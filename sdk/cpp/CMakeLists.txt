@@ -40,6 +40,30 @@ if(BUILD_TESTING)
         add_test(NAME ${suite} COMMAND test_${suite})
     endforeach()
 
+    # The SDK against Field's real provider interface. The mirror is generated
+    # from Field's module header, so a removed, renamed or re-argued Field
+    # method breaks this build instead of hiding behind a hand-written mock.
+    set(field_module_header
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/field_wallet_module.h")
+    if(EXISTS "${field_module_header}")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FieldInterfaceMirror.cmake")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${field_module_header}")
+        set(mirror_dir "${CMAKE_CURRENT_BINARY_DIR}/field_interface")
+        field_interface_mirror("${field_module_header}"
+            "${mirror_dir}/field_interface_mirror.hpp")
+        add_executable(test_field_interface tests/test_field_interface.cpp)
+        target_link_libraries(test_field_interface PRIVATE Field::Provider)
+        target_include_directories(test_field_interface PRIVATE
+            "${mirror_dir}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(test_field_interface PRIVATE
+                -Wall -Wextra -Werror -pedantic)
+        endif()
+        add_test(NAME field_interface COMMAND test_field_interface)
+    endif()
+
     # Cross-layer proposal conformance is a source-tree test, not an SDK
     # consumer dependency. The installed SDK never includes Core headers.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/public_program_plan.h" AND

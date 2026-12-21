@@ -1,0 +1,233 @@
+// The SDK against Field itself, not against a hand-written mock.
+//
+// field_interface_mirror.hpp is generated at configure time from Field's
+// module header (cmake/FieldInterfaceMirror.cmake): one method per
+// provider_* declaration, same arguments, plus the trailing CallError* of
+// the generated Logos bindings. Capability and account-kind names come from
+// Field's own provider_persistence.h. Reply shapes below are the ones
+// field_wallet_module.cpp builds, with Field's own name functions where the
+// reply carries a name.
+
+#include <field/provider/client.hpp>
+#include <field/provider/logos_transport.hpp>
+
+#include "field_interface_mirror.hpp"
+#include "provider_persistence.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int passed = 0;
+
+void check(bool condition, const char* name)
+{
+    if (!condition) {
+        std::cerr << "FAIL: " << name << '\n';
+        std::exit(1);
+    }
+    ++passed;
+}
+
+struct MirrorCallError {
+    bool failed = false;
+    bool ok() const { return !failed; }
+};
+
+struct Recorder {
+    std::string method;
+    std::vector<std::string> args;
+    std::set<std::string> dispatched;
+    std::map<std::string, std::string> replies;
+
+    static std::string text(const std::string& value) { return value; }
+    static std::string text(std::uint64_t value) { return std::to_string(value); }
+
+    template<typename... Args>
+    std::string record(const char* name, MirrorCallError*, const Args&... values)
+    {
+        method = name;
+        args = {text(values)...};
+        dispatched.insert(name);
+        const auto reply = replies.find(name);
+        return reply == replies.end() ? std::string() : reply->second;
+    }
+};
+
+using Wallet = field_interface_mirror::FieldWallet<Recorder, MirrorCallError>;
+
+struct MirrorModules {
+    Wallet field_wallet;
+};
+
+} // namespace
+
+// Every member of the transport is compiled against Field's real interface.
+// A call to a method Field lacks, or with the wrong arguments, fails here.
+template class field::provider::LogosTransport<MirrorModules, MirrorCallError>;
+
+int main()
+{
+    namespace sdk = field::provider;
+    using nlohmann::json;
+
+    // Capability names: the SDK's and Field's must be the same strings.
+    for (const auto capability : {
+             sdk::Capability::AccountIdentityRead,
+             sdk::Capability::AccountBalanceRead,
+             sdk::Capability::TransactionPropose,
+             sdk::Capability::PublicProgramPropose}) {
+        const auto name = sdk::capabilityName(capability);
+        check(name.has_value(), "SDK names every capability");
+        const auto parsed = field::parseCapability(std::string(*name));
+        check(parsed.has_value(), "Field parses every SDK capability name");
+        check(std::string(field::capabilityName(*parsed)) == std::string(*name),
+              "capability name round-trips through Field");
+    }
+
+    MirrorModules modules;
+    auto& recorder = modules.field_wallet.recorder;
+    sdk::LogosTransport<MirrorModules, MirrorCallError> transport(modules);
+    sdk::Client<decltype(transport)> client(transport);
+
+    const std::string account(64, 'a');
+    const std::string other(64, 'b');
+    const std::string zone =
+        "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+    const std::string connectionId = "1234567890abcdef1234567890abcdef";
+
+    // provider_request_connection: the Testimonial app's scoped request.
+    recorder.replies["provider_request_connection"] = json{
+        {"ok", true}, {"requestId", connectionId}, {"status", "pending"},
+        {"capabilities", {
+            field::capabilityName(field::Capability::AccountIdentityRead),
+            field::capabilityName(field::Capability::PublicProgramPropose)}}
+    }.dump();
+    {
+        const auto ack = client.requestConnection({
+            sdk::Capability::AccountIdentityRead,
+            sdk::Capability::PublicProgramPropose});
+        const auto* value = std::get_if<sdk::ConnectionAcknowledgement>(&ack);
+        check(value && value->requestId == connectionId &&
+              value->capabilities.size() == 2,
+              "scoped connection request decodes Field's reply");
+        check(recorder.method == "provider_request_connection",
+              "connection request dispatched to Field");
+        const auto sent = json::parse(recorder.args.at(0));
+        check(sent.is_array() && sent.size() == 2, "capabilities sent as a JSON array");
+        for (const auto& item : sent)
+            check(field::parseCapability(item.get<std::string>()).has_value(),
+                  "Field accepts every requested capability name");
+    }
+
+    recorder.replies["provider_get_connection_status"] = json{
+        {"ok", true}, {"requestId", connectionId}, {"status", "approved"}}.dump();
+    {
+        const auto status = client.getConnectionStatus(connectionId);
+        const auto* value = std::get_if<sdk::ConnectionOutcome>(&status);
+        check(value && value->status == sdk::ConnectionStatus::Approved,
+              "connection status decodes Field's reply");
+        check(recorder.args == std::vector<std::string>{connectionId},
+              "connection ID forwarded unchanged");
+    }
+
+    recorder.replies["provider_get_accounts"] = json{
+        {"ok", true}, {"accounts", {{
+            {"accountId", account},
+            {"accountKind", field::accountKindName(field::AccountKind::Public)}}}}
+    }.dump();
+    {
+        const auto accounts = client.getAccounts();
+        const auto* value = std::get_if<std::vector<sdk::Account>>(&accounts);
+        check(value && value->size() == 1 && value->front().accountId == account &&
+              value->front().kind == sdk::AccountKind::Public,
+              "granted accounts decode Field's account kind names");
+    }
+
+    recorder.replies["provider_request_capability"] = json{
+        {"ok", true},
+        {"capability", field::capabilityName(field::Capability::AccountBalanceRead)}
+    }.dump();
+    check(std::holds_alternative<sdk::CapabilityAcknowledgement>(
+              client.requestCapability(sdk::Capability::AccountBalanceRead)),
+          "legacy capability request decodes Field's reply");
+
+    recorder.replies["provider_get_balance"] =
+        json{{"ok", true}, {"balance", "5"}}.dump();
+    check(std::holds_alternative<sdk::NativeBalance>(client.getBalance(account)),
+          "balance decodes Field's reply");
+
+    // provider_propose_testimonial: persisted for review, never executed here.
+    recorder.replies["provider_propose_testimonial"] =
+        json{{"ok", true}, {"requestId", 21}}.dump();
+    {
+        const auto proposal = client.requestTestimonial(
+            {account, zone, "Field works", "terricola"});
+        const auto* value = std::get_if<sdk::PublicProgramProposal>(&proposal);
+        check(value && value->requestId == "21",
+              "Testimonial proposal decodes Field's reply");
+        check(recorder.args == std::vector<std::string>{
+                  account, zone, "Field works", "terricola"},
+              "Testimonial arguments reach Field in its declared order");
+    }
+
+    recorder.replies["provider_get_my_pending_testimonial"] =
+        json{{"ok", true}, {"requestId", 21}}.dump();
+    {
+        const auto pending = client.getPendingTestimonial();
+        const auto* value = std::get_if<std::optional<std::string>>(&pending);
+        check(value && *value == "21", "pending Testimonial recovered");
+    }
+    recorder.replies["provider_get_my_pending_testimonial"] =
+        json{{"ok", true}, {"requestId", nullptr}}.dump();
+    {
+        const auto pending = client.getPendingTestimonial();
+        const auto* value = std::get_if<std::optional<std::string>>(&pending);
+        check(value && !value->has_value(), "no pending Testimonial");
+    }
+
+    recorder.replies["provider_get_transaction_status"] =
+        json{{"ok", true}, {"requestId", 21}, {"status", "pending"}}.dump();
+    {
+        const auto status = client.getTransactionStatus("21");
+        const auto* value = std::get_if<sdk::TransactionOutcome>(&status);
+        check(value && value->status == sdk::TransactionStatus::Pending,
+              "review status decodes Field's reply");
+        check(recorder.args == std::vector<std::string>{"21"},
+              "request ID forwarded as Field's uint64");
+    }
+
+    const std::pair<sdk::TransferRoute, const char*> routes[] = {
+        {sdk::TransferRoute::PublicToPublic, "provider_propose_public_transfer"},
+        {sdk::TransferRoute::PublicToPrivate, "provider_propose_public_to_private_transfer"},
+        {sdk::TransferRoute::PrivateToPublic, "provider_propose_private_to_public_transfer"},
+        {sdk::TransferRoute::PrivateToPrivate, "provider_propose_private_to_private_transfer"}};
+    for (const auto& [route, method] : routes) {
+        recorder.replies[method] = json{{"ok", true}, {"requestId", 9}}.dump();
+        const auto proposal = client.requestTransfer({route, account, other, "1"});
+        check(std::holds_alternative<sdk::TransferProposal>(proposal) &&
+              recorder.method == method,
+              "transfer route reaches its Field method");
+    }
+
+    // The SDK reaches every provider method Field declares, and nothing else:
+    // anything else would have failed to compile above.
+    for (const auto method : field_interface_mirror::providerMethods)
+        check(recorder.dispatched.contains(std::string(method)),
+              "SDK covers every provider method Field declares");
+    check(recorder.dispatched.size() ==
+              field_interface_mirror::providerMethods.size(),
+          "SDK dispatches only Field's provider methods");
+
+    std::cout << "PASS: " << passed << '/' << passed << " assertions\n";
+    return 0;
+}

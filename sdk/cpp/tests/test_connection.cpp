@@ -75,11 +75,6 @@ struct Wallet {
     {
         return invoke("status", v, e);
     }
-
-    std::string provider_disconnect(CallError* e)
-    {
-        return invoke("disconnect", "", e);
-    }
 };
 
 struct Modules {
@@ -307,41 +302,6 @@ int main()
 
     check(wallet.calls == before, "invalid ID not sent");
 
-    wallet.response = R"({"ok":true,"status":"disconnected"})";
-
-    before = wallet.calls;
-
-    check(std::holds_alternative<DisconnectAcknowledgement>(
-              client.disconnect()),
-          "disconnect acknowledged");
-
-    check(wallet.calls == before + 1 &&
-          wallet.method == "disconnect",
-          "single disconnect dispatch");
-
-    for (const auto response : {
-        "",
-        R"({"ok":true,"status":"approved"})",
-        R"({"ok":false,"code":"permission_update_failed"})",
-        R"({"ok":false,"code":"unexpected"})"
-    }) {
-        wallet.response = response;
-        before = wallet.calls;
-
-        check(hasError(client.disconnect(),
-                       ErrorKind::UnknownOutcome),
-              "ambiguous disconnect refused");
-
-        check(wallet.calls == before + 1,
-              "disconnect never retried");
-    }
-
-    wallet.response =
-        R"({"ok":false,"code":"caller_not_eligible"})";
-
-    check(hasError(client.disconnect(), ErrorKind::WalletRefusal),
-          "explicit disconnect refusal");
-
     for (const bool throwing : {false, true}) {
         wallet.fail = !throwing;
         wallet.throws = throwing;
@@ -351,15 +311,11 @@ int main()
                        ErrorKind::UnknownOutcome),
               "request transport outcome unknown");
 
-        check(hasError(client.disconnect(),
-                       ErrorKind::UnknownOutcome),
-              "disconnect transport outcome unknown");
-
         check(hasError(client.getConnectionStatus(id),
                        ErrorKind::TransportFailure),
               "status transport failure");
 
-        check(wallet.calls == before + 3,
+        check(wallet.calls == before + 2,
               "one invocation per failed operation");
     }
 
@@ -367,9 +323,7 @@ int main()
     wallet.throws = false;
 
     wallet.response = Json{
-        {"ok", true}, {"requestId", id},
-        {"status", "pending"},
-        {"capabilities", {"account.identity.read"}},
+        {"ok", true},
         {"capability", "account.identity.read"}
     }.dump();
 
@@ -378,9 +332,8 @@ int main()
     const auto* legacyAck =
         std::get_if<CapabilityAcknowledgement>(&legacy);
 
-    check(legacyAck && legacyAck->requestId == id &&
-          legacyAck->capability == identity,
-          "legacy adapter preserves connection ID");
+    check(legacyAck && legacyAck->capability == identity,
+          "legacy capability request acknowledged in Field's shape");
 
     check(wallet.method == "legacy",
           "legacy native method preserved");

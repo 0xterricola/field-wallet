@@ -73,57 +73,6 @@ struct NativeBalance {
     std::string amountBaseUnits;
 };
 
-// Query public chain state only; connectionAccountId identifies an existing
-// account-identity grant, not the target of the chain lookup.
-struct PublicActorQuery {
-    std::string connectionAccountId;
-    std::string accountId;
-    std::string programId;
-    std::string zoneId;
-};
-
-struct PublicActorState {
-    PublicActorQuery query;
-    // nullopt = actor absent from a successfully returned public account.
-    // Empty string = actor present with empty bytes. RPC errors are Error.
-    std::optional<std::string> dataHex;
-};
-
-// Preliminary public single-program proposal shape. There is deliberately
-// no submission method yet; this value does not represent approval.
-// Read-only verification against Field's application-controlled registry.
-struct ProgramSourceQuery {
-    std::string connectionAccountId;
-    std::string programId;
-    std::string zoneId;
-};
-
-enum class ProgramArtifactStatus {
-    MatchImmutable,
-    MatchMutable,
-    NotRegistered,
-    EvidenceUnavailable,
-    ContextUnavailable,
-    ContextMismatch,
-    ArtifactMismatch
-};
-
-struct ProgramSourceVerification {
-    ProgramSourceQuery query;
-    ProgramArtifactStatus artifactStatus;
-
-    // Artifact identity is never execution authorization.
-    static constexpr bool executionAuthorized = false;
-};
-
-struct PublicProgramIntent {
-    std::string selectedAccount;
-    std::string programId;
-    std::string zoneId;
-    std::vector<std::string> orderedAccounts;
-    std::string instructionHex;
-};
-
 // A Testimonial (testnet v1) for Field to compose, review and publish. The app
 // supplies text and an optional username; Field encodes the instruction,
 // sets the timestamp, and publishes only after the user approves it in Field.
@@ -139,9 +88,9 @@ struct CapabilityRequest {
 };
 
 // Acknowledgement of a queued request, not a permission grant.
+// Field records the request but returns no request ID on this path.
 struct CapabilityAcknowledgement {
     Capability capability;
-    std::string requestId{};
 };
 
 struct ConnectionAcknowledgement {
@@ -155,8 +104,6 @@ struct ConnectionOutcome {
     std::string requestId;
     ConnectionStatus status;
 };
-
-struct DisconnectAcknowledgement {};
 
 struct NativeTransferIntent {
     TransferRoute route;
@@ -196,7 +143,7 @@ capabilityName(Capability capability)
     case Capability::TransactionPropose:
         return "transaction.propose";
     case Capability::PublicProgramPropose:
-        return "program.public.propose";
+        return "public_program.propose";   // Field's own name (provider_persistence.h)
     }
 
     return std::nullopt;
@@ -271,35 +218,6 @@ inline bool canonicalAccountId(std::string_view value)
     return true;
 }
 
-inline bool validPublicActorQuery(const PublicActorQuery& query)
-{
-    return canonicalAccountId(query.connectionAccountId) &&
-           canonicalAccountId(query.accountId) &&
-           canonicalAccountId(query.programId) &&
-           canonicalAccountId(query.zoneId);
-}
-
-inline bool validProgramSourceQuery(const ProgramSourceQuery& query)
-{
-    return validPublicActorQuery(PublicActorQuery{
-        query.connectionAccountId,
-        query.programId,
-        query.programId,
-        query.zoneId
-    });
-}
-
-
-inline bool validPublicActorData(std::string_view data)
-{
-    if (data.size() > 131072 || data.size() % 2 != 0)
-        return false;
-    for (char c : data)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-            return false;
-    return true;
-}
-
 // Local shape checks only; Field applies the full text rules (UTF-8, no
 // control or bidi characters, non-blank) and refuses with a named code.
 inline bool validTestimonialIntent(const TestimonialIntent& intent)
@@ -310,23 +228,6 @@ inline bool validTestimonialIntent(const TestimonialIntent& intent)
         intent.username.size() <= 64 &&
         intent.text.find('\0') == std::string::npos &&
         intent.username.find('\0') == std::string::npos;
-}
-
-inline bool validPublicProgramIntent(const PublicProgramIntent& intent)
-{
-    if (!canonicalAccountId(intent.selectedAccount) ||
-        !canonicalAccountId(intent.programId) ||
-        !canonicalAccountId(intent.zoneId) ||
-        intent.orderedAccounts.empty() || intent.orderedAccounts.size() > 32 ||
-        intent.orderedAccounts.front() != intent.selectedAccount ||
-        !validPublicActorData(intent.instructionHex))
-        return false;
-
-    std::set<std::string> seen;
-    for (const auto& account : intent.orderedAccounts)
-        if (!canonicalAccountId(account) || !seen.insert(account).second)
-            return false;
-    return true;
 }
 
 inline Result<WireNativeTransfer>

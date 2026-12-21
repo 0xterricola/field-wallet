@@ -7,6 +7,14 @@ namespace field::provider {
 // Instantiate with generated LogosModules and logos::CallError.
 // The application owns the authenticated module context.
 // Synchronous calls must not run on the application's UI thread.
+//
+// Every member calls a provider_* method that Field's module declares
+// (modules/field_wallet/src/field_wallet_module.h), with the same arguments.
+// Two checks keep it that way, neither of them a hand-written mock:
+//   - sdk/cpp/tests/test_field_interface.cpp instantiates every member
+//     against a mirror generated from Field's header at configure time;
+//   - the Testimonial example module instantiates every member against the
+//     bindings the Logos module builder generates from Field.
 template<typename Modules, typename CallError>
 class LogosTransport {
 public:
@@ -40,13 +48,6 @@ public:
         });
     }
 
-    std::optional<std::string> disconnect()
-    {
-        return call([&](auto* error) {
-            return modules_.field_wallet.provider_disconnect(error);
-        });
-    }
-
     std::optional<std::string> getAccounts()
     {
         return call([&](auto* error) {
@@ -61,38 +62,6 @@ public:
         return call([&](auto* error) {
             return modules_.field_wallet.provider_get_balance(
                 std::string(accountId), error);
-        });
-    }
-
-    std::optional<std::string>
-    getPublicActorState(const PublicActorQuery& query)
-    {
-        return call([&](auto* error) {
-            return modules_.field_wallet.provider_get_public_actor_state(
-                query.connectionAccountId, query.accountId,
-                query.programId, query.zoneId, error);
-        });
-    }
-
-    std::optional<std::string>
-    verifyProgramSource(const ProgramSourceQuery& query)
-    {
-        return call([&](auto* error) {
-            return modules_.field_wallet.provider_verify_program_source(
-                query.connectionAccountId,
-                query.programId,
-                query.zoneId,
-                error);
-        });
-    }
-
-    std::optional<std::string> proposePublicProgram(const PublicProgramIntent& intent,
-                                                    const std::string& accountsJson)
-    {
-        return call([&](auto* error) {
-            return modules_.field_wallet.provider_propose_public_program(
-                intent.selectedAccount, intent.programId, intent.zoneId,
-                accountsJson, intent.instructionHex, error);
         });
     }
 

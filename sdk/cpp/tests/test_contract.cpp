@@ -30,7 +30,7 @@ int main()
           "transaction.propose", "proposal capability");
 
     check(capabilityName(Capability::PublicProgramPropose) ==
-          "program.public.propose", "separate program capability");
+          "public_program.propose", "Field's own program capability name");
     check(canonicalCapabilities({Capability::PublicProgramPropose, Capability::TransactionPropose,
           Capability::AccountIdentityRead, Capability::AccountBalanceRead}).has_value(),
           "all four distinct capabilities accepted");

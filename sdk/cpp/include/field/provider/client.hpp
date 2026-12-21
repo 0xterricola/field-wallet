@@ -84,18 +84,6 @@ public:
         return decodeConnectionStatus(*wire, id);
     }
 
-    Result<DisconnectAcknowledgement> disconnect()
-    {
-        const auto wire = connectionCall([&] {
-            return transport_.disconnect();
-        });
-
-        if (!wire)
-            return detail::unknownDisconnectOutcome();
-
-        return decodeDisconnectAcknowledgement(*wire);
-    }
-
     Result<std::vector<Account>> getAccounts()
     {
         const auto wire = transport_.getAccounts();
@@ -120,48 +108,6 @@ public:
             return transportFailure();
 
         return decodeBalance(*wire, accountId);
-    }
-
-    Result<PublicActorState> getPublicActorState(const PublicActorQuery& query)
-    {
-        if (!validPublicActorQuery(query))
-            return Error{ErrorKind::InvalidInput, "invalid_request"};
-        const auto wire = connectionCall([&] {
-            return transport_.getPublicActorState(query);
-        });
-        if (!wire)
-            return transportFailure();
-        return decodePublicActorState(*wire, query);
-    }
-
-    Result<ProgramSourceVerification>
-    verifyProgramSource(const ProgramSourceQuery& query)
-    {
-        if (!validProgramSourceQuery(query))
-            return Error{ErrorKind::InvalidInput, "invalid_request"};
-
-        const auto wire = connectionCall([&] {
-            return transport_.verifyProgramSource(query);
-        });
-
-        if (!wire)
-            return transportFailure();
-
-        return decodeProgramSourceVerification(*wire, query);
-    }
-
-    Result<PublicProgramProposal> requestPublicProgram(const PublicProgramIntent& intent)
-    {
-        if (!validPublicProgramIntent(intent))
-            return Error{ErrorKind::InvalidInput, "invalid_request"};
-        const auto accounts = nlohmann::json(intent.orderedAccounts).dump();
-        const auto wire = connectionCall([&] {
-            return transport_.proposePublicProgram(intent, accounts);
-        });
-        if (!wire) return detail::unknownProposalOutcome();
-        const auto decoded = decodeTransferProposal(*wire);
-        if (const auto* error = std::get_if<Error>(&decoded)) return *error;
-        return PublicProgramProposal{std::get<TransferProposal>(decoded).requestId};
     }
 
     // Queues a Testimonial for review in Field. Acknowledgement means

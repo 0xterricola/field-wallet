@@ -94,10 +94,7 @@ inline std::optional<Error> refusal(const Json& response)
         "request_not_found",
         "lez_error",
         "sync_incomplete",
-        "zone_mismatch",
-        "public_state_unavailable",
-        "public_state_malformed",
-        "public_state_too_large"
+        "connection_required"
     };
 
     return Error{
@@ -138,21 +135,12 @@ inline Error unknownConnectionOutcome()
     };
 }
 
-inline Error unknownDisconnectOutcome()
-{
-    return {
-        ErrorKind::UnknownOutcome,
-        "disconnect_outcome_unknown"
-    };
-}
-
 inline bool contradictoryRefusal(const Json& r)
 {
     return r.contains("requestId") ||
            r.contains("status") ||
            r.contains("capability") ||
-           r.contains("capabilities") ||
-           r.contains("disconnected");
+           r.contains("capabilities");
 }
 
 inline bool definiteConnectionRefusal(
@@ -212,7 +200,7 @@ decodeCapabilitySet(const Json& value)
             result.push_back(Capability::AccountBalanceRead);
         else if (name == "transaction.propose")
             result.push_back(Capability::TransactionPropose);
-        else if (name == "program.public.propose")
+        else if (name == "public_program.propose")
             result.push_back(Capability::PublicProgramPropose);
         else
             return std::nullopt;
@@ -342,53 +330,47 @@ decodeConnectionStatus(
     return ConnectionOutcome{id, *status};
 }
 
-inline Result<DisconnectAcknowledgement>
-decodeDisconnectAcknowledgement(std::string_view wire)
-{
-    const auto r = detail::parseResponse(wire);
-
-    if (!r)
-        return detail::unknownDisconnectOutcome();
-
-    if (auto error = detail::refusal(*r)) {
-        if (detail::contradictoryRefusal(*r) ||
-            !detail::definiteConnectionRefusal(*error, false))
-            return detail::unknownDisconnectOutcome();
-
-        return *error;
-    }
-
-    if (r->contains("code") ||
-        r->contains("requestId") ||
-        r->contains("capabilities") ||
-        r->contains("capability") ||
-        !r->contains("status") || (*r)["status"] != "disconnected")
-        return detail::unknownDisconnectOutcome();
-
-    return DisconnectAcknowledgement{};
-}
-
+// Field's legacy capability request (provider_request_capability) answers
+// {"ok":true,"capability":"<name>"} and carries no request ID. A program
+// capability is never granted this way: Field answers connection_required.
 inline Result<CapabilityAcknowledgement>
 decodeCapabilityAcknowledgement(
     std::string_view wire, Capability expected)
 {
-    const auto result =
-        decodeConnectionAcknowledgement(wire, {expected});
+    const auto unknown = Error{
+        ErrorKind::UnknownOutcome,
+        "capability_request_outcome_unknown"
+    };
 
-    if (const auto* error = std::get_if<Error>(&result)) {
-        if (error->kind == ErrorKind::UnknownOutcome)
-            return Error{
-                ErrorKind::UnknownOutcome,
-                "capability_request_outcome_unknown"
-            };
+    const auto name = capabilityName(expected);
+
+    if (!name)
+        return Error{ErrorKind::InvalidInput, "invalid_capability"};
+
+    const auto r = detail::parseResponse(wire);
+
+    if (!r)
+        return unknown;
+
+    if (auto error = detail::refusal(*r)) {
+        const bool definite =
+            detail::definiteConnectionRefusal(*error, true) ||
+            error->code == "request_failed" ||
+            error->code == "connection_required";
+
+        if (detail::contradictoryRefusal(*r) || !definite)
+            return unknown;
 
         return *error;
     }
 
-    return CapabilityAcknowledgement{
-        expected,
-        std::get<ConnectionAcknowledgement>(result).requestId
-    };
+    if (r->size() != 2 ||
+        !r->contains("capability") ||
+        !(*r)["capability"].is_string() ||
+        (*r)["capability"].get<std::string>() != *name)
+        return unknown;
+
+    return CapabilityAcknowledgement{expected};
 }
 
 inline Result<std::vector<Account>>
@@ -468,106 +450,6 @@ decodeBalance(std::string_view wire, std::string_view accountId)
         return detail::invalidResponse();
 
     return NativeBalance{std::string(accountId), amount};
-}
-
-inline Result<PublicActorState>
-decodePublicActorState(std::string_view wire, const PublicActorQuery& query)
-{
-    if (!validPublicActorQuery(query))
-        return Error{ErrorKind::InvalidInput, "invalid_request"};
-    const auto response = detail::parseResponse(wire);
-    if (!response)
-        return detail::invalidResponse();
-    if (auto error = detail::refusal(*response))
-        return *error;
-    const auto& r = *response;
-    const auto matches = [&](const char* key, const std::string& expected) {
-        return r.contains(key) && r[key].is_string() && r[key] == expected;
-    };
-    if (!matches("connectionAccountId", query.connectionAccountId) ||
-        !matches("accountId", query.accountId) ||
-        !matches("programId", query.programId) ||
-        !matches("zoneId", query.zoneId) ||
-        !r.contains("found") || !r["found"].is_boolean())
-        return detail::invalidResponse();
-    if (!r["found"].get<bool>()) {
-        if (r.size() != 6 || r.contains("dataHex"))
-            return detail::invalidResponse();
-        return PublicActorState{query, std::nullopt};
-    }
-    if (r.size() != 7 || !r.contains("dataHex") || !r["dataHex"].is_string())
-        return detail::invalidResponse();
-    const auto data = r["dataHex"].get<std::string>();
-    if (!validPublicActorData(data))
-        return detail::invalidResponse();
-    return PublicActorState{query, data};
-}
-
-inline Result<ProgramSourceVerification>
-decodeProgramSourceVerification(
-    std::string_view wire,
-    const ProgramSourceQuery& query)
-{
-    if (!validProgramSourceQuery(query))
-        return Error{ErrorKind::InvalidInput, "invalid_request"};
-
-    const auto response = detail::parseResponse(wire);
-
-    if (!response)
-        return detail::invalidResponse();
-
-    if (auto error = detail::refusal(*response))
-        return *error;
-
-    const auto& r = *response;
-
-    const auto matches = [&](const char* key,
-                             const std::string& expected) {
-        return r.contains(key) &&
-            r[key].is_string() &&
-            r[key] == expected;
-    };
-
-    if (r.size() != 6 ||
-        !r.contains("ok") ||
-        !r["ok"].is_boolean() ||
-        !r["ok"].get<bool>() ||
-        !matches("connectionAccountId", query.connectionAccountId) ||
-        !matches("programId", query.programId) ||
-        !matches("zoneId", query.zoneId) ||
-        !r.contains("artifactStatus") ||
-        !r["artifactStatus"].is_string() ||
-        !r.contains("executionAuthorized") ||
-        !r["executionAuthorized"].is_boolean() ||
-        r["executionAuthorized"].get<bool>())
-        return detail::invalidResponse();
-
-    using S = ProgramArtifactStatus;
-
-    const auto status = r["artifactStatus"].get<std::string>();
-
-    if (status == "artifact_match_immutable")
-        return ProgramSourceVerification{query, S::MatchImmutable};
-
-    if (status == "artifact_match_mutable")
-        return ProgramSourceVerification{query, S::MatchMutable};
-
-    if (status == "not_registered")
-        return ProgramSourceVerification{query, S::NotRegistered};
-
-    if (status == "evidence_unavailable")
-        return ProgramSourceVerification{query, S::EvidenceUnavailable};
-
-    if (status == "context_unavailable")
-        return ProgramSourceVerification{query, S::ContextUnavailable};
-
-    if (status == "context_mismatch")
-        return ProgramSourceVerification{query, S::ContextMismatch};
-
-    if (status == "artifact_mismatch")
-        return ProgramSourceVerification{query, S::ArtifactMismatch};
-
-    return detail::invalidResponse();
 }
 
 inline Result<TransferProposal>

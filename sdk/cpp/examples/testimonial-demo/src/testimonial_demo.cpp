@@ -20,6 +20,11 @@ constexpr const char* kTestimonialZone =
 
 } // namespace
 
+// Compile every transport member against the bindings the Logos module
+// builder generated from Field, not only the members this flow calls. A
+// call to a method Field does not implement fails this module's build.
+template class field::provider::LogosTransport<LogosModules, logos::CallError>;
+
 struct TestimonialDemo::Impl {
     explicit Impl(LogosModules& modules) : transport(modules), client(transport), flow(client) {}
     NativeTransport transport;

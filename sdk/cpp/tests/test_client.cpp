@@ -62,43 +62,6 @@ struct MockWallet {
     }
 
     std::string observedAccount;
-    PublicActorQuery observedActor;
-
-    template<class CallError>
-    std::string provider_verify_program_source(
-        const std::string& connection,
-        const std::string& program,
-        const std::string& zone,
-        CallError*)
-    {
-        return nlohmann::json{
-            {"ok", true},
-            {"connectionAccountId", connection},
-            {"programId", program},
-            {"zoneId", zone},
-            {"artifactStatus", "artifact_match_immutable"},
-            {"executionAuthorized", false}
-        }.dump();
-    }
-
-    std::string provider_get_public_actor_state(
-        const std::string& connection, const std::string& account,
-        const std::string& program, const std::string& zone, MockCallError* error)
-    {
-        observedActor = {connection, account, program, zone};
-        return invoke("public_actor_state", error);
-    }
-
-    PublicProgramIntent observedProgram;
-    std::string provider_propose_public_program(const std::string& account,
-        const std::string& program, const std::string& zone,
-        const std::string& accounts, const std::string& instruction, MockCallError* error)
-    {
-        observedProgram = {account, program, zone,
-            nlohmann::json::parse(accounts).get<std::vector<std::string>>(), instruction};
-        return invoke("public_program", error);
-    }
-
     TestimonialIntent observedTestimonial;
     std::string provider_propose_testimonial(const std::string& account,
         const std::string& zone, const std::string& text, const std::string& username,
@@ -157,62 +120,13 @@ int main()
     Client client(transport);
 
     wallet.response =
-        R"({"ok":true,"requestId":"1234567890abcdef1234567890abcdef","status":"pending","capabilities":["account.identity.read"],"capability":"account.identity.read"})";
+        R"({"ok":true,"capability":"account.identity.read"})";
 
     check(std::holds_alternative<CapabilityAcknowledgement>(
         client.requestCapability(Capability::AccountIdentityRead)),
         "capability dispatched");
 
     check(wallet.calls == 1, "single capability invocation");
-
-    const PublicActorQuery q{std::string(64, 'a'), std::string(64, 'b'),
-        std::string(64, '0'), std::string(64, 'c')};
-    wallet.response = nlohmann::json{{"ok", true}, {"connectionAccountId", q.connectionAccountId},
-        {"accountId", q.accountId}, {"programId", q.programId}, {"zoneId", q.zoneId},
-        {"found", true}, {"dataHex", "00ff"}}.dump();
-
-    {
-        const ProgramSourceQuery query{
-            q.connectionAccountId,
-            q.programId,
-            q.zoneId
-        };
-
-        const auto result = client.verifyProgramSource(query);
-
-        const auto* verified =
-            std::get_if<ProgramSourceVerification>(&result);
-
-        check(verified &&
-              verified->query.programId == query.programId &&
-              verified->artifactStatus ==
-                  ProgramArtifactStatus::MatchImmutable &&
-              !verified->executionAuthorized,
-              "native SDK program verification query");
-
-        auto invalid = query;
-        invalid.programId = "invalid";
-
-        check(hasError(
-              client.verifyProgramSource(invalid),
-              ErrorKind::InvalidInput),
-              "invalid program verification query refused");
-    }
-
-    const auto state = client.getPublicActorState(q);
-    check(std::holds_alternative<PublicActorState>(state) &&
-        std::get<PublicActorState>(state).dataHex == "00ff", "public actor bytes decoded");
-    check(wallet.observedActor.connectionAccountId == q.connectionAccountId &&
-        wallet.observedActor.accountId == q.accountId && wallet.observedActor.programId == q.programId &&
-        wallet.observedActor.zoneId == q.zoneId, "public actor query bound to exact inputs");
-    auto invalid = q;
-    invalid.zoneId = "wrong";
-    const auto beforeInvalid = wallet.calls;
-    check(hasError(client.getPublicActorState(invalid), ErrorKind::InvalidInput) &&
-        wallet.calls == beforeInvalid, "invalid actor query never dispatched");
-    wallet.fail = true;
-    check(hasError(client.getPublicActorState(q), ErrorKind::TransportFailure), "actor transport failure is not absence");
-    wallet.fail = false;
 
     wallet.response = R"({"ok":true,"accounts":[]})";
 
@@ -396,24 +310,6 @@ int main()
 
     check(wallet.calls == before,
           "invalid balance request never dispatched");
-
-    PublicProgramIntent program{std::string(64, 'a'), std::string(64, 'b'),
-        std::string(64, 'c'), {std::string(64, 'a'), std::string(64, 'd')}, "00ff"};
-    wallet.response = R"({"ok":true,"requestId":12})";
-    before = wallet.calls;
-    const auto proposal = client.requestPublicProgram(program);
-    check(std::holds_alternative<PublicProgramProposal>(proposal) &&
-        std::get<PublicProgramProposal>(proposal).requestId == "12", "program proposal acknowledged");
-    check(wallet.calls == before + 1 && wallet.observedProgram.orderedAccounts == program.orderedAccounts &&
-        wallet.observedProgram.instructionHex == program.instructionHex, "program inputs preserved");
-    wallet.response = "bad";
-    before = wallet.calls;
-    check(hasError(client.requestPublicProgram(program), ErrorKind::UnknownOutcome) &&
-        wallet.calls == before + 1, "unknown program outcome not retried");
-    program.orderedAccounts.clear();
-    before = wallet.calls;
-    check(hasError(client.requestPublicProgram(program), ErrorKind::InvalidInput) &&
-        wallet.calls == before, "invalid program proposal not dispatched");
 
     TestimonialIntent testimonial{std::string(64, 'a'), std::string(64, 'c'),
         "Field works", "terricola"};
