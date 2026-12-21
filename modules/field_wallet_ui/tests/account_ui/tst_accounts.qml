@@ -181,7 +181,8 @@ Item {
         function syncPrivateBalance() { privateSyncs++ }
         function refreshKeycard() {}
         function refreshApprovals() {}
-        function refreshPendingWalletTransactions() {}
+        property int pendingRefreshes: 0
+        function refreshPendingWalletTransactions() { pendingRefreshes++ }
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
@@ -309,6 +310,103 @@ Item {
             fakeBackend.sendExecuteOutcome = ""
             send.executeAttempt = ""
             send.close()
+        }
+        function pendingEntry(id, account, outcome) {
+            return {requestId: String(id), accountId: account, destinationAccountId: "22".repeat(32),
+                    amountLe16Hex: "01" + "00".repeat(15), outcome: outcome, txHash: "",
+                    pollable: false, feeReviewed: false}
+        }
+        function test_primaryActionsAreEqualThirdsAboveAssets() {
+            var row = findChild(view, "primaryActions")
+            var send = findChild(view, "sendButton")
+            var receive = findChild(view, "receiveButton")
+            var requests = findChild(view, "requestsButton")
+            verify(send.visible && receive.visible && requests.visible)
+            compare(findChild(view, "bridgeButton"), null)
+            tryVerify(function() { return send.width > 0 })
+            fuzzyCompare(receive.width, send.width, 1)
+            fuzzyCompare(requests.width, send.width, 1)
+            // No gap: the three tiles and two spacings fill the row.
+            fuzzyCompare(send.width * 3 + row.spacing * 2, row.width, 2)
+            fuzzyCompare(requests.x + requests.width, row.width, 2)
+            var assets = findChild(view, "assetsPanel")
+            verify(row.mapToItem(view, 0, row.height).y <= assets.mapToItem(view, 0, 0).y)
+            // The connection status no longer shares the row.
+            verify(findChild(view, "coreConnectionStatus").mapToItem(view, 0, 0).y
+                   >= row.mapToItem(view, 0, row.height).y)
+        }
+        function test_requestsStayVisibleButDisabledWhenEmpty() {
+            var requests = findChild(view, "requestsButton")
+            var label = findChild(view, "requestsButtonLabel")
+            verify(requests.visible)
+            verify(!requests.enabled)
+            verify(requests.opacity < 1)
+            compare(label.text, "≡  Requests")
+            compare(requests.Accessible.description, "No pending wallet requests")
+            // Requests of another account, or not pending, do not count.
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                pendingEntry(1, "bbbbbbbbbbbbbbbb", "pending"),
+                pendingEntry(2, "aaaaaaaaaaaaaaaa", "submitted"),
+                pendingEntry(3, "aaaaaaaaaaaaaaaa", "indeterminate")])
+            verify(!requests.enabled)
+            compare(label.text, "≡  Requests")
+            mouseClick(requests)
+            verify(!findChild(view, "sendDialog").opened)
+        }
+        function test_requestsOpenTheWalletsPendingRequests() {
+            var requests = findChild(view, "requestsButton")
+            var send = findChild(view, "sendDialog")
+            fakeBackend.pendingRefreshes = 0
+            fakeBackend.walletTransactionsJson = JSON.stringify([
+                pendingEntry(4, "AAAAAAAAAAAAAAAA", "pending"),
+                pendingEntry(5, "aaaaaaaaaaaaaaaa", "pending")])
+            tryCompare(requests, "enabled", true)
+            compare(requests.opacity, 1)
+            compare(findChild(view, "requestsButtonLabel").text, "≡  Requests · 2")
+            compare(requests.Accessible.description, "2 pending wallet requests")
+            mouseClick(requests)
+            tryCompare(send, "opened", true)
+            compare(send.accountId, "aaaaaaaaaaaaaaaa")
+            compare(fakeBackend.pendingRefreshes, 1)
+            // Nothing is prepared, reviewed or executed by opening Requests.
+            compare(fakeBackend.reviews, 0)
+            compare(fakeBackend.walletExecutes, 0)
+            compare(fakeBackend.executes, 0)
+            send.close()
+            tryCompare(send, "opened", false)
+            // An unproven chain sync disables Requests exactly as it disables Send.
+            fakeBackend.syncIncomplete = true
+            tryCompare(requests, "enabled", false)
+            verify(!findChild(view, "sendButton").enabled)
+            fakeBackend.syncIncomplete = false
+        }
+        function test_primaryActionsShowHoverAndKeyboardFocus() {
+            var send = findChild(view, "sendButton")
+            var receive = findChild(view, "receiveButton")
+            var dialog = findChild(view, "receiveDialog")
+            var restingFill = String(receive.background.color)
+            mouseMove(receive, receive.width / 2, receive.height / 2)
+            tryCompare(receive, "hovered", true)
+            verify(String(receive.background.color) !== restingFill)
+            verify(Qt.colorEqual(receive.background.color, "#203850")) // fieldTheme.hover
+            mouseMove(view, 2, 2)
+            tryCompare(receive, "hovered", false)
+            // Keyboard focus draws a cyan ring; mouse focus does not.
+            compare(receive.background.border.width, 1)
+            receive.forceActiveFocus(Qt.TabFocusReason)
+            verify(receive.visualFocus)
+            compare(receive.background.border.width, 2)
+            verify(Qt.colorEqual(receive.background.border.color, view.cyan))
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog, "opened", true)
+            dialog.close()
+            tryCompare(dialog, "opened", false)
+            send.forceActiveFocus(Qt.TabFocusReason)
+            verify(send.visualFocus)
+            compare(send.background.border.width, 2)
+            receive.forceActiveFocus(Qt.MouseFocusReason)
+            verify(!receive.visualFocus)
+            compare(receive.background.border.width, 1)
         }
         function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
             var panel = findChild(view, "accountSummaryPanel")

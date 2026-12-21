@@ -28,6 +28,45 @@ Rectangle {
         readonly property color violet: "#9c7cff"
     }
 
+    // Dashboard action: Field's dark fill, hover and press states, and a cyan
+    // ring for keyboard focus. Space and Return activate it.
+    component DashboardActionTile: Button {
+        id: tile
+        property bool primaryAction: false
+        property string labelObjectName: ""
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
+        Layout.fillHeight: true
+        padding: 4
+        opacity: enabled ? 1 : 0.4
+        Accessible.name: text
+        Keys.onReturnPressed: if (enabled) clicked()
+        Keys.onEnterPressed: if (enabled) clicked()
+        background: Rectangle {
+            radius: 15
+            color: tile.primaryAction
+                ? (tile.down ? "#1E544A" : tile.hovered ? "#1B4A41" : "#164039")
+                : (tile.down ? fieldTheme.selection : tile.hovered ? fieldTheme.hover : "#C9171C22")
+            border.width: tile.visualFocus ? 2 : 1
+            border.color: tile.visualFocus ? root.cyan
+                : tile.primaryAction ? "#329A88" : root.line
+        }
+        contentItem: Text {
+            objectName: tile.labelObjectName
+            text: tile.text
+            textFormat: Text.PlainText
+            color: tile.enabled ? root.primary : root.secondary
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+        }
+    }
+
 
     readonly property var backend: logos ? logos.module("field_wallet_ui") : null
     property bool advancedMode: false
@@ -711,6 +750,31 @@ Rectangle {
     readonly property var activityEntries:
         parseActivity(backend && backend.walletTransactionsJson
             ? backend.walletTransactionsJson : "[]")
+
+    // Saved, not yet submitted wallet requests of the selected account.
+    readonly property int pendingRequestCount: {
+        var account = liveAccountId.toLowerCase()
+        if (!account.length)
+            return 0
+        var n = 0
+        for (var i = 0; i < activityEntries.length; ++i) {
+            var entry = activityEntries[i]
+            if (entry && entry.outcome === "pending"
+                    && String(entry.accountId).toLowerCase() === account)
+                n++
+        }
+        return n
+    }
+
+    function openSendDialog() {
+        if (!liveAccountId.length)
+            return
+        sendDialog.accountId = liveAccountId
+        sendDialog.accountKind = liveAccountKind
+        sendDialog.open()
+        if (backend)
+            backend.refreshPendingWalletTransactions()
+    }
 
     function parseActivity(raw) {
         try {
@@ -1692,79 +1756,70 @@ Rectangle {
             }
         }
 
+        // Send, Receive and Requests: equal thirds above Assets. Requests are
+        // the wallet's own saved pending requests for this account; they
+        // open in the Send dialog, which already reviews or cancels them.
         RowLayout {
+            id: primaryActions
+            objectName: "primaryActions"
             Layout.fillWidth: true
             Layout.preferredHeight: 52
             Layout.minimumHeight: 52
             Layout.maximumHeight: 52
             spacing: 12
 
-            Rectangle {
-                Layout.preferredWidth: 180
-                Layout.fillHeight: true
-                radius: 15
+            DashboardActionTile {
                 objectName: "sendButton"
-                color: "#164039"
-                border.width: 1
-                border.color: "#329A88"
+                primaryAction: true
+                labelObjectName: "sendButtonLabel"
+                text: root.submissionEnabled ? "↗  Send" : "↗  Preview transfer"
                 // Visibly disabled while the chain sync is not proven.
-                opacity: root.syncIncomplete ? 0.4 : 1
-                Text { objectName: "sendButtonLabel"; anchors.centerIn: parent; text: root.submissionEnabled ? "↗  Send" : "↗  Preview transfer"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: root.accountControlsEnabled && !root.syncIncomplete
-
-                    onClicked: {
-                        if (!root.liveAccountId.length)
-                            return
-
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.open()
-                        if (root.backend)
-                            root.backend.refreshPendingWalletTransactions()
-                    }
-                }
+                enabled: root.accountControlsEnabled && !root.syncIncomplete
+                onClicked: root.openSendDialog()
             }
 
-            Rectangle {
+            DashboardActionTile {
                 objectName: "receiveButton"
-                Layout.preferredWidth: 150
-                Layout.fillHeight: true
-                radius: 15
-                color: "#C9171C22"
-                border.width: 1
-                border.color: root.line
-                Text { anchors.centerIn: parent; text: "↓  Receive"; color: root.primary; font.pixelSize: 14; font.weight: Font.DemiBold }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (!root.liveAccountId.length)
-                            return
-
-                        receiveDialog.accountId = root.liveAccountId
-                        receiveDialog.accountKind = root.liveAccountKind
-                        receiveDialog.open()
-                    }
+                text: "↓  Receive"
+                enabled: root.liveAccountId.length > 0
+                onClicked: {
+                    receiveDialog.accountId = root.liveAccountId
+                    receiveDialog.accountKind = root.liveAccountKind
+                    receiveDialog.open()
                 }
             }
 
-            Item { Layout.fillWidth: true }
-
-            Text {
-                text: root.liveError.length
-                    ? root.liveError
-                    : "●  Field core connected"
-                color: root.liveError.length
-                    ? root.secondary
-                    : root.cyan
-                opacity: 0.8
-                font.pixelSize: 11
+            DashboardActionTile {
+                objectName: "requestsButton"
+                labelObjectName: "requestsButtonLabel"
+                text: root.pendingRequestCount > 0
+                    ? "≡  Requests · " + root.pendingRequestCount
+                    : "≡  Requests"
+                Accessible.description: root.pendingRequestCount > 0
+                    ? root.pendingRequestCount + " pending wallet request"
+                      + (root.pendingRequestCount === 1 ? "" : "s")
+                    : "No pending wallet requests"
+                // Visible but disabled with nothing to show; same gate as Send.
+                enabled: root.pendingRequestCount > 0
+                    && root.accountControlsEnabled && !root.syncIncomplete
+                onClicked: root.openSendDialog()
             }
+        }
+
+        Text {
+            objectName: "coreConnectionStatus"
+            Layout.fillWidth: true
+            Layout.topMargin: -8
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideRight
+            text: root.liveError.length
+                ? root.liveError
+                : "●  Field core connected"
+            color: root.liveError.length
+                ? root.secondary
+                : root.cyan
+            opacity: 0.8
+            font.pixelSize: 11
         }
 
         // A possibly sent transaction that could not be recorded. Shown above
@@ -1877,6 +1932,7 @@ Rectangle {
             spacing: 14
 
             Rectangle {
+                objectName: "assetsPanel"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 18
