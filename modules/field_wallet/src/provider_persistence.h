@@ -43,6 +43,8 @@ inline const char* capabilityName(Capability capability)
         return "account.balance.read";
     case Capability::TransactionPropose:
         return "transaction.propose";
+    case Capability::PublicProgramPropose:
+        return "public_program.propose";
     }
 
     return "";
@@ -58,6 +60,8 @@ inline std::optional<Capability> parseCapability(std::string_view value)
 
     if (value == "transaction.propose")
         return Capability::TransactionPropose;
+    if (value == "public_program.propose")
+        return Capability::PublicProgramPropose;
 
     return std::nullopt;
 }

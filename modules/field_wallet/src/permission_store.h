@@ -103,6 +103,7 @@ public:
             case Capability::AccountIdentityRead:
             case Capability::AccountBalanceRead:
             case Capability::TransactionPropose:
+            case Capability::PublicProgramPropose:
                 break;
             default:
                 return false;

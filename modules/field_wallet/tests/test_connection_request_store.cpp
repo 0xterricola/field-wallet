@@ -553,3 +553,30 @@ LOGOS_TEST(connection_permission_zone_revocation_survives_restart)
         "app", "account",
         Capability::AccountIdentityRead, "wallet", b));
 }
+
+LOGOS_TEST(testimonial_connection_replaces_prior_accounts_durably)
+{
+    ConnectionPermissionFixture fixture;
+    const std::string zone(64, 'a');
+    const std::string first(64, 'b');
+    const std::string second(64, 'c');
+    ProviderState state;
+    state.initialize(fixture.path);
+    LOGOS_ASSERT_TRUE(state.replaceTestimonialConnection(
+        "app", first, "wallet", zone));
+    LOGOS_ASSERT_TRUE(state.replaceTestimonialConnection(
+        "app", second, "wallet", zone));
+    ProviderState restarted;
+    restarted.initialize(fixture.path);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows(
+        "app", first, Capability::PublicProgramPropose, "wallet", zone));
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows(
+        "app", first, Capability::AccountIdentityRead, "wallet", zone));
+    LOGOS_ASSERT_TRUE(restarted.permissions().allows(
+        "app", second, Capability::PublicProgramPropose, "wallet", zone));
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows(
+        "app", second, Capability::PublicProgramPropose, "other-wallet", zone));
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows(
+        "app", second, Capability::PublicProgramPropose, "wallet", std::string(64, 'd')));
+}

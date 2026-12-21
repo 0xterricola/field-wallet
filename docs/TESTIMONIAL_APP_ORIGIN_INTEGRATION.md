@@ -1,68 +1,21 @@
-# Testimonial app-origin integration boundary
+# Testimonial app-origin integration
 
-This main-based SDK/example bundle is **not a publication release**. It does
-not change either Field dependency lock, route default, or release catalog.
+Base: `e451d2bd85687ce927d7ce1bd1823dff3d3295a4` (main after PR #18). This branch keeps the official Core 0.8.1 pin at `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` and pinned LEZ `3478211`. It does not enable Testimonial publication.
 
-The base is Field main `5631a2b84d33a1b793d20d877310e3f83c02039a`.
-The isolated local proof used a different Field candidate: committed ancestor
-`fe3442252cac396b2fee1584eabae1947530ddfd` plus uncommitted integration
-work. Its app-origin SDK proposal, Field approval, applied local-sequencer
-receipt and exact fee reconciliation were observed with official Core 0.8.1
-plus the exact upstream actor-authorization correction `c4a403de` on pinned
-LEZ `3478211`. That fixture used test-only identities and overrides. None
-are dependencies or constants in this branch. It did not exercise Basecamp.
+## Implemented
 
-## What this branch contains
+- The separate Testimonial module and QML view use generated Field bindings through the typed provider SDK. It requests `account.identity.read` and `public_program.propose`, shows only granted public accounts, and sends text and optional username to Field. The app does not construct instructions, sign, set a fee, or submit.
+- Field authenticates the app caller, records a session-bound connection request, and lets the trusted Field UI approve exactly one wallet-owned software public account. The selected account and capabilities are persisted with the wallet and verified zone. Reapproval durably narrows earlier grants for that caller and wallet. Wallet, zone, and session changes invalidate pending connection requests.
+- Field constructs the Testimonial v1 instruction, validates text limits, and durably records a pending review request before returning its ID. The journal binds caller, wallet, account, zone, program, and exact instruction. A second pending request from the same app in the same wallet is refused, even after regranting a different account. A restarted Field instance restores the request. After reconnecting to the same account, the separate app can recover and refresh its own pending request ID without resubmitting.
+- Field Requests shows the app, selected account, exact post, optional username, and independently recomputed source identity. The registry and embedded reference identify a reviewed official testnet deployment. Verification checks the pinned zone, program, loader, ordered segments, bytecode, and immutable flag against chain reads. Artifact identity does not establish independent reproducibility, contract safety, finality, or execution authority.
+- Review remains read-only. Source and review endpoints require the trusted approval caller. The publish control is disabled and no Testimonial signing or submission call is exposed. A fee estimate is unavailable because stock Core's quote path signs a transaction. The read-only review API reports the unavailable estimate and publication blocker.
 
-- A typed provider SDK contract and strict response decoder.
-- A separate Testimonial core module and UI that compose text, ask for a
-  scoped connection, select an authorized public account, and propose through
-  the SDK. They do not sign, set a fee, or submit a transaction.
-- Reconciliation regressions for a status read returning
-  `operation_in_progress` after Field's publication attempt. The original
-  request remains held, a later status read can update it, and no second
-  proposal is sent. The UI does not call an included transaction published
-  without an effect check.
+## Stock Core gate
 
-## Main-branch prerequisites
+Official Core 0.8.1's generic transaction adapter drops explicit actor authorization. A prior disposable local proof used upstream correction `c4a403de` with pinned LEZ `3478211` and matched the applied receipt, post, submission ID, and approved fee. That correction is not in released Core or Field's pins. The proof did not exercise Basecamp. Publication must remain disabled until a fixed official Core package is integrated and Field's approval, exact maximum fee, submission, and effect verification route is separately reviewed and accepted. An estimate or reserve is not an enforceable maximum.
 
-Current main has transfer-approval infrastructure but lacks the connection
-session, Testimonial proposal, source-verification and publication APIs used
-by the example. In particular, it does not implement
-`provider_request_connection`, `provider_get_connection_status`,
-`provider_propose_testimonial`, `approval_review_testimonial`,
-`approval_publish_testimonial`, or `wallet_verify_testimonial_effect`.
-The existing transfer Requests view cannot safely stand in for the
-Testimonial review: it lacks the authenticated app origin, immutable source
-result, exact post, selected payer and user-selected maximum fee as one
-context-bound approval. The candidate implementation also extends the
-transaction journal and connection generation. Copying the candidate's
-whole Core or QML files would import unrelated unfinished routes.
+## Validation boundaries
 
-The Field-side port must be a separate, reviewable change after those
-prerequisites are integrated. It must retain the verified program and zone
-binding, explicit one-time approval, exact enforceable fee maximum, durable
-journal barrier, equivalent-send protection, and unknown-outcome quarantine.
-A fee reserve or simulation estimate is not an enforceable maximum.
+Offline Core tests cover grant narrowing and zone scope, journal restart and duplicate refusal, malformed instruction and wrong-zone rejection, and source mismatch. SDK tests cover strict decoding, busy status reconciliation, and app restart recovery. Backend and QML tests cover Requests rendering, account selection, source result correlation, and disabled execution. A generated-binding compilation of the separate app checks ABI compatibility. These tests do not prove a live Basecamp flow or publication on released Core.
 
-Stock official Core 0.8.1 drops explicit actor authorization in its generic
-adapter. Keep Testimonial Publish disabled until an official Core package
-containing `c4a403de` or an equivalent reviewed fix is available and the
-Field dependency pin is deliberately updated in a separate integration step.
-No fallback signer or looser authorization check is acceptable.
-
-## Validation and acceptance
-
-At this base, six standalone SDK CTest suites pass. The focused Testimonial
-backend suite passes with pinned Qt RemoteObjects, and 12 QML cases pass on
-native macOS Qt. These are contract, example and presentation tests. They do
-not prove a main-branch Field package can accept an app proposal.
-
-After the Field APIs and fixed official Core package are integrated, validate
-one disposable Basecamp session: connect the separate app; grant one public
-account; submit one SDK proposal; inspect app identity, immutable source,
-exact post, account and maximum fee in Field Requests; prove no submission
-before approval; approve once; and independently match the applied receipt,
-post state, zone, submission identifier and charged fee. Do not infer effect
-success from inclusion alone. Keep the local CLI-host shutdown timeout as a
-separate runtime observation if it recurs.
+After an official Core fix is released, use one disposable Basecamp session to connect the separate app, grant one public account, submit one SDK proposal, inspect app origin and exact content in Field, establish source identity and an enforceable fee maximum, prove no signing or submission before explicit approval, approve once, then independently match the applied receipt, post state, fixture zone, submission ID, and charged fee. Inclusion alone is insufficient. Treat any CLI-host shutdown timeout as a separate runtime issue.

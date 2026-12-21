@@ -297,6 +297,22 @@ int main()
     check(hasError(decodePublicActorState(R"({"ok":false,"code":"public_state_unavailable"})", query),
         ErrorKind::WalletRefusal), "account query failure distinct from absent actor");
 
+    const auto recovered = decodePendingTestimonial(R"({"ok":true,"requestId":21})");
+    check(std::holds_alternative<std::optional<std::string>>(recovered) &&
+          std::get<std::optional<std::string>>(recovered) == "21",
+          "pending Testimonial ID decoded exactly");
+    const auto emptyPending = decodePendingTestimonial(R"({"ok":true,"requestId":null})");
+    check(std::holds_alternative<std::optional<std::string>>(emptyPending) &&
+          !std::get<std::optional<std::string>>(emptyPending),
+          "no pending Testimonial remains distinct");
+    for (const auto* invalid : {
+             R"({"ok":true,"requestId":0})",
+             R"({"ok":true,"requestId":"01"})",
+             R"({"ok":true,"requestId":21,"status":"pending"})",
+             R"({"ok":true,"requestId":21,"requestId":22})"})
+        check(hasError(decodePendingTestimonial(invalid), ErrorKind::InvalidResponse),
+              "malformed pending request ID refused");
+
     std::cout << "PASS: " << passed << '/'
               << passed << " assertions\n";
 }

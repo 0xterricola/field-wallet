@@ -26,6 +26,30 @@ enum class TransactionStateStatus {
 
 class TransactionState {
 public:
+    struct TestimonialCreateResult {
+        std::optional<std::uint64_t> id;
+        const char* code = nullptr;
+    };
+
+    TestimonialCreateResult createTestimonialReview(const TransactionRequest& request)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable())
+            return {std::nullopt, "request_failed"};
+        for (const auto& existing : store_.all())
+            if (existing.kind == TransactionRequestKind::TestimonialReview &&
+                existing.wallet_storage_path == request.wallet_storage_path &&
+                existing.caller_key == request.caller_key &&
+                existing.status != TransactionRequestStatus::Rejected)
+                return {std::nullopt, "testimonial_proposal_pending"};
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createTestimonialReview(request);
+        if (!id || !repository_->save(candidate))
+            return {std::nullopt, "request_failed"};
+        store_ = std::move(candidate);
+        return {id, nullptr};
+    }
+
     void initialize(
         const std::filesystem::path& persistence_dir)
     {

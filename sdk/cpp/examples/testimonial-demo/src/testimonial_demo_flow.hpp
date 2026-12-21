@@ -98,14 +98,21 @@ public:
         if (stage_ != Stage::AwaitingConnection)
             return fail("not_awaiting_connection");
         const auto outcome = client_.getConnectionStatus(connection_id_);
-        if (const auto* e = std::get_if<Error>(&outcome))
+        if (const auto* e = std::get_if<Error>(&outcome)) {
+            if (e->code == "request_not_found") {
+                stage_ = Stage::Idle;
+                connection_id_.clear();
+            }
             return fail(e->code);
+        }
         switch (std::get<1>(outcome).status) {
         case ConnectionStatus::Pending:
             return ok();
         case ConnectionStatus::Approved:
             stage_ = Stage::Connected;
-            return loadAccounts();
+            if (!loadAccounts())
+                return false;
+            return recoverPending();
         case ConnectionStatus::Rejected:
         case ConnectionStatus::Expired:
             stage_ = Stage::Idle;
@@ -168,6 +175,8 @@ public:
     // Read-only status from Field for the proposal this app made.
     bool refreshStatus()
     {
+        if (request_id_.empty() && !recoverPending())
+            return false;
         if (request_id_.empty())
             return fail("no_proposal");
         const auto outcome = client_.getTransactionStatus(request_id_);
@@ -187,6 +196,22 @@ public:
     }
 
 private:
+    bool recoverPending()
+    {
+        if (!request_id_.empty())
+            return true;
+        const auto pending = client_.getPendingTestimonial();
+        if (const auto* error = std::get_if<Error>(&pending)) {
+            stage_ = Stage::Unknown;
+            return fail(error->code);
+        }
+        const auto& id = std::get<1>(pending);
+        if (id) {
+            request_id_ = *id;
+            stage_ = Stage::AwaitingApproval;
+        }
+        return ok();
+    }
     bool isAuthorized(const std::string& account_id) const
     {
         for (const auto& a : accounts_)

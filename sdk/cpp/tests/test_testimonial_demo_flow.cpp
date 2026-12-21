@@ -35,6 +35,7 @@ struct FakeClient {
         {kPublic, AccountKind::Public}, {kPrivate, AccountKind::Private}};
     Result<PublicProgramProposal> proposal = PublicProgramProposal{"21"};
     Result<TransactionOutcome> status = TransactionOutcome{"21", TransactionStatus::Pending};
+    Result<std::optional<std::string>> pending = std::optional<std::string>{};
 
     Result<ConnectionAcknowledgement> requestConnection(const std::vector<Capability>& c)
     { ++connections; requested = c; return ack; }
@@ -44,6 +45,7 @@ struct FakeClient {
     { ++proposals; lastIntent = intent; return proposal; }
     Result<TransactionOutcome> getTransactionStatus(std::string_view)
     { ++statusReads; return status; }
+    Result<std::optional<std::string>> getPendingTestimonial() { return pending; }
 };
 
 void setStatus(FakeClient& c, TransactionStatus s) { c.status = TransactionOutcome{"21", s}; }
@@ -111,6 +113,19 @@ int main()
         check(flow.propose(kZone, "second", "") && flow.requestId() == "22" && client.proposals == 2,
               "new proposal after rejection");
     }
+    {   // A restarted app recovers the durable request through the generated API.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        client.pending = std::optional<std::string>{"21"};
+        TestimonialDemoFlow restarted(client);
+        check(restarted.connect() && restarted.refreshConnection() &&
+              restarted.stage() == Stage::AwaitingApproval &&
+              restarted.requestId() == "21" && client.proposals == 0,
+              "restart recovers the same pending request without proposing");
+        check(restarted.refreshStatus() && restarted.stage() == Stage::AwaitingApproval &&
+              client.statusReads == 1 && client.proposals == 0,
+              "restart refreshes the same request without resending");
+    }
     {   // Unknown outcomes lock the flow: never resent.
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
@@ -155,6 +170,13 @@ int main()
         denied.connect();
         check(!denied.refreshConnection() && denied.stage() == Stage::Idle,
               "rejected connection returns to idle");
+
+        FakeClient lost;
+        lost.connection = Error{ErrorKind::WalletRefusal, "request_not_found"};
+        TestimonialDemoFlow restarted(lost);
+        restarted.connect();
+        check(!restarted.refreshConnection() && restarted.stage() == Stage::Idle &&
+              restarted.connect(), "lost session-only connection can be requested again");
     }
 
     std::cout << (failures ? "FAILED: " : "PASS: ") << passed << " passed, "

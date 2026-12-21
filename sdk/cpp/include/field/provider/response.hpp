@@ -642,6 +642,25 @@ decodeTestimonialProposal(std::string_view wire)
     return decodeTransferProposal(wire);
 }
 
+inline Result<std::optional<std::string>>
+decodePendingTestimonial(std::string_view wire)
+{
+    const auto response = detail::parseResponse(wire);
+    if (!response)
+        return detail::invalidResponse();
+    if (auto error = detail::refusal(*response))
+        return *error;
+    if (response->size() != 2 || !response->contains("requestId"))
+        return detail::invalidResponse();
+    const auto& value = (*response)["requestId"];
+    if (value.is_null())
+        return std::optional<std::string>{};
+    const auto id = detail::requestId(value);
+    if (!id)
+        return detail::invalidResponse();
+    return std::optional<std::string>{*id};
+}
+
 inline Result<TransactionOutcome>
 decodeTransactionOutcome(
     std::string_view wire, std::string_view expectedId)

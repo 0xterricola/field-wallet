@@ -84,6 +84,14 @@ public:
     /// Create one private account in the underlying LEZ wallet.
     std::string wallet_create_private_account();
 
+    /// Session-scoped consent, bound to the authenticated module, wallet and zone.
+    std::string provider_request_connection(const std::string& capabilities_json);
+    std::string provider_get_connection_status(const std::string& request_id);
+    std::string approval_reject_connection(const std::string& request_id);
+    std::string approval_list_connection_requests();
+    std::string approval_approve_connection(const std::string& request_id,
+        const std::string& account_id);
+
     /// Request one wallet capability for the authenticated dApp caller.
     std::string provider_request_capability(const std::string& capability);
 
@@ -92,6 +100,12 @@ public:
 
     /// Read an approved account balance for the authenticated dApp caller.
     std::string provider_get_balance(const std::string& account_id);
+
+    /// Compose and persist one app-origin Testimonial for review only.
+    std::string provider_propose_testimonial(const std::string& account_id,
+        const std::string& expected_zone, const std::string& text,
+        const std::string& username);
+    std::string approval_verify_testimonial_source(uint64_t request_id);
 
     /// Prepare a wallet-owned public native transfer without executing it.
     // Prepare a public-to-owned-private native transfer without submission.
@@ -148,6 +162,9 @@ public:
     /// Return the status of a transaction request owned by the authenticated dApp.
     std::string provider_get_transaction_status(
         uint64_t request_id);
+
+    /// Recover this app's pending Testimonial request after an app restart.
+    std::string provider_get_my_pending_testimonial();
 
     /// List pending dApp capability requests for Field Wallet UI.
     std::string approval_list_requests();
@@ -252,6 +269,7 @@ protected:
 private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
+    const char* testimonialSourceStatus(const field::TransactionRequest& request);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.

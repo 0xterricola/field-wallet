@@ -216,6 +216,14 @@ public:
         return decodeTransactionOutcome(*wire, requestId);
     }
 
+    Result<std::optional<std::string>> getPendingTestimonial()
+    {
+        const auto wire = transport_.getPendingTestimonial();
+        if (!wire)
+            return transportFailure();
+        return decodePendingTestimonial(*wire);
+    }
+
 private:
     template<typename Operation>
     static std::optional<std::string>

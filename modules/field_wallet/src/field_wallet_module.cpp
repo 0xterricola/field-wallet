@@ -36,6 +36,8 @@
 #include "transaction_request_persistence.h"
 #include "durable_file.h"
 #include "restore_guard.h"
+#include "builtin_program_reference.h"
+#include "testimonial_review.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -710,6 +712,8 @@ std::string simulateLezTransfer(
         return logos_modules.lez_core.transfer_private_owned(
             request.account_id, request.destination_account_id,
             request.amount_le16_hex, fee_params_json, true, &error);
+    case field::TransactionRequestKind::TestimonialReview:
+        return {};
     }
     return {};
 }
@@ -3079,6 +3083,236 @@ std::string FieldWalletModule::wallet_create_private_account()
     return diagnosticDump("create_private_account", out);
 }
 
+namespace {
+
+std::string connectionRefusal(const char* code)
+{
+    return nlohmann::json{
+        {"ok", false},
+        {"code", code}
+    }.dump();
+}
+
+nlohmann::json connectionCapabilities(
+    const std::set<field::Capability>& capabilities)
+{
+    auto result = nlohmann::json::array();
+
+    for (const auto capability : capabilities)
+        result.push_back(field::capabilityName(capability));
+
+    return result;
+}
+
+} // namespace
+
+std::string FieldWalletModule::provider_request_connection(
+    const std::string& capabilities_json)
+{
+    if (auto refused = refuseIfNotOperational("provider_request_connection"))
+        return *refused;
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_request_connection");
+
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+
+    const auto context = connectionContext();
+
+    if (!context.valid() || zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+
+    const auto caller = logos::currentCaller();
+
+    if (!field::isDappCallerEligible(caller) ||
+        field::isTrustedApprovalCaller(caller))
+        return connectionRefusal("caller_not_eligible");
+
+    if (caller.name.size() > 256 ||
+        caller.instance.size() > 256)
+        return connectionRefusal("invalid_caller");
+
+    const auto key = field::callerKey(caller);
+
+    if (!key)
+        return connectionRefusal("invalid_caller");
+
+    if (capabilities_json.empty() ||
+        capabilities_json.size() > 512)
+        return connectionRefusal("invalid_request");
+
+    const auto parsed = nlohmann::json::parse(
+        capabilities_json, nullptr, false);
+
+    if (!parsed.is_array() ||
+        parsed.empty() ||
+        parsed.size() > 3)
+        return connectionRefusal("invalid_request");
+
+    std::set<field::Capability> capabilities;
+
+    for (const auto& value : parsed) {
+        if (!value.is_string())
+            return connectionRefusal("invalid_capability");
+
+        const auto capability =
+            field::parseCapability(value.get<std::string>());
+
+        if (!capability ||
+            !capabilities.insert(*capability).second)
+            return connectionRefusal("invalid_capability");
+    }
+
+    if (capabilities != std::set<field::Capability>{
+            field::Capability::AccountIdentityRead,
+            field::Capability::PublicProgramPropose})
+        return connectionRefusal("invalid_capability");
+
+    const auto acknowledge = [](const field::ConnectionRequest& request) {
+        nlohmann::json out{
+            {"ok", true},
+            {"requestId", request.id},
+            {"status", "pending"},
+            {"capabilities", connectionCapabilities(request.capabilities)}
+        };
+
+        if (request.capabilities.size() == 1)
+            out["capability"] =
+                field::capabilityName(*request.capabilities.begin());
+
+        return out.dump();
+    };
+
+    // Exact duplicate requests return the original pending ID.
+    // Different capability sets require a fresh request after
+    // the existing prompt reaches a terminal state.
+    for (const auto& pending :
+            connection_requests_.pendingAll(context)) {
+        if (pending.caller_key != *key)
+            continue;
+
+        if (pending.capabilities == capabilities)
+            return acknowledge(pending);
+
+        return connectionRefusal("connection_request_pending");
+    }
+
+    const auto id = field::secureConnectionRequestId();
+
+    if (!id)
+        return connectionRefusal("request_failed");
+
+    field::ConnectionRequest request{
+        *id,
+        *key,
+        caller.name,
+        caller.instance,
+        context,
+        capabilities,
+        field::ConnectionStatus::Pending
+    };
+
+    if (!connection_requests_.create(request))
+        return connectionRefusal("request_failed");
+
+    return acknowledge(request);
+}
+
+std::string FieldWalletModule::provider_get_connection_status(
+    const std::string& request_id)
+{
+    if (auto refused = refuseIfNotOperational("provider_get_connection_status"))
+        return *refused;
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_get_connection_status");
+
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+
+    const auto context = connectionContext();
+
+    if (!context.valid() || zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+
+    const auto caller = logos::currentCaller();
+
+    if (!field::isDappCallerEligible(caller) ||
+        field::isTrustedApprovalCaller(caller))
+        return connectionRefusal("caller_not_eligible");
+
+    if (!field::validConnectionRequestId(request_id))
+        return connectionRefusal("invalid_request");
+
+    const auto key = field::callerKey(caller);
+
+    if (!key)
+        return connectionRefusal("invalid_caller");
+
+    const auto status = connection_requests_.statusForCaller(
+        request_id, *key, context);
+
+    // Do not distinguish unknown IDs from another caller's IDs.
+    if (!status)
+        return connectionRefusal("request_not_found");
+
+    const char* label = "pending";
+
+    switch (*status) {
+    case field::ConnectionStatus::Pending:
+        break;
+    case field::ConnectionStatus::Approved:
+        label = "approved";
+        break;
+    case field::ConnectionStatus::Rejected:
+        label = "rejected";
+        break;
+    }
+
+    return nlohmann::json{
+        {"ok", true},
+        {"requestId", request_id},
+        {"status", label}
+    }.dump();
+}
+
+std::string FieldWalletModule::approval_reject_connection(
+    const std::string& request_id)
+{
+    if (auto refused = refuseIfNotOperational("approval_reject_connection"))
+        return *refused;
+
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_reject_connection");
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+
+    const auto context = connectionContext();
+
+    if (!context.valid() || zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+
+    if (!field::validConnectionRequestId(request_id))
+        return connectionRefusal("invalid_request");
+
+    if (!connection_requests_.finish(
+            request_id, context,
+            field::ConnectionStatus::Rejected))
+        return connectionRefusal("request_not_found");
+
+    return nlohmann::json{
+        {"ok", true},
+        {"requestId", request_id},
+        {"status", "rejected"}
+    }.dump();
+}
+
+
 std::string FieldWalletModule::provider_request_capability(
     const std::string& capability)
 {
@@ -3130,6 +3364,10 @@ std::string FieldWalletModule::provider_request_capability(
         return out.dump();
     }
 
+    // Program proposals require the immutable, zone-bound connection flow.
+    if (*parsed_capability == field::Capability::PublicProgramPropose)
+        return connectionRefusal("connection_required");
+
     if (!access_requests_.requestCapability(
             *caller_key,
             caller.name,
@@ -3177,12 +3415,26 @@ std::string FieldWalletModule::provider_get_accounts()
         return out.dump();
     }
 
-    const auto grants =
+    auto grants =
         field::authorizedGrants(
             caller,
             provider_state_.permissions(),
             field::Capability::AccountIdentityRead,
             activeWalletScope());
+
+    if (!verified_zone_id_.empty()) {
+        for (const auto& grant : field::authorizedGrants(caller,
+                provider_state_.permissions(),
+                field::Capability::AccountIdentityRead,
+                activeWalletScope(), verified_zone_id_)) {
+            const bool duplicate = std::any_of(grants.begin(), grants.end(),
+                [&](const auto& existing) {
+                    return existing.account_id == grant.account_id;
+                });
+            if (!duplicate)
+                grants.push_back(grant);
+        }
+    }
 
     nlohmann::json accounts =
         nlohmann::json::array();
@@ -3261,6 +3513,126 @@ std::string FieldWalletModule::provider_get_balance(
     out["balance"] = balance;
 
     return out.dump();
+}
+
+std::string FieldWalletModule::provider_propose_testimonial(
+    const std::string& account_id, const std::string& expected_zone,
+    const std::string& text, const std::string& username)
+{
+    if (auto refused = refuseIfNotOperational("provider_propose_testimonial"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_propose_testimonial");
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_testimonial");
+    if (!provider_state_.ready() || !transaction_state_.ready() ||
+        !wallet_open_ || zone_bound_pending_reopen_)
+        return connectionRefusal("provider_not_ready");
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("provider_propose_testimonial", account_read.status);
+    const auto caller = logos::currentCaller();
+    if (!field::isDappCallerEligible(caller) ||
+        field::isTrustedApprovalCaller(caller))
+        return connectionRefusal("caller_not_eligible");
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+    if (scope.empty() || zone != field::kTestimonialTestnetV1.zone ||
+        expected_zone != zone)
+        return connectionRefusal("testimonial_requires_testnet_zone");
+    const auto grant = [&]() {
+        return field::authorizedGrant(caller, provider_state_.permissions(),
+            account_id, field::Capability::PublicProgramPropose, scope, zone);
+    };
+    const auto approved = grant();
+    if (!approved || approved->account_kind != field::AccountKind::Public)
+        return connectionRefusal("permission_denied");
+    if (const char* input = field::testimonialInputRefusal(text, username))
+        return connectionRefusal(input);
+    const auto signing = resolveSigningSource(modules(), account_id,
+        field::AccountKind::Public, keycard_account_id_);
+    if (!signing || *signing != field::SigningSource::Software ||
+        account_id == keycard_account_id_)
+        return connectionRefusal("signing_source_unavailable");
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto timestamp = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+    auto instruction = field::encodeTestimonialInstruction(text, username, timestamp);
+    if (!instruction)
+        return connectionRefusal("testimonial_text_invalid");
+    if (!provider_state_.ready() || !wallet_open_ || sync_incomplete_ ||
+        zone_bound_pending_reopen_ || activeWalletScope() != scope ||
+        verified_zone_id_ != zone || !grant())
+        return connectionRefusal("wallet_context_changed");
+    field::TransactionRequest request;
+    request.kind = field::TransactionRequestKind::TestimonialReview;
+    request.caller_key = approved->caller_key;
+    request.module_name = caller.name;
+    request.module_instance = caller.instance;
+    request.wallet_storage_path = scope;
+    request.account_id = account_id;
+    request.account_kind = field::AccountKind::Public;
+    request.signing_source = field::SigningSource::Software;
+    request.testimonial_zone_id = zone;
+    request.testimonial_program_id = std::string(field::kTestimonialTestnetV1.program);
+    request.testimonial_instruction_hex = std::move(*instruction);
+    const auto created = transaction_state_.createTestimonialReview(request);
+    if (!created.id)
+        return connectionRefusal(created.code ? created.code : "request_failed");
+    return nlohmann::json{{"ok", true}, {"requestId", *created.id}}.dump();
+}
+
+const char* FieldWalletModule::testimonialSourceStatus(
+    const field::TransactionRequest& request)
+{
+    const auto current = [this, &request]() {
+        return wallet_open_ && !zone_bound_pending_reopen_ &&
+            activeWalletScope() == request.wallet_storage_path &&
+            verified_zone_id_ == request.testimonial_zone_id;
+    };
+    const auto read = [this](std::string_view account) -> std::optional<std::string> {
+        logos::CallError error;
+        const auto raw = modules().lez_core.get_account_public(
+            std::string(account), &error);
+        return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
+    };
+    return field::verifyBuiltinProgramSource(request.testimonial_zone_id,
+        request.testimonial_program_id, read, current);
+}
+
+std::string FieldWalletModule::approval_verify_testimonial_source(
+    std::uint64_t request_id)
+{
+    if (auto refused = refuseIfNotOperational("approval_verify_testimonial_source"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_verify_testimonial_source");
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+    const auto request = transaction_state_.find(request_id);
+    if (!request || request->kind != field::TransactionRequestKind::TestimonialReview ||
+        !field::isProviderRequestForStorage(*request, activeWalletScope()) ||
+        request->testimonial_zone_id != verified_zone_id_)
+        return connectionRefusal("request_not_found");
+    const auto effect = field::testimonialEffectOf(request->testimonial_instruction_hex);
+    if (!effect)
+        return connectionRefusal("request_invalid");
+    const char* status = testimonialSourceStatus(*request);
+    return nlohmann::json{{"ok", true}, {"requestId", request_id},
+        {"accountId", request->account_id},
+        {"zoneId", request->testimonial_zone_id},
+        {"programId", request->testimonial_program_id},
+        {"artifactStatus", status}, {"executionAuthorized", false},
+        {"publicationAvailable", false},
+        {"publicationBlocker", "official_core_actor_authorization_unavailable"},
+        {"feeEstimate", nullptr},
+        {"feeEstimateUnavailable", "official_core_quote_signs_transaction"},
+        {"effect", {{"text", effect->text},
+            {"username", effect->username ? nlohmann::json(*effect->username)
+                                          : nlohmann::json(nullptr)},
+            {"timestampMs", effect->timestamp_ms}}}}.dump();
 }
 
 std::string FieldWalletModule::wallet_prepare_public_transfer(
@@ -4170,6 +4542,41 @@ std::string FieldWalletModule::provider_get_transaction_status(
     return out.dump();
 }
 
+std::string FieldWalletModule::provider_get_my_pending_testimonial()
+{
+    if (auto refused = refuseIfNotOperational("provider_get_my_pending_testimonial"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_get_my_pending_testimonial");
+    if (!provider_state_.ready() || !transaction_state_.ready() ||
+        !wallet_open_ || zone_bound_pending_reopen_)
+        return connectionRefusal("provider_not_ready");
+    const auto caller = logos::currentCaller();
+    if (!field::isDappCallerEligible(caller) ||
+        field::isTrustedApprovalCaller(caller))
+        return connectionRefusal("caller_not_eligible");
+    const auto key = field::callerKey(caller);
+    if (!key)
+        return connectionRefusal("caller_not_eligible");
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+    std::uint64_t newest = 0;
+    for (const auto& request : transaction_state_.all()) {
+        if (request.kind != field::TransactionRequestKind::TestimonialReview ||
+            request.status != field::TransactionRequestStatus::Pending ||
+            request.caller_key != *key || request.wallet_storage_path != scope ||
+            request.testimonial_zone_id != zone ||
+            !field::authorizedGrant(caller, provider_state_.permissions(),
+                request.account_id, field::Capability::PublicProgramPropose,
+                scope, zone))
+            continue;
+        newest = std::max(newest, request.id);
+    }
+    return nlohmann::json{{"ok", true}, {"requestId",
+        newest ? nlohmann::json(newest) : nlohmann::json(nullptr)}}.dump();
+}
+
 std::string FieldWalletModule::approval_list_requests()
 {
     if (auto refused = refuseIfNotOperational("approval_list_requests"))
@@ -4219,6 +4626,29 @@ std::string FieldWalletModule::approval_list_requests()
     out["requests"] = std::move(requests);
 
     return out.dump();
+}
+
+std::string FieldWalletModule::approval_list_connection_requests()
+{
+    if (auto refused = refuseIfNotOperational("approval_list_connection_requests"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_list_connection_requests");
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+    const auto context = connectionContext();
+    if (!context.valid() || zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+    auto requests = nlohmann::json::array();
+    for (const auto& request : connection_requests_.pendingAll(context))
+        requests.push_back({{"requestId", request.id},
+            {"moduleName", request.module_name},
+            {"moduleInstance", request.module_instance},
+            {"capabilities", connectionCapabilities(request.capabilities)}});
+    return nlohmann::json{{"ok", true}, {"requests", requests}}.dump();
 }
 
 std::string FieldWalletModule::approval_list_transaction_requests()
@@ -4274,6 +4704,28 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
             type = "private_to_private_native_transfer";
             break;
+        case field::TransactionRequestKind::TestimonialReview:
+            type = "testimonial_review";
+            break;
+        }
+
+        if (request.kind == field::TransactionRequestKind::TestimonialReview) {
+            const auto effect = field::testimonialEffectOf(
+                request.testimonial_instruction_hex);
+            if (!effect)
+                continue;
+            requests.push_back({{"requestId", request.id}, {"type", type},
+                {"moduleName", request.module_name},
+                {"moduleInstance", request.module_instance},
+                {"accountId", request.account_id}, {"accountKind", "public"},
+                {"zoneId", request.testimonial_zone_id},
+                {"programId", request.testimonial_program_id},
+                {"text", effect->text},
+                {"username", effect->username ? nlohmann::json(*effect->username)
+                                               : nlohmann::json(nullptr)},
+                {"publicationAvailable", false},
+                {"publicationBlocker", "official_core_actor_authorization_unavailable"}});
+            continue;
         }
 
         requests.push_back({
@@ -6398,6 +6850,65 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     return diagnosticDump("execute_transaction", out);
 }
 
+std::string FieldWalletModule::approval_approve_connection(
+    const std::string& request_id, const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("approval_approve_connection"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_approve_connection");
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+    const auto context = connectionContext();
+    if (!context.valid() || !field::validPermissionZone(context.zone_id) ||
+        zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+    if (!field::validConnectionRequestId(request_id))
+        return connectionRefusal("invalid_request");
+    const auto request = connection_requests_.pending(request_id, context);
+    if (!request)
+        return connectionRefusal("request_not_found");
+    if (!field::isAccountIdHex(account_id) ||
+        !std::all_of(account_id.begin(), account_id.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }))
+        return connectionRefusal("invalid_account_id");
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("approval_approve_connection", account_read.status);
+    logos::CallError inventory_error;
+    const auto owned = loadOwnedAccounts(modules(), inventory_error, keycard_account_id_);
+    if (!inventory_error.ok() || !owned)
+        return connectionRefusal("account_inventory_unavailable");
+    if (connectionContext() != context || zone_bound_pending_reopen_ ||
+        !provider_state_.ready())
+        return connectionRefusal("wallet_context_changed");
+    const auto account = field::findOwnedAccount(*owned, account_id);
+    if (!account || account->account_kind != field::AccountKind::Public ||
+        account_id == keycard_account_id_ ||
+        resolveSigningSource(modules(), account_id,
+            field::AccountKind::Public, keycard_account_id_) !=
+            field::SigningSource::Software)
+        return connectionRefusal("account_not_public_owned");
+    if (connectionContext() != context || zone_bound_pending_reopen_ ||
+        !provider_state_.ready())
+        return connectionRefusal("wallet_context_changed");
+    auto next_requests = connection_requests_;
+    if (!next_requests.finish(request_id, context, field::ConnectionStatus::Approved))
+        return connectionRefusal("request_not_found");
+    if (!provider_state_.replaceTestimonialConnection(request->caller_key,
+            account_id, context.wallet_scope, context.zone_id))
+        return connectionRefusal("permission_update_failed");
+    connection_requests_ = std::move(next_requests);
+    return nlohmann::json{{"ok", true}, {"requestId", request_id},
+        {"status", "approved"}, {"accountId", account_id},
+        {"accountKind", "public"},
+        {"capabilities", connectionCapabilities(request->capabilities)}}.dump();
+}
+
 std::string FieldWalletModule::approval_grant_request(
     const std::string& caller_key,
     const std::string& account_id,
@@ -6457,6 +6968,9 @@ std::string FieldWalletModule::approval_grant_request(
         out["code"] = "invalid_capability";
         return out.dump();
     }
+
+    if (*parsed_capability == field::Capability::PublicProgramPropose)
+        return connectionRefusal("connection_required");
 
     const auto request =
         access_requests_.find(caller_key);

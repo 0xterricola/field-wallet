@@ -114,6 +114,13 @@ public:
         });
     }
 
+    std::optional<std::string> getPendingTestimonial()
+    {
+        return call([&](auto* error) {
+            return modules_.field_wallet.provider_get_my_pending_testimonial(error);
+        });
+    }
+
     std::optional<std::string>
     propose(const WireNativeTransfer& transfer)
     {

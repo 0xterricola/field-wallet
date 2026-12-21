@@ -320,6 +320,34 @@ private slots:
         s.inventories["/test/vault-b/storage.json"] = {account_test::account(otherId, "public")};
     }
 
+    void testimonialConnectionAndSourceResponsesAreStrictlyCorrelated() {
+        auto& st = account_test::state;
+        st.connectionListReply = account_test::encode({{"ok", true},
+            {"requests", QJsonArray{QJsonObject{{"requestId", "a"},
+                {"moduleName", "testimonial_demo"}}}}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshConnections();
+        QVERIFY(backend.connectionRequestsJson().contains("testimonial_demo"));
+
+        backend.approveConnection("a", publicId);
+        QCOMPARE(st.connectionApprovals, 1);
+        QCOMPARE(st.lastConnectionAccount, publicId);
+
+        st.testimonialSourceReply = account_test::encode({{"ok", true},
+            {"requestId", 10}, {"artifactStatus", "artifact_match_immutable"}});
+        backend.verifyTestimonialSource(9);
+        QVERIFY(backend.testimonialSourceJson().contains("verification_unavailable"));
+        QCOMPARE(st.sourceVerifications, 1);
+
+        st.testimonialSourceReply = account_test::encode({{"ok", true},
+            {"requestId", 9}, {"artifactStatus", "artifact_match_immutable"},
+            {"executionAuthorized", false}});
+        backend.verifyTestimonialSource(9);
+        QVERIFY(backend.testimonialSourceJson().contains("artifact_match_immutable"));
+        QCOMPARE(st.sourceVerifications, 2);
+    }
+
 
 
     void walletResultLogIsOffByDefault() {

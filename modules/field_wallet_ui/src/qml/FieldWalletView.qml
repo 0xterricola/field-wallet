@@ -273,6 +273,36 @@ Rectangle {
         approvalTransactions.length > 0
             ? approvalTransactions[0]
             : null
+    readonly property bool approvalIsTestimonial:
+        !!activeApproval && activeApproval.type === "testimonial_review"
+    readonly property var connectionRequests:
+        parseSavedWallets(backend && backend.connectionRequestsJson
+            ? backend.connectionRequestsJson : "[]")
+    readonly property var activeConnection:
+        connectionRequests.length > 0 ? connectionRequests[0] : null
+    readonly property var testimonialSource: {
+        if (!backend || !backend.testimonialSourceJson) return null
+        try { return JSON.parse(backend.testimonialSourceJson) }
+        catch (e) { return null }
+    }
+    property string selectedConnectionAccount: ""
+    property string lastConnectionRequestId: ""
+    onActiveConnectionChanged: {
+        var id = activeConnection ? String(activeConnection.requestId) : ""
+        if (id !== lastConnectionRequestId) {
+            selectedConnectionAccount = ""
+            lastConnectionRequestId = id
+        }
+    }
+    function verifyVisibleTestimonial() {
+        if (!approvalIsTestimonial || !backend || backend.testimonialSourceBusy)
+            return
+        var id = Number(activeApproval.requestId)
+        if (!testimonialSource || Number(testimonialSource.requestId) !== id)
+            backend.verifyTestimonialSource(id)
+    }
+    onActiveApprovalChanged: Qt.callLater(root.verifyVisibleTestimonial)
+    onApprovalIsTestimonialChanged: Qt.callLater(root.verifyVisibleTestimonial)
 
     readonly property bool approvalVisible:
         activeApproval !== null
@@ -751,6 +781,8 @@ Rectangle {
     function refreshApprovals() {
         if (backend && !backend.approvalBusy)
             backend.refreshApprovals()
+        if (backend && !backend.connectionBusy)
+            backend.refreshConnections()
     }
 
     function refreshExecutionAvailability() {
@@ -7333,14 +7365,135 @@ Text {
     }
 
     Rectangle {
+        visible: root.activeConnection !== null && root.walletState === "open"
+        anchors.fill: parent
+        color: "#b0000000"
+        z: 49
+
+        Rectangle {
+            objectName: "testimonialConnectionDialog"
+            anchors.centerIn: parent
+            width: Math.min(480, parent.width - 32)
+            height: Math.min(440, parent.height - 32)
+            radius: 20
+            color: fieldTheme.dialog
+            border.color: fieldTheme.border
+            border.width: 1
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 12
+                Text {
+                    text: "Connect Testimonial"
+                    color: root.primary
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.activeConnection
+                        ? "Requesting app: " + root.activeConnection.moduleName
+                        : ""
+                    color: root.cyan
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Choose one public account. The app may read its identity and request a Testimonial review. This does not authorize publication."
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+                Flickable {
+                    id: connectionAccountScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: connectionAccounts.implicitHeight
+                    Column {
+                        id: connectionAccounts
+                        width: connectionAccountScroll.width
+                        spacing: 6
+                        Repeater {
+                            model: root.accounts.filter(function(a) {
+                                return a.accountKind === "public" &&
+                                    (!root.backend || !root.backend.keycardAccountId ||
+                                     a.accountId !== root.backend.keycardAccountId)
+                            })
+                            delegate: Rectangle {
+                                required property var modelData
+                                objectName: "connectionAccountOption"
+                                width: connectionAccounts.width
+                                height: 42
+                                radius: 9
+                                color: root.selectedConnectionAccount === modelData.accountId
+                                    ? fieldTheme.selection : fieldTheme.raised
+                                border.width: 1
+                                border.color: fieldTheme.border
+                                Text {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 16
+                                    elide: Text.ElideMiddle
+                                    text: root.shortAccount(parent.modelData.accountId)
+                                    color: root.primary
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
+                                MouseArea {
+                                    objectName: "connectionAccountMouse"
+                                    anchors.fill: parent
+                                    onClicked: root.selectedConnectionAccount = parent.modelData.accountId
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    visible: !!root.backend && root.backend.connectionError.length > 0
+                    text: visible ? root.backend.connectionError : ""
+                    color: "#ff8b8b"
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Button {
+                        objectName: "connectionDenyButton"
+                        Layout.fillWidth: true
+                        text: "Deny"
+                        background: Rectangle { radius: 9; color: fieldTheme.raised; border.color: fieldTheme.border }
+                        contentItem: Text { text: parent.text; color: root.primary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        enabled: !!root.backend && !root.backend.connectionBusy
+                        onClicked: root.backend.rejectConnection(
+                            String(root.activeConnection.requestId))
+                    }
+                    Button {
+                        objectName: "connectionApproveButton"
+                        Layout.fillWidth: true
+                        text: "Connect selected account"
+                        background: Rectangle { radius: 9; color: fieldTheme.selection; border.color: fieldTheme.interactive }
+                        contentItem: Text { text: parent.text; color: root.primary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        enabled: !!root.backend && !root.backend.connectionBusy &&
+                            root.selectedConnectionAccount.length > 0
+                        onClicked: root.backend.approveConnection(
+                            String(root.activeConnection.requestId),
+                            root.selectedConnectionAccount)
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
         visible: root.approvalVisible
         anchors.fill: parent
         color: "#b0000000"
         z: 50
 
         Rectangle {
-            width: 440
-            height: root.approvalIsKeycard && root.approvalExecutable ? 490 : 430
+            width: Math.min(440, parent.width - 32)
+            height: root.approvalIsTestimonial ? Math.min(550, parent.height - 32)
+                : root.approvalIsKeycard && root.approvalExecutable ? 490 : 430
             anchors.centerIn: parent
             radius: 22
             color: "#11161b"
@@ -7353,7 +7506,8 @@ Text {
                 spacing: 12
 
                 Text {
-                    text: "Transaction request"
+                    text: root.approvalIsTestimonial
+                        ? "Testimonial review" : "Transaction request"
                     color: root.primary
                     font.pixelSize: 19
                     font.weight: Font.DemiBold
@@ -7371,7 +7525,7 @@ Text {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 90
+                    Layout.preferredHeight: root.approvalIsTestimonial ? 130 : 90
                     radius: 15
                     color: "#171c22"
                     border.width: 1
@@ -7380,6 +7534,7 @@ Text {
                     Column {
                         anchors.centerIn: parent
                         spacing: 4
+                        visible: !root.approvalIsTestimonial
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -7390,9 +7545,7 @@ Text {
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: root.activeApproval
-                                ? root.activeApproval.amountLe16Hex
-                                : ""
+                            text: root.activeApproval ? root.activeApproval.amountLe16Hex : ""
                             color: root.primary
                             font.family: "Monospace"
                             font.pixelSize: 13
@@ -7406,8 +7559,57 @@ Text {
                             font.pixelSize: 9
                         }
                     }
+                    Flickable {
+                        id: testimonialPostScroll
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        visible: root.approvalIsTestimonial
+                        clip: true
+                        contentWidth: width
+                        contentHeight: testimonialPostContent.implicitHeight
+                        Column {
+                            id: testimonialPostContent
+                            width: testimonialPostScroll.width
+                            spacing: 6
+                            Text {
+                                text: "Exact post requested by the app"
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                objectName: "testimonialPostText"
+                                width: parent.width
+                                text: root.activeApproval ? root.activeApproval.text : ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                color: root.primary
+                                font.pixelSize: 13
+                            }
+                        }
+                    }
                 }
 
+                Text {
+                    visible: root.approvalIsTestimonial
+                    Layout.fillWidth: true
+                    text: root.activeApproval
+                        ? "Username: " + (root.activeApproval.username || "(none)")
+                            + " · Account: " + root.shortAccount(root.activeApproval.accountId)
+                        : ""
+                    color: root.primary
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    visible: root.approvalIsTestimonial
+                    Layout.fillWidth: true
+                    objectName: "testimonialSourceLabel"
+                    text: !root.activeApproval || !root.testimonialSource ||
+                        Number(root.testimonialSource.requestId) !== Number(root.activeApproval.requestId)
+                        ? "Source verification pending"
+                        : "Source: " + root.testimonialSource.artifactStatus
+                    color: root.cyan
+                    wrapMode: Text.Wrap
+                }
                 Text {
                     text: root.activeApproval
                         ? "From     "
@@ -7420,6 +7622,7 @@ Text {
                 }
 
                 Text {
+                    visible: !root.approvalIsTestimonial
                     text: root.activeApproval
                         ? "To       "
                             + root.shortAccount(
@@ -7546,7 +7749,9 @@ Text {
 
                         Text {
                             anchors.centerIn: parent
-                            text: !root.approvalExecutable
+                            text: root.approvalIsTestimonial
+                                ? "Publication unavailable"
+                                : !root.approvalExecutable
                                 ? "Sending disabled"
                                 : root.approvalBusy
                                 ? "Working…"
@@ -7561,7 +7766,8 @@ Text {
                         MouseArea {
                             objectName: "approvalExecuteMouse"
                             anchors.fill: parent
-                            enabled: !root.approvalBusy && root.approvalExecutable
+                            enabled: !root.approvalIsTestimonial &&
+                                !root.approvalBusy && root.approvalExecutable
                             cursorShape: Qt.PointingHandCursor
 
                             onClicked: {
@@ -7599,7 +7805,9 @@ Text {
 
                 Text {
                     Layout.fillWidth: true
-                    text: !root.submissionEnabled
+                    text: root.approvalIsTestimonial
+                        ? "Review only. Stock Core 0.8.1 cannot preserve the required actor authorization. No signing or publication is available."
+                        : !root.submissionEnabled
                         ? "Sending is disabled in this testnet preview. You can reject the request."
                         : !root.approvalExecutable
                         ? "Field does not execute requests from apps. You can reject the request."

@@ -15,6 +15,7 @@ enum class Capability {
     AccountIdentityRead,
     AccountBalanceRead,
     TransactionPropose,
+    PublicProgramPropose,
 };
 
 inline bool validPermissionZone(const std::string& zone)

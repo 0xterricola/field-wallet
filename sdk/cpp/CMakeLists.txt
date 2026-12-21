@@ -42,7 +42,8 @@ if(BUILD_TESTING)
 
     # Cross-layer proposal conformance is a source-tree test, not an SDK
     # consumer dependency. The installed SDK never includes Core headers.
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/public_program_plan.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/public_program_plan.h" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_public_program_plan.cpp")
         add_executable(test_public_program_plan tests/test_public_program_plan.cpp)
         target_link_libraries(test_public_program_plan PRIVATE Field::Provider)
         target_include_directories(test_public_program_plan PRIVATE
@@ -52,7 +53,8 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME public_program_plan COMMAND test_public_program_plan)
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_effect.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_effect.h" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_testimonial_effect.cpp")
         add_executable(test_testimonial_effect tests/test_testimonial_effect.cpp)
         target_link_libraries(test_testimonial_effect PRIVATE Field::Provider)
         target_include_directories(test_testimonial_effect PRIVATE
@@ -62,7 +64,8 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME testimonial_effect COMMAND test_testimonial_effect)
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_simulation.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_simulation.h" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_testimonial_simulation.cpp")
         add_executable(test_testimonial_simulation tests/test_testimonial_simulation.cpp)
         target_link_libraries(test_testimonial_simulation PRIVATE Field::Provider)
         target_include_directories(test_testimonial_simulation PRIVATE
@@ -72,7 +75,8 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME testimonial_simulation COMMAND test_testimonial_simulation)
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/program_source_identity.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/program_source_identity.h" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_program_source_identity.cpp")
         add_executable(test_program_source_identity tests/test_program_source_identity.cpp)
         target_link_libraries(test_program_source_identity PRIVATE Field::Provider)
         target_include_directories(test_program_source_identity PRIVATE
@@ -83,7 +87,8 @@ if(BUILD_TESTING)
         add_test(NAME program_source_identity COMMAND test_program_source_identity)
     endif()
 
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/builtin_program_artifacts.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/builtin_program_artifacts.h" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pinned_program_artifact.cpp")
         add_executable(test_pinned_program_artifact tests/test_pinned_program_artifact.cpp)
         target_link_libraries(test_pinned_program_artifact PRIVATE Field::Provider)
         target_include_directories(test_pinned_program_artifact PRIVATE

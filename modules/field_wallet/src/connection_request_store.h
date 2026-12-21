@@ -101,6 +101,7 @@ inline bool validConnectionCapability(Capability capability)
     case Capability::AccountIdentityRead:
     case Capability::AccountBalanceRead:
     case Capability::TransactionPropose:
+    case Capability::PublicProgramPropose:
         return true;
     }
 
