@@ -58,12 +58,66 @@ public:
         if (grant.account_kind != account_kind)
             return false;
 
-        grant.capabilities.insert(capability);
+        // Revocation invalidates every previous capability.
+        // Reapproval must never silently restore old authority.
+        if (grant.revoked)
+            grant.capabilities.clear();
 
-        // An explicit new approval re-enables the grant.
+        grant.capabilities.insert(capability);
         grant.revoked = false;
 
         return true;
+    }
+
+    // Replace the selected account's permission set with the
+    // exact capabilities explicitly approved by the user.
+    bool replaceCapabilities(
+        const std::string& caller_key,
+        const std::string& account_id,
+        AccountKind account_kind,
+        const std::set<Capability>& capabilities,
+        const std::string& wallet_storage_path)
+    {
+        if (caller_key.empty() ||
+            account_id.empty() ||
+            wallet_storage_path.empty() ||
+            capabilities.empty())
+            return false;
+
+        switch (account_kind) {
+        case AccountKind::Public:
+        case AccountKind::Private:
+            break;
+        default:
+            return false;
+        }
+
+        for (const auto capability : capabilities) {
+            switch (capability) {
+            case Capability::AccountIdentityRead:
+            case Capability::AccountBalanceRead:
+            case Capability::TransactionPropose:
+                break;
+            default:
+                return false;
+            }
+        }
+
+        const auto existing = find(
+            caller_key, account_id, wallet_storage_path);
+
+        if (existing && existing->account_kind != account_kind)
+            return false;
+
+        PermissionGrant grant;
+        grant.caller_key = caller_key;
+        grant.account_id = account_id;
+        grant.account_kind = account_kind;
+        grant.wallet_storage_path = wallet_storage_path;
+        grant.capabilities = capabilities;
+        grant.revoked = false;
+
+        return put(std::move(grant));
     }
 
     std::optional<PermissionGrant> find(

@@ -112,6 +112,37 @@ public:
         return true;
     }
 
+    bool replaceCapabilities(
+        const std::string& caller_key,
+        const std::string& account_id,
+        AccountKind account_kind,
+        const std::set<Capability>& capabilities,
+        const std::string& wallet_storage_path)
+    {
+        if (!ready() || !repository_.has_value())
+            return false;
+
+        PermissionStore candidate = store_;
+
+        if (!candidate.replaceCapabilities(
+                caller_key,
+                account_id,
+                account_kind,
+                capabilities,
+                wallet_storage_path))
+            return false;
+
+        // A failed replacement may also represent failed
+        // permission narrowing. Close provider access.
+        if (!repository_->save(candidate)) {
+            status_ = ProviderStateStatus::IoError;
+            return false;
+        }
+
+        store_ = std::move(candidate);
+        return true;
+    }
+
     bool revokePermission(
         const std::string& caller_key,
         const std::string& account_id,
