@@ -286,6 +286,51 @@ Item {
             send.executeAttempt = ""
             send.close()
         }
+        function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
+            var panel = findChild(view, "accountSummaryPanel")
+            var identity = findChild(view, "accountSummaryIdentity")
+            var balance = findChild(view, "accountSummaryBalance")
+            var oldWidth = fixture.width
+            fakeBackend.accountsJson = '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public","name":"Testnet savings"}]'
+            tryCompare(findChild(view, "accountSelectorName"), "text", "Testnet savings")
+            compare(findChild(view, "accountSelectorChevron").text, "▾")
+            tryCompare(panel, "stacked", false)
+            tryVerify(function() { return balance.x > identity.x })
+            try {
+                fixture.width = 540
+                tryCompare(panel, "stacked", true)
+                tryVerify(function() { return balance.y >= identity.y + identity.height })
+            } finally {
+                fixture.width = oldWidth
+            }
+        }
+
+        function test_receiveDistinguishesPublicAndPrivateAndRespectsPrivacy() {
+            var dialog = findChild(view, "receiveDialog")
+            var label = findChild(view, "receiveAccountLabel")
+            var guidance = findChild(view, "receiveGuidance")
+            var copy = findChild(view, "receiveCopyButton")
+            dialog.accountId = "aa".repeat(32)
+            dialog.accountKind = "public"
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            try {
+                compare(label.text, "Public account identifier")
+                verify(guidance.text.indexOf("receiving format") >= 0)
+                verify(copy.enabled)
+                dialog.accountKind = "private"
+                compare(label.text, "Private account identifier")
+                verify(guidance.text.indexOf("Do not use it for Public Send") >= 0)
+                view.privacyMode = true
+                verify(!copy.enabled)
+            } finally {
+                view.privacyMode = false
+                dialog.close()
+            }
+            tryCompare(dialog, "opened", false)
+            compare(copy.text, "Copy identifier")
+        }
+
         function test_privateActionAvailableWithExistingPublicAccount() {
             var button = findChild(view, "addAccountButton")
             verify(button.visible)
