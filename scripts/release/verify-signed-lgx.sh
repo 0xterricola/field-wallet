@@ -13,7 +13,9 @@
 #     every required portable variant (default darwin-arm64);
 #   - no archive entry has a recognizable key-file name (*.jwk, *.pem, *.key,
 #     or a keys/ directory). This is a filename check only: it cannot detect
-#     private key material embedded inside other files.
+#     private key material embedded inside other files;
+#   - nothing in it comes from the local-devnet demo build
+#     (scripts/basecamp/devnet-marker-scan.sh), whatever it is named.
 # Hashes (sha256 and size of the final file, manifest root hash) are written as
 # JSON to --hashes-out. Signing adds manifest.sig, which changes the file's
 # sha256 but not the root hash, so catalog hashes must come from signed files.
@@ -30,7 +32,7 @@ while [ $# -gt 0 ]; do
     --lgx) LGX="${2:?--lgx PATH}"; shift 2 ;;
     --variants) VARIANTS="${2:?--variants LIST}"; shift 2 ;;
     --hashes-out) HASHES_OUT="${2:?--hashes-out FILE}"; shift 2 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) PAIRS+=("$1"); shift ;;
   esac
@@ -83,6 +85,11 @@ for pair in "${PAIRS[@]}"; do
   if grep -Eiq '\.(jwk|pem|key)$|(^|/)\.?keys?/' <<< "$listing"; then
     die "$label: archive contains an entry with a key-file name"
   fi
+  scan="$TRUST/extract-$label"; mkdir -p "$scan"
+  tar -xzf "$pkg" -C "$scan" || die "$label: cannot extract the archive for the devnet scan"
+  scan_rc=0; bash "$(dirname "$0")/../basecamp/devnet-marker-scan.sh" "$scan" >/dev/null 2>&1 || scan_rc=$?
+  [ "$scan_rc" != 1 ] || die "$label: local-devnet build cannot be released or catalogued"
+  [ "$scan_rc" = 0 ] || die "$label: local-devnet scan failed"
 
   root="$(jq -r '.hashes.root // ""' <<< "$manifest")"
   [ -n "$root" ] || die "$label: manifest has no root hash"

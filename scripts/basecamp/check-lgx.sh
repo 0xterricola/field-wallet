@@ -5,7 +5,9 @@
 #
 # Checks that the archive lists and extracts, that the variant holds PLUGIN,
 # that a readable manifest.json names NAME, that every library carries no
-# /nix/store reference (portable), and that no QML inspector code is present.
+# /nix/store reference (portable), that no QML inspector code is present, and
+# that nothing in it comes from the local-devnet demo build (any package, any
+# file, whatever it is named: devnet-marker-scan.sh).
 # A missing input, an empty extraction, a missing tool or a tool error is a
 # failure: no check passes because it found nothing to inspect.
 # Prints one PASS/FAIL line per check; exits 0 only when every check passed.
@@ -38,14 +40,12 @@ x="$WORK/extract-$NAME"
 rm -rf "$x" && mkdir -p "$x" || stop "$NAME: cannot prepare $x"
 tar -xzf "$LGX" -C "$x" 2>/dev/null || stop "$NAME: cannot extract archive"
 [ -s "$x/variants/$VARIANT/$PLUGIN" ] || stop "$NAME: extracted variant plugin missing or empty"
-if [ "$NAME" = field_wallet ]; then
-  grep -a -q -E 'lez-local-devnet|FIELD_WALLET_DEVNET_SEQUENCER' "$x/variants/$VARIANT/$PLUGIN"
-  case $? in
-    0) stop "$NAME: local-devnet build cannot be a release candidate" ;;
-    1) pass "$NAME: no local-devnet marker in the release plugin" ;;
-    *) stop "$NAME: local-devnet scan failed" ;;
-  esac
-fi
+bash "$(dirname "$0")/devnet-marker-scan.sh" "$x" > "$WORK/devnet-scan-$NAME.txt" 2>&1
+case $? in
+  0) pass "$NAME: no local-devnet marker in the package" ;;
+  1) stop "$NAME: local-devnet build cannot be a release candidate" ;;
+  *) stop "$NAME: local-devnet scan failed" ;;
+esac
 
 man="$x/manifest.json"
 if [ ! -s "$man" ]; then
