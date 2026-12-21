@@ -714,7 +714,8 @@ LOGOS_TEST(unproven_chain_sync_blocks_every_transaction_preparation_path)
         LOGOS_ASSERT_TRUE(b.find("if (sync_incomplete_)") != std::string::npos);
         LOGOS_ASSERT_TRUE(b.find("syncIncompleteRefusal(") != std::string::npos);
     }
-    for (const std::string method : {"wallet_get_balance", "wallet_list_accounts", "wallet_status"})
+    for (const std::string method : {"wallet_get_balance", "wallet_get_receive_details",
+                                     "wallet_list_accounts", "wallet_status"})
         LOGOS_ASSERT_TRUE(body(method).find("out[\"syncComplete\"] = !sync_incomplete_;") != std::string::npos);
     for (const std::string method : {"wallet_open", "wallet_switch"})
         LOGOS_ASSERT_TRUE(body(method).find("!retryIncompleteSync(storage_path)") != std::string::npos);

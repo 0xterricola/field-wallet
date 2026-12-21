@@ -35,6 +35,8 @@ Status key:
 | Private balance display | Tested | "Sync private balance" on a private account runs bounded incremental LEZ synchronization (`wallet_sync`), then reloads the balance; a failed or unproven sync is reported as possibly stale. Not validated live. |
 | Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
+| Receive account details (public accounts) | Tested | Read only, official LEZ Core 0.8.1 (`get_account_public`, `get_balance`, `get_public_account_initial_key`) through `wallet_get_receive_details`, for the selected owned public account in the verified zone. Shows a funded balance, a known zero balance (only when the account object proves the account exists), or "unknown". Confirmed absence is never shown: LEZ Core returns the same empty answer for a missing account and a failed query, and the sequencer reports 0 for a missing account. "Copy account address" stays the primary action; "Copy verified initial public key" appears only when the key derives the account in a verified zone. Details are cleared on account, wallet or zone changes, when Receive closes and in Privacy Mode, and late replies are dropped. Not yet exercised live. |
+| Wallet selector privacy | Tested | The wallet list shown before unlock and for wallets that are not open carries labels only (name, shared or separate storage, backup and restore state). No cached account address is shown or copied there, for a locked wallet or any other; the last selected account is remembered only to reselect it after that wallet is unlocked. The CLI `wallets` list follows the same rule. |
 
 ## Zone integrity (Gate 2)
 

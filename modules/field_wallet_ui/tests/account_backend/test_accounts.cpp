@@ -116,6 +116,14 @@ static QJsonObject unresolvedReview(FieldWalletBackend& backend) {
     return QJsonDocument::fromJson(backend.sendReviewUnresolvedJson().toUtf8()).object();
 }
 
+namespace {
+// AccountId::for_initial_key(Schnorr, [7; 32]) and its canonical key.
+const QString keyedId =
+    QStringLiteral("05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809");
+QString keyedKey() { return QStringLiteral("00") + QString("07").repeated(32); }
+const QString zone = QString(64, 'c');
+}
+
 class AccountTests : public QObject {
     Q_OBJECT
     QTemporaryDir settingsDir;
@@ -1641,6 +1649,222 @@ private slots:
         QVERIFY(backend.walletError().contains("wallet_not_managed"));
     }
 
+    // AccountId::for_initial_key(Schnorr, [7; 32]) and its canonical key.
+
+    static QJsonObject receiveReply(const QString& state, const QString& balance = QString(),
+                             const QString& code = QString()) {
+        QJsonObject r{{"ok", true}, {"accountId", keyedId}, {"zoneId", zone},
+                      {"state", state}, {"exists", state != "unknown"},
+                      {"initialKey", keyedKey()}, {"keyType", "schnorr"}};
+        if (!balance.isNull()) r.insert("balance", balance);
+        if (!code.isEmpty()) r.insert("code", code);
+        return r;
+    }
+    void openKeyedAccount(FieldWalletBackend& backend) {
+        auto& s = account_test::state;
+        s.inventories[s.storage] = {account_test::account(keyedId, "public"),
+                                    account_test::account(publicId, "public"),
+                                    account_test::account(privateId, "private")};
+        backend.refreshWallet();
+        backend.selectAccount(keyedId);
+        QCOMPARE(backend.accountId(), keyedId);
+    }
+    static QJsonObject receive(FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.receiveDetailsJson().toUtf8()).object();
+    }
+    static QJsonObject deliverReceive(FieldWalletBackend& backend, const QJsonObject& reply) {
+        account_test::state.receiveDetailsReply = account_test::encode(reply);
+        backend.refreshReceiveDetails(keyedId);
+        account_test::finishReceiveDetailsAt(0);
+        return receive(backend);
+    }
+
+    void receiveDetailsDistinguishKnownZeroFundedAndUnknown() {
+        FieldWalletBackend backend;
+        openKeyedAccount(backend);
+
+        account_test::state.receiveDetailsReply = account_test::encode(receiveReply("known_zero", "0"));
+        backend.refreshReceiveDetails(keyedId.toUpper());
+        QCOMPARE(account_test::state.lastReceiveDetailsAccount, keyedId);
+        QCOMPARE(receive(backend).value("state").toString(), QString("loading"));
+        account_test::finishReceiveDetailsAt(0);
+        auto shown = receive(backend);
+        QCOMPARE(shown.value("state").toString(), QString("known_zero"));
+        QCOMPARE(shown.value("balance").toString(), QString("0"));
+        QCOMPARE(shown.value("zoneId").toString(), zone);
+        QCOMPARE(shown.value("initialKey").toString(), keyedKey());
+
+        shown = deliverReceive(backend, receiveReply("funded", "1200"));
+        QCOMPARE(shown.value("state").toString(), QString("funded"));
+        QCOMPARE(shown.value("balance").toString(), QString("1200"));
+
+        // Zero without proof of existence: unknown, no balance shown, never absent.
+        QJsonObject unknown = receiveReply("unknown", "0", "existence_ambiguous");
+        shown = deliverReceive(backend, unknown);
+        QCOMPARE(shown.value("state").toString(), QString("unknown"));
+        QCOMPARE(shown.value("code").toString(), QString("existence_ambiguous"));
+        QVERIFY(!shown.contains("balance"));
+        QVERIFY(!backend.receiveDetailsJson().contains("absent"));
+        // The verified key is still offered: it does not depend on existence.
+        QCOMPARE(shown.value("initialKey").toString(), keyedKey());
+    }
+
+    void receiveInitialKeyIsShownOnlyWhenItDerivesTheAccount() {
+        FieldWalletBackend backend;
+        openKeyedAccount(backend);
+        for (const QString& key : {QString(66, '0'), QStringLiteral("01") + QString("07").repeated(32),
+                                   QString("07").repeated(32), keyedKey() + QStringLiteral("00")}) {
+            QJsonObject reply = receiveReply("known_zero", "0");
+            reply.insert("initialKey", key);
+            const auto shown = deliverReceive(backend, reply);
+            QCOMPARE(shown.value("state").toString(), QString("known_zero"));
+            QVERIFY(!shown.contains("initialKey"));
+            QCOMPARE(shown.value("keyCode").toString(), QString("initial_key_unverified"));
+        }
+        QJsonObject noKey = receiveReply("known_zero", "0");
+        noKey.remove("initialKey");
+        noKey.insert("keyCode", "initial_key_unavailable");
+        QCOMPARE(deliverReceive(backend, noKey).value("keyCode").toString(),
+                 QString("initial_key_unavailable"));
+
+        // Without a verified zone nothing is shown, not even a derived key.
+        QJsonObject unzoned = receiveReply("known_zero", "0");
+        unzoned.insert("zoneId", "");
+        const auto shown = deliverReceive(backend, unzoned);
+        QCOMPARE(shown.value("state").toString(), QString("unknown"));
+        QCOMPARE(shown.value("code").toString(), QString("zone_unverified"));
+        QVERIFY(!shown.contains("initialKey"));
+        QVERIFY(!shown.contains("balance"));
+    }
+
+    void receiveDetailsRejectInconsistentReplies() {
+        FieldWalletBackend backend;
+        openKeyedAccount(backend);
+        QList<QJsonObject> bad;
+        auto with = [&](QJsonObject r, const char* key, const QJsonValue& v) {
+            r.insert(key, v); return r; };
+        bad << with(receiveReply("funded", "1200"), "accountId", publicId)
+            << receiveReply("funded", "0")
+            << receiveReply("known_zero", "5")
+            << receiveReply("known_zero")
+            << with(receiveReply("known_zero", "0"), "exists", false)
+            << receiveReply("unknown", "0")
+            << receiveReply("absent", "0")
+            << receiveReply("funded", "01")
+            << receiveReply("funded", QString(40, '9'))
+            << with(receiveReply("funded", "1"), "zoneId", QString(64, 'C'))
+            << with(receiveReply("unknown", "0", "x"), "code", "Bad Code")
+            << with(receiveReply("funded", "1"), "exists", "yes");
+        for (const QJsonObject& reply : bad) {
+            const auto shown = deliverReceive(backend, reply);
+            QCOMPARE(shown.value("state").toString(), QString("unavailable"));
+            QCOMPARE(shown.value("code").toString(), QString("receive_details_malformed"));
+            QVERIFY(!shown.contains("balance"));
+            QVERIFY(!shown.contains("initialKey"));
+        }
+        QCOMPARE(deliverReceive(backend, {{"ok", false}, {"code", "account_not_owned"}})
+                     .value("code").toString(), QString("account_not_owned"));
+        account_test::state.receiveDetailsTransportFailure = true;
+        QCOMPARE(deliverReceive(backend, receiveReply("funded", "1")).value("code").toString(),
+                 QString("receive_details_unavailable"));
+    }
+
+    void receiveDetailsAreNotRequestedForOtherAccounts() {
+        FieldWalletBackend backend;
+        openKeyedAccount(backend);
+        backend.refreshReceiveDetails(publicId);   // not the selected account
+        QCOMPARE(receive(backend).value("code").toString(), QString("account_not_selected"));
+        backend.selectAccount(privateId);
+        backend.refreshReceiveDetails(privateId);
+        QCOMPARE(receive(backend).value("code").toString(), QString("account_not_public"));
+        QCOMPARE(account_test::state.receiveDetailsCalls, 0);
+    }
+
+    void lateReceiveRepliesNeverRestoreStaleDetails() {
+        account_test::state.receiveDetailsReply = account_test::encode(receiveReply("funded", "1200"));
+
+        {   // Account change.
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            backend.refreshReceiveDetails(keyedId);
+            backend.selectAccount(publicId);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+            account_test::finishReceiveDetailsAt(0);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+            // Back to the first account: the old reply is still not shown.
+            backend.selectAccount(keyedId);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+        }
+        {   // Receive closed or privacy mode enabled.
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            backend.refreshReceiveDetails(keyedId);
+            backend.clearReceiveDetails();
+            account_test::finishReceiveDetailsAt(0);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+        }
+        {   // A newer request: only its reply counts, in either order.
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            backend.refreshReceiveDetails(keyedId);
+            account_test::state.receiveDetailsReply = account_test::encode(receiveReply("known_zero", "0"));
+            backend.refreshReceiveDetails(keyedId);
+            account_test::finishReceiveDetailsAt(1);
+            QCOMPARE(receive(backend).value("state").toString(), QString("known_zero"));
+            account_test::finishReceiveDetailsAt(0);
+            QCOMPARE(receive(backend).value("state").toString(), QString("known_zero"));
+            account_test::state.receiveDetailsReply = account_test::encode(receiveReply("funded", "1200"));
+        }
+        {   // Zone binding changes the verified zone.
+            account_test::state.zonePreviewReply = QString::fromUtf8(
+                QJsonDocument(zonePreview("zone_bindable")).toJson(QJsonDocument::Compact));
+            account_test::state.zoneBindReply = account_test::encode(
+                {{"ok", true}, {"code", "zone_bound"}, {"reopenRequired", true}});
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            backend.refreshZoneBinding();
+            backend.refreshReceiveDetails(keyedId);
+            account_test::finishReceiveDetailsAt(0);
+            QCOMPARE(receive(backend).value("state").toString(), QString("funded"));
+            backend.refreshReceiveDetails(keyedId);
+            backend.bindWalletZone(QString(64, 'a'));
+            QCOMPARE(account_test::state.zoneBinds, 1);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+            account_test::finishReceiveDetailsAt(0);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+        }
+        {   // Wallet refresh: the wallet and zone are re-read, so the
+            // details are dropped even though the account stays selected.
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            backend.refreshReceiveDetails(keyedId);
+            account_test::finishReceiveDetailsAt(0);
+            QCOMPARE(receive(backend).value("state").toString(), QString("funded"));
+            backend.refreshReceiveDetails(keyedId);
+            backend.refreshWallet();
+            QCOMPARE(backend.accountId(), keyedId);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+            account_test::finishReceiveDetailsAt(0);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+        }
+        {   // Wallet switch, to a wallet holding the same account id.
+            FieldWalletBackend backend;
+            openKeyedAccount(backend);
+            account_test::state.inventories["/test/vault-b/storage.json"] =
+                {account_test::account(keyedId, "public")};
+            backend.refreshReceiveDetails(keyedId);
+            account_test::finishReceiveDetailsAt(0);
+            QCOMPARE(receive(backend).value("state").toString(), QString("funded"));
+            backend.refreshReceiveDetails(keyedId);
+            backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
+            QCOMPARE(backend.accountId(), keyedId);
+            QCOMPARE(account_test::state.switches, 1);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+            account_test::finishReceiveDetailsAt(0);
+            QVERIFY(backend.receiveDetailsJson().isEmpty());
+        }
+    }
+
     static QJsonObject zonePreview(const QString& code) {
         return QJsonObject{
             {"ok", true}, {"code", code}, {"pendingReopen", false},
@@ -2083,6 +2307,92 @@ private slots:
         older.refreshWallet();
         QCOMPARE(walletById(savedWallets(older), "default").value("shared").toBool(false), true);
         QCOMPARE(walletById(savedWallets(older), "trip").value("shared").toBool(true), false);
+    }
+    // The wallet list is shown before unlock and for wallets that are not
+    // open: it never carries an account identity, whatever was remembered
+    // or sent. Synthetic fixtures only.
+    static void verifyNoAccountIdentity(const FieldWalletBackend& backend,
+                                        const QStringList& ids) {
+        const QString raw = backend.savedWalletsJson();
+        for (const auto& value : savedWallets(backend)) {
+            QVERIFY(!value.toObject().contains("accountId"));
+            QVERIFY(!value.toObject().contains("accountKind"));
+        }
+        for (const QString& id : ids) {
+            QVERIFY(!raw.contains(id, Qt::CaseInsensitive));
+            QVERIFY(!raw.contains(id.left(16), Qt::CaseInsensitive));
+        }
+    }
+    void savedWalletListNeverCarriesCachedAccountAddresses() {
+        auto& st = account_test::state;
+        const QString tripStorage = "/test/wallets/trip/storage.json";
+        st.savedWalletsReply = savedWalletsReply(true);
+        st.inventories[st.storage] = {account_test::account(publicId, "public"),
+                                      account_test::account(privateId, "private")};
+        st.inventories[tripStorage] = {account_test::account(otherId, "public")};
+
+        {   // Use both wallets so each remembers a selected account.
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.selectAccount(privateId);
+            QCOMPARE(backend.accountId(), privateId);
+            verifyNoAccountIdentity(backend, {publicId, privateId, otherId});
+            backend.switchWallet("ignored", tripStorage, "test-unlock-phrase");
+            QCOMPARE(backend.accountId(), otherId);
+            // The previously selected wallet's account is not listed.
+            verifyNoAccountIdentity(backend, {publicId, privateId, otherId});
+        }
+        QVERIFY(QFileInfo::exists(st.displayFile));
+
+        {   // Restart with every wallet locked.
+            st.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+                {"configPath", "/test/vault-a/config.json"}, {"storagePath", st.storage}});
+            FieldWalletBackend locked;
+            locked.refreshWallet();
+            QCOMPARE(locked.walletState(), QString("configured"));
+            QVERIFY(locked.accountId().isEmpty());
+            QCOMPARE(locked.accountsJson(), QString("[]"));
+            QVERIFY(locked.balanceRaw().isEmpty());
+            QCOMPARE(savedWallets(locked).size(), 2);
+            QCOMPARE(walletById(savedWallets(locked), "default").value("name").toString(),
+                     QString("LEZ Wallet"));
+            QCOMPARE(walletById(savedWallets(locked), "trip").value("storagePath").toString(),
+                     tripStorage);
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+
+            // Failed unlock: nothing about either wallet's accounts appears.
+            st.statusReply = account_test::encode({{"ok", false}, {"code", "wallet_open_failed"}});
+            locked.openWalletAttempt("bad", "ignored", st.storage, "wrong");
+            QVERIFY(locked.accountId().isEmpty());
+            QCOMPARE(locked.accountsJson(), QString("[]"));
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+
+            // Successful unlock of the right wallet: its remembered account
+            // and normal details come back.
+            st.statusReply.clear();
+            st.storage = "/test/vault-a/storage.json";
+            locked.openWalletAttempt("good", "ignored", st.storage, "test-unlock-phrase");
+            QCOMPARE(locked.walletState(), QString("open"));
+            QCOMPARE(locked.accountId(), privateId);
+            QCOMPARE(locked.accountKind(), QString("private"));
+            QCOMPARE(QJsonDocument::fromJson(locked.accountsJson().toUtf8()).array().size(), 2);
+            QVERIFY(!locked.balanceRaw().isEmpty());
+            verifyNoAccountIdentity(locked, {publicId, privateId, otherId});
+        }
+    }
+    void savedWalletListDropsAccountFieldsSentByTheCore() {
+        // Even a core that lists account identities cannot put them here.
+        QJsonObject shared{{"id", "default"}, {"kind", "shared_default"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"},
+            {"accountId", publicId}, {"accountKind", "public"}};
+        account_test::state.savedWalletsReply =
+            account_test::encode({{"ok", true}, {"wallets", QJsonArray{shared}}});
+        account_test::state.statusReply = account_test::encode({{"ok", true}, {"state", "configured"},
+            {"configPath", "/test/vault-a/config.json"}, {"storagePath", "/test/vault-a/storage.json"}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(savedWallets(backend).size(), 1);
+        verifyNoAccountIdentity(backend, {publicId});
     }
     void userWalletLabelsAreKeptForSharedAndNamedWallets() {
         account_test::state.savedWalletsReply = savedWalletsReply(true);

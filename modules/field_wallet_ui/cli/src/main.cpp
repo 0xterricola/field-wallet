@@ -1,4 +1,4 @@
-// Headless inspection host for the existing Field Wallet UI backend.
+// Headless CLI host for the existing Field Wallet UI backend.
 // Uses the packaged UI module credential; it defines no extra RPC surface.
 
 #include "CliSession.h"
@@ -117,7 +117,7 @@ int main(int argc, char* argv[])
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral(
-        "Field Wallet inspection CLI. No transaction or approval commands.\n\n") + field_cli::CliSession::usage());
+        "Field Wallet CLI. Public native sends use unsigned review and explicit approval.\n\n") + field_cli::CliSession::usage());
     parser.addHelpOption();
     QCommandLineOption sessionOpt(QStringLiteral("session"),
         QStringLiteral("Dedicated local owner-only session directory; do not use a Basecamp profile."),
@@ -147,15 +147,9 @@ int main(int argc, char* argv[])
         std::cerr << field_cli::CliSession::usage().toStdString();
         return field_cli::kUsage;
     }
-    const QString name = command.first();
-    if (name != QStringLiteral("status") && name != QStringLiteral("wallets") &&
-        name != QStringLiteral("accounts") && name != QStringLiteral("balance") &&
-        name != QStringLiteral("zone")) {
-        printJson({{"ok", false}, {"error", "unknown_command"}});
-        return field_cli::kUsage;
-    }
-    if (command.size() > (name == QStringLiteral("balance") ? 2 : 1)) {
-        printJson({{"ok", false}, {"error", "unexpected_arguments"}});
+    const QString usageError = field_cli::CliSession::usageError(command);
+    if (!usageError.isEmpty()) {
+        printJson({{"ok", false}, {"error", usageError}});
         return field_cli::kUsage;
     }
     const int timeoutMs = qBound(5, parser.value(timeoutOpt).toInt(), 3600) * 1000;
@@ -237,7 +231,7 @@ int main(int argc, char* argv[])
         return field_cli::kTimeout;
     }
 
-    field_cli::CliSession cli(backend.get(), timeoutMs);
+    field_cli::CliSession cli(backend.get(), timeoutMs, session);
     if (parser.isSet(walletConfigOpt) || parser.isSet(walletStorageOpt) ||
         parser.isSet(passwordFileOpt)) {
         const auto opened = cli.openForInspection(parser.value(walletConfigOpt),

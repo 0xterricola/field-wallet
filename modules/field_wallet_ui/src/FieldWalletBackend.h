@@ -97,8 +97,11 @@ public slots:
         qulonglong requestId) override;
 
     void refreshWalletTransactions() override;
+    void inspectWalletHistory(QString attempt) override;
     void pollWalletTransaction(qulonglong requestId) override;
     void refreshZoneBinding() override;
+    void refreshReceiveDetails(QString accountId) override;
+    void clearReceiveDetails() override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
@@ -139,6 +142,12 @@ private:
     bool m_sendPreparedForContext = false;
 
     void invalidateSendPreparation();
+
+    // Receive details: every request and every invalidation advances the
+    // generation, so only the reply to the latest request, for the account
+    // and wallet still selected, is ever published.
+    quint64 m_receiveGeneration = 0;
+    void publishReceiveUnavailable(const QString& accountId, const QString& code);
     void publishExecuteOutcome(
         const QString& attemptId,
         qulonglong requestId,

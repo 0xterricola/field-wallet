@@ -7,6 +7,7 @@
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRemoteObjectHost>
@@ -40,11 +41,34 @@ class CliTests : public QObject {
         account_test::finishSendStatus();
         if (auto f = std::move(st.pendingReview)) { st.pendingReview = {}; f(); }
         if (auto f = std::move(st.pendingWalletExecute)) { st.pendingWalletExecute = {}; f(); }
+        if (auto f = std::move(st.pendingPoll)) { st.pendingPoll = {}; f(); }
         account_test::finish();
     }
 
     CommandResult run(CliSession& cli, const QString& line) {
         return cli.run(line.split(QLatin1Char(' '), Qt::SkipEmptyParts));
+    }
+
+    void restartBackend() {
+        cleanup();
+        backend = std::make_unique<FieldWalletBackend>();
+        backend->refreshWallet();
+        const QUrl url(QStringLiteral("local:field-cli-test-%1-%2")
+                           .arg(QCoreApplication::applicationPid()).arg(++socketCount));
+        host = std::make_unique<QRemoteObjectHost>(url);
+        QVERIFY(host->enableRemoting(backend.get()));
+        node = std::make_unique<QRemoteObjectNode>();
+        QVERIFY(node->connectToNode(url));
+        replica.reset(node->acquire<FieldWalletBackendReplica>());
+        QVERIFY(replica->waitForSource(5000));
+    }
+
+    void prepareUnsignedReply(const QString& maximum) {
+        auto& state = account_test::state;
+        state.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", maximum}, {"tip", "0"},
+                {"payer", "Payer1111"}, {"limitChosenBy", "user"},
+                {"estimateUnavailable", "official_core_quote_signs_transaction"}, {"height", "12"}}}});
     }
 
 private slots:
@@ -64,16 +88,77 @@ private slots:
         s.inventories[s.storage] = {account_test::account(publicId, "public")};
         s.executionGatesOpen = true;
 
-        backend = std::make_unique<FieldWalletBackend>();
-        backend->refreshWallet();
-        const QUrl url(QStringLiteral("local:field-cli-test-%1-%2")
-                           .arg(QCoreApplication::applicationPid()).arg(++socketCount));
-        host = std::make_unique<QRemoteObjectHost>(url);
-        QVERIFY(host->enableRemoting(backend.get()));
-        node = std::make_unique<QRemoteObjectNode>();
-        QVERIFY(node->connectToNode(url));
-        replica.reset(node->acquire<FieldWalletBackendReplica>());
-        QVERIFY(replica->waitForSource(5000));
+        restartBackend();
+    }
+
+    void receiveReturnsOnlyAnOwnedPublicAddress() {
+        auto& state = account_test::state;
+        const QString privateId(64, 'b');
+        state.inventories[state.storage].append(account_test::account(privateId, "private"));
+        restartBackend();
+        CliSession cli(replica.get(), 1000);
+        const auto explicitAddress = run(cli, "receive " + publicId.toUpper());
+        QCOMPARE(explicitAddress.code, 0);
+        QCOMPARE(explicitAddress.json.value("address").toString(), publicId);
+        QVERIFY(!explicitAddress.json.contains("initialPublicKey"));
+        QCOMPARE(run(cli, "receive " + privateId).json.value("error").toString(),
+                 QString("public_receive_account_required"));
+        QCOMPARE(run(cli, "receive " + QString(64, 'c')).json.value("error").toString(),
+                 QString("receive_account_not_owned"));
+        QCOMPARE(run(cli, "receive invalid").code, 1);
+        const auto selected = replica->accountId();
+        const auto inferred = run(cli, "receive");
+        QCOMPARE(selected, publicId);
+        QCOMPARE(inferred.json.value("address").toString(), publicId);
+        QCOMPARE(replica->accountId(), selected);
+    }
+
+    void historyDistinguishesVerifiedEmptyUnavailableAndInFlight() {
+        auto& st = account_test::state;
+        CliSession cli(replica.get(), 1000);
+        QCOMPARE(run(cli, "accounts").code, 0);
+        const auto empty = run(cli, "history");
+        QCOMPARE(empty.code, 0);
+        QVERIFY(empty.json.value("requests").isArray());
+        QVERIFY(empty.json.value("requests").toArray().isEmpty());
+
+        st.transactionsReply = account_test::encode({{"ok", true}, {"requests",
+            QJsonArray{QJsonObject{{"requestId", 42}, {"accountId", publicId},
+                {"destinationAccountId", QString(64, 'd')},
+                {"amountLe16Hex", "00010000000000000000000000000000"},
+                {"outcome", "pending"}, {"txHash", ""}, {"pollable", false},
+                {"feeReviewed", true}}}}});
+        const auto listed = run(cli, "history");
+        QCOMPARE(listed.code, 0);
+        const auto row = listed.json.value("requests").toArray().at(0).toObject();
+        QCOMPARE(row.value("requestId").toString(), QString("42"));
+        QCOMPARE(row.value("outcome").toString(), QString("pending"));
+        QCOMPARE(st.polls, 0);
+        QCOMPARE(st.approvedExecutes, 0);
+
+        st.transactionsReply = QStringLiteral("{\"ok\":true}");
+        const auto malformed = run(cli, "history");
+        QCOMPARE(malformed.code, 2);
+        QCOMPARE(malformed.json.value("error").toString(), QString("wallet_history_unavailable"));
+        QVERIFY(!malformed.json.contains("requests"));
+
+        st.transactionsReply = QStringLiteral("{\"ok\":false}");
+        QCOMPARE(run(cli, "history").code, 2);
+        QVERIFY(!run(cli, "history").json.contains("requests"));
+
+        st.transactionsReply.clear();
+        st.deferTransactionList = true;
+        CliSession shortTimeout(replica.get(), 200);
+        const auto inFlight = run(shortTimeout, "history");
+        QCOMPARE(inFlight.code, 4);
+        QCOMPARE(inFlight.json.value("error").toString(), QString("wallet_history_timeout"));
+        QVERIFY(!inFlight.json.contains("requests"));
+        QVERIFY(st.pendingTransactionList);
+        auto completeFirst = std::move(st.pendingTransactionList);
+        QTimer::singleShot(20, this, [completeFirst] { completeFirst(); });
+        const auto stale = run(shortTimeout, "history");
+        QCOMPARE(stale.code, 4);
+        QVERIFY(!stale.json.contains("requests"));
     }
 
     void cleanup() {
@@ -94,9 +179,30 @@ private slots:
         QCOMPARE(run(cli, "nonsense").code, int(field_cli::kUsage));
     }
 
+    void walletsListLabelsWithoutCachedAccountAddresses() {
+        // The selected account is remembered per wallet for after unlock;
+        // the wallet list (shown for locked wallets too) never carries it.
+        auto& state = account_test::state;
+        state.savedWalletsReply = account_test::encode({{"ok", true}, {"wallets", QJsonArray{
+            QJsonObject{{"id", "default"}, {"kind", "shared_default"},
+                        {"configPath", state.storage + ".config"}, {"storagePath", state.storage},
+                        {"accountId", QString(64, 'e')}, {"accountKind", "public"}}}}});
+        restartBackend();
+        QCOMPARE(replica->accountId(), publicId);   // the open wallet keeps its account
+        CliSession cli(replica.get(), 5000);
+        const auto wallets = run(cli, "wallets");
+        QCOMPARE(wallets.code, int(field_cli::kOk));
+        const QByteArray raw = QJsonDocument(wallets.json).toJson();
+        QCOMPARE(wallets.json.value("wallets").toArray().size(), 1);
+        QVERIFY(raw.contains("LEZ Wallet"));
+        QVERIFY(!raw.contains("accountId"));
+        QVERIFY(!raw.contains(publicId.toUtf8()));
+        QVERIFY(!raw.contains(QString(64, 'e').toUtf8()));
+    }
+
     void closedCommandsNeverAskForReviewOrExecution() {
         CliSession cli(replica.get(), 5000);
-        for (const char* command : {"send", "approve", "create", "account-new", "reject"})
+        for (const char* command : {"send", "approve", "create", "account-new", "reject", "shield", "send-token"})
             QCOMPARE(run(cli, command).code, int(field_cli::kUsage));
         QCOMPARE(run(cli, "zone bind anything").code, int(field_cli::kUsage));
         QCOMPARE(account_test::state.walletExecutes, 0);
@@ -110,6 +216,110 @@ private slots:
         QCOMPARE(known.json.value("accountId").toString(), publicId);
         const auto unknown = run(cli, "balance " + QString(64, 'f'));
         QCOMPARE(unknown.code, int(field_cli::kRefused));
+    }
+
+    void unsignedReviewRequiresSeparateExactApprovalAcrossSessions() {
+        QTemporaryDir session;
+        QVERIFY(session.isValid());
+        prepareUnsignedReply("20001");
+        const QString recipient(64, 'd');
+        CliSession preview(replica.get(), 5000, session.path());
+        QCOMPARE(run(preview, "approve 42 --accept-max-charge 20001").json.value("error").toString(),
+                 QString("review_receipt_missing_or_invalid"));
+        const auto review = run(preview, "send --from " + publicId + " --to " + recipient +
+                                         " --amount 256 --max-fee 20001");
+        QCOMPARE(review.code, int(field_cli::kRefused));
+        QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
+        QCOMPARE(review.json.value("requestId").toString(), QString("42"));
+        QCOMPARE(review.json.value("feeReview").toObject().value("maxCharge").toString(), QString("20001"));
+        QCOMPARE(account_test::state.unsignedReviews, 1);
+        QCOMPARE(account_test::state.reviews, 1);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+        const auto receipts = QDir(session.path()).entryList({"*.review"}, QDir::Files);
+        QCOMPARE(receipts.size(), 1);
+        const auto mode = QFile::permissions(QDir(session.path()).filePath(receipts.first()));
+        QVERIFY(!(mode & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+        restartBackend();
+        CliSession confirm(replica.get(), 5000, session.path());
+        const auto mismatch = run(confirm, "approve 42 --accept-max-charge 20002");
+        QCOMPARE(mismatch.json.value("error").toString(), QString("accepted_charge_differs_from_review"));
+        QCOMPARE(account_test::state.reviews, 1);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+        const auto submitted = run(confirm, "approve 42 --accept-max-charge 20001");
+        QCOMPARE(submitted.code, int(field_cli::kOk));
+        QCOMPARE(submitted.json.value("state").toString(), QString("submitted"));
+        QCOMPARE(submitted.json.value("txHash").toString(), QString(64, 'e'));
+        QCOMPARE(account_test::state.unsignedReviews, 2);
+        QCOMPARE(account_test::state.approvedExecutes, 1);
+        QCOMPARE(account_test::state.walletExecutes, 1);
+        QCOMPARE(account_test::state.lastApprovedMaximum, QString("20001"));
+    }
+
+    void approvalRefusesChangedSavedIntent() {
+        QTemporaryDir session;
+        prepareUnsignedReply("20001");
+        CliSession preview(replica.get(), 5000, session.path());
+        const auto review = run(preview, "send --from " + publicId + " --to " + QString(64, 'd') +
+                                         " --amount 256 --max-fee 20001");
+        QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
+        account_test::state.sendRecipient = QString(64, 'e');
+        restartBackend();
+        CliSession confirm(replica.get(), 5000, session.path());
+        const auto result = run(confirm, "approve 42 --accept-max-charge 20001");
+        QCOMPARE(result.json.value("error").toString(), QString("pending_intent_mismatch"));
+        QCOMPARE(account_test::state.unsignedReviews, 1);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+    }
+
+    void lostExecutionReplyIsUnknownAndRefusesRestartRetry() {
+        QTemporaryDir session;
+        prepareUnsignedReply("20001");
+        CliSession preview(replica.get(), 5000, session.path());
+        const auto review = run(preview, "send --from " + publicId + " --to " + QString(64, 'd') +
+                                         " --amount 256 --max-fee 20001");
+        QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
+        account_test::state.walletExecuteTransportFailure = true;
+        restartBackend();
+        CliSession confirmation(replica.get(), 5000, session.path());
+        const auto first = run(confirmation, "approve 42 --accept-max-charge 20001");
+        QCOMPARE(first.code, int(field_cli::kUnknownOutcome));
+        QCOMPARE(first.json.value("error").toString(), QString("outcome_unknown"));
+        QCOMPARE(account_test::state.approvedExecutes, 1);
+        restartBackend();
+        CliSession restarted(replica.get(), 5000, session.path());
+        const auto retry = run(restarted, "approve 42 --accept-max-charge 20001");
+        QCOMPARE(retry.code, int(field_cli::kUnknownOutcome));
+        QCOMPARE(retry.json.value("code").toString(), QString("approval_already_attempted"));
+        QCOMPARE(account_test::state.approvedExecutes, 1);
+    }
+
+    void refusesOwnedPrivateRecipientBeforePrepare() {
+        QTemporaryDir session;
+        const QString privateId(64, 'b');
+        account_test::state.inventories[account_test::state.storage].append(
+            account_test::account(privateId, "private"));
+        restartBackend();
+        CliSession cli(replica.get(), 5000, session.path());
+        const auto refused = run(cli, "send --from " + publicId + " --to " + privateId +
+                                      " --amount 256 --max-fee 20001");
+        QCOMPARE(refused.json.value("error").toString(), QString("public_recipient_required"));
+        QCOMPARE(account_test::state.sendPrepares, 0);
+        QCOMPARE(account_test::state.walletExecutes, 0);
+    }
+
+    void pollingReportsInclusionWithoutSubmitting() {
+        const QString dest(64, 'd');
+        account_test::state.transactionsReply = account_test::encode({{"ok", true}, {"requests",
+            QJsonArray{QJsonObject{{"requestId", 42}, {"accountId", publicId},
+                {"destinationAccountId", dest}, {"amountLe16Hex", "00010000000000000000000000000000"},
+                {"outcome", "included"}, {"txHash", QString(64, 'e')}, {"pollable", false},
+                {"feeReviewed", true}}}}});
+        CliSession cli(replica.get(), 5000);
+        const auto seen = run(cli, "poll 42");
+        QCOMPARE(seen.code, int(field_cli::kOk));
+        QCOMPARE(seen.json.value("request").toObject().value("outcome").toString(), QString("included"));
+        QCOMPARE(account_test::state.polls, 1);
+        QCOMPARE(account_test::state.walletExecutes, 0);
     }
 
     void passwordFileRejectsWorldReadableAndNonRegularPaths() {

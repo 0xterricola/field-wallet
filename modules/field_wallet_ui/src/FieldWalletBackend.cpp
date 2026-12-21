@@ -1,5 +1,6 @@
 #include "FieldWalletBackend.h"
 
+#include "InitialKeyCodec.h"
 #include "SendAmountCodec.h"
 
 #include "logos_api.h"
@@ -504,12 +505,10 @@ void FieldWalletBackend::loadSavedWallets()
                 walletMetadataKey(
                     storagePath);
 
-            const QString accountId =
-                stored(prefix + QStringLiteral("accountId"));
-
-            const QString accountKind =
-                stored(prefix + QStringLiteral("accountKind"));
-
+            // The account last selected in each wallet stays in the display
+            // metadata only to reselect it after that wallet is unlocked; it
+            // is never listed here. The wallet list is shown before unlock
+            // and for wallets that are not open, so it carries labels only.
             const QString walletId =
                 wallet.value(
                     QStringLiteral("id"))
@@ -567,18 +566,11 @@ void FieldWalletBackend::loadSavedWallets()
                     displayName;
             }
 
-            if (!accountId.isEmpty())
-                wallet[
-                    QStringLiteral(
-                        "accountId")] =
-                    accountId;
-
-            if (!accountKind.isEmpty())
-                wallet[
-                    QStringLiteral(
-                        "accountKind")] =
-                    accountKind;
         }
+
+        // Whatever the core sends, no account identity leaves this list.
+        wallet.remove(QStringLiteral("accountId"));
+        wallet.remove(QStringLiteral("accountKind"));
 
         wallets.append(wallet);
     }
@@ -698,6 +690,10 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     const QString accountId = account.value(QStringLiteral("accountId")).toString();
     const QString accountKind = account.value(QStringLiteral("accountKind")).toString();
+
+    if (accountId.compare(this->accountId(), Qt::CaseInsensitive) != 0 ||
+        accountKind != this->accountKind())
+        clearReceiveDetails();
 
     setAccountId(accountId);
     setAccountKind(accountKind);
@@ -2129,6 +2125,8 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 
 void FieldWalletBackend::invalidateSendPreparation()
 {
+    // Every wallet or account context change also drops Receive details.
+    clearReceiveDetails();
     ++m_sendContextGeneration;
     m_sendPreparedForContext = false;
     setSendCancelBusy(false);
@@ -2144,6 +2142,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
     setSendReviewUnresolvedJson(QString());
+    setWalletHistoryInspection(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
     setWalletExecutionUnsafe(false);
@@ -3291,6 +3290,36 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
 
 } // namespace
 
+void FieldWalletBackend::inspectWalletHistory(QString attempt)
+{
+    if (attempt.isEmpty() || attempt.size() > 64 || walletState() != QStringLiteral("open"))
+        return;
+
+    const quint64 generation = m_sendContextGeneration;
+    m_logos->field_wallet.wallet_list_transactionsAsyncResult(
+        [this, generation, attempt](logos::AsyncResult<QString> outcome) {
+            if (generation != m_sendContextGeneration || walletState() != QStringLiteral("open"))
+                return;
+
+            QJsonObject result;
+            const bool readable = outcome.ok() &&
+                parseLogged("inspect_wallet_history", outcome.value, result) &&
+                result.value(QStringLiteral("ok")).isBool() &&
+                result.value(QStringLiteral("ok")).toBool() &&
+                result.value(QStringLiteral("requests")).isArray();
+            const auto verified = readable
+                ? verifiedWalletTransactions(result.value(QStringLiteral("requests")).toArray())
+                : std::nullopt;
+            QJsonObject snapshot{{QStringLiteral("attempt"), attempt},
+                                 {QStringLiteral("ok"), verified.has_value()}};
+            if (verified)
+                snapshot.insert(QStringLiteral("requests"), *verified);
+            setWalletHistoryInspection(QString::fromUtf8(
+                QJsonDocument(snapshot).toJson(QJsonDocument::Compact)));
+        },
+        Timeout(30000));
+}
+
 void FieldWalletBackend::refreshWalletTransactions()
 {
     const quint64 generation = m_sendContextGeneration;
@@ -3414,6 +3443,184 @@ std::optional<QJsonObject> verifiedZoneBindingPreview(const QJsonObject& r)
 
 } // namespace
 
+namespace {
+
+bool isLowerHex64(const QString& value)
+{
+    if (value.size() != 64)
+        return false;
+    for (const QChar c : value) {
+        const ushort u = c.unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+bool isCanonicalU128(const QString& value)
+{
+    static const QString kMax = QStringLiteral("340282366920938463463374607431768211455");
+    if (value.isEmpty() || value.size() > kMax.size())
+        return false;
+    for (const QChar c : value) {
+        if (c < QLatin1Char('0') || c > QLatin1Char('9'))
+            return false;
+    }
+    if (value.size() > 1 && value.at(0) == QLatin1Char('0'))
+        return false;
+    return value.size() < kMax.size() || value <= kMax;
+}
+
+bool isReceiveCode(const QString& code)
+{
+    if (code.isEmpty() || code.size() > 64)
+        return false;
+    for (const QChar c : code) {
+        if (!((c >= QLatin1Char('a') && c <= QLatin1Char('z')) || c == QLatin1Char('_')))
+            return false;
+    }
+    return true;
+}
+
+// The core's receive details, accepted whole only if they name the requested
+// account and a verified zone and are internally consistent; the initial key
+// is kept only if it derives the account here too. Anything else: nullopt.
+std::optional<QJsonObject> verifiedReceiveDetails(
+    const QJsonObject& r, const QString& accountId)
+{
+    if (!r.value(QStringLiteral("ok")).toBool() ||
+        r.value(QStringLiteral("accountId")).toString() != accountId ||
+        !r.value(QStringLiteral("exists")).isBool())
+        return std::nullopt;
+
+    const QString state = r.value(QStringLiteral("state")).toString();
+    const QString zone = r.value(QStringLiteral("zoneId")).toString();
+    const bool exists = r.value(QStringLiteral("exists")).toBool();
+    const QString code = r.value(QStringLiteral("code")).toString();
+    const bool hasBalance = r.contains(QStringLiteral("balance"));
+    const QString balance = r.value(QStringLiteral("balance")).toString();
+
+    if (hasBalance && !isCanonicalU128(balance))
+        return std::nullopt;
+    if (!code.isEmpty() && !isReceiveCode(code))
+        return std::nullopt;
+    if (!zone.isEmpty() && !isLowerHex64(zone))
+        return std::nullopt;
+
+    QJsonObject shown{{QStringLiteral("accountId"), accountId}};
+    if (zone.isEmpty()) {
+        // Without a verified zone nothing about the account is shown.
+        shown.insert(QStringLiteral("state"), QStringLiteral("unknown"));
+        shown.insert(QStringLiteral("code"), QStringLiteral("zone_unverified"));
+        return shown;
+    }
+    if (state == QStringLiteral("funded")) {
+        if (!exists || !hasBalance || balance == QStringLiteral("0") || !code.isEmpty())
+            return std::nullopt;
+    } else if (state == QStringLiteral("known_zero")) {
+        if (!exists || balance != QStringLiteral("0") || !code.isEmpty())
+            return std::nullopt;
+    } else if (state == QStringLiteral("unknown")) {
+        if (code.isEmpty())
+            return std::nullopt;
+    } else {
+        return std::nullopt;
+    }
+
+    shown.insert(QStringLiteral("state"), state);
+    shown.insert(QStringLiteral("zoneId"), zone);
+    shown.insert(QStringLiteral("exists"), exists);
+    if (state != QStringLiteral("unknown"))
+        shown.insert(QStringLiteral("balance"), balance);
+    if (!code.isEmpty())
+        shown.insert(QStringLiteral("code"), code);
+
+    const QString key = r.value(QStringLiteral("initialKey")).toString();
+    if (!key.isEmpty() && field_wallet_ui::initialKeyDerivesAccount(key, accountId) &&
+        r.value(QStringLiteral("keyType")).toString() == QStringLiteral("schnorr"))
+        shown.insert(QStringLiteral("initialKey"), key);
+    else
+        shown.insert(QStringLiteral("keyCode"), key.isEmpty()
+            ? QStringLiteral("initial_key_unavailable") : QStringLiteral("initial_key_unverified"));
+    return shown;
+}
+
+} // namespace
+
+void FieldWalletBackend::clearReceiveDetails()
+{
+    ++m_receiveGeneration;
+    setReceiveDetailsJson(QString());
+}
+
+void FieldWalletBackend::publishReceiveUnavailable(
+    const QString& accountId, const QString& code)
+{
+    setReceiveDetailsJson(QString::fromUtf8(QJsonDocument(QJsonObject{
+        {QStringLiteral("accountId"), accountId},
+        {QStringLiteral("state"), QStringLiteral("unavailable")},
+        {QStringLiteral("code"), code}}).toJson(QJsonDocument::Compact)));
+}
+
+// Read-only details for the Receive dialog. Published only for the latest
+// request, while the same wallet is open and the same public account is
+// selected; a late or mismatched reply is dropped or shown as unavailable,
+// never as another account's details.
+void FieldWalletBackend::refreshReceiveDetails(QString requestedAccountId)
+{
+    ++m_receiveGeneration;
+    const quint64 generation = m_receiveGeneration;
+    const quint64 context = m_sendContextGeneration;
+    const QString id = requestedAccountId.trimmed().toLower();
+    const QString storage = storagePath();
+
+    if (!isLowerHex64(id) || walletState() != QStringLiteral("open") ||
+        id != accountId().toLower()) {
+        publishReceiveUnavailable(id, QStringLiteral("account_not_selected"));
+        return;
+    }
+    if (accountKind() != QStringLiteral("public")) {
+        publishReceiveUnavailable(id, QStringLiteral("account_not_public"));
+        return;
+    }
+
+    setReceiveDetailsJson(QString::fromUtf8(QJsonDocument(QJsonObject{
+        {QStringLiteral("accountId"), id},
+        {QStringLiteral("state"), QStringLiteral("loading")}}).toJson(QJsonDocument::Compact)));
+
+    m_logos->field_wallet.wallet_get_receive_detailsAsyncResult(
+        id,
+        [this, id, generation, context, storage](logos::AsyncResult<QString> outcome) {
+            if (generation != m_receiveGeneration || context != m_sendContextGeneration)
+                return;
+            if (id != accountId().toLower() ||
+                accountKind() != QStringLiteral("public") ||
+                walletState() != QStringLiteral("open") || storage != storagePath()) {
+                clearReceiveDetails();
+                return;
+            }
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result)) {
+                publishReceiveUnavailable(id, QStringLiteral("receive_details_unavailable"));
+                return;
+            }
+            if (!result.value(QStringLiteral("ok")).toBool()) {
+                const QString code = result.value(QStringLiteral("code")).toString();
+                publishReceiveUnavailable(id, isReceiveCode(code)
+                    ? code : QStringLiteral("receive_details_unavailable"));
+                return;
+            }
+            const auto shown = verifiedReceiveDetails(result, id);
+            if (!shown.has_value()) {
+                publishReceiveUnavailable(id, QStringLiteral("receive_details_malformed"));
+                return;
+            }
+            setReceiveDetailsJson(QString::fromUtf8(
+                QJsonDocument(*shown).toJson(QJsonDocument::Compact)));
+        },
+        Timeout(30000));
+}
+
 void FieldWalletBackend::refreshZoneBinding()
 {
     const quint64 generation = m_sendContextGeneration;
@@ -3463,6 +3670,8 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
     }
 
     const quint64 generation = m_sendContextGeneration;
+    // The verified zone may change: Receive details belong to the old one.
+    clearReceiveDetails();
     setZoneBindingBusy(true);
     setZoneBindingResult(QString());
 
@@ -3474,6 +3683,7 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
                 if (generation != m_sendContextGeneration)
                     return;
                 setZoneBindingBusy(false);
+                clearReceiveDetails();
 
                 // zoneBindingResult carries the bind outcome ("zone_bound" or
                 // the refusal code); zoneBindingError is only for the preview.
