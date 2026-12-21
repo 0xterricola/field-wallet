@@ -72,6 +72,58 @@
           release = release system;
           host = standaloneNoInspector system;
         };
+      # field-wallet-cli (cli/): a headless host for this module's backend,
+      # built with the same pinned standalone-app inputs as the release host.
+      # It runs the backend in ui-host under field_wallet_ui's own credential,
+      # so Field Core applies its usual caller and approval rules.
+      cliBin = system:
+        import ./cli/nix/cli.nix {
+          pkgs = import standalone.inputs.nixpkgs { inherit system; };
+          src = ./.;
+          logosSdk = standalone.inputs.logos-cpp-sdk.packages.${system}.default;
+          logosProtocolPkg = standalone.inputs.logos-protocol.packages.${system}.default;
+          logosQtHost = standalone.inputs.logos-plugin-qt.packages.${system}.logos-qt-host;
+          logosLiblogos = standalone.inputs.logos-liblogos.packages.${system}.portable;
+          logosViewModuleRuntime = standalone.inputs.logos-view-module-runtime.packages.${system}.default;
+        };
+      # Reuse the no-inspector release UI module; Core dependencies use their
+      # portable host variants. Foundation targets Apple silicon only.
+      cliFor = system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          portableHost = standalone.inputs.logos-liblogos.packages.${system}.portable;
+          portableLez = inputs.field_wallet.inputs.lez_core.packages.${system}.lgx-portable;
+          portableField = inputs.field_wallet.packages.${system}.lgx-portable;
+        in pkgs.runCommand "field-wallet-cli" { nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.python3 ]; } ''
+          set -euo pipefail
+          line=$(grep -o -- '--modules-dir "[^"]*" "[^"]*"' ${baseRelease.apps.${system}.default.program})
+          ui=$(printf '%s' "$line" | cut -d'"' -f4)
+          test -f "$ui/metadata.json"
+          mkdir -p $out/bin $out/share/modules
+          for n in capability_module modules_state; do
+            ln -s "${portableHost}/modules/$n" "$out/share/modules/$n"
+          done
+          install_portable() {
+            local package="$1" name="$2" lgx x v
+            lgx=$(find "$package" -name '*.lgx' -type f -print -quit)
+            test -n "$lgx"
+            x=$(mktemp -d)
+            tar -xzf "$lgx" -C "$x"
+            v="$x/variants/darwin-arm64"
+            test -d "$v"
+            mkdir -p "$out/share/modules/$name"
+            cp "$x/manifest.json" "$out/share/modules/$name/"
+            cp -r "$v"/. "$out/share/modules/$name/"
+          }
+          install_portable ${portableLez} lez_core
+          install_portable ${portableField} field_wallet
+          ln -s "$ui" $out/share/field_wallet_ui
+          cat > $out/bin/field-wallet-cli <<EOF
+        #!/bin/sh
+        exec ${cliBin system}/bin/field-wallet-cli --modules-dir "$out/share/modules" --ui-module "$out/share/field_wallet_ui" "\$@"
+        EOF
+          chmod +x $out/bin/field-wallet-cli
+        '';
       # Isolation test for the packaged launcher (nix build .#release-launcher-test).
       launcherTest = system:
         import ./nix/release-launcher-test.nix {
@@ -86,6 +138,8 @@
             release = release system;
             release-launcher-test = launcherTest system;
             release-security-check = securityCheck system;
+          } // lib.optionalAttrs (system == "aarch64-darwin" && releaseFor system != null) {
+            cli = cliFor system;
           })
         base.packages;
 
@@ -95,6 +149,11 @@
             release = {
               type = "app";
               program = "${release system}/bin/field-wallet-testnet";
+            };
+          } // lib.optionalAttrs (system == "aarch64-darwin" && releaseFor system != null) {
+            cli = {
+              type = "app";
+              program = "${cliFor system}/bin/field-wallet-cli";
             };
           })
         (base.apps or { });
