@@ -30,10 +30,27 @@ generated from `field_wallet_module.h` and decodes Field-shaped replies, and
 the Testimonial example instantiates the whole transport against the
 bindings generated from Field.
 
-The current Field main base does not yet implement
-the connection-session or Testimonial endpoints. The standalone SDK tests and
-example tests can pass without those endpoints; they are not evidence that
-the example can connect to a main-branch Field package.
+## Calls and the Field endpoints they use
+
+| `Client` method | Field endpoint | What Field does on official Core 0.8.1 |
+|---|---|---|
+| `requestCapability` | `provider_request_capability` | Legacy capability request. |
+| `requestConnection` | `provider_request_connection` | Queues a session-bound connection request. You approve it in Field's Requests view, with one public account. |
+| `getConnectionStatus` | `provider_get_connection_status` | Read-only. |
+| `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app. |
+| `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
+| `requestTestimonial` | `provider_propose_testimonial` | Field composes the Testimonial v1 instruction and queues it for review. The acknowledgment means queued. Publication is disabled (see below). |
+| `getPendingTestimonial` | `provider_get_my_pending_testimonial` | Recovers this app's pending request ID after a restart. |
+| `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_private_to_private_transfer` | You can review and reject the proposal in Field, but Field does not send app transfers in this release: official Core has no way to review them at a user-chosen maximum fee without signing. |
+| `getTransactionStatus` | `provider_get_transaction_status` | Read-only request status. |
+
+Capabilities are `account.identity.read`, `account.balance.read`, `transaction.propose` and
+`public_program.propose`. Connections are limited to public accounts. Apps can't disconnect
+themselves; the user disconnects them under **Connected apps** in Field.
+
+The SDK and example tests run without a live Field module. They are not evidence of a live
+Basecamp connection. The steps a user follows are in
+[docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md).
 
 The separate [Testimonial example](examples/testimonial-demo/README.md) writes
 text in its own app and asks Field to review it. The app never constructs the
