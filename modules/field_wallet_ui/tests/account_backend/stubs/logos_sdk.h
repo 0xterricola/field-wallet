@@ -6,6 +6,7 @@
 #include <QMap>
 #include <QStringList>
 #include <functional>
+#include <map>
 #include <vector>
 #include <string>
 
@@ -154,8 +155,23 @@ struct State {
     int receiveDetailsCalls = 0;
     QString lastReceiveDetailsAccount;
     std::vector<std::function<void()>> pendingReceiveDetails;
+
+    // Token discovery: replies by definition id, held until delivered.
+    std::map<QString, QString> tokenReplies;
+    int tokenDiscoveryCalls = 0;
+    std::vector<std::function<void()>> pendingTokenDiscovery;
 };
 inline State state;
+
+inline bool finishNextTokenDiscovery() {
+    if (state.pendingTokenDiscovery.empty())
+        return false;
+    auto callback = std::move(state.pendingTokenDiscovery.front());
+    state.pendingTokenDiscovery.erase(state.pendingTokenDiscovery.begin());
+    if (callback)
+        callback();
+    return true;
+}
 
 inline void finishReceiveDetailsAt(std::size_t index) {
     if (index >= state.pendingReceiveDetails.size())
@@ -230,6 +246,23 @@ struct TestFieldWallet {
         const QString& first, const QString& batch, Callback cb, Timeout t)
     {
         wallet_sync_activity_batchAsyncResult(first, batch, cb, t);
+    }
+
+    template<class Callback>
+    void wallet_discover_tokenAsyncResult(
+        const QString& account, const QString& definition, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.tokenDiscoveryCalls;
+        const auto found = st.tokenReplies.find(definition);
+        const QString reply = found == st.tokenReplies.end() ? QString() : found->second;
+        Q_UNUSED(account);
+        st.pendingTokenDiscovery.push_back([cb, reply]() {
+            logos::AsyncResult<QString> result{reply, {}};
+            if (reply.isEmpty())
+                result.error.message = "transport";
+            cb(result);
+        });
     }
 
     template<class Callback>

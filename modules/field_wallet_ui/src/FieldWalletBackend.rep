@@ -99,6 +99,17 @@ class FieldWalletBackend
     // clearReceiveDetails(), and a late reply never restores it.
     PROP(QString receiveDetailsJson READONLY)
 
+    // Fungible tokens (read-only). tokenDiscoveryJson is the latest
+    // discovery: {"state":"checking"|"ready"|"unable_to_verify", ...}.
+    // trackedAssetsJson lists the tokens tracked for the selected public
+    // account in its verified zone; each entry's "state" is "checking",
+    // "ready" (verified program; "balanceRaw" only when the holding is
+    // initialized, so "0" is a verified zero), "unverified_program" or
+    // "unavailable". Token signing and submission are not offered.
+    PROP(QString tokenDiscoveryJson READONLY)
+    PROP(QString trackedAssetsJson READONLY)
+    PROP(QString trackedAssetsError READONLY)
+
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
     PROP(QString approvalError READONLY)
@@ -132,6 +143,11 @@ class FieldWalletBackend
     SLOT(void createPrivateAccount())
     SLOT(void refreshReceiveDetails(QString accountId))
     SLOT(void clearReceiveDetails())
+    SLOT(void discoverToken(QString accountId, QString definitionId))
+    SLOT(void clearTokenDiscovery())
+    SLOT(void trackDiscoveredToken())
+    SLOT(void removeTrackedAsset(QString accountId, QString zoneId, QString programId, QString definitionId))
+    SLOT(void refreshTrackedAssets())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

@@ -105,6 +105,12 @@ public slots:
     void refreshZoneBinding() override;
     void refreshReceiveDetails(QString accountId) override;
     void clearReceiveDetails() override;
+    void discoverToken(QString accountId, QString definitionId) override;
+    void clearTokenDiscovery() override;
+    void trackDiscoveredToken() override;
+    void removeTrackedAsset(QString accountId, QString zoneId,
+                            QString programId, QString definitionId) override;
+    void refreshTrackedAssets() override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
@@ -152,6 +158,14 @@ private:
     QString m_displaySettingsFile;
     LogosModules* m_logos;
     quint64 m_requestContextGeneration = 0;
+
+    // Tokens: each discovery, refresh and invalidation advances its
+    // generation, so a late reply never restores an old view.
+    quint64 m_tokenDiscoveryGeneration = 0;
+    quint64 m_assetRefreshGeneration = 0;
+    void clearTokenViews();
+    void resolveTrackedAsset(quint64 generation, QString storage,
+                             QString account, int index);
 
     quint64 m_sendContextGeneration = 0;
     bool m_sendPreparedForContext = false;

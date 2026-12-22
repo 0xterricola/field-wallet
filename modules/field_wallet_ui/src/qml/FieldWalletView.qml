@@ -747,6 +747,54 @@ Rectangle {
     // Typed or pasted public recipient (64 hex either case, Base58, or the
     // upstream CLI's "Public/<base58>") as the internal lowercase hex, or ""
     // when it is not a valid address. "Private/..." is refused.
+    // Fungible tokens (read-only). A balance is shown only for a verified
+    // token program and an initialized holding, so "0" is a verified zero;
+    // every other state shows a reason and never a number.
+    readonly property var trackedTokens: {
+        if (!root.backend || !root.backend.trackedAssetsJson)
+            return []
+        try {
+            var items = JSON.parse(root.backend.trackedAssetsJson)
+            return Array.isArray(items)
+                ? items.filter(function(item) { return item.state !== "other_zone" })
+                : []
+        } catch (error) {
+            return []
+        }
+    }
+
+    function tokenBalanceLabel(token) {
+        if (!token || token.state !== "ready" || token.holdingStatus !== "initialized" ||
+            typeof token.balanceRaw !== "string")
+            return ""
+        return root.groupDigits(token.balanceRaw)
+    }
+
+    function tokenStatusLabel(token) {
+        if (!token)
+            return ""
+        if (token.state === "checking")
+            return "Checking..."
+        if (token.state === "ready") {
+            if (token.holdingStatus === "initialized")
+                return token.balanceRaw === "0" ? "Verified zero balance (raw units)" : "Raw units"
+            if (token.holdingStatus === "not_initialized")
+                return "No holding for this account"
+            if (token.holdingStatus === "conflicting_token")
+                return "Account holds a different token"
+            return "Holding could not be verified"
+        }
+        if (token.state === "unverified_program")
+            return "Token program not verified; balance not shown"
+        return "Balance unavailable"
+    }
+
+    function refreshTokens() {
+        if (root.backend && root.backend.refreshTrackedAssets &&
+            root.liveAccountKind === "public")
+            root.backend.refreshTrackedAssets()
+    }
+
     function accountIdFromAddress(text) {
         var value = typeof text === "string" ? text.trim() : ""
         if (value.indexOf("Public/") === 0)
@@ -1341,7 +1389,11 @@ Rectangle {
     Connections {
         target: root.backend
         ignoreUnknownSignals: true
-        function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
+        function onAccountIdChanged() {
+            Qt.callLater(root.refreshActivity)
+            Qt.callLater(root.refreshTokens)
+        }
+        function onAccountsLoadedChanged() { Qt.callLater(root.refreshTokens) }
         function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
     }
 
@@ -2098,11 +2150,26 @@ Rectangle {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text {
-                        text: "Assets"
-                        color: root.primary
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        width: parent.width
+                        Text {
+                            text: "Assets"
+                            color: root.primary
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            objectName: "addTokenButton"
+                            text: "+ Add token"
+                            flat: true
+                            visible: root.liveAccountKind === "public"
+                            enabled: visible && root.accountControlsEnabled
+                            onClicked: {
+                                tokenDiscoveryDialog.accountId = root.liveAccountId
+                                tokenDiscoveryDialog.open()
+                            }
+                        }
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
 
@@ -2157,6 +2224,74 @@ Rectangle {
                                 color: root.primary
                                 font.pixelSize: 13
                                 font.weight: Font.Medium
+                            }
+                        }
+                    }
+
+                    Text {
+                        objectName: "trackedAssetsErrorText"
+                        width: parent.width
+                        visible: text.length > 0
+                        text: root.backend ? root.backend.trackedAssetsError || "" : ""
+                        color: root.secondary
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                    }
+
+                    ListView {
+                        objectName: "trackedAssetsList"
+                        width: parent.width
+                        // Two rows before it scrolls; the panel height is fixed.
+                        height: Math.min(count, 2) * 46
+                        clip: true
+                        spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        model: root.liveAccountKind === "public" ? root.trackedTokens : []
+
+                        delegate: RowLayout {
+                            required property var modelData
+                            width: Math.max(0, ListView.view.width - 12)
+                            height: 42
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name || root.shortAccount(modelData.definitionId)
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                }
+                                Text {
+                                    objectName: "trackedAssetStatusText"
+                                    Layout.fillWidth: true
+                                    text: root.tokenStatusLabel(modelData)
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                }
+                            }
+                            Text {
+                                objectName: "trackedAssetBalanceText"
+                                visible: text.length > 0
+                                text: root.tokenBalanceLabel(modelData)
+                                color: root.primary
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                            }
+                            Button {
+                                objectName: "hideTrackedAssetButton"
+                                text: "Hide"
+                                flat: true
+                                enabled: root.accountControlsEnabled
+                                onClicked: root.backend.removeTrackedAsset(
+                                    modelData.accountId, modelData.zoneId,
+                                    modelData.programId, modelData.definitionId)
                             }
                         }
                     }
@@ -4680,6 +4815,136 @@ Text {
         }
     }
 
+
+    Popup {
+        id: tokenDiscoveryDialog
+        objectName: "tokenDiscoveryDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        property string accountId: ""
+        readonly property var result: {
+            if (!root.backend || !root.backend.tokenDiscoveryJson)
+                return null
+            try {
+                var value = JSON.parse(root.backend.tokenDiscoveryJson)
+                return value && typeof value === "object" ? value : null
+            } catch (error) {
+                return null
+            }
+        }
+        readonly property string definitionId: root.accountIdFromAddress(tokenDefinitionField.text)
+
+        onOpened: {
+            tokenDefinitionField.text = ""
+            if (root.backend && root.backend.clearTokenDiscovery)
+                root.backend.clearTokenDiscovery()
+            tokenDefinitionField.forceActiveFocus()
+        }
+        onClosed: {
+            if (root.backend && root.backend.clearTokenDiscovery)
+                root.backend.clearTokenDiscovery()
+        }
+
+        function resultText() {
+            var r = result
+            if (!r)
+                return ""
+            if (r.state === "checking")
+                return "Checking the token on the verified zone..."
+            if (r.state === "unable_to_verify")
+                return "Could not verify this token (" + (r.code || "unknown") + ")."
+            if (r.state !== "ready")
+                return ""
+            var lines = [(r.name || "Unnamed token") + ", supply " + root.groupDigits(r.totalSupplyRaw) + " raw units"]
+            if (!r.programVerified)
+                lines.push("The token program is not on this wallet's trusted list; its balance will not be shown.")
+            else if (r.holdingStatus === "initialized")
+                lines.push("Balance: " + root.groupDigits(r.balanceRaw) + " raw units")
+            else if (r.holdingStatus === "not_initialized")
+                lines.push("This account has no holding for this token.")
+            else
+                lines.push("This account's holding could not be verified.")
+            lines.push("Token sends are not available in this release.")
+            return lines.join("\n")
+        }
+
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Add token"
+                color: root.primary
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: root.secondary
+                font.pixelSize: 13
+                text: "Enter the token definition address. Field reads it from the verified zone for "
+                    + root.shortAccount(tokenDiscoveryDialog.accountId) + "."
+            }
+            TextField {
+                id: tokenDefinitionField
+                objectName: "tokenDefinitionField"
+                Layout.fillWidth: true
+                placeholderText: "Token definition address"
+                onAccepted: if (checkTokenButton.enabled) checkTokenButton.clicked()
+            }
+            Text {
+                objectName: "tokenDiscoveryResultText"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: root.primary
+                font.pixelSize: 13
+                text: tokenDiscoveryDialog.resultText()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    onClicked: tokenDiscoveryDialog.close()
+                }
+                Button {
+                    id: checkTokenButton
+                    objectName: "checkTokenButton"
+                    text: "Check"
+                    enabled: tokenDiscoveryDialog.definitionId.length === 64 &&
+                        !(tokenDiscoveryDialog.result && tokenDiscoveryDialog.result.state === "checking")
+                    onClicked: root.backend.discoverToken(
+                        tokenDiscoveryDialog.accountId, tokenDiscoveryDialog.definitionId)
+                }
+                Button {
+                    objectName: "trackDiscoveredTokenButton"
+                    text: "Track"
+                    enabled: !!tokenDiscoveryDialog.result &&
+                        tokenDiscoveryDialog.result.state === "ready" &&
+                        tokenDiscoveryDialog.result.definitionId === tokenDiscoveryDialog.definitionId
+                    onClicked: {
+                        root.backend.trackDiscoveredToken()
+                        tokenDiscoveryDialog.close()
+                    }
+                }
+            }
+        }
+    }
 
     Popup {
         id: restoreRecoveryDialog

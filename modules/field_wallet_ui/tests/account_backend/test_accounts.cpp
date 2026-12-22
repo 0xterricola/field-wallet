@@ -123,6 +123,7 @@ const QString keyedId =
     QStringLiteral("05632aee65b44d0049d2bdef740a5528d4174a379147586752b5a3943a7bf809");
 QString keyedKey() { return QStringLiteral("00") + QString("07").repeated(32); }
 const QString zone = QString(64, 'c');
+void drainTokens() { while (account_test::finishNextTokenDiscovery()) {} }
 }
 
 class AccountTests : public QObject {
@@ -2052,6 +2053,167 @@ private slots:
         backend.refreshReceiveDetails(keyedId);
         account_test::finishReceiveDetailsAt(0);
         return receive(backend);
+    }
+
+    // --- Fungible tokens (read-only) -------------------------------------
+    static QJsonObject tokenReply(const QString& account, const QString& definition,
+                                  const QString& holding, const QString& balance = {},
+                                  bool verified = true, const QString& tokenZone = zone) {
+        QJsonObject r{{"ok", true}, {"accountId", account}, {"walletScope", "scope"},
+                      {"zoneId", tokenZone}, {"definitionId", definition},
+                      {"programId", QString(64, '7')}, {"programVerified", verified},
+                      {"holdingStatus", holding}, {"name", "Field Test Token"},
+                      {"totalSupplyRaw", "1000000"}, {"mintable", false},
+                      {"previewSupported", false}, {"executionSupported", false}};
+        if (!balance.isNull())
+            r.insert("balanceRaw", balance);
+        return r;
+    }
+    static QJsonObject tokenView(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.tokenDiscoveryJson().toUtf8()).object();
+    }
+    static QJsonArray trackedView(const FieldWalletBackend& backend) {
+        return QJsonDocument::fromJson(backend.trackedAssetsJson().toUtf8()).array();
+    }
+    static void track(FieldWalletBackend& backend, const QString& account,
+                      const QString& definition, const QJsonObject& reply) {
+        account_test::state.tokenReplies[definition] = account_test::encode(reply);
+        backend.discoverToken(account, definition);
+        drainTokens();
+        QCOMPARE(tokenView(backend).value("state").toString(), QString("ready"));
+        backend.trackDiscoveredToken();
+        drainTokens();
+    }
+
+    void tokenBalancesDistinguishVerifiedZeroFromUninitializedAndUnavailable() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountId(), publicId);
+        const QString zeroDef(64, '1'), emptyDef(64, '2'), unverifiedDef(64, '3'), goneDef(64, '4');
+
+        // Discovery shows what the core verified; it never offers execution.
+        account_test::state.tokenReplies[zeroDef] =
+            account_test::encode(tokenReply(publicId, zeroDef, "initialized", "0"));
+        backend.discoverToken(publicId.toUpper(), zeroDef);
+        QCOMPARE(tokenView(backend).value("state").toString(), QString("checking"));
+        drainTokens();
+        auto shown = tokenView(backend);
+        QCOMPARE(shown.value("state").toString(), QString("ready"));
+        QCOMPARE(shown.value("balanceRaw").toString(), QString("0"));
+        QVERIFY(!shown.contains("executionSupported"));
+        QVERIFY(!shown.contains("previewSupported"));
+
+        track(backend, publicId, zeroDef, tokenReply(publicId, zeroDef, "initialized", "0"));
+        track(backend, publicId, emptyDef, tokenReply(publicId, emptyDef, "not_initialized"));
+        track(backend, publicId, unverifiedDef,
+              tokenReply(publicId, unverifiedDef, "initialized", "5", false));
+        track(backend, publicId, goneDef, tokenReply(publicId, goneDef, "initialized", "9"));
+        account_test::state.tokenReplies.erase(goneDef);  // transport failure
+
+        backend.refreshTrackedAssets();
+        auto assets = trackedView(backend);
+        QCOMPARE(assets.size(), 4);
+        for (const auto& value : assets)
+            QCOMPARE(value.toObject().value("state").toString(), QString("checking"));
+        // One read at a time.
+        QCOMPARE(account_test::state.pendingTokenDiscovery.size(), std::size_t(1));
+        drainTokens();
+        assets = trackedView(backend);
+        QCOMPARE(assets.at(0).toObject().value("state").toString(), QString("ready"));
+        QCOMPARE(assets.at(0).toObject().value("balanceRaw").toString(), QString("0"));
+        QCOMPARE(assets.at(1).toObject().value("state").toString(), QString("ready"));
+        QCOMPARE(assets.at(1).toObject().value("holdingStatus").toString(), QString("not_initialized"));
+        QVERIFY(!assets.at(1).toObject().contains("balanceRaw"));
+        QCOMPARE(assets.at(2).toObject().value("state").toString(), QString("unverified_program"));
+        QVERIFY(!assets.at(2).toObject().contains("balanceRaw"));
+        QCOMPARE(assets.at(3).toObject().value("state").toString(), QString("unavailable"));
+        QVERIFY(!assets.at(3).toObject().contains("balanceRaw"));
+
+        backend.removeTrackedAsset(publicId, zone, QString(64, '7'), unverifiedDef);
+        drainTokens();
+        QCOMPARE(trackedView(backend).size(), 3);
+    }
+
+    void tokenDiscoveryRefusesInconsistentReplies() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const QString def(64, '1');
+        const auto expectRefused = [&](const QJsonObject& reply, const QString& code) {
+            account_test::state.tokenReplies[def] = account_test::encode(reply);
+            backend.discoverToken(publicId, def);
+            drainTokens();
+            const auto shown = tokenView(backend);
+            QCOMPARE(shown.value("state").toString(), QString("unable_to_verify"));
+            QCOMPARE(shown.value("code").toString(), code);
+            QVERIFY(!shown.contains("balanceRaw"));
+            backend.trackDiscoveredToken();
+            QCOMPARE(trackedView(backend).size(), 0);
+        };
+        expectRefused(tokenReply(publicId, def, "not_initialized", "0"), "discovery_inconsistent");
+        expectRefused(tokenReply(publicId, def, "initialized"), "discovery_inconsistent");
+        expectRefused(tokenReply(publicId, def, "initialized", "01"), "discovery_inconsistent");
+        expectRefused(tokenReply(publicId, def, "absent"), "discovery_inconsistent");
+        expectRefused(tokenReply(otherId, def, "initialized", "1"), "discovery_inconsistent");
+        auto executable = tokenReply(publicId, def, "initialized", "1");
+        executable.insert("executionSupported", true);
+        expectRefused(executable, "discovery_inconsistent");
+        expectRefused({{"ok", false}, {"code", "token_zone_unverified"}}, "token_zone_unverified");
+        expectRefused({{"ok", false}, {"code", "something_new"}}, "discovery_refused");
+
+        // Only the selected public account; nothing is asked of the core otherwise.
+        const int calls = account_test::state.tokenDiscoveryCalls;
+        backend.discoverToken(privateId, def);
+        QCOMPARE(tokenView(backend).value("code").toString(), QString("account_not_selected_public"));
+        backend.discoverToken(publicId, "not-an-id");
+        QCOMPARE(tokenView(backend).value("code").toString(), QString("invalid_address"));
+        QCOMPARE(account_test::state.tokenDiscoveryCalls, calls);
+    }
+
+    void trackedTokensFollowAccountWalletAndZone() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(otherId, "public"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const QString def(64, '1');
+        track(backend, publicId, def, tokenReply(publicId, def, "initialized", "12"));
+        QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw").toString(), QString("12"));
+
+        // A reply that lands after an account switch is dropped.
+        backend.refreshTrackedAssets();
+        backend.selectAccount(otherId);
+        QCOMPARE(trackedView(backend).size(), 0);
+        drainTokens();
+        QCOMPARE(trackedView(backend).size(), 0);
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+        backend.refreshTrackedAssets();
+        QCOMPARE(trackedView(backend).size(), 0);  // tracked per account
+
+        backend.selectAccount(publicId);
+        backend.refreshTrackedAssets();
+        drainTokens();
+        QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw").toString(), QString("12"));
+
+        // Another verified zone: the token is not shown with that zone's state.
+        st.tokenReplies[def] = account_test::encode(
+            tokenReply(publicId, def, "initialized", "99", true, QString(64, 'e')));
+        backend.refreshTrackedAssets();
+        drainTokens();
+        auto entry = trackedView(backend).at(0).toObject();
+        QCOMPARE(entry.value("state").toString(), QString("other_zone"));
+        QVERIFY(!entry.contains("balanceRaw"));
+        st.tokenReplies[def] = account_test::encode(
+            QJsonObject{{"ok", false}, {"code", "token_zone_unverified"}});
+        backend.refreshTrackedAssets();
+        drainTokens();
+        QCOMPARE(trackedView(backend).at(0).toObject().value("state").toString(), QString("other_zone"));
+
+        // Another wallet has its own list.
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
+        QCOMPARE(backend.accountId(), otherId);
+        QCOMPARE(trackedView(backend).size(), 0);
+        backend.refreshTrackedAssets();
+        QCOMPARE(trackedView(backend).size(), 0);
+        QCOMPARE(st.pendingTokenDiscovery.size(), std::size_t(0));
     }
 
     void receiveDetailsDistinguishKnownZeroFundedAndUnknown() {

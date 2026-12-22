@@ -121,6 +121,16 @@ Item {
         property string lastReceiveAccount: ""
         function refreshReceiveDetails(id) { receiveRequests++; lastReceiveAccount = id }
         function clearReceiveDetails() { receiveClears++; receiveDetailsJson = "" }
+        property string tokenDiscoveryJson: ""
+        property string trackedAssetsJson: "[]"
+        property string trackedAssetsError: ""
+        property int tokenRefreshes: 0
+        property var tokenCalls: []
+        function discoverToken(account, definition) { tokenCalls = tokenCalls.concat([["discover", account, definition]]) }
+        function clearTokenDiscovery() { tokenDiscoveryJson = "" }
+        function trackDiscoveredToken() { tokenCalls = tokenCalls.concat([["track"]]) }
+        function removeTrackedAsset(a, z, p, d) { tokenCalls = tokenCalls.concat([["remove", a, z, p, d]]) }
+        function refreshTrackedAssets() { tokenRefreshes++ }
         property int walletExecutes: 0
         property string lastExecuteAttempt: ""
         property string lastExecuteRequest: ""
@@ -322,8 +332,13 @@ Item {
             fakeBackend.reconciles = 0
             fakeBackend.reconciledRequest = ""
             fakeBackend.executes = 0
+            fakeBackend.tokenDiscoveryJson = ""
+            fakeBackend.trackedAssetsJson = "[]"
+            fakeBackend.trackedAssetsError = ""
+            fakeBackend.tokenCalls = []
         }
         function cleanup() {
+            findChild(view, "tokenDiscoveryDialog").close()
             findChild(view, "accountMenu").close()
             findChild(view, "addAccountMenu").close()
             findChild(view, "accountManager").close()
@@ -654,6 +669,86 @@ Item {
                 recipient.text = ""
                 fakeBackend.accountsJson = oldAccounts
             }
+        }
+
+        function tokenRow(state, extra) {
+            var row = {accountId: "aa".repeat(32), zoneId: "cc".repeat(32),
+                       programId: "77".repeat(32), definitionId: "11".repeat(32),
+                       name: "Field Test Token", state: state}
+            for (var key in extra)
+                row[key] = extra[key]
+            return row
+        }
+        function test_assetsShowVerifiedTokenBalancesAndReasons() {
+            var list = findChild(view, "trackedAssetsList")
+            fakeBackend.trackedAssetsJson = JSON.stringify([
+                tokenRow("ready", {holdingStatus: "initialized", balanceRaw: "0"}),
+                tokenRow("ready", {holdingStatus: "initialized", balanceRaw: "1234567", definitionId: "12".repeat(32)}),
+                tokenRow("ready", {holdingStatus: "not_initialized", definitionId: "13".repeat(32)}),
+                tokenRow("unverified_program", {holdingStatus: "initialized", balanceRaw: "5", definitionId: "14".repeat(32)}),
+                tokenRow("unavailable", {definitionId: "15".repeat(32)}),
+                tokenRow("other_zone", {definitionId: "16".repeat(32)})])
+            compare(list.count, 5)   // another zone's token is not listed
+            compare(view.tokenBalanceLabel(view.trackedTokens[0]), "0")
+            compare(view.tokenStatusLabel(view.trackedTokens[0]), "Verified zero balance (raw units)")
+            compare(view.tokenBalanceLabel(view.trackedTokens[1]), view.groupDigits("1234567"))
+            compare(view.tokenBalanceLabel(view.trackedTokens[2]), "")
+            compare(view.tokenStatusLabel(view.trackedTokens[2]), "No holding for this account")
+            compare(view.tokenBalanceLabel(view.trackedTokens[3]), "")
+            verify(view.tokenStatusLabel(view.trackedTokens[3]).indexOf("not verified") >= 0)
+            compare(view.tokenBalanceLabel(view.trackedTokens[4]), "")
+            compare(view.tokenStatusLabel(view.trackedTokens[4]), "Balance unavailable")
+            fakeBackend.trackedAssetsJson = "not json"
+            compare(list.count, 0)
+            fakeBackend.trackedAssetsJson = JSON.stringify([tokenRow("ready", {holdingStatus: "initialized", balanceRaw: "9"})])
+            fakeBackend.accountKind = "private"
+            compare(list.count, 0)
+            verify(!findChild(view, "addTokenButton").visible)
+            fakeBackend.accountKind = "public"
+            compare(list.count, 1)
+            var before = fakeBackend.tokenRefreshes
+            fakeBackend.accountId = "bbbbbbbbbbbbbbbb"
+            tryVerify(function() { return fakeBackend.tokenRefreshes > before })
+            fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
+        }
+        function test_addTokenChecksThenTracksWithoutAnySendControl() {
+            var dialog = findChild(view, "tokenDiscoveryDialog")
+            var field = findChild(view, "tokenDefinitionField")
+            var check = findChild(view, "checkTokenButton")
+            var track = findChild(view, "trackDiscoveredTokenButton")
+            var result = findChild(view, "tokenDiscoveryResultText")
+            verify(findChild(view, "addTokenButton").visible)
+            dialog.accountId = "aa".repeat(32)
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            verify(!check.enabled)
+            field.text = "11".repeat(32).toUpperCase()
+            verify(check.enabled)
+            verify(!track.enabled)
+            check.clicked()
+            compare(fakeBackend.tokenCalls[0][0], "discover")
+            compare(fakeBackend.tokenCalls[0][2], "11".repeat(32))
+            fakeBackend.tokenDiscoveryJson = JSON.stringify({state: "unable_to_verify", code: "token_definition_invalid"})
+            verify(result.text.indexOf("token_definition_invalid") >= 0)
+            verify(!track.enabled)
+            var ready = tokenRow("ready", {holdingStatus: "initialized", balanceRaw: "0",
+                                           programVerified: true, totalSupplyRaw: "1000"})
+            fakeBackend.tokenDiscoveryJson = JSON.stringify(ready)
+            verify(result.text.indexOf("Balance: 0 raw units") >= 0)
+            verify(result.text.indexOf("Token sends are not available") >= 0)
+            verify(track.enabled)
+            // A result for another definition is never tracked.
+            field.text = "12".repeat(32)
+            verify(!track.enabled)
+            field.text = "11".repeat(32)
+            ready.programVerified = false
+            fakeBackend.tokenDiscoveryJson = JSON.stringify(ready)
+            verify(result.text.indexOf("Balance:") < 0)
+            verify(result.text.indexOf("will not be shown") >= 0)
+            track.clicked()
+            compare(fakeBackend.tokenCalls[1][0], "track")
+            tryCompare(dialog, "opened", false)
+            compare(fakeBackend.tokenDiscoveryJson, "")
         }
 
         function test_receiveDistinguishesPublicAndPrivateAndRespectsPrivacy() {
