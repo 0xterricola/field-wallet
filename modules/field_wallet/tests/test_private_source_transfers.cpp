@@ -279,7 +279,7 @@ LOGOS_TEST(private_routes_are_rechecked_before_the_barrier_and_the_submission)
     const auto state = impl.find("if (private_transfer && !privateStateCurrent())");
     const auto synced = impl.find("if (private_transfer && !privateStateSynced())");
     const auto admitted = impl.find("if (deshielding && !deshieldingRecipientAdmitted(*request))");
-    const auto barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const auto barrier = impl.find("transaction_state_.beginExecution(request_id, true)");
     const auto balance = impl.find("get_balance(request->account_id, !private_transfer, &balance_error)");
     const auto recheck = impl.find("if (!fee_error && private_transfer && !privateStateSynced())");
     const auto readmit = impl.find("if (!fee_error && deshielding && !deshieldingRecipientAdmitted(*request))");
@@ -295,7 +295,7 @@ LOGOS_TEST(private_routes_are_rechecked_before_the_barrier_and_the_submission)
     const auto r_state = review.find("if (private_transfer && !privateTransferStateCurrent(*request))");
     const auto r_sync = review.find("if (private_transfer && !privateStateSynced())");
     const auto r_admit = review.find("if (deshielding && !deshieldingRecipientAdmitted(*request))");
-    const auto r_barrier = review.find("transaction_state_.beginExecution(request_id)");
+    const auto r_barrier = review.find("transaction_state_.beginExecution(request_id, true)");
     const auto r_payer = review.find("params[\"payer_is_public\"] = false;");
     for (const auto at : {r_state, r_sync, r_admit, r_barrier, r_payer})
         LOGOS_ASSERT_TRUE(at != std::string::npos);

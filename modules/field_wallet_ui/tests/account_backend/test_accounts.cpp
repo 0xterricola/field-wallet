@@ -677,6 +677,18 @@ private slots:
         QCOMPARE(review.value("tip").toString(), QString("0"));
         QVERIFY(!review.contains("feeAtHead"));
         QCOMPARE(st.signingReviews, 0);
+        QCOMPARE(review.value("equivalentUnresolved").toBool(), false);
+
+        // Deliberate repeat: the core's disclosure reaches the review.
+        st.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", "20001"}, {"tip", "0"},
+                {"payer", "Payer1111"}, {"limitChosenBy", "user"}, {"estimateUnavailable", "x"},
+                {"height", "5"}, {"equivalentUnresolved", true}}}});
+        backend.reviewWalletSendWithMaximum(42, "20001");
+        st.pendingReview();
+        QVERIFY(backend.sendReviewError().isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8()).object()
+                     .value("equivalentUnresolved").toBool(), true);
     }
 
     void publicSendMaximumIsValidatedBeforeTheCore() {

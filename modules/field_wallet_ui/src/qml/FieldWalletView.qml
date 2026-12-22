@@ -1844,7 +1844,7 @@ Rectangle {
         case "operation_in_progress":
             text = "Another wallet operation is in progress. Wait for it to finish."; break
         case "equivalent_transfer_unresolved":
-            text = "An identical transfer from this wallet (same sender, recipient and amount) was already submitted or has an unknown outcome. Sending it again could pay twice. Check that transfer's status in Activity; once the wallet confirms its outcome you can send again. If its outcome cannot be confirmed, this transfer stays blocked."; break
+            text = "An identical transfer has an active or quarantined conflict. Sending it again could pay twice. This request stays blocked; check Activity."; break
         case "request_already_attempted":
             text = "This request was already submitted once and is never sent again."; break
         case "request_not_prepared":
@@ -7233,6 +7233,25 @@ Rectangle {
                     color: root.primary
                     font.pixelSize: 12
                     wrapMode: Text.WrapAnywhere
+                }
+
+                // Deliberate repeat (candidate ef37cfb): a payment identical to
+                // one submitted or with an unknown outcome is a new payment;
+                // the earlier request is never sent again, and both may settle.
+                Text {
+                    objectName: "sendConfirmButtonRepeatNotice"
+                    Layout.fillWidth: true
+                    visible: !sendDialog.executeFinished && !sendDialog.executePending
+                        && sendDialog.feeReview !== null
+                        && !sendDialog.feeReviewBusy && !sendDialog.reviewBlocked
+                    text: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
+                        ? "An identical transfer is unresolved. This is a new payment; both may settle."
+                        : "If you repeat an unresolved payment, both may settle."
+                    color: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
+                        ? fieldTheme.warning : root.secondary
+                    font.pixelSize: 11
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
                 }
 
                 Button {

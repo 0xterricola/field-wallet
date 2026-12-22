@@ -3770,10 +3770,11 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
         return diagnosticDump("prepare_public_transfer", out);
     }
 
-    // Refused, atomically with the creation, when an equivalent transfer
-    // (same wallet, sender, recipient, asset, route and amount) is
-    // executing, submitted or has an unknown outcome: a new request ID must
-    // not bypass the protection on the earlier one.
+    // Deliberate repeat (Dec 20 candidate): a separately reviewed and
+    // approved software payment may repeat an ordinary submitted or
+    // indeterminate transfer under a new request ID. Executing and
+    // quarantined conflicts still refuse it, atomically with creation, and
+    // the earlier request is never sent again.
     std::optional<std::uint64_t> equivalent;
     const auto request_id =
         transaction_state_.createWalletPublicTransfer(
@@ -3782,7 +3783,8 @@ std::string FieldWalletModule::wallet_prepare_public_transfer(
             amount_le16_hex,
             *signing_source,
             wallet_scope,
-            &equivalent);
+            &equivalent,
+            true);
 
     if (!request_id.has_value()) {
         out["ok"] = false;
@@ -3882,7 +3884,7 @@ std::string FieldWalletModule::wallet_prepare_shielding_transfer(
     const auto request_id =
         transaction_state_.createWalletShieldingTransfer(
             account_id, destination_account_id, amount_le16_hex,
-            wallet_scope, &equivalent);
+            wallet_scope, &equivalent, true);
 
     if (!request_id.has_value()) {
         if (equivalent.has_value()) {
@@ -4065,10 +4067,10 @@ std::string FieldWalletModule::preparePrivateSourceTransfer(
     const auto request_id = deshielding
         ? transaction_state_.createWalletDeshieldingTransfer(
               account_id, destination_account_id, amount_le16_hex,
-              wallet_scope, &equivalent)
+              wallet_scope, &equivalent, true)
         : transaction_state_.createWalletPrivateTransfer(
               account_id, destination_account_id, amount_le16_hex,
-              wallet_scope, &equivalent);
+              wallet_scope, &equivalent, true);
 
     if (!request_id.has_value()) {
         if (equivalent.has_value()) {
@@ -5136,7 +5138,7 @@ std::string FieldWalletModule::wallet_review_transfer(
     }
 
     if (const auto equivalent =
-            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+            transaction_state_.equivalentUnresolvedTransfer(request_id, true)) {
         out["ok"] = false;
         out["code"] = "equivalent_transfer_unresolved";
         out["equivalentRequestId"] = *equivalent;
@@ -5232,9 +5234,9 @@ std::string FieldWalletModule::wallet_review_transfer(
     // broadcast, but if one did, or the call is interrupted, the request is
     // already journaled as Executing and is recovered as Indeterminate; it
     // is never executed afterwards. A failed save sends nothing.
-    if (!transaction_state_.beginExecution(request_id)) {
+    if (!transaction_state_.beginExecution(request_id, true)) {
         out["ok"] = false;
-        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id, true);
         out["code"] = transaction_state_.isQuarantined(request_id) ||
                 transaction_state_.executionUnsafe()
             ? "request_quarantined"
@@ -5329,6 +5331,12 @@ std::string FieldWalletModule::wallet_review_transfer(
     if (review.fee.kind == field::FeeKind::Private)
         shown["reserve"] = review.fee.reserve;
 
+    // Disclosed before confirmation: an identical earlier transfer is
+    // submitted or has an unknown outcome, so this is a new payment and
+    // both may settle.
+    shown["equivalentUnresolved"] =
+        transaction_state_.equivalentUnresolvedTransfer(request_id).has_value();
+
     out["ok"] = true;
     out["feeReview"] = shown;
     return diagnosticDump("review_transfer", out);
@@ -5381,7 +5389,7 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
         return diagnosticDump("review_transfer_unsigned", out);
     }
     if (const auto equivalent =
-            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+            transaction_state_.equivalentUnresolvedTransfer(request_id, true)) {
         out["ok"] = false;
         out["code"] = "equivalent_transfer_unresolved";
         out["equivalentRequestId"] = *equivalent;
@@ -5454,6 +5462,8 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
         {"limitChosenBy", "user"},
         {"estimateUnavailable", field::kNetworkFeeEstimateUnavailable},
         {"height", review.fee_state_height},
+        {"equivalentUnresolved",
+         transaction_state_.equivalentUnresolvedTransfer(request_id).has_value()},
     };
     return diagnosticDump("review_transfer_unsigned", out);
 }
@@ -6630,7 +6640,7 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     }
 
     if (const auto equivalent =
-            transaction_state_.equivalentUnresolvedTransfer(request_id)) {
+            transaction_state_.equivalentUnresolvedTransfer(request_id, true)) {
         out["ok"] = false;
         out["code"] = "equivalent_transfer_unresolved";
         out["equivalentRequestId"] = *equivalent;
@@ -6964,12 +6974,12 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
     // that cannot be recorded, leaves it Executing on disk, and the next
     // start recovers it as Indeterminate; it is never retried. Executing
     // also blocks cancellation, rejection and re-review of this request.
-    if (!transaction_state_.beginExecution(request_id)) {
+    if (!transaction_state_.beginExecution(request_id, true)) {
         // Either the request changed state concurrently, it is quarantined,
         // or the Executing record could not be made durable. Nothing was
         // sent in any case.
         const auto now = transaction_state_.find(request_id);
-        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id);
+        const auto equivalent = transaction_state_.equivalentUnresolvedTransfer(request_id, true);
         out["ok"] = false;
         out["code"] = transaction_state_.isQuarantined(request_id) ||
                 transaction_state_.executionUnsafe()

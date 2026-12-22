@@ -1009,6 +1009,32 @@ Item {
             verify(findChild(view, "walletScroll").visible)
         }
 
+        // Candidate ef37cfb: repeating an unresolved payment is disclosed as a
+        // new payment and does not block confirmation (the core still refuses
+        // active or quarantined conflicts and never resends the earlier one).
+        function test_intentionalRepeatWarningDoesNotDisableConfirmation() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = openReviewedSend()
+            try {
+                var notice = findChild(view, "sendConfirmButtonRepeatNotice")
+                tryVerify(function() { return notice.visible })
+                verify(notice.text.indexOf("new payment") < 0)
+                var fee = JSON.parse(fakeBackend.sendFeeReviewJson)
+                fee.equivalentUnresolved = true
+                fakeBackend.sendFeeReviewJson = JSON.stringify(fee)
+                tryVerify(function() { return notice.visible && notice.text.indexOf("both may settle") >= 0 })
+                verify(notice.text.indexOf("new payment") >= 0)
+                var confirm = findChild(view, "sendConfirmButton")
+                tryVerify(function() { return confirm.enabled })
+                compare(fakeBackend.walletExecutes, 0)
+                mouseClick(confirm)
+                compare(fakeBackend.walletExecutes, 1)
+            } finally {
+                send.close()
+            }
+        }
+
         function test_startupRevealCompletesWithoutReplay() {
             compare(view.startupStarted, true)
             compare(view.startupComplete, true)

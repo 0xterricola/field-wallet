@@ -430,7 +430,7 @@ LOGOS_TEST(shielding_execution_revalidates_ownership_and_fee_policy)
     const auto policy =
         impl.find("field::executionFeeSafetyPolicy(request->kind)");
     const auto barrier =
-        impl.find("transaction_state_.beginExecution(request_id)");
+        impl.find("transaction_state_.beginExecution(request_id, true)");
     const auto feeCheck =
         impl.find("field::publicFeeSafetyError(");
     const auto recheck =
@@ -466,7 +466,7 @@ LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
     const std::size_t policy = impl.find("field::checkExecutionEligibility(");
     const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
     const std::size_t first_lez = impl.find("modules().lez_core.");
-    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id, true)");
     const std::size_t first_transfer = impl.find("runEligibleTransfer(");
     LOGOS_ASSERT_TRUE(slot != std::string::npos);
     LOGOS_ASSERT_TRUE(barrier != std::string::npos);
@@ -534,7 +534,7 @@ LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
     const std::size_t slot = impl.find("field::ExclusiveOperation exclusive(transaction_state_);");
     const std::size_t revalidate = impl.find("field::executionRequestUnchanged(");
     const std::size_t reviewed_check = impl.find("field::reviewedFeeSafetyError(");
-    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t barrier = impl.find("transaction_state_.beginExecution(request_id, true)");
     const std::size_t dry_run = impl.find("runEligibleTransfer(modules(), *eligible, pinned_fee_params, true,");
     const std::size_t full_check = impl.find("field::publicFeeSafetyError(");
     const std::size_t submit = impl.find("pinned_fee_params,\n        false, error);");
@@ -573,7 +573,7 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     LOGOS_ASSERT_FALSE(review.empty());
     const std::size_t slot = review.find("field::ExclusiveOperation exclusive(transaction_state_);");
     const std::size_t route = review.find("fee_preview_route_unsupported");
-    const std::size_t barrier = review.find("transaction_state_.beginExecution(request_id)");
+    const std::size_t barrier = review.find("transaction_state_.beginExecution(request_id, true)");
     const std::size_t simulate = review.find("simulateLezTransfer(");
     const std::size_t classify = review.find("field::classifyPreviewOutcome(");
     const std::size_t validate = review.find("field::previewFeeSafetyError(");
@@ -592,7 +592,7 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
         review.find("params[\"payer\"] = request->account_id;") != std::string::npos &&
         review.find("params[\"payer_is_public\"] = true;") != std::string::npos &&
         review.find("simulateLezTransfer(\n        modules(), *request, preview_params, error);") != std::string::npos &&
-        review.find("transaction_state_.beginExecution(request_id)") <
+        review.find("transaction_state_.beginExecution(request_id, true)") <
             review.find("auto preview_params = field::publicPreviewFeeParamsJson();") &&
         review.find("auto preview_params = field::publicPreviewFeeParamsJson();") <
             review.find("simulateLezTransfer("));
@@ -632,7 +632,9 @@ LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_executi
 {
     const std::string prepare = functionBody(
         "std::string FieldWalletModule::wallet_prepare_public_transfer(");
-    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent);") != std::string::npos);
+    // Deliberate repeat: the wallet path passes the repeat flag, so only
+    // executing and quarantined conflicts refuse a new request.
+    LOGOS_ASSERT_TRUE(prepare.find("wallet_scope,\n            &equivalent,\n            true);") != std::string::npos);
     LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
 
     for (const char* signature : {
@@ -640,8 +642,8 @@ LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_executi
              "std::string FieldWalletModule::approval_execute_transaction_impl("}) {
         const std::string body = functionBody(signature);
         LOGOS_ASSERT_FALSE(body.empty());
-        const std::size_t check = body.find("transaction_state_.equivalentUnresolvedTransfer(request_id)");
-        const std::size_t barrier = body.find("transaction_state_.beginExecution(request_id)");
+        const std::size_t check = body.find("transaction_state_.equivalentUnresolvedTransfer(request_id, true)");
+        const std::size_t barrier = body.find("transaction_state_.beginExecution(request_id, true)");
         LOGOS_ASSERT_TRUE(check != std::string::npos);
         LOGOS_ASSERT_TRUE(barrier != std::string::npos);
         // Reported before the barrier; the barrier itself re-checks atomically.
@@ -672,10 +674,10 @@ LOGOS_TEST(testnet_environment_gate_follows_the_master_switch_on_every_execution
     const std::size_t user_gate = impl.find("testnetGate()", second_gate + 1);
     const std::size_t third_gate = impl.find("testnetGate()", user_gate + 1);
     LOGOS_ASSERT_TRUE(first_gate < zone);
-    LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(second_gate < impl.find("transaction_state_.beginExecution(request_id, true)"));
     LOGOS_ASSERT_TRUE(second_gate > impl.find("field::reviewedFeeSafetyError("));
     // Public Send: after the barrier, right before its single submission.
-    LOGOS_ASSERT_TRUE(user_gate > impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(user_gate > impl.find("transaction_state_.beginExecution(request_id, true)"));
     LOGOS_ASSERT_TRUE(user_gate > impl.find("field::userMaximumReviewError("));
     LOGOS_ASSERT_TRUE(third_gate > impl.find("field::publicFeeSafetyError("));
     LOGOS_ASSERT_TRUE(third_gate < impl.find("pinned_fee_params,\n        false, error);"));
@@ -742,7 +744,7 @@ LOGOS_TEST(public_send_executes_once_at_the_approved_maximum)
     const std::size_t binding = impl.find(
         "if (const char* binding = field::approvedMaximumBindingError(*request, approved_max_fee)) {");
     LOGOS_ASSERT_TRUE(binding != std::string::npos);
-    LOGOS_ASSERT_TRUE(binding < impl.find("transaction_state_.beginExecution(request_id)"));
+    LOGOS_ASSERT_TRUE(binding < impl.find("transaction_state_.beginExecution(request_id, true)"));
     // Submission parameters: only the approved maximum and a zero tip.
     LOGOS_ASSERT_EQ(countOf(impl,
         "field::userMaximumFeeParamsJson(*request->user_maximum_review)"), std::size_t(1));
@@ -769,7 +771,7 @@ LOGOS_TEST(public_send_executes_once_at_the_approved_maximum)
     LOGOS_ASSERT_TRUE(recheck < user_part.find("transaction_state_.abortUnsentExecution(request_id);"));
     LOGOS_ASSERT_EQ(countOf(user_part, "lez_core."), std::size_t(1));
     // Barrier first, single submission after it, submitted fee checked.
-    LOGOS_ASSERT_TRUE(impl.find("transaction_state_.beginExecution(request_id)") < user_branch);
+    LOGOS_ASSERT_TRUE(impl.find("transaction_state_.beginExecution(request_id, true)") < user_branch);
     LOGOS_ASSERT_TRUE(impl.find("field::checkUserMaximumSubmittedFee(") != std::string::npos);
 }
 

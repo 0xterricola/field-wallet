@@ -2546,8 +2546,9 @@ void FieldWalletBackend::invalidateSendPreparation()
 
 namespace {
 
-// The core refused a transfer equivalent to one that is executing, was
-// submitted, or has an unknown outcome. There is no override.
+// The core refused a transfer equivalent to one that is executing or
+// quarantined (deliberate repeats of submitted or unknown outcomes are new,
+// separately approved payments; these conflicts are never bypassed).
 QString equivalentTransferMessage(const QJsonValue& blockingId)
 {
     const QString request = blockingId.isDouble() && blockingId.toDouble() >= 1
@@ -2556,10 +2557,9 @@ QString equivalentTransferMessage(const QJsonValue& blockingId)
         : QString();
     return QStringLiteral(
         "An identical transfer from this wallet (same sender, recipient and amount)%1 "
-        "was already submitted or has an unknown outcome. Sending it again could pay "
-        "twice, so Field Wallet will not prepare it. Check that transfer's status in "
-        "Activity. Once the wallet confirms its outcome, you can send again; if its "
-        "outcome cannot be confirmed, this transfer stays blocked.").arg(request);
+        "has an active or quarantined conflict. Sending it again could pay twice. "
+        "This request stays blocked; check its status in Activity. Unrelated payments "
+        "remain available.").arg(request);
 }
 
 } // namespace
@@ -3003,6 +3003,8 @@ void FieldWalletBackend::reviewWalletSend(
                 shown.insert(QStringLiteral("payer"), payer);
                 shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
                 shown.insert(QStringLiteral("chargeIsMaximum"), !privateFee);
+                shown.insert(QStringLiteral("equivalentUnresolved"),
+                             review.value(QStringLiteral("equivalentUnresolved")).toBool());
 
                 setSendFeeReviewJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
@@ -3096,6 +3098,8 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
                 shown.insert(QStringLiteral("limitChosenBy"), QStringLiteral("user"));
                 shown.insert(QStringLiteral("height"),
                     review.value(QStringLiteral("height")).toString());
+                shown.insert(QStringLiteral("equivalentUnresolved"),
+                             review.value(QStringLiteral("equivalentUnresolved")).toBool());
                 setSendFeeReviewJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
