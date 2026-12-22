@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run Field UI test suites natively inside the UI flake's Nix dev shell.
 #
-#   tests/run-native-tests.sh [backend] [amount] [qml]   (default: all)
+#   tests/run-native-tests.sh [backend] [amount] [address] [qml]   (default: all)
 #
 # The dev shell's qmltestrunner is not Qt-wrapped: its only built-in import
 # path is <qtdeclarative>/bin/qml, which does not exist, so QtQuick.Controls
@@ -16,7 +16,7 @@ if [ -z "${IN_NIX_SHELL:-}" ]; then
 fi
 
 suites=("$@")
-[ ${#suites[@]} -eq 0 ] && suites=(backend amount qml)
+[ ${#suites[@]} -eq 0 ] && suites=(backend amount address qml)
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -76,6 +76,7 @@ for suite in "${suites[@]}"; do
     case "$suite" in
         backend) run_ctest_suite backend account_backend ;;
         amount) run_ctest_suite amount send_amount ;;
+        address) run_ctest_suite address account_address ;;
         qml) run_qml_suite ;;
         *) echo "unknown suite: $suite" >&2; exit 2 ;;
     esac

@@ -75,6 +75,15 @@ public:
     /// Receive details of one public account owned by this wallet, in the
     /// verified zone: existence, balance and the verified initial public key
     /// (receive_details.h). Read only.
+    /// Read only: whether a public account (owned or a Send recipient) is
+    /// in the public state of the verified zone: ready or unable_to_verify,
+    /// never absent. Trusted wallet UI only.
+    std::string wallet_get_public_account_readiness(const std::string& account_id);
+
+    /// Read only: the verified initial public key of an owned public account
+    /// (it must derive the account). Trusted wallet UI only.
+    std::string wallet_get_public_account_initial_key(const std::string& account_id);
+
     std::string wallet_get_receive_details(
         const std::string& account_id);
 
@@ -91,6 +100,17 @@ public:
     std::string approval_list_connection_requests();
     std::string approval_approve_connection(const std::string& request_id,
         const std::string& account_id);
+
+    /// Connected Apps (trusted wallet UI only): the apps holding grants in the
+    /// active wallet and verified zone, and disconnecting one of them. A
+    /// disconnect revokes every grant the app holds there in one durable write
+    /// and closes its connection requests; it never grants anything.
+    std::string approval_list_connected_apps();
+    std::string approval_disconnect_app(
+        const std::string& module_name,
+        const std::string& module_instance,
+        const std::string& wallet_scope,
+        const std::string& zone_id);
 
     /// Request one wallet capability for the authenticated dApp caller.
     std::string provider_request_capability(const std::string& capability);
@@ -202,6 +222,19 @@ public:
     /// indeterminate). Survives restarts via the journal.
     std::string wallet_list_transactions();
 
+    /// Fungible tokens, read only (trusted wallet UI): discover one token
+    /// definition and the selected public account's holding in the verified
+    /// zone, and check a planned public token transfer against current state.
+    /// No token transaction is journaled, signed or submitted.
+    std::string wallet_discover_token(const std::string& account_id,
+                                      const std::string& definition_id);
+    std::string wallet_preflight_token_transfer(const std::string& sender,
+                                                const std::string& recipient,
+                                                const std::string& definition,
+                                                const std::string& program,
+                                                const std::string& amount_le16_hex,
+                                                const std::string& expected_zone);
+
     /// Network activity (read only): scoped observations of public native
     /// transfers involving this wallet's public accounts, with the scan
     /// coverage. Never a substitute for a local request's outcome.
@@ -277,6 +310,8 @@ private:
     // Refusal for any entry point when this process may not operate.
     std::optional<std::string> refuseIfNotOperational(const char* op);
 
+    nlohmann::json discoverTokenImpl(const std::string& account_id,
+                                     const std::string& definition_id);
     std::string syncActivityImpl(
         const std::string& first_block,
         const std::string& max_blocks,

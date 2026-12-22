@@ -110,7 +110,7 @@ public:
 
             if (!candidate.markIndeterminate(
                     request.id,
-                    "recovered_after_restart")) {
+                    kRecoveredAfterRestart)) {
                 status_ =
                     TransactionStateStatus::
                         InvalidStore;
@@ -189,7 +189,8 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         const std::string& wallet_storage_path,
-        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -211,7 +212,7 @@ public:
             return std::nullopt;
 
         if (const auto blocking =
-                equivalentUnresolvedLocked(store_, proposed, 0)) {
+                equivalentUnresolvedLocked(store_, proposed, 0, allow_wallet_repeat)) {
             if (equivalent_unresolved)
                 *equivalent_unresolved = blocking;
             return std::nullopt;
@@ -250,12 +251,13 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         const std::string& wallet_storage_path,
-        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
     {
         return createWalletPrivateSourceTransfer(
             TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer,
             account_id, destination_account_id, amount_le16_hex,
-            wallet_storage_path, equivalent_unresolved);
+            wallet_storage_path, equivalent_unresolved, allow_wallet_repeat);
     }
 
     // Owned private -> owned public, deshielding (transfer_deshielded).
@@ -265,12 +267,13 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         const std::string& wallet_storage_path,
-        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
     {
         return createWalletPrivateSourceTransfer(
             TransactionRequestKind::PrivateToPublicNativeTransfer,
             account_id, destination_account_id, amount_le16_hex,
-            wallet_storage_path, equivalent_unresolved);
+            wallet_storage_path, equivalent_unresolved, allow_wallet_repeat);
     }
 
     std::optional<std::uint64_t>
@@ -280,25 +283,27 @@ public:
         const std::string& amount_le16_hex,
         SigningSource signing_source,
         const std::string& wallet_storage_path = {},
-        std::optional<std::uint64_t>* equivalent_unresolved = nullptr)
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
         if (!writable())
             return std::nullopt;
 
-        // Refuse a transfer equivalent to one whose outcome is unresolved or
-        // already submitted, under the same lock as the creation itself.
+        // Check the remaining conflicts under the same lock as creation.
         {
             TransactionRequest candidate;
             candidate.origin = TransactionOrigin::Wallet;
             candidate.wallet_storage_path = wallet_storage_path;
             candidate.kind = TransactionRequestKind::PublicNativeTransfer;
             candidate.account_kind = AccountKind::Public;
+            candidate.signing_source = signing_source;
             candidate.account_id = account_id;
             candidate.destination_account_id = destination_account_id;
             candidate.amount_le16_hex = amount_le16_hex;
-            if (const auto blocking = equivalentUnresolvedLocked(store_, candidate, 0)) {
+            if (const auto blocking = equivalentUnresolvedLocked(
+                    store_, candidate, 0, allow_wallet_repeat)) {
                 if (equivalent_unresolved)
                     *equivalent_unresolved = blocking;
                 return std::nullopt;
@@ -538,18 +543,20 @@ public:
     // Indeterminate, which is never executed again.
     //
     // It also refuses, in the same locked step, a request equivalent to
-    // another whose outcome is unresolved or already submitted
-    // (transfer_identity.h), so two equivalent requests can never both
-    // reach a call that could broadcast.
-    bool beginExecution(std::uint64_t id)
+    // another that is executing or quarantined (transfer_identity.h). With
+    // allow_wallet_repeat, a separately approved wallet-owned software
+    // payment may repeat an ordinary submitted or indeterminate transfer
+    // under a new request ID; the same request must still be Pending, so an
+    // unknown submission is never retried.
+    bool beginExecution(std::uint64_t id, bool allow_wallet_repeat = false)
     {
         if (isQuarantined(id) || executionUnsafe())
             return false;
         return persistMutation(
-            [this, id](TransactionRequestStore& store) {
+            [this, id, allow_wallet_repeat](TransactionRequestStore& store) {
                 const auto request = store.find(id);
                 if (request.has_value() &&
-                    equivalentUnresolvedLocked(store, *request, id).has_value())
+                    equivalentUnresolvedLocked(store, *request, id, allow_wallet_repeat).has_value())
                     return false;
                 return store.beginExecution(id);
             });
@@ -557,13 +564,14 @@ public:
 
     // The request (other than `id` itself) whose transfer is equivalent to
     // request `id` and whose outcome is unresolved or submitted, if any.
-    std::optional<std::uint64_t> equivalentUnresolvedTransfer(std::uint64_t id) const
+    std::optional<std::uint64_t> equivalentUnresolvedTransfer(std::uint64_t id,
+        bool allow_wallet_repeat = false) const
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto request = store_.find(id);
         if (!request.has_value())
             return std::nullopt;
-        return equivalentUnresolvedLocked(store_, *request, id);
+        return equivalentUnresolvedLocked(store_, *request, id, allow_wallet_repeat);
     }
 
     // A request that may have been broadcast (a dry run returned a hash)
@@ -759,7 +767,8 @@ private:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         const std::string& wallet_storage_path,
-        std::optional<std::uint64_t>* equivalent_unresolved)
+        std::optional<std::uint64_t>* equivalent_unresolved,
+        bool allow_wallet_repeat)
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -780,7 +789,7 @@ private:
             return std::nullopt;
 
         if (const auto blocking =
-                equivalentUnresolvedLocked(store_, proposed, 0)) {
+                equivalentUnresolvedLocked(store_, proposed, 0, allow_wallet_repeat)) {
             if (equivalent_unresolved)
                 *equivalent_unresolved = blocking;
             return std::nullopt;
@@ -867,6 +876,12 @@ private:
                 if (!candidate.markIndeterminate(id, record["evidence"].get<std::string>()))
                     return false;
                 changed = true;
+            } else if (candidate.attachRecoveredEvidence(
+                           id, record["evidence"].get<std::string>())) {
+                // Recovered from Executing at this start: keep the unrecorded
+                // LEZ result (and any hash) instead of the bare recovery
+                // marker, so the outcome can still be checked.
+                changed = true;
             }
         }
         quarantine_records_ = records;
@@ -886,11 +901,22 @@ private:
     // Blocking: a journaled Executing, Succeeded or Indeterminate request, a
     // quarantined request whatever its journal says, and a quarantine record
     // whose request is missing from the journal (its own fields are used).
+    //
+    // allow_wallet_repeat (Dec 20 candidate, ef37cfb): a wallet-owned
+    // software request may repeat an ordinary Succeeded (submitted) or
+    // Indeterminate transfer as a new, separately reviewed and approved
+    // payment. Executing requests, quarantine and unmatched quarantine
+    // records still block; provider and non-software requests keep the
+    // conservative policy.
     std::optional<std::uint64_t> equivalentUnresolvedLocked(
         const TransactionRequestStore& store,
         const TransactionRequest& candidate,
-        std::uint64_t exclude_id) const
+        std::uint64_t exclude_id,
+        bool allow_wallet_repeat = false) const
     {
+        const bool repeat = allow_wallet_repeat &&
+            candidate.origin == TransactionOrigin::Wallet &&
+            candidate.signing_source == SigningSource::Software;
         const auto wanted = transferIdentity(candidate, std::string());
         if (!wanted.has_value())
             return std::nullopt;
@@ -900,6 +926,10 @@ private:
                 continue;
             if (!blocksEquivalentTransfer(request.status) &&
                 quarantined_.count(request.id) == 0)
+                continue;
+            if (repeat && quarantined_.count(request.id) == 0 &&
+                (request.status == TransactionRequestStatus::Succeeded ||
+                 request.status == TransactionRequestStatus::Indeterminate))
                 continue;
             const auto identity = transferIdentity(request, std::string());
             if (identity.has_value() && *identity == *wanted)

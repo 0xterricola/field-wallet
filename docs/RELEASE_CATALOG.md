@@ -25,8 +25,13 @@ not.
 
 1. **Commit the release pass** (go-ahead required).
 2. **Build and check the packages on macOS:**
-   `scripts/basecamp/package.sh OUT`. It builds the committed revision
-   with the committed module locks and refuses uncommitted module sources.
+   `scripts/release/build-packages.sh OUT [--with-demo] [--with-cli]`. It
+   requires a clean checkout and the official Core and LEZ pins and reviewed
+   icons, builds the release pair through `scripts/basecamp/package.sh` and the
+   separate Testimonial app (`--with-demo`) and CLI (`--with-cli`) from the
+   same commit, and runs `lgx verify` and `check-lgx.sh` (including the
+   local-devnet exclusion) on every package. The Testimonial app is installed
+   from files; only the release pair is catalogued.
 3. **Sign.** Run the protected workflow **Field Wallet Signed Release
    Candidates** on `main` and approve it in the `field-release` environment
    ([RELEASE_SIGNING.md](RELEASE_SIGNING.md)). It produces
@@ -73,4 +78,5 @@ Once `logos-repo.json` lists the DID, the signing job refuses to sign if
 `FIELD_RELEASE_DID` differs from it ([RELEASE_SIGNING.md](RELEASE_SIGNING.md#3-catalog-later-p13)).
 
 The offline checks for this page run without Nix, a key or a network:
-`bash scripts/release/tests/test_prepare_catalog.sh`.
+`bash scripts/release/tests/test_prepare_catalog.sh` and
+`bash scripts/release/tests/test_build_packages.sh`.

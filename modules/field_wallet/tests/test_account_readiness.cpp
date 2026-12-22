@@ -87,3 +87,57 @@ LOGOS_TEST(malformed_account_answers_are_unable_to_verify)
         LOGOS_ASSERT_EQ(result.code, std::string("account_state_malformed"));
     }
 }
+
+namespace {
+const std::string kReadinessModuleSource =
+#include "fw_module_source.inc"
+    ;
+
+std::string moduleBody(const std::string& signature)
+{
+    const std::size_t start = kReadinessModuleSource.find(signature);
+    if (start == std::string::npos)
+        return {};
+    const std::size_t end = kReadinessModuleSource.find("\nstd::string FieldWalletModule::", start + 1);
+    return kReadinessModuleSource.substr(start, end - start);
+}
+} // namespace
+
+LOGOS_TEST(readiness_entry_point_queries_only_for_the_verified_zone)
+{
+    const std::string body = moduleBody(
+        "std::string FieldWalletModule::wallet_get_public_account_readiness(");
+    LOGOS_ASSERT_TRUE(!body.empty());
+    const std::size_t guard = body.find("if (!zone_before.empty()) {");
+    const std::size_t query = body.find("lez_core.get_account_public(");
+    LOGOS_ASSERT_TRUE(guard != std::string::npos && query != std::string::npos && guard < query);
+    // The zone and wallet are re-checked after the query.
+    LOGOS_ASSERT_TRUE(body.find("verified_zone_id_ == zone_before && activeWalletScope() == scope_before") >
+                      query);
+    LOGOS_ASSERT_TRUE(body.find("account_not_public") != std::string::npos);
+    // External Send recipients are answered too, marked as not owned.
+    LOGOS_ASSERT_TRUE(body.find("account_not_owned") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("out[\"owned\"] = account.has_value();") != std::string::npos);
+    // Absence is never reported, and balance is never consulted.
+    LOGOS_ASSERT_TRUE(body.find("awaiting") == std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("get_balance") == std::string::npos);
+}
+
+LOGOS_TEST(initial_key_entry_point_is_read_only_for_owned_public_accounts)
+{
+    const std::string body = moduleBody(
+        "std::string FieldWalletModule::wallet_get_public_account_initial_key(");
+    LOGOS_ASSERT_TRUE(!body.empty());
+    const std::size_t authorized = body.find("isTrustedApprovalCaller");
+    const std::size_t owned = body.find("account_not_owned");
+    const std::size_t publicOnly = body.find("account_not_public");
+    const std::size_t query = body.find("lez_core.get_public_account_initial_key(");
+    LOGOS_ASSERT_TRUE(authorized != std::string::npos && owned != std::string::npos
+                      && publicOnly != std::string::npos && query != std::string::npos);
+    LOGOS_ASSERT_TRUE(authorized < owned && owned < query && publicOnly < query);
+    // The key is accepted only when it matches the account it is for.
+    LOGOS_ASSERT_TRUE(body.find("canonicalInitialKey(commitment, lower_id)") > query);
+    // Read only: nothing is sent, signed or stored.
+    for (const char* forbidden : {"transfer_", "send_", "sign", "store(", "write("})
+        LOGOS_ASSERT_TRUE(body.find(forbidden) == std::string::npos);
+}

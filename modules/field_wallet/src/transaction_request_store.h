@@ -99,6 +99,10 @@ struct TransactionRequest {
     std::optional<UserMaximumReview> user_maximum_review;
 };
 
+// The result an Executing request receives when a restart recovers it as
+// Indeterminate without any recorded outcome.
+inline constexpr const char* kRecoveredAfterRestart = "recovered_after_restart";
+
 // The hash a submitted or indeterminate request can be polled by: the
 // stored LEZ result's 64-hex tx_hash. Requests without one stay as they are.
 inline std::optional<std::string> pollableTxHash(const TransactionRequest& request)
@@ -341,7 +345,10 @@ public:
             return std::nullopt;
         }
 
-        const std::uint64_t id = next_id_++;
+        // Zero marks an exhausted allocator: never wrap to an old ID.
+        if (next_id_ == 0)
+            return std::nullopt;
+        const std::uint64_t id = next_id_;
 
         TransactionRequest request;
         request.id = id;
@@ -354,7 +361,11 @@ public:
         request.destination_account_id = destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
-        requests_.emplace(id, std::move(request));
+        if (!requests_.emplace(id, std::move(request)).second)
+
+            return std::nullopt;
+
+        advanceId(id);
         return id;
     }
 
@@ -376,7 +387,10 @@ public:
             return std::nullopt;
         }
 
-        const std::uint64_t id = next_id_++;
+        // Zero marks an exhausted allocator: never wrap to an old ID.
+        if (next_id_ == 0)
+            return std::nullopt;
+        const std::uint64_t id = next_id_;
 
         TransactionRequest request;
         request.id = id;
@@ -392,7 +406,11 @@ public:
         request.destination_account_id = destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
-        requests_.emplace(id, std::move(request));
+        if (!requests_.emplace(id, std::move(request)).second)
+
+            return std::nullopt;
+
+        advanceId(id);
 
         return id;
     }
@@ -415,7 +433,10 @@ public:
             return std::nullopt;
         }
 
-        const std::uint64_t id = next_id_++;
+        // Zero marks an exhausted allocator: never wrap to an old ID.
+        if (next_id_ == 0)
+            return std::nullopt;
+        const std::uint64_t id = next_id_;
 
         TransactionRequest request;
         request.id = id;
@@ -432,7 +453,11 @@ public:
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
-        requests_.emplace(id, std::move(request));
+        if (!requests_.emplace(id, std::move(request)).second)
+
+            return std::nullopt;
+
+        advanceId(id);
 
         return id;
     }
@@ -455,7 +480,10 @@ public:
             return std::nullopt;
         }
 
-        const std::uint64_t id = next_id_++;
+        // Zero marks an exhausted allocator: never wrap to an old ID.
+        if (next_id_ == 0)
+            return std::nullopt;
+        const std::uint64_t id = next_id_;
 
         TransactionRequest request;
         request.id = id;
@@ -473,7 +501,11 @@ public:
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
-        requests_.emplace(id, std::move(request));
+        if (!requests_.emplace(id, std::move(request)).second)
+
+            return std::nullopt;
+
+        advanceId(id);
 
         return id;
     }
@@ -496,7 +528,10 @@ public:
             return std::nullopt;
         }
 
-        const std::uint64_t id = next_id_++;
+        // Zero marks an exhausted allocator: never wrap to an old ID.
+        if (next_id_ == 0)
+            return std::nullopt;
+        const std::uint64_t id = next_id_;
 
         TransactionRequest request;
         request.id = id;
@@ -514,7 +549,11 @@ public:
             destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
 
-        requests_.emplace(id, std::move(request));
+        if (!requests_.emplace(id, std::move(request)).second)
+
+            return std::nullopt;
+
+        advanceId(id);
 
         return id;
     }
@@ -692,6 +731,21 @@ public:
         return true;
     }
 
+    // A request recovered as Indeterminate after a restart carries only the
+    // recovery marker; durable quarantine evidence for it (the unrecorded
+    // LEZ result, with any transaction hash) replaces that marker so the
+    // hash stays pollable. Nothing else is ever overwritten.
+    bool attachRecoveredEvidence(std::uint64_t id, const std::string& evidence)
+    {
+        const auto it = requests_.find(id);
+        if (it == requests_.end() ||
+            it->second.status != TransactionRequestStatus::Indeterminate ||
+            it->second.result != kRecoveredAfterRestart)
+            return false;
+        it->second.result = evidence;
+        return true;
+    }
+
     // Only a positive poll moves a request forward; nothing here ever
     // downgrades or fails a submitted or indeterminate request.
     bool markIncluded(std::uint64_t id)
@@ -791,14 +845,12 @@ public:
                 for (char c : value)
                     if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
                         return false;
-            if (request.id == 0 || request.id ==
-                    std::numeric_limits<std::uint64_t>::max())
+            if (request.id == 0)
                 return false;
             const auto [it, inserted] = requests_.emplace(request.id, request);
             if (!inserted)
                 return false;
-            if (request.id >= next_id_)
-                next_id_ = request.id + 1;
+            advanceId(request.id);
             return true;
         }
         if (!request.testimonial_zone_id.empty() ||
@@ -806,8 +858,6 @@ public:
             !request.testimonial_instruction_hex.empty())
             return false;
         if (request.id == 0 ||
-            request.id ==
-                std::numeric_limits<std::uint64_t>::max() ||
             (request.origin == TransactionOrigin::Provider &&
              (request.caller_key.empty() ||
               request.module_name.empty())) ||
@@ -854,13 +904,21 @@ public:
         if (!inserted)
             return false;
 
-        if (request.id >= next_id_)
-            next_id_ = request.id + 1;
+        advanceId(request.id);
 
         return true;
     }
 
 private:
+    // Zero is an exhausted allocator, never a valid request ID. Restoring
+    // older records out of order must not reopen the exhausted namespace.
+    void advanceId(std::uint64_t id)
+    {
+        if (next_id_ != 0 && id >= next_id_)
+            next_id_ = id == std::numeric_limits<std::uint64_t>::max()
+                ? 0 : id + 1;
+    }
+
     std::uint64_t next_id_ = 1;
     std::map<std::uint64_t, TransactionRequest> requests_;
 };

@@ -290,3 +290,90 @@ LOGOS_TEST(quarantine_records_block_equivalents_even_without_a_journal_entry)
     LOGOS_ASSERT_TRUE(f.equivalent == q.id);
     cleanup(dir);
 }
+
+// Deliberate repeat (Dec 20 candidate, ef37cfb): a wallet-owned software
+// payment may repeat an ordinary submitted or indeterminate transfer, but
+// only as a new request with its own review and approval. The earlier
+// request is preserved and never sent again.
+LOGOS_TEST(wallet_repeat_policy_preserves_original_and_requires_new_request_on_every_route)
+{
+    const std::string sender(64, 'a'), recipient(64, 'b');
+    for (int route = 0; route < 4; ++route) {
+        const auto dir = freshDir("fw_intentional_repeat_" + std::to_string(route));
+        const auto create = [&](TransactionState& state) -> std::optional<std::uint64_t> {
+            switch (route) {
+                case 0: return state.createWalletPublicTransfer(sender, recipient,
+                    kAmount, SigningSource::Software, kWalletA, nullptr, true);
+                case 1: return state.createWalletShieldingTransfer(sender, recipient,
+                    kAmount, kWalletA, nullptr, true);
+                case 2: return state.createWalletPrivateTransfer(sender, recipient,
+                    kAmount, kWalletA, nullptr, true);
+                default: return state.createWalletDeshieldingTransfer(sender, recipient,
+                    kAmount, kWalletA, nullptr, true);
+            }
+        };
+        std::uint64_t original = 0, second = 0;
+        {
+            TransactionState state;
+            state.initialize(dir);
+            const auto a = create(state);
+            LOGOS_ASSERT_TRUE(a.has_value());
+            original = *a;
+            LOGOS_ASSERT_TRUE(create(state) == a);          // pending draft reuse
+            LOGOS_ASSERT_TRUE(state.beginExecution(original, true));
+            LOGOS_ASSERT_FALSE(create(state).has_value());  // active conflict
+            LOGOS_ASSERT_TRUE(state.markIndeterminate(original, "lost"));
+            LOGOS_ASSERT_FALSE(state.beginExecution(original, true)); // never retried
+        }
+        {
+            TransactionState state;
+            state.initialize(dir);
+            const auto a = create(state);
+            LOGOS_ASSERT_TRUE(a.has_value() && *a != original);
+            second = *a;
+            // Disclosed to the review, not hidden: the default policy still
+            // names the unresolved original.
+            LOGOS_ASSERT_TRUE(state.equivalentUnresolvedTransfer(second) == original);
+            LOGOS_ASSERT_FALSE(state.equivalentUnresolvedTransfer(second, true).has_value());
+            LOGOS_ASSERT_FALSE(state.find(second)->fee_review.has_value());
+            LOGOS_ASSERT_TRUE(state.beginExecution(second, true));
+            LOGOS_ASSERT_TRUE(state.abortUnsentExecution(second)); // proved unsent
+            LOGOS_ASSERT_TRUE(state.beginExecution(second, true));
+            LOGOS_ASSERT_TRUE(state.markSucceeded(second, kHashResult));
+            LOGOS_ASSERT_FALSE(state.beginExecution(second, true));
+            LOGOS_ASSERT_FALSE(state.beginExecution(original, true));
+            LOGOS_ASSERT_TRUE(state.find(original)->status == TransactionRequestStatus::Indeterminate);
+            LOGOS_ASSERT_EQ(state.find(original)->result, std::string("lost"));
+            const auto third = create(state);
+            LOGOS_ASSERT_TRUE(third.has_value() && *third != original && *third != second);
+            LOGOS_ASSERT_FALSE(state.find(*third)->fee_review.has_value());
+            LOGOS_ASSERT_TRUE(state.cancelWalletPending(*third));
+        }
+        cleanup(dir);
+    }
+}
+
+LOGOS_TEST(wallet_repeat_policy_never_bypasses_quarantine_or_nonsoftware_scope)
+{
+    const auto dir = freshDir("fw_repeat_quarantine");
+    TransactionState state;
+    state.initialize(dir);
+    const std::string sender(64, 'a'), recipient(64, 'b');
+    const auto a = prepare(state);
+    LOGOS_ASSERT_TRUE(a.id.has_value());
+    LOGOS_ASSERT_TRUE(state.quarantine(*a.id, kHashResult));
+    LOGOS_ASSERT_FALSE(state.createWalletPublicTransfer(sender, recipient, kAmount,
+        SigningSource::Software, kWalletA, nullptr, true).has_value());
+    LOGOS_ASSERT_FALSE(state.beginExecution(*a.id, true));
+    const auto b = prepare(state, std::string(64, 'e'));
+    LOGOS_ASSERT_TRUE(b.id.has_value());
+    LOGOS_ASSERT_TRUE(state.beginExecution(*b.id));
+    LOGOS_ASSERT_TRUE(state.markIndeterminate(*b.id, "lost"));
+    // Keycard (non-software) keeps the conservative policy.
+    LOGOS_ASSERT_FALSE(state.createWalletPublicTransfer(sender, std::string(64, 'e'), kAmount,
+        SigningSource::Keycard, kWalletA, nullptr, true).has_value());
+    // Without the repeat flag (provider paths) the original still blocks.
+    LOGOS_ASSERT_FALSE(state.createWalletPublicTransfer(sender, std::string(64, 'e'), kAmount,
+        SigningSource::Software, kWalletA, nullptr).has_value());
+    cleanup(dir);
+}

@@ -4,7 +4,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QStringList>
 #include <functional>
+#include <map>
 #include <vector>
 #include <string>
 
@@ -97,6 +99,11 @@ struct State {
     QString approvalExecuteReply;
     QString approvalKeycardExecuteReply;
     QString connectionListReply;
+    QString connectedAppsReply;
+    QString disconnectReply;
+    int connectedAppsLists = 0;
+    int disconnects = 0;
+    QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString testimonialSourceReply;
     int connectionApprovals = 0;
@@ -148,8 +155,65 @@ struct State {
     int receiveDetailsCalls = 0;
     QString lastReceiveDetailsAccount;
     std::vector<std::function<void()>> pendingReceiveDetails;
+
+    // wallet_get_public_account_initial_key / _readiness (candidate stubs).
+    QMap<QString, QString> initialKeyReplies;
+    bool initialKeyTransportFailure = false;
+    QStringList initialKeyRequests;
+    std::vector<std::function<void()>> pendingInitialKeys;
+    QMap<QString, QString> readinessReplies;
+    QStringList readinessTransportFailures;
+    QStringList readinessRequests;
+    std::vector<std::pair<QString, std::function<void()>>> pendingReadiness;
+    int receivePrivateKeyRequests = 0;
+
+    // Token discovery: replies by definition id, held until delivered.
+    std::map<QString, QString> tokenReplies;
+    int tokenDiscoveryCalls = 0;
+    std::vector<std::function<void()>> pendingTokenDiscovery;
 };
 inline State state;
+
+inline bool finishReadiness(const QString& id) {
+    for (auto it = state.pendingReadiness.begin(); it != state.pendingReadiness.end(); ++it) {
+        if (it->first != id)
+            continue;
+        auto callback = std::move(it->second);
+        state.pendingReadiness.erase(it);
+        if (callback)
+            callback();
+        return true;
+    }
+    return false;
+}
+
+inline void finishAllReadiness() {
+    while (!state.pendingReadiness.empty()) {
+        auto callback = std::move(state.pendingReadiness.front().second);
+        state.pendingReadiness.erase(state.pendingReadiness.begin());
+        if (callback)
+            callback();
+    }
+}
+
+inline void finishInitialKeyAt(std::size_t index) {
+    if (index >= state.pendingInitialKeys.size())
+        return;
+    auto callback = std::move(state.pendingInitialKeys[index]);
+    state.pendingInitialKeys.erase(state.pendingInitialKeys.begin() + index);
+    if (callback)
+        callback();
+}
+
+inline bool finishNextTokenDiscovery() {
+    if (state.pendingTokenDiscovery.empty())
+        return false;
+    auto callback = std::move(state.pendingTokenDiscovery.front());
+    state.pendingTokenDiscovery.erase(state.pendingTokenDiscovery.begin());
+    if (callback)
+        callback();
+    return true;
+}
 
 inline void finishReceiveDetailsAt(std::size_t index) {
     if (index >= state.pendingReceiveDetails.size())
@@ -224,6 +288,67 @@ struct TestFieldWallet {
         const QString& first, const QString& batch, Callback cb, Timeout t)
     {
         wallet_sync_activity_batchAsyncResult(first, batch, cb, t);
+    }
+
+    template<class Callback>
+    void wallet_get_public_account_readinessAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.readinessRequests << id;
+        const QString reply = s.readinessReplies.value(
+            id, account_test::encode({{"ok", true}, {"accountId", id}, {"owned", false}, {"zoneId", ""},
+                                      {"readiness", "unable_to_verify"},
+                                      {"code", "existence_ambiguous"}}));
+        const bool fail = s.readinessTransportFailures.contains(id);
+        s.pendingReadiness.emplace_back(id, [cb, reply, fail]() {
+            logos::AsyncResult<QString> result{reply, {}};
+            if (fail)
+                result.error.message = "timeout";
+            cb(result);
+        });
+    }
+
+    template<class Callback>
+    void wallet_get_public_account_initial_keyAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s = account_test::state;
+        s.initialKeyRequests << id;
+        const QString reply = s.initialKeyReplies.value(
+            id, QStringLiteral("{\"ok\":false,\"code\":\"initial_key_unavailable\"}"));
+        const bool fail = s.initialKeyTransportFailure;
+        s.pendingInitialKeys.emplace_back([cb, reply, fail]() {
+            logos::AsyncResult<QString> result{reply, {}};
+            if (fail)
+                result.error.message = "timeout";
+            cb(result);
+        });
+    }
+
+    template<class Callback>
+    void wallet_private_receive_keysAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.receivePrivateKeyRequests;
+        cb(logos::AsyncResult<QString>{
+            QStringLiteral("{\"ok\":false,\"code\":\"not_stubbed\"}"), {}});
+    }
+
+    template<class Callback>
+    void wallet_discover_tokenAsyncResult(
+        const QString& account, const QString& definition, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.tokenDiscoveryCalls;
+        const auto found = st.tokenReplies.find(definition);
+        const QString reply = found == st.tokenReplies.end() ? QString() : found->second;
+        Q_UNUSED(account);
+        st.pendingTokenDiscovery.push_back([cb, reply]() {
+            logos::AsyncResult<QString> result{reply, {}};
+            if (reply.isEmpty())
+                result.error.message = "transport";
+            cb(result);
+        });
     }
 
     template<class Callback>
@@ -702,6 +827,14 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_preflight_token_transferAsyncResult(const QString&, const QString&,
+        const QString&, const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{account_test::encode(
+            {{"ok", false}, {"code", "token_deployment_unverified"}}), {}});
+    }
+
+    template<class Callback>
     void approval_list_connection_requestsAsyncResult(Callback cb, Timeout)
     {
         const auto reply = account_test::state.connectionListReply.isEmpty()
@@ -719,6 +852,29 @@ struct TestFieldWallet {
         const auto reply = account_test::state.connectionApprovalReply.isEmpty()
             ? account_test::encode({{"ok", true}})
             : account_test::state.connectionApprovalReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_list_connected_appsAsyncResult(Callback cb, Timeout)
+    {
+        ++account_test::state.connectedAppsLists;
+        const auto reply = account_test::state.connectedAppsReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
+                {"zoneId", QString(64, 'a')}, {"apps", QJsonArray{}}})
+            : account_test::state.connectedAppsReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_disconnect_appAsyncResult(const QString& name, const QString& instance,
+        const QString& scope, const QString& zone, Callback cb, Timeout)
+    {
+        ++account_test::state.disconnects;
+        account_test::state.lastDisconnect = {name, instance, scope, zone};
+        const auto reply = account_test::state.disconnectReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"status", "disconnected"}})
+            : account_test::state.disconnectReply;
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

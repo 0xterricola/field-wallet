@@ -1,3 +1,5 @@
+#include <functional>
+#include <limits>
 #include <logos_test.h>
 
 #include "transaction_request_repository.h"
@@ -1342,4 +1344,117 @@ LOGOS_TEST(quarantine_sidecar_fails_closed_and_never_misapplies) {
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+// Dec 20 candidate transaction acceptance: an unrecorded submission keeps its
+// hash as quarantine evidence across a restart, and ID exhaustion never wraps.
+namespace {
+void expectHashRecoveredAfterRestart(
+    const char* name,
+    const std::function<std::optional<std::uint64_t>(field::TransactionState&)>& create)
+{
+    const auto dir = cleanDir(name);
+    const std::string hash(64, 'c');
+    const std::string result =
+        "{\"success\":true,\"tx_hash\":\"" + hash + "\",\"error\":\"\"}";
+    {
+        field::TransactionState state;
+        state.initialize(dir);
+        const auto id = create(state);
+        LOGOS_ASSERT_TRUE(id.has_value());
+        LOGOS_ASSERT_TRUE(state.beginExecution(*id));
+
+        BlockedFile blocked(dir / "transactions.json");
+        LOGOS_ASSERT_FALSE(state.markSucceeded(*id, result));
+        LOGOS_ASSERT_TRUE(state.quarantine(*id, result));
+    }
+
+    field::TransactionState restarted;
+    restarted.initialize(dir);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto all = restarted.all();
+    LOGOS_ASSERT_EQ(all.size(), std::size_t(1));
+    LOGOS_ASSERT_TRUE(all[0].status == field::TransactionRequestStatus::Indeterminate);
+    LOGOS_ASSERT_EQ(restarted.unmatchedQuarantineCount(), std::size_t(0));
+    const auto polled = field::pollableTxHash(all[0]);
+    LOGOS_ASSERT_TRUE(polled.has_value() && *polled == hash);
+    LOGOS_ASSERT_FALSE(restarted.beginExecution(all[0].id));
+
+    // Journaled: a second restart keeps the evidence and changes nothing.
+    field::TransactionState again;
+    again.initialize(dir);
+    const auto kept = field::pollableTxHash(again.all()[0]);
+    LOGOS_ASSERT_TRUE(kept.has_value() && *kept == hash);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+}
+LOGOS_TEST(unjournaled_submission_keeps_its_hash_for_recovery_on_every_native_route) {
+    const std::string wallet = "/w/storage.json";
+    expectHashRecoveredAfterRestart("fw_hash_public", [](field::TransactionState& s) {
+        return pendingTransfer(s, 'a');
+    });
+    expectHashRecoveredAfterRestart("fw_hash_shielding", [&](field::TransactionState& s) {
+        return s.createWalletShieldingTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "e8030000000000000000000000000000", wallet);
+    });
+    expectHashRecoveredAfterRestart("fw_hash_private", [&](field::TransactionState& s) {
+        return s.createWalletPrivateTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "e8030000000000000000000000000000", wallet);
+    });
+}
+LOGOS_TEST(transaction_id_exhaustion_survives_journal_reload) {
+    field::TransactionRequestStore store;
+    const auto first = store.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "", "account-a", "account-b",
+        "01", field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(first.has_value());
+    auto high = *store.find(*first);
+    const auto maximum = std::numeric_limits<std::uint64_t>::max();
+    high.id = maximum - 1;
+    LOGOS_ASSERT_TRUE(store.restore(high));
+    const auto last = store.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+        "02", field::SigningSource::Software);
+    LOGOS_ASSERT_TRUE(last.has_value());
+    LOGOS_ASSERT_EQ(*last, maximum);
+    auto restored = field::transactionStoreFromJsonString(
+        field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(restored->find(maximum).has_value());
+    LOGOS_ASSERT_TRUE(restored->find(*first).has_value());
+    LOGOS_ASSERT_EQ(restored->size(), store.size());
+    // All direct allocation routes must refuse exhaustion without wrap.
+    for (int i = 0; i < 2; ++i) {
+        LOGOS_ASSERT_FALSE(restored->createPublicTransfer(
+            "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+            "02", field::SigningSource::Software).has_value());
+        LOGOS_ASSERT_FALSE(restored->createPrivateToPublicTransfer(
+            "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+            "02", field::SigningSource::Software).has_value());
+        LOGOS_ASSERT_FALSE(restored->createPublicToOwnedPrivateTransfer(
+            "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+            "02", field::SigningSource::Software).has_value());
+        LOGOS_ASSERT_FALSE(restored->createPrivateToOwnedPrivateTransfer(
+            "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+            "02", field::SigningSource::Software).has_value());
+        LOGOS_ASSERT_FALSE(restored->createWalletPublicTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "01000000000000000000000000000000",
+            field::SigningSource::Software, "/wallet").has_value());
+        LOGOS_ASSERT_FALSE(restored->createWalletShieldingTransfer(
+            std::string(64, 'a'), std::string(64, 'b'),
+            "01000000000000000000000000000000", "/wallet").has_value());
+    }
+    LOGOS_ASSERT_EQ(restored->size(), store.size());
+    // Restoration need not be in ascending ID order.
+    field::TransactionRequestStore reversed;
+    LOGOS_ASSERT_TRUE(reversed.restore(*store.find(maximum)));
+    LOGOS_ASSERT_TRUE(reversed.restore(*store.find(*first)));
+    LOGOS_ASSERT_FALSE(reversed.createPublicTransfer(
+        "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
+        "02", field::SigningSource::Software).has_value());
 }

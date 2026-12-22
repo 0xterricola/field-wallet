@@ -24,10 +24,13 @@
   <a href="docs/RELEASE_CAPABILITIES.md">Capabilities</a>
 </p>
 
-> **Experimental, testnet only.** Sending transactions is disabled. Do not use
-> real funds or a recovery phrase that protects anything of value. Testnet
-> Previews 2 and 3 were withdrawn for a security issue fixed in Preview 4
-> ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)); do not run them.
+> **Experimental, testnet only.** Do not use real funds or a recovery phrase
+> that protects anything of value. The latest published release (Testnet
+> Preview 4) cannot send. `main` has since added guarded testnet sending and
+> more (see [Status on `main`](#status-on-main)); it is not yet released.
+> Testnet Previews 2 and 3 were withdrawn for a security issue fixed in
+> Preview 4 ([advisory](docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md)); do
+> not run them.
 
 Field is a desktop wallet for Logos Execution Zones, packaged as Logos
 modules. It manages password-encrypted software wallets holding multiple
@@ -59,6 +62,29 @@ see [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) for status.
 - Validated on a single machine (macOS, Apple Silicon). Results from other
   machines are welcome: see [Contributing and testing](#contributing-and-testing).
 
+## Status on `main`
+
+What is merged, what automated tests and macOS (Apple silicon) validation
+runs cover, and what still needs Basecamp or live proof. "Live" means
+exercised on the public LEZ v0.4 testnet or in Basecamp with this code on
+official `lez_core` 0.8.1 (`6f12c25`) and LEZ v0.4.1 (`3478211`). Per-feature
+detail: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
+
+| Feature | In `main` | Tested (unit, UI and macOS runs) | Still needs live or Basecamp proof |
+| --- | --- | --- | --- |
+| Wallets, recovery, accounts, zone binding, balances | Yes | Yes | Validated live earlier (Previews 3-4); re-check in Basecamp |
+| Public Send (unsigned review at your maximum fee, guarded submission) | Yes | Yes | A live testnet send with official Core |
+| Shielding, owned private-to-private transfer, deshielding | Yes | Yes | A live send with this code on official Core |
+| Activity, unknown-outcome handling, Requests | Yes | Yes | Live network drops with sending enabled |
+| Network Activity (read-only history) | Yes | Yes | Refresh needs block discovery, which official Core 0.8.1 does not expose |
+| Provider SDK and scoped app permissions | Yes | Yes, incl. the SDK against Field's generated bindings | An app in Basecamp |
+| Testimonial app: connect, account choice, review | Yes (publication disabled) | Yes | Publication needs a Core release that can submit it |
+| Connected Apps: list and disconnect app grants (wallet menu) | This branch | Yes | Basecamp |
+| CLI and loopback devnet demo | Yes (macOS packages) | Offline | A run against a real disposable sequencer |
+| Release packages and catalog preparation | Yes | Packages built and checked on macOS | Signing, catalog publication, a fresh Basecamp install |
+| Fungible tokens: discovery and balances in Assets | This branch (read-only) | Yes | A verified token program on the zone; sends stay disabled ([docs/TOKENS.md](docs/TOKENS.md)) |
+| Dec 20 candidate interface: onboarding, unified dashboard, wallet menu, startup reveal, original icon | This branch | Yes | Basecamp review |
+
 ## Current capabilities
 
 | | |
@@ -67,7 +93,7 @@ see [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) for status.
 | **Recovery** | The recovery phrase is shown once as numbered words and confirmed with three random words before it is cleared. Restore from a phrase with a full chain sync; a restore that fails or is interrupted is kept unchanged and never opened. Until a restored wallet's chain sync is proven, fee review and transaction preparation are refused. |
 | **Public and private accounts** | Create, name and select multiple public and private (shielded) accounts per wallet; public and private account creation is validated live. New accounts are saved to disk before their IDs are shown. Private balances and private transfer routes are implemented but not yet validated live. |
 | **Verified zone binding** | New wallets are bound to an independently verified testnet zone. Existing wallets are bound only after you review and confirm the zone, and an existing zone is never overwritten. |
-| **Balances and receive** | Public balances in exact base units with digit grouping (validated live). Show and copy an account address to receive. |
+| **Balances and receive** | Public balances shown as TestToken (10^9 base units, as the official LEZ Wallet shows them); exact base units remain selectable (`nativeAmountStyle`). Show and copy an account address to receive. |
 | **Fee review** | Prepare a transfer and review its fee with a dry run that broadcasts nothing. |
 | **Activity** | Requests persist across restarts. Uncertain outcomes are marked "do not resend" and are never retried. |
 | **Privacy screen** | Hide the interface with the privacy toggle or **Cmd+L / Ctrl+L**. This is a visual screen; it does not lock or encrypt the wallet. |
@@ -158,12 +184,13 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
 
 ## Current limitations
 
-- **Sending is disabled.** Fee review is a dry run only.
+- **Sending:** the published Preview 4 cannot send. On `main`, wallet-owned
+  testnet sends are guarded and not yet exercised live with official Core.
 - **Keycard is unavailable.** The previous integration has to be adapted to
   LEZ v0.4 key rotation and the current upstream wallet interfaces, which
   expose no Keycard entry points ([review](docs/KEYCARD_V04_REVIEW.md)).
-- **Not yet implemented:** fungible-token support, a packaged Wallet Provider
-  SDK, the dApp connection and approval interface, and a wallet CLI.
+- **Not yet implemented:** fungible-token support. Testimonial publication
+  stays disabled on official Core 0.8.1.
 - **Basecamp:** Field runs in Basecamp 0.4.0, validated in disposable
   profiles from locally built packages; it is not yet installable from a
   module catalog, and Basecamp shares the LEZ wallet session between apps
@@ -174,8 +201,8 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
   brings back the accounts the chain scan discovers and initializes, not
   necessarily every account the original wallet held.
 - **Plaintext nullifier cache** in the upstream LEZ wallet (reported upstream).
-- **Single-machine validation.** Validated on one Apple Silicon Mac; Linux may
-  build but is untested.
+- **Single-machine validation.** Validated on one Apple Silicon Mac. The CLI is
+  packaged for macOS only; Linux is not yet built or tested.
 - Inclusion shown in Activity is the sequencer's report; the wallet cannot yet
   tell whether a transaction succeeded or reverted.
 
