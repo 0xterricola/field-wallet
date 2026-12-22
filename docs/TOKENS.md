@@ -43,18 +43,27 @@ untrusted program are never displayed.
 
 ## Why sends stay disabled
 
-Official Core 0.8.1 has the API a token transfer needs:
-`send_generic_public_transaction` and `send_program_deployment_transaction`.
-What's missing is a verified token program:
+There are two separate blockers. Neither one makes the path impossible; the
+path is untested on official Core.
 
-- LEZ `3478211` ships no fungible-token program. Its built-in programs are
-  bridge, clock, fee, sequencer_stake and system_upgrader.
-- The only token deployment Field has used was built from the unmerged
-  `logos-blockchain/lez-programs` branch `refactor/lez-v0.4.x`. That
-  deployment is mutable.
-- The live transfer acceptance ran on a non-official Core.
+- **No verified token program (provenance).** LEZ `3478211` ships no
+  fungible-token program; its built-in programs are bridge, clock, fee,
+  sequencer_stake and system_upgrader. The only deployment Field has used was
+  built from the unmerged `logos-blockchain/lez-programs` branch
+  `refactor/lez-v0.4.x`, and that deployment is mutable.
+- **Core authorization (official Core 0.8.1).** The API is there:
+  `send_generic_public_transaction` and `send_program_deployment_transaction`.
+  But 0.8.1 builds account mentions without the `authorizes` flag, so the
+  wallet strips the holder's authorization and signature. A token transfer
+  needs the holder's authorization, so it would revert in simulation. Upstream
+  fixed this in `logos-execution-zone-module` `c4a403de` (PR #90). The fix is
+  in the 0.8.2 release PR, which also repins LEZ, and is not in 0.8.1.
 
-Sends need a merged, immutable token program, deployed and verified on the
-target zone. Then the transfer path must be proven end to end on official
-Core: explicit approval, an applied transfer, and a matching sender debit,
-recipient credit and fee.
+The candidate's live transfer acceptance ran on a non-official Core build.
+Sends need two things: a merged, immutable token program, deployed and
+recorded for the target zone; and an official Core release with the
+authorization fix. Then the transfer path must be proven end to end: explicit
+approval, an applied transfer, and a matching sender debit, recipient credit
+and fee.
+
+See [OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
