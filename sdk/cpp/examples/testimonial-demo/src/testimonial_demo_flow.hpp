@@ -19,13 +19,9 @@
 #include <variant>
 #include <vector>
 
-// Packaged module: build.sh copies the SDK headers next to src/. Source tree
-// and SDK tests: the installed include path.
-#if __has_include("../include/field/provider/client.hpp")
-#include "../include/field/provider/client.hpp"
-#else
+// The SDK headers come from the committed sdk/cpp/include: the module flake
+// adds that directory to the include path; the SDK tests link Field::Provider.
 #include <field/provider/client.hpp>
-#endif
 
 namespace field::testimonial_demo {
 

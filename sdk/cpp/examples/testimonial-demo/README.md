@@ -37,8 +37,8 @@ Files:
   The isolated fixture built this module and exercised its SDK proposal path
   with generated Logos bindings. This branch provides Field's read-only path;
   Basecamp acceptance remains outstanding.
-- `metadata.json`, `CMakeLists.txt`, `flake.nix`, `build.sh`: copied from the
-  SDK probe packaging; same pins (the flake lock comes from field_wallet_ui).
+- `metadata.json`, `CMakeLists.txt`, `flake.nix`, `flake.lock`, `build.sh`:
+  the module packaging; the lock is field_wallet_ui's with local paths.
 
 View (`ui/`, a separate `ui_qml` module, `testimonial_demo_ui`):
 
@@ -54,10 +54,17 @@ View (`ui/`, a separate `ui_qml` module, `testimonial_demo_ui`):
 
 Still needs fixed Core and Basecamp acceptance:
 
-- Build both modules: `build.sh --package <dir>` for `testimonial_demo` and
-  `ui/build.sh --package <dir>` for `testimonial_demo_ui`. The UI script pins
-  GitHub inputs to `modules/field_wallet_ui/flake.lock` and passes local
-  inputs as repository paths; no lockfile is written. See
+- Build both modules from a checkout: `nix build .#lgx-portable` in this
+  directory and in `ui/` (what the catalog action runs), or `build.sh --package
+  <dir>` / `ui/build.sh --package <dir>`, which run the same build and verify
+  the `.lgx`. Inputs resolve inside the committed source:
+  - Field Core from `modules/field_wallet`;
+  - the SDK headers from `sdk/cpp/include`;
+  - the core demo as the UI's sibling.
+
+  The committed `flake.lock` files carry the reviewed pins of
+  `modules/field_wallet_ui/flake.lock`
+  (`scripts/release/tests/test_demo_flake_locks.py` keeps them equal). See
   `docs/TESTIMONIAL_APP_ORIGIN_INTEGRATION.md` for the acceptance boundary.
 - Ship a fixed official Core package before implementing or enabling Publish.
   Then validate both modules with Field in a disposable Basecamp profile.

@@ -3,8 +3,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "../include/field/provider/client.hpp"
-#include "../include/field/provider/logos_transport.hpp"
+#include <field/provider/client.hpp>
+#include <field/provider/logos_transport.hpp>
 #include "testimonial_demo_flow.hpp"
 
 namespace {

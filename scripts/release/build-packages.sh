@@ -58,7 +58,9 @@ sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256
   || stop 1 'tracked files differ from HEAD; commit or discard them first'
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all -- modules sdk scripts)" ] \
   || stop 1 'untracked files under modules/, sdk/ or scripts/; remove them first'
-for lock in modules/field_wallet/flake.lock modules/field_wallet_ui/flake.lock; do
+LOCKS=(modules/field_wallet/flake.lock modules/field_wallet_ui/flake.lock)
+[ "$WITH_DEMO" = 1 ] && LOCKS+=(sdk/cpp/examples/testimonial-demo/flake.lock sdk/cpp/examples/testimonial-demo/ui/flake.lock)
+for lock in "${LOCKS[@]}"; do
   grep -q "$CORE_REV" "$ROOT/$lock" || stop 1 "$lock does not pin official Core $CORE_REV"
   grep -q "$LEZ_REV" "$ROOT/$lock" || stop 1 "$lock does not pin LEZ $LEZ_REV"
 done
