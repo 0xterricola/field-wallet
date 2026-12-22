@@ -116,3 +116,42 @@ exits.
 
 Core rules are covered by `field_wallet_tests` (`test_local_devnet.cpp`) and
 `field_wallet_local_devnet_tests` (built with the devnet flag).
+
+## 6. Linux CI (manual workflow)
+
+`.github/workflows/field-linux-sequencer-e2e.yml` runs the same demo on
+`ubuntu-24.04`, started by hand (`workflow_dispatch`):
+
+1. It builds `field_wallet_ui#cli-devnet` for x86_64-linux.
+2. It builds LEZ's `sequencer_service` (`--features standalone`) and `wallet`
+   CLI from official LEZ `3478211`, inside that commit's own core build
+   environment.
+3. It runs `ci/linux-sequencer-e2e.sh`.
+
+The script enters a new network and PID namespace that has only `lo`. In it,
+the script:
+
+- starts a fresh sequencer from LEZ's `networks/local.json` on `127.0.0.1`,
+  with metrics on `127.0.0.1`;
+- imports the two funded test accounts named in LEZ's Justfile into a fresh
+  wallet with the official wallet CLI;
+- writes a disposable fixture and runs `cli-devnet-demo.py` once.
+
+It then checks independently over RPC that:
+
+- the transaction is in a block and its receipt shows it was applied;
+- the recipient was credited exactly the amount;
+- the sender was debited exactly the amount plus the receipt's
+  `fee_base + tip`.
+
+Cleanup signals only the sequencer's own process group, and the PID namespace
+ends every process it started. The evidence uploaded is:
+
+- the chain identity;
+- the driver's output;
+- the result;
+- metrics from before and after;
+- the sequencer logs.
+
+Wallet files, the password and keys stay in a temporary folder that is
+deleted.
