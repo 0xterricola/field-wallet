@@ -651,3 +651,105 @@ LOGOS_TEST(connection_refuses_scopes_outside_the_policy)
     LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {Capability::AccountIdentityRead}, "wallet", "zone"));
     LOGOS_ASSERT_TRUE(state.permissions().all().empty());
 }
+
+// One provider regression across restarts, through the module's own authorization helper:
+// a legacy zone-less balance grant on disk is replaced by an approved zone-bound connection,
+// a narrower reapproval removes balance, and approving another account removes the first
+// account entirely. Nothing is merged with, or resurrected from, an earlier grant.
+LOGOS_TEST(legacy_zoneless_balance_grant_is_replaced_narrowed_and_moved_across_restarts)
+{
+    using C = Capability;
+    ConnectionPermissionFixture fixture;
+    const std::string wallet = "/wallets/one/storage.json";
+    const std::string zone(64, 'a');
+    const std::string first(64, 'b'), second(64, 'c');
+    logos::LogosCaller app;
+    app.kind = logos::CallerKind::Module;
+    app.name = "app_a";
+    const std::string key = *callerKey(app);
+    const auto can = [&](const ProviderState& s, const std::string& account, C capability,
+                         const std::string& z) {
+        return authorizedGrant(app, s.permissions(), account, capability, wallet, z).has_value();
+    };
+    const auto restart = [&] {
+        auto s = std::make_unique<ProviderState>();
+        s->initialize(fixture.path);
+        LOGOS_ASSERT_TRUE(s->ready());
+        return s;
+    };
+
+    // 0. An older build left a zone-less balance grant for this app in this wallet, plus an
+    //    even older one without a wallet, and another app's zone-bound grant.
+    {
+        PermissionStore legacy;
+        PermissionGrant zoneless;
+        zoneless.caller_key = key;
+        zoneless.account_id = first;
+        zoneless.wallet_storage_path = wallet;
+        zoneless.capabilities = {C::AccountIdentityRead, C::AccountBalanceRead};
+        LOGOS_ASSERT_TRUE(legacy.put(zoneless));
+        PermissionGrant walletless = zoneless;
+        walletless.wallet_storage_path.clear();
+        LOGOS_ASSERT_TRUE(legacy.put(walletless));
+        PermissionGrant other;
+        other.caller_key = "module|5:app_b|0:";
+        other.account_id = first;
+        other.wallet_storage_path = wallet;
+        other.zone_id = zone;
+        other.capabilities = {C::AccountIdentityRead, C::AccountBalanceRead};
+        LOGOS_ASSERT_TRUE(legacy.put(other));
+        PermissionRepository repository(fixture.path / "permissions.json");
+        LOGOS_ASSERT_TRUE(repository.save(legacy));
+    }
+    auto state = restart();
+    // A legacy grant never authorizes in a verified zone; no zone is inferred.
+    LOGOS_ASSERT_FALSE(can(*state, first, C::AccountBalanceRead, zone));
+    LOGOS_ASSERT_FALSE(can(*state, first, C::AccountIdentityRead, zone));
+    LOGOS_ASSERT_FALSE(authorizedGrant(app, state->permissions(), first, C::AccountBalanceRead, "", "").has_value());
+
+    // 1. The user approves identity + balance for the same account in this zone.
+    LOGOS_ASSERT_TRUE(state->replaceConnection(key, first, {C::AccountIdentityRead, C::AccountBalanceRead}, wallet, zone));
+    state = restart();
+    LOGOS_ASSERT_TRUE(can(*state, first, C::AccountBalanceRead, zone));
+    const auto replaced = state->permissions().find(key, first, wallet, "");
+    LOGOS_ASSERT_TRUE(replaced.has_value() && replaced->revoked); // the legacy grant is replaced, not kept
+    LOGOS_ASSERT_FALSE(replaced->allows(C::AccountBalanceRead));
+
+    // 2. Narrower reapproval: identity only. Balance is gone and stays gone.
+    LOGOS_ASSERT_TRUE(state->replaceConnection(key, first, {C::AccountIdentityRead}, wallet, zone));
+    state = restart();
+    LOGOS_ASSERT_TRUE(can(*state, first, C::AccountIdentityRead, zone));
+    LOGOS_ASSERT_FALSE(can(*state, first, C::AccountBalanceRead, zone));
+
+    // 3. The user approves another account (identity + balance). The first account loses
+    //    every scope; neither the legacy balance nor the step-1 balance comes back.
+    LOGOS_ASSERT_TRUE(state->replaceConnection(key, second, {C::AccountIdentityRead, C::AccountBalanceRead}, wallet, zone));
+    state = restart();
+    LOGOS_ASSERT_TRUE(can(*state, second, C::AccountIdentityRead, zone));
+    LOGOS_ASSERT_TRUE(can(*state, second, C::AccountBalanceRead, zone));
+    LOGOS_ASSERT_FALSE(can(*state, first, C::AccountIdentityRead, zone));
+    LOGOS_ASSERT_FALSE(can(*state, first, C::AccountBalanceRead, zone));
+    LOGOS_ASSERT_TRUE(state->permissions().find(key, first, wallet, zone)->revoked);
+    LOGOS_ASSERT_TRUE(state->permissions().find(key, first, wallet, "")->revoked);
+    // Bound to this wallet and zone only.
+    LOGOS_ASSERT_FALSE(authorizedGrant(app, state->permissions(), second, C::AccountBalanceRead, wallet, std::string(64, 'd')).has_value());
+    LOGOS_ASSERT_FALSE(authorizedGrant(app, state->permissions(), second, C::AccountBalanceRead, "/wallets/two/storage.json", zone).has_value());
+    // Another app's grant is untouched by this app's approvals.
+    logos::LogosCaller other_app;
+    other_app.kind = logos::CallerKind::Module;
+    other_app.name = "app_b";
+    LOGOS_ASSERT_TRUE(authorizedGrant(other_app, state->permissions(), first, C::AccountBalanceRead, wallet, zone).has_value());
+    // In this wallet, exactly one live grant for this app: the second account, identity + balance.
+    std::size_t live = 0;
+    for (const auto& g : state->permissions().all())
+        if (g.caller_key == key && g.wallet_storage_path == wallet && !g.revoked) {
+            ++live;
+            LOGOS_ASSERT_EQ(g.account_id, second);
+            LOGOS_ASSERT_TRUE((g.capabilities == std::set<C>{C::AccountIdentityRead, C::AccountBalanceRead}));
+        }
+    LOGOS_ASSERT_EQ(live, 1u);
+    // The wallet-less legacy grant stays as stored but is never reachable: authorization
+    // requires a wallet scope and an exact zone.
+    LOGOS_ASSERT_FALSE(authorizedGrant(app, state->permissions(), first, C::AccountBalanceRead, "", "").has_value());
+    LOGOS_ASSERT_FALSE(authorizedGrant(app, state->permissions(), first, C::AccountBalanceRead, "", zone).has_value());
+}
