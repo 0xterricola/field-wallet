@@ -2883,6 +2883,194 @@ std::string FieldWalletModule::wallet_get_balance(
 // signed, stored or sent. Reported only for the verified zone and wallet that
 // held both before and after the reads; absence is never reported because
 // LEZ Core 0.8.1 cannot prove it.
+// The initial public key another wallet or a bridge deposit names to make
+// the first credit to this account (LEZ v0.4.1 admission evidence). Read
+// only: nothing is signed, stored or sent. LEZ Core returns the 32-byte
+// commitment; the key type is recovered by deriving this account's id from
+// it (public_initial_key.h), and anything that does not derive the id is
+// refused rather than shown.
+std::string FieldWalletModule::wallet_get_public_account_initial_key(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_public_account_initial_key"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_public_account_initial_key", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (!account.has_value()) {
+        out["ok"] = false;
+        out["code"] = "account_not_owned";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    // Private accounts have no initial public key.
+    if (account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    const std::string commitment =
+        modules().lez_core.get_public_account_initial_key(lower_id, &error);
+
+    if (!error.ok() || commitment.empty()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unavailable";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    const auto key = field::canonicalInitialKey(commitment, lower_id);
+    if (!key.has_value()) {
+        out["ok"] = false;
+        out["code"] = "initial_key_unverified";
+        return diagnosticDump("get_public_account_initial_key", out);
+    }
+
+    out["ok"] = true;
+    out["accountId"] = lower_id;
+    out["initialKey"] = key->text;
+    out["keyType"] = key->key_type;
+    return diagnosticDump("get_public_account_initial_key", out);
+}
+
+// Read only. Ready only on a well-formed account object from LEZ Core for
+// the verified zone; every other outcome is unable_to_verify, never absence
+// (account_readiness.h explains why LEZ Core 0.8.1 cannot prove absence).
+std::string FieldWalletModule::wallet_get_public_account_readiness(
+    const std::string& account_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_get_public_account_readiness"))
+        return *refused;
+
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return accountPersistenceRefusal("get_public_account_readiness", account_read.status);
+
+    nlohmann::json out;
+
+    if (!field::isTrustedApprovalCaller(logos::currentCaller())) {
+        out["ok"] = false;
+        out["code"] = "approval_not_authorized";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!wallet_open_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_open";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!field::isAccountIdHex(account_id)) {
+        out["ok"] = false;
+        out["code"] = "invalid_account_id";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    logos::CallError error;
+    const auto owned_accounts =
+        loadOwnedAccounts(modules(), error, keycard_account_id_);
+
+    if (!error.ok()) {
+        out["ok"] = false;
+        out["code"] = "lez_error";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    if (!owned_accounts.has_value()) {
+        out["ok"] = false;
+        out["code"] = "lez_result_invalid";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    // Also answers for a Send recipient this wallet does not own: existence
+    // in the public state is a read-only lookup of any account id. Only this
+    // wallet's private accounts are refused.
+    const auto account = field::findOwnedAccount(*owned_accounts, account_id);
+    if (account.has_value() && account->account_kind != field::AccountKind::Public) {
+        out["ok"] = false;
+        out["code"] = "account_not_public";
+        return diagnosticDump("get_public_account_readiness", out);
+    }
+
+    std::string lower_id = account_id;
+    for (char& c : lower_id) {
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    // The answer belongs to this wallet and this verified zone only.
+    const std::string scope_before = activeWalletScope();
+    const std::string zone_before = verified_zone_id_;
+
+    bool call_ok = false;
+    std::string raw;
+    if (!zone_before.empty()) {
+        logos::CallError query_error;
+        raw = modules().lez_core.get_account_public(lower_id, &query_error);
+        call_ok = query_error.ok();
+    }
+
+    const bool zone_verified = !zone_before.empty() &&
+        verified_zone_id_ == zone_before && activeWalletScope() == scope_before;
+
+    const field::AccountReadinessResult result =
+        field::classifyPublicAccountQuery(zone_verified, call_ok, raw);
+
+    out["ok"] = true;
+    out["accountId"] = lower_id;
+    out["owned"] = account.has_value();
+    out["zoneId"] = zone_verified ? zone_before : std::string();
+    out["readiness"] = field::accountReadinessName(result.readiness);
+    if (!result.code.empty())
+        out["code"] = result.code;
+    return diagnosticDump("get_public_account_readiness", out);
+}
+
 std::string FieldWalletModule::wallet_get_receive_details(
     const std::string& account_id)
 {

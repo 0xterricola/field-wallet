@@ -99,6 +99,30 @@ class FieldWalletBackend
     // clearReceiveDetails(), and a late reply never restores it.
     PROP(QString receiveDetailsJson READONLY)
 
+    // Candidate readiness and Receive keys. accountReadinessJson:
+    // {storagePath, zoneId, accounts:{id:{state, code?}}} with states
+    // checking, ready, unable_to_verify (never absent). recipientReadinessJson
+    // answers one Send recipient. receiveInitialKeyJson /
+    // receivePrivateKeysJson: {accountId, state, initialKey|shareText, code?}.
+    PROP(QString accountReadinessJson READONLY)
+    PROP(QString recipientReadinessJson READONLY)
+    PROP(QString receiveInitialKeyJson READONLY)
+    PROP(QString receivePrivateKeysJson READONLY)
+    // Release route policy (ReleaseRoutes.h) and routes official Core 0.8.1
+    // cannot carry (first credit: no initial-key send; provider execution).
+    PROP(QString releaseRoutesJson READONLY)
+    PROP(bool walletExternalFirstCreditAvailable READONLY)
+    PROP(bool walletProviderTransferAvailable READONLY)
+    PROP(QString tokenTransferPreflightJson READONLY)
+    PROP(QString tokenPendingTransactionsJson READONLY)
+    PROP(QString approvalFeeReviewJson READONLY)
+    PROP(QString approvalProgramVerificationJson READONLY)
+    PROP(bool approvalProgramVerificationBusy READONLY)
+    PROP(QString testimonialReviewJson READONLY)
+    PROP(QString testimonialPublicationJson READONLY)
+    PROP(bool testimonialBusy READONLY)
+    PROP(bool testimonialCheckBusy READONLY)
+
     // Fungible tokens (read-only). tokenDiscoveryJson is the latest
     // discovery: {"state":"checking"|"ready"|"unable_to_verify", ...}.
     // trackedAssetsJson lists the tokens tracked for the selected public
@@ -114,14 +138,14 @@ class FieldWalletBackend
     PROP(bool approvalBusy READONLY)
     PROP(QString approvalError READONLY)
     PROP(QString approvalResult READONLY)
-    PROP(QString connectionRequestsJson READONLY)
+    PROP(QString connectionSnapshotJson READONLY)
+    PROP(QString connectionResult READONLY)
     PROP(bool connectionBusy READONLY)
     PROP(QString connectionError READONLY)
     // Connected Apps: apps holding grants in the active wallet and verified
     // zone, as compact JSON {"walletScope","zoneId","apps":[{"moduleName",
     // "moduleInstance","grants":[{"accountId","accountKind","capabilities"}]}]}.
     // Cleared on every wallet or account change.
-    PROP(QString connectedAppsJson READONLY)
     PROP(QString testimonialSourceJson READONLY)
     PROP(bool testimonialSourceBusy READONLY)
 
@@ -149,6 +173,34 @@ class FieldWalletBackend
     SLOT(void removeTrackedAsset(QString accountId, QString zoneId, QString programId, QString definitionId))
     SLOT(void refreshTrackedAssets())
     SLOT(void refreshAssets())
+    SLOT(void refreshAccountReadiness())
+    SLOT(void refreshRecipientReadiness(QString recipient))
+    SLOT(void refreshReceiveInitialKey(QString accountId))
+    SLOT(void refreshReceivePrivateKeys(QString accountId))
+    SLOT(void clearTokenTransferPreflight())
+    SLOT(void preflightTokenTransfer(QString recipientAddress, QString amountRaw))
+    SLOT(void prepareTokenInitialization())
+    SLOT(void reviewTokenInitialization())
+    SLOT(void reviewTokenInitializationWithTip(QString tipBaseUnits))
+    SLOT(void executeTokenInitialization(QString attemptId))
+    SLOT(void cancelPendingTokenInitialization(qulonglong requestId))
+    SLOT(void resumePendingTokenInitialization(qulonglong requestId))
+    SLOT(void prepareTokenTransfer())
+    SLOT(void reviewTokenTransferWithTip(QString tipBaseUnits))
+    SLOT(void executeTokenTransfer(QString attemptId))
+    SLOT(void cancelPendingTokenTransfer(qulonglong requestId))
+    SLOT(void resumePendingTokenTransfer(qulonglong requestId))
+    SLOT(void prepareWalletSendWithInitialKey(QString sender, QString recipient, QString initialKey, QString amountBaseUnits))
+    SLOT(void reviewProviderTransfer(QString requestId, QString tip))
+    SLOT(void clearProviderReview())
+    SLOT(void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits))
+    SLOT(void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId))
+    SLOT(void clearApprovalProgramVerification())
+    SLOT(void reviewWalletTestimonial(QString text, QString username, QString maxFee))
+    SLOT(void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer, QString text, QString username, QString maxFee))
+    SLOT(void publishTestimonial(QString requestId, QString maxFee))
+    SLOT(void checkTestimonialPublication(QString requestId))
+    SLOT(void clearTestimonialReview())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))
@@ -176,14 +228,13 @@ class FieldWalletBackend
     SLOT(void syncPrivateBalance())
     SLOT(void refreshApprovals())
     SLOT(void refreshConnections())
-    SLOT(void approveConnection(QString requestId, QString accountId))
-    SLOT(void rejectConnection(QString requestId))
-    SLOT(void refreshConnectedApps())
+    SLOT(void approveConnection(QString reviewedSnapshot, QString requestId, QString accountId, QString accountKind))
+    SLOT(void rejectConnection(QString reviewedSnapshot, QString requestId))
     // Revokes every grant the app holds in the listed wallet and zone.
-    SLOT(void disconnectApp(QString moduleName, QString moduleInstance))
+    SLOT(void disconnectApp(QString reviewedSnapshot, QString moduleName, QString moduleInstance))
     SLOT(void verifyTestimonialSource(qulonglong requestId))
     SLOT(void refreshExecutionAvailability())
-    SLOT(void rejectTransaction(qulonglong requestId))
-    SLOT(void executeTransaction(qulonglong requestId))
-    SLOT(void executeKeycardTransaction(qulonglong requestId, QString pin))
+    SLOT(void rejectTransaction(QString requestId))
+    SLOT(void executeTransaction(QString requestId, QString confirmationToken))
+    SLOT(void executeKeycardTransaction(QString requestId, QString pin))
 }

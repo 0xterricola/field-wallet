@@ -10,7 +10,9 @@ Rectangle {
     implicitHeight: 620
     color: fieldTheme.background
 
-    // Self-contained Field palette; it does not change Basecamp's theme.
+    // Semantic color tokens. Fallback values derived from the Basecamp
+    // "Field" theme (terricola.field); the app ships them itself and never
+    // changes or requires the user's Basecamp theme.
     QtObject {
         id: fieldTheme
         // Surfaces (navy)
@@ -56,548 +58,11 @@ Rectangle {
         readonly property color errorSoft: "#1AF281A0"
         readonly property color notification: "#9A80F0"
         readonly property color notificationSoft: "#269A80F0"
-        // Names used by earlier main code.
-        readonly property color raised: surfaceRaised
-        readonly property color interactive: borderInteractive
-        readonly property color secondary: textSecondary
-        readonly property color violet: "#9c7cff"
     }
 
-    // Menus draw their own dark states: host Qt styles must never supply a
-    // light hover fill. Keyboard focus adds a cyan ring.
-    component FieldMenu: Menu {
-        padding: 5
-        background: Rectangle {
-            radius: 10
-            color: root.panel
-            border.width: 1
-            border.color: root.line
-        }
-    }
-
-    component FieldMenuItem: MenuItem {
-        id: entry
-        hoverEnabled: true
-        leftPadding: entry.checkable ? 32 : 12
-        rightPadding: 12
-        topPadding: 10
-        bottomPadding: 10
-        // Long labels (account names) wrap instead of eliding in menus, so
-        // the full name is always readable there.
-        property bool wrapLabel: false
-        Accessible.name: text
-        background: Rectangle {
-            implicitHeight: 36
-            radius: 6
-            color: !entry.enabled ? "transparent"
-                : entry.down ? fieldTheme.pressed
-                : entry.highlighted || entry.hovered || entry.activeFocus
-                    ? fieldTheme.hover : "transparent"
-            // Menus focus items by keyboard with varying reasons; activeFocus
-            // is the reliable cue for the ring.
-            border.width: entry.enabled && entry.activeFocus ? 1 : 0
-            border.color: root.cyan
-        }
-        contentItem: Text {
-            text: entry.text
-            color: entry.enabled ? root.primary : root.secondary
-            font: entry.font
-            textFormat: Text.PlainText
-            elide: entry.wrapLabel ? Text.ElideNone : Text.ElideRight
-            wrapMode: entry.wrapLabel ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
-            verticalAlignment: Text.AlignVCenter
-        }
-        indicator: Text {
-            x: 12
-            y: (entry.height - height) / 2
-            visible: entry.checkable && entry.checked
-            text: "✓"
-            color: entry.enabled ? root.cyan : root.secondary
-            font.pixelSize: 14
-        }
-    }
-
-    component FieldMenuSeparator: MenuSeparator {
-        contentItem: Rectangle {
-            implicitHeight: 1
-            color: root.line
-        }
-    }
-
-    // Shared presentation roles for onboarding actions.
-    component OnboardingButton: Button {
-        id: control
-
-        property string visualRole: "secondary"
-
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 44
-        leftPadding: 16
-        rightPadding: 16
-        topPadding: 8
-        bottomPadding: 8
-
-        background: Rectangle {
-            radius: 11
-            color: !control.enabled ? fieldTheme.inset
-                : control.visualRole === "primary"
-                    ? (control.down ? fieldTheme.accentPressed
-                        : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
-                    : control.down ? fieldTheme.hover
-                        : control.hovered ? fieldTheme.hover : fieldTheme.dialog
-
-            border.width: control.activeFocus ? 2 : 1
-            border.color: !control.enabled ? fieldTheme.border
-                : control.activeFocus ? fieldTheme.focus
-                    : control.visualRole === "primary" ? fieldTheme.accent
-                        : control.hovered ? fieldTheme.accent : fieldTheme.borderInteractive
-        }
-
-        contentItem: Text {
-            text: control.text
-            textFormat: Text.PlainText
-            color: !control.enabled ? fieldTheme.textMuted
-                : control.visualRole === "primary"
-                    ? fieldTheme.textOnAccent : fieldTheme.accent
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.WordWrap
-        }
-
-        HoverHandler {
-            enabled: control.enabled
-            cursorShape: Qt.PointingHandCursor
-        }
-    }
-
-    // Dark dialog action, so no button falls back to the platform's light
-    // default style. Buttons use DialogActionButton
-    // (roles: "primary", "secondary", "danger").
-    component DialogActionButton: Button {
-        id: action
-
-        property string visualRole: "secondary"
-
-        hoverEnabled: true
-        implicitHeight: 38
-        leftPadding: 14
-        rightPadding: 14
-        Accessible.name: text
-
-        background: Rectangle {
-            radius: 10
-            color: !action.enabled ? fieldTheme.muted
-                : action.visualRole === "primary"
-                    ? (action.down ? fieldTheme.accentPressed : action.hovered ? fieldTheme.accentHover : fieldTheme.accent)
-                    : action.visualRole === "danger"
-                        ? (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.errorSoft)
-                        : (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.surfaceRaised)
-            border.width: action.activeFocus ? 2 : 1
-            border.color: !action.enabled ? fieldTheme.border
-                : action.activeFocus ? fieldTheme.focus
-                    : action.visualRole === "primary" ? fieldTheme.accent
-                    : action.visualRole === "danger" ? fieldTheme.errorBorder
-                    : action.hovered ? fieldTheme.borderInteractive : fieldTheme.borderStrong
-        }
-
-        HoverHandler {
-            enabled: action.enabled
-            cursorShape: Qt.PointingHandCursor
-        }
-
-        contentItem: Text {
-            text: action.text
-            textFormat: Text.PlainText
-            color: !action.enabled ? fieldTheme.textMuted
-                : action.visualRole === "primary" ? fieldTheme.textOnAccent
-                : action.visualRole === "danger" ? fieldTheme.error
-                : fieldTheme.text
-            font.pixelSize: 13
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-    }
-
-    component OnboardingBackButton: OnboardingButton {
-        visualRole: "navigation"
-        text: "← Back"
-        Layout.fillWidth: false
-        Layout.alignment: Qt.AlignLeft
-        Layout.preferredHeight: 36
-    }
-
-    // Shared dark controls for every dialog: Send, Receive, Requests, token
-    // management, recovery. Buttons use DialogActionButton
-    // (roles: "primary", "secondary", "danger").
-    component FieldTextField: TextField {
-        id: field
-        hoverEnabled: true
-        color: enabled ? root.primary : root.secondary
-        placeholderTextColor: root.secondary
-        selectionColor: fieldTheme.selection
-        selectedTextColor: root.primary
-        selectByMouse: true
-        leftPadding: 10
-        rightPadding: 10
-        background: Rectangle {
-            implicitHeight: 38
-            radius: 8
-            color: !field.enabled ? fieldTheme.inset : field.readOnly ? fieldTheme.inset : fieldTheme.inset
-            border.width: field.activeFocus ? 2 : 1
-            border.color: field.activeFocus ? root.cyan
-                : field.hovered && field.enabled ? fieldTheme.borderInteractive : root.line
-        }
-    }
-
-    // One header for all dialogs: title, optional subtitle, same spacing.
-    component DialogHeader: ColumnLayout {
-        id: header
-        property string title: ""
-        property string subtitle: ""
-        spacing: 4
-        Text {
-            objectName: "dialogHeaderTitle"
-            Layout.fillWidth: true
-            text: header.title
-            textFormat: Text.PlainText
-            color: root.primary
-            font.pixelSize: 19
-            font.weight: Font.DemiBold
-            wrapMode: Text.WordWrap
-            Accessible.role: Accessible.Heading
-        }
-        Text {
-            objectName: "dialogHeaderSubtitle"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: header.subtitle
-            textFormat: Text.PlainText
-            color: root.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-    }
-
-    component FieldActionButton: Button {
-        id: action
-        hoverEnabled: true
-        leftPadding: 12
-        rightPadding: 12
-        topPadding: 8
-        bottomPadding: 8
-        background: Rectangle {
-            implicitWidth: 76
-            implicitHeight: 32
-            radius: 10
-            color: action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.dialog
-            border.width: 1
-            border.color: action.activeFocus ? root.cyan : root.line
-        }
-        contentItem: Text {
-            text: action.text
-            color: action.enabled ? root.cyan : root.secondary
-            font.pixelSize: 13
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            opacity: action.enabled ? 1.0 : 0.5
-        }
-    }
-
-    component DashboardRefreshButton: Button {
-        id: refreshAction
-        property string actionLabel: "Refresh"
-        property bool refreshing: false
-        property string busyLabel: "Operation in progress"
-        text: "↻"
-        Accessible.name: actionLabel
-        Accessible.description: refreshing ? busyLabel : actionLabel
-        hoverEnabled: true
-        Layout.preferredWidth: 34
-        Layout.preferredHeight: 34
-        padding: 5
-        ToolTip.visible: hovered
-        ToolTip.delay: 500
-        ToolTip.text: refreshing ? busyLabel : actionLabel
-        background: Rectangle {
-            radius: 10
-            color: refreshAction.down ? fieldTheme.pressed
-                : refreshAction.hovered ? fieldTheme.hover : fieldTheme.dialog
-            border.width: 1
-            border.color: refreshAction.activeFocus ? root.cyan : root.line
-        }
-        contentItem: Item {
-            Canvas {
-                id: refreshGlyph
-                anchors.centerIn: parent
-                width: 18
-                height: 18
-                visible: !refreshAction.refreshing
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.strokeStyle = refreshAction.enabled ? root.cyan : root.secondary
-                    ctx.lineWidth = 1.5
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
-                    ctx.beginPath()
-                    ctx.arc(9, 9, 6, -Math.PI / 4, 3 * Math.PI / 2, false)
-                    ctx.stroke()
-                    ctx.beginPath()
-                    ctx.moveTo(6.5, 0.5)
-                    ctx.lineTo(9, 3)
-                    ctx.lineTo(6.5, 5.5)
-                    ctx.stroke()
-                }
-                // Repaint when the button's enabled state changes. (A
-                // Connections handler named onEnabledChanged would collide
-                // with Connections' own "enabled" property on Qt 6.4.)
-                property bool active: refreshAction.enabled
-                onActiveChanged: requestPaint()
-            }
-            BusyIndicator {
-                anchors.centerIn: parent
-                width: 22
-                height: 22
-                padding: 0
-                running: refreshAction.refreshing
-                visible: running
-            }
-        }
-    }
-
-    // Dashboard action: Field's dark fill, hover and press states, and a cyan
-    // ring for keyboard focus. Space and Return activate it.
-    // One cinematic reveal per view instance.
-    property real startupBackgroundOpacity: 0
-    property real startupContentOpacity: 0
-    property bool startupComplete: false
-    property bool startupStarted: false
-    property bool startupViewReady: false
-
-    readonly property bool startupPresentationReady:
-        visible && width > 0 && height > 0
-
-    onStartupPresentationReadyChanged: beginStartupReveal()
-
-    function beginStartupReveal() {
-        if (!startupViewReady || startupStarted ||
-            !startupPresentationReady)
-            return
-
-        if (onboardingHero.status !== Image.Ready &&
-            onboardingHero.status !== Image.Error)
-            return
-
-        if (!startupPresentationTimer.running)
-            startupPresentationTimer.start()
-    }
-
-    Timer {
-        id: startupPresentationTimer
-        interval: 250
-        repeat: false
-
-        onTriggered: {
-            if (!root.startupPresentationReady ||
-                root.startupStarted)
-                return
-
-            root.startupStarted = true
-            startupReveal.start()
-        }
-    }
-
-    Timer {
-        interval: 8000
-        running: root.startupViewReady && !root.startupComplete
-        repeat: false
-
-        onTriggered: {
-            startupPresentationTimer.stop()
-            startupReveal.stop()
-            root.startupStarted = true
-            root.startupBackgroundOpacity = 1
-            root.startupContentOpacity = 1
-            root.startupComplete = true
-        }
-    }
-
-    SequentialAnimation {
-        id: startupReveal
-
-        NumberAnimation {
-            target: root
-            property: "startupBackgroundOpacity"
-            to: 1
-            duration: 1000
-            easing.type: Easing.OutCubic
-        }
-
-        NumberAnimation {
-            target: root
-            property: "startupContentOpacity"
-            to: 1
-            duration: 1000
-            easing.type: Easing.InOutCubic
-        }
-
-        ScriptAction {
-            script: root.startupComplete = true
-        }
-    }
-
-    Connections {
-        target: root
-
-        function onWalletStateChanged() {
-            if (root.walletState !== "open")
-                root.openedProviderApprovalKey = ""
-        }
-    }
-
-    component TestimonialAction: Button {
-        id: control
-        property bool primaryAction: false
-        hoverEnabled: true
-        padding: 12
-        background: Rectangle {
-            implicitHeight: 42
-            radius: 13
-            color: !control.enabled ? fieldTheme.inset
-                : control.primaryAction
-                    ? (control.down ? fieldTheme.accentPressed : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
-                    : (control.down || control.hovered ? fieldTheme.hover : fieldTheme.inset)
-            border.width: control.activeFocus ? 2 : 1
-            border.color: control.activeFocus ? fieldTheme.focus
-                : control.enabled && control.primaryAction ? fieldTheme.accent
-                : control.hovered && control.enabled ? fieldTheme.borderInteractive : fieldTheme.border
-        }
-        contentItem: Text {
-            text: control.text
-            color: !control.enabled ? fieldTheme.textMuted
-                : control.primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
-            font.pixelSize: 13
-            wrapMode: Text.WordWrap
-            font.weight: Font.DemiBold
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
-
-    component DashboardAction: TestimonialAction {
-        id: action
-        property string glyph: ""
-        property string labelName: ""
-        property bool inbox: false
-        property bool pending: false
-        readonly property color fg: !enabled ? fieldTheme.textMuted
-            : primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.minimumWidth: 0
-        Layout.preferredWidth: 1
-        padding: 4
-        opacity: enabled ? 1 : 0.68
-        contentItem: Item {
-            Row {
-                id: actionLabel
-                anchors.centerIn: parent
-                spacing: 6
-                Text {
-                    visible: !action.inbox
-                    text: action.glyph
-                    color: action.fg
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Item {
-                    visible: action.inbox
-                    width: 14
-                    height: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                    Rectangle {
-                        width: 13; height: 9; radius: 2
-                        anchors.centerIn: parent
-                        color: "transparent"
-                        border.color: action.fg
-                    }
-                    Rectangle {
-                        width: 5; height: 1
-                        x: 4.5; y: 7
-                        color: action.fg
-                    }
-                }
-                Text {
-                    objectName: action.labelName
-                    text: action.text
-                    width: Math.max(0, Math.min(implicitWidth, action.availableWidth - 20))
-                    color: action.fg
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-            Rectangle {
-                objectName: "pendingRequestDot"
-                visible: action.pending
-                width: 8; height: 8; radius: 4
-                // Violet pending dot with a dark ring so it reads on cyan.
-                color: fieldTheme.notification
-                border.width: 1
-                border.color: fieldTheme.textOnAccent
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 5
-            }
-        }
-    }
-
-    component DashboardActionTile: Button {
-        id: tile
-        property bool primaryAction: false
-        property string labelObjectName: ""
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        Layout.preferredWidth: 1
-        Layout.fillHeight: true
-        padding: 4
-        opacity: enabled ? 1 : 0.4
-        Accessible.name: text
-        Keys.onReturnPressed: if (enabled) clicked()
-        Keys.onEnterPressed: if (enabled) clicked()
-        background: Rectangle {
-            radius: 15
-            color: tile.primaryAction
-                ? (tile.down ? "#1E544A" : tile.hovered ? "#1B4A41" : "#164039")
-                : (tile.down ? fieldTheme.selection : tile.hovered ? fieldTheme.hover : "#C9171C22")
-            border.width: tile.visualFocus ? 2 : 1
-            border.color: tile.visualFocus ? root.cyan
-                : tile.primaryAction ? fieldTheme.focus : root.line
-        }
-        contentItem: Text {
-            objectName: tile.labelObjectName
-            text: tile.text
-            textFormat: Text.PlainText
-            color: tile.enabled ? root.primary : root.secondary
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
-        }
-    }
 
 
     readonly property var backend: logos ? logos.module("field_wallet_ui") : null
-    property bool advancedMode: false
     property bool walletHomeVisible: false
     property string walletHomeNotice: ""
     // LEZ keeps one wallet open per session and cannot close it, so while the
@@ -760,23 +225,6 @@ Rectangle {
             createKind = "choose"
     }
 
-    // Main's discovery notice, still used outside onboarding.
-    readonly property string walletDiscoveryNotice:
-        walletDiscoveryState === "error"
-            ? "Field could not check this profile's wallets safely, so it will not "
-              + "create one now. Restart Field Wallet to check again."
-            : !discoveryReady
-                ? "Checking this profile's wallets…"
-                : sharedWalletState === "incomplete"
-                    ? "This profile's shared LEZ wallet is incomplete (an earlier setup "
-                      + "did not finish). Field leaves its files as they are and will not "
-                      + "create another shared wallet over them."
-                    : ""
-    function isPreferredWallet(wallet) {
-        return discoveryReady && preferredWalletKey.length > 0
-            && !!wallet && wallet.walletKey === preferredWalletKey
-    }
-
     function activeWalletShared() {
         for (var i = 0; i < savedWallets.length; ++i) {
             if (walletMatches(savedWallets[i]))
@@ -811,99 +259,938 @@ Rectangle {
                 ? backend.approvalTransactionsJson
                 : "[]")
 
+    function validProviderApprovalId(id) {
+        return typeof id === "string"
+            && /^[1-9][0-9]{0,19}$/.test(id)
+            && (id.length < 20 || id <= "18446744073709551615")
+    }
+
     readonly property var activeApproval:
         approvalTransactions.length > 0
+            && !!approvalTransactions[0]
+            && validProviderApprovalId(approvalTransactions[0].requestId)
             ? approvalTransactions[0]
             : null
-    readonly property bool approvalIsTestimonial:
-        !!activeApproval && activeApproval.type === "testimonial_review"
-    readonly property var connectionRequests:
-        parseSavedWallets(backend && backend.connectionRequestsJson
-            ? backend.connectionRequestsJson : "[]")
-    readonly property var activeConnection:
-        connectionRequests.length > 0 ? connectionRequests[0] : null
-    readonly property var testimonialSource: {
-        if (!backend || !backend.testimonialSourceJson) return null
-        try { return JSON.parse(backend.testimonialSourceJson) }
-        catch (e) { return null }
-    }
-    property string selectedConnectionAccount: ""
 
-    // Connected Apps: the core's view of apps holding grants in the active
-    // wallet and verified zone. Disconnecting revokes all of an app's grants
-    // there; it never grants anything.
-    property bool connectedAppsOpen: false
-    property string confirmDisconnectKey: ""
-    readonly property var connectedApps: {
-        if (!backend || !backend.connectedAppsJson)
-            return null
-        try {
-            var view = JSON.parse(backend.connectedAppsJson)
-            return view && Array.isArray(view.apps) ? view : null
-        } catch (e) {
-            return null
-        }
+
+    property string programVerificationKey: ""
+
+    function clearProgramVerification() {
+        programVerificationKey = ""
+        if (backend && backend.clearTestimonialReview)
+            backend.clearTestimonialReview()
+
+        if (backend && backend.clearApprovalProgramVerification)
+            backend.clearApprovalProgramVerification()
     }
 
-    // Pending app connection requests, shown on the wallet menu (candidate).
-    readonly property string connectionPendingSuffix:
-        !privacyMode && connectionRequests.length > 0
-            ? " (" + connectionRequests.length + ")" : ""
-
-    function openConnectedApps() {
-        walletMenu.close()
-        confirmDisconnectKey = ""
-        connectedAppsOpen = true
-        if (backend && backend.refreshConnectedApps)
-            backend.refreshConnectedApps()
-    }
-
-    function connectedAppKey(app) {
-        return app.moduleName + "\u0000" + app.moduleInstance
-    }
-
-    function connectedAppLabel(app) {
-        return app.moduleInstance.length
-            ? app.moduleName + " (" + app.moduleInstance + ")" : app.moduleName
-    }
-
-    function capabilityLabel(name) {
-        switch (name) {
-        case "account.identity.read": return "See the account address"
-        case "account.balance.read": return "See the account balance"
-        case "transaction.propose": return "Propose transfers for review"
-        case "public_program.propose": return "Propose Testimonial posts for review"
-        }
-        return name
-    }
-    property string lastConnectionRequestId: ""
-    onActiveConnectionChanged: {
-        var id = activeConnection ? String(activeConnection.requestId) : ""
-        if (id !== lastConnectionRequestId) {
-            selectedConnectionAccount = ""
-            lastConnectionRequestId = id
-        }
-    }
-    function verifyVisibleTestimonial() {
-        if (!approvalIsTestimonial || !backend || backend.testimonialSourceBusy)
+    function requestProgramVerification() {
+        if (!approvalVisible || !publicProgramApproval ||
+                !backend || !backend.verifyApprovalProgramSource ||
+                !zoneBinding || !zoneBinding.zoneId ||
+                zoneBinding.pendingReopen)
             return
-        var id = Number(activeApproval.requestId)
-        if (!testimonialSource || Number(testimonialSource.requestId) !== id)
-            backend.verifyTestimonialSource(id)
-    }
-    onActiveApprovalChanged: Qt.callLater(root.verifyVisibleTestimonial)
-    onApprovalIsTestimonialChanged: Qt.callLater(root.verifyVisibleTestimonial)
 
-    // As in the candidate, an app request opens only from Requests, and the
-    // review closes if the request changes in any way while it is open.
+        clearProgramVerification()
+
+        programVerificationKey = providerApprovalKey
+
+        backend.verifyApprovalProgramSource(
+            String(activeApproval.requestId),
+            String(activeApproval.publicProgramId),
+            String(zoneBinding.zoneId))
+    }
+
+    readonly property string programVerificationLabel: {
+        if (!approvalVisible || !publicProgramApproval ||
+                !backend || programVerificationKey === "" ||
+                programVerificationKey !== providerApprovalKey ||
+                !zoneBinding || zoneBinding.pendingReopen)
+            return "Source not verified · Not executable"
+
+        if (backend.approvalProgramVerificationBusy)
+            return "Verifying bytecode · Not executable"
+
+        if (!backend.approvalProgramVerificationJson)
+            return "Source not verified · Not executable"
+
+        try {
+            var result = JSON.parse(
+                backend.approvalProgramVerificationJson)
+
+            if (result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    !zoneBinding ||
+                    result.zoneId !== zoneBinding.zoneId)
+                return "Source not verified · Not executable"
+
+            if (result.ok !== true ||
+                    result.executionAuthorized !== false)
+                return "Unable to verify · Not executable"
+
+            switch (result.artifactStatus) {
+            case "artifact_match_immutable":
+                return "Immutable bytecode match · Not executable"
+            case "artifact_match_mutable":
+                return "Mutable bytecode match · Not executable"
+            case "not_registered":
+                return "No trusted reference · Not executable"
+            case "artifact_mismatch":
+                return "Bytecode mismatch · Not executable"
+            default:
+                return "Unable to verify · Not executable"
+            }
+        } catch (error) {
+            return "Unable to verify · Not executable"
+        }
+    }
+
+    readonly property bool programVerificationPossible:
+        approvalVisible && publicProgramApproval && !!backend &&
+        !!backend.verifyApprovalProgramSource && !backend.approvalBusy &&
+        !backend.approvalProgramVerificationBusy && !!zoneBinding &&
+        !!zoneBinding.zoneId && !zoneBinding.pendingReopen
+    readonly property bool programSourceVerifying:
+        approvalVisible && !!backend && backend.approvalProgramVerificationBusy
+    // A finished verification of this request that did not give a verified
+    // Testimonial preview.
+    readonly property bool programSourceFailed:
+        testimonialProgramRequest && !programSourceVerifying &&
+        programVerificationKey === providerApprovalKey && providerApprovalKey.length > 0 &&
+        !!backend && !!backend.approvalProgramVerificationJson && !testimonialEffectPreview
+
+    // Opening a Testimonial request starts its read-only source check once;
+    // a failure offers Retry and is never retried automatically.
+    property string autoVerifiedApprovalKey: ""
+    function autoVerifyTestimonialSource() {
+        if (!testimonialProgramRequest || !programVerificationPossible ||
+                autoVerifiedApprovalKey === providerApprovalKey)
+            return
+        autoVerifiedApprovalKey = providerApprovalKey
+        requestProgramVerification()
+    }
+    onProgramVerificationPossibleChanged: Qt.callLater(autoVerifyTestimonialSource)
+    onTestimonialProgramRequestChanged: Qt.callLater(autoVerifyTestimonialSource)
+
+    readonly property var testimonialEffectPreview: {
+        if (programVerificationLabel !== "Immutable bytecode match · Not executable")
+            return null
+
+        try {
+            var preview = JSON.parse(backend.approvalProgramVerificationJson).effectPreview
+            if (!preview || preview.kind !== "testimonial_publication" ||
+                    typeof preview.text !== "string" ||
+                    preview.text.length === 0 || preview.text.length > 622 ||
+                    (preview.username !== null &&
+                     (typeof preview.username !== "string" ||
+                      preview.username.length > 622)))
+                return null
+            return preview
+        } catch (error) {
+            return null
+        }
+    }
+
+
+    // Wallet-owned Testimonial composer (testnet). Field composes the request
+    // from what is typed here; Review asks the core for a capped review and a
+    // single-use ticket; Publish is the one explicit approval that signs and
+    // sends. Any edit, or a change of account, wallet or zone, drops the
+    // review. A returned hash is Submitted, never Published.
+    Popup {
+        id: testimonialComposerPopup
+        objectName: "testimonialComposerPopup"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width - 32, 560)
+        height: Math.min(root.height - 32, testimonialComposeFlick.contentHeight + 40)
+        padding: 20
+        modal: true
+        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        onOpened: {
+            if (root.backend && root.backend.clearTestimonialReview)
+                root.backend.clearTestimonialReview()
+            // A fee limit belongs to one explicit review, never a later open.
+            testimonialComposeText.text = ""
+            testimonialComposeUsername.text = ""
+            testimonialCap.text = ""
+            testimonialComposeText.forceActiveFocus()
+        }
+
+        readonly property bool busy: !!root.backend && root.backend.testimonialBusy === true
+        readonly property bool checkBusy: !!root.backend && root.backend.testimonialCheckBusy === true
+        readonly property string submissionIdShort: "f0b52a48…dfd8c0fc"
+
+        readonly property var result: {
+            try {
+                return root.backend && root.backend.testimonialReviewJson
+                    ? JSON.parse(root.backend.testimonialReviewJson) : null
+            } catch (e) { return null }
+        }
+        readonly property var publication: {
+            try {
+                return root.backend && root.backend.testimonialPublicationJson
+                    ? JSON.parse(root.backend.testimonialPublicationJson) : null
+            } catch (e) { return null }
+        }
+
+        // UTF-8 byte length, as the program bounds the fields in bytes.
+        function utf8Bytes(text) {
+            var n = 0
+            for (var i = 0; i < text.length; ++i) {
+                var c = text.charCodeAt(i)
+                if (c < 0x80) n += 1
+                else if (c < 0x800) n += 2
+                else if (c >= 0xd800 && c <= 0xdbff) { n += 4; ++i }
+                else n += 3
+            }
+            return n
+        }
+        // Characters Testimonial v1 refuses: controls (line breaks too) and
+        // bidirectional overrides.
+        function hasForbiddenCharacters(text) {
+            return /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text)
+        }
+        function isBlank(text) {
+            return !/[^\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(text)
+        }
+
+        // Maximum fee: TestToken text -> canonical base units (u128), exact
+        // string arithmetic on Field's 9-decimal scale. "" when not a cap.
+        readonly property string maxU128: "340282366920938463463374607431768211455"
+        function capBaseUnits(text) {
+            var base = root.tokensToBaseUnits(text)
+            if (!base.length || base === "0" || root.compareDecimal(base, maxU128) === 1)
+                return ""
+            return base
+        }
+        readonly property string capText: testimonialCap.text.trim()
+        // Official Core's poll reports inclusion only; it does not return the
+        // receipt, so Field cannot show the charged fee itself.
+        readonly property string chargedFeeLine: "Charged fee: not reported by LEZ Core. "
+            + "The read-only verifier prints it from the sequencer's receipt."
+        readonly property string capBase: capBaseUnits(capText)
+        readonly property int textBytes: utf8Bytes(testimonialComposeText.text)
+        readonly property int usernameBytes: utf8Bytes(testimonialComposeUsername.text)
+
+        readonly property string payerId: root.liveAccountId
+        readonly property bool payerKeycard: !!root.backend && !!root.backend.keycardAccountId
+            && root.backend.keycardAccountId === root.liveAccountId
+
+        // Why Review cannot run, in words; "" when it can.
+        readonly property string reviewBlocker: {
+            if (busy) return ""
+            if (root.walletState !== "open") return "Open your wallet to write a testimonial."
+            if (!payerId.length) return "Select the account that pays the fee."
+            if (root.liveAccountKind !== "public" || payerKeycard)
+                return "Select a public software account: it pays the fee and is shown as the author."
+            if (!root.zoneBinding.zoneId || root.zoneBinding.pendingReopen)
+                return "Your wallet is not bound to the LEZ testnet zone yet."
+            if (root.syncIncomplete) return "Wait until this wallet has finished syncing."
+            if (!testimonialComposeText.text.length) return "Write your testimonial."
+            if (isBlank(testimonialComposeText.text)) return "Your testimonial needs visible text."
+            if (hasForbiddenCharacters(testimonialComposeText.text))
+                return "Remove line breaks and control characters from your testimonial."
+            if (textBytes > 512) return "Your testimonial is " + textBytes + " bytes; the limit is 512."
+            if (testimonialComposeUsername.text.length && isBlank(testimonialComposeUsername.text))
+                return "Clear the username or give it visible text."
+            if (hasForbiddenCharacters(testimonialComposeUsername.text))
+                return "Remove control characters from the username."
+            if (usernameBytes > 64) return "The username is " + usernameBytes + " bytes; the limit is 64."
+            if (!capText.length) return "Choose a fee limit in TestToken."
+            if (!/^[0-9]*\.?[0-9]*$/.test(capText) || capText === ".")
+                return "Enter the fee limit as a number, like 0.0001."
+            var fraction = capText.indexOf(".") >= 0 ? capText.split(".")[1] : ""
+            if (fraction.length > root.tokenDecimals)
+                return "Use at most " + root.tokenDecimals + " decimals for the fee limit."
+            if (!capBase.length)
+                return root.tokensToBaseUnits(capText) === "0"
+                    ? "The fee limit must be more than zero."
+                    : "That fee limit is too large."
+            return ""
+        }
+
+        // The current review, only while it matches exactly what is on screen.
+        readonly property bool reviewed: !!result && result.ok === true && !!result.fee &&
+            !!result.effect && result.status === undefined &&
+            result.fee.maxCharge === capBase &&
+            result.fee.payer === payerId &&
+            result.effect.text === testimonialComposeText.text &&
+            (result.effect.username === null || result.effect.username === undefined
+                ? "" : result.effect.username) === testimonialComposeUsername.text
+
+        readonly property string publishBlocker: {
+            if (busy) return ""
+            if (reviewed) return ""
+            if (reviewBlocker.length) return reviewBlocker
+            return "Review the publication first. Publish stays off until a review "
+                + "matches the text, username, account and fee shown here."
+        }
+
+        function codeText(code) {
+            switch (code) {
+            case "fee_max_invalid": return "Choose a fee limit above zero."
+            case "insufficient_balance_for_fee_cap":
+                return "This account's balance is below the fee limit. Lower the limit or fund the account."
+            case "balance_unavailable": return "Field could not read this account's balance. Try again."
+            case "testimonial_text_empty": return "Write your testimonial."
+            case "testimonial_text_too_long": return "Your testimonial is longer than 512 bytes."
+            case "testimonial_text_invalid":
+                return "Your testimonial has characters Testimonial does not accept (line breaks or control characters)."
+            case "testimonial_username_too_long": return "The username is longer than 64 bytes."
+            case "testimonial_username_invalid": return "The username has characters Testimonial does not accept."
+            case "software_public_account_required":
+                return "Select a public software account in this wallet to pay the fee."
+            case "testimonial_requires_testnet_zone":
+                return "This wallet is not bound to the LEZ testnet zone Testimonial runs on."
+            case "testimonial_wallet_context_unverified":
+                return "Field could not verify this wallet's zone binding."
+            case "testimonial_context_changed":
+                return "The account, wallet or zone changed. Review again."
+            case "testimonial_request_expired":
+                return "This draft expired (drafts are valid for one hour). Review again to start a new one."
+            case "testimonial_request_not_yet_valid": return "Your computer's clock is ahead of the draft. Check the time."
+            case "testimonial_already_published_by_account":
+                return "This account has already published a testimonial. Testimonial accepts one per account."
+            case "testimonial_already_submitted":
+                return "A testimonial from this account was already submitted from this wallet."
+            case "testimonial_outcome_unknown_do_not_resend":
+                return "A publication from this account has an unknown outcome. Field will not send another one for it."
+            case "program_source_unverified":
+                return "Field could not verify the Testimonial program's code on chain, so it will not publish."
+            case "payer_state_unavailable": return "Field could not read this account's on-chain state. Try again."
+            case "wallet_busy": return "Another wallet operation is running. Try again when it finishes."
+            case "wallet_not_ready": return "The wallet is not ready. Wait for it to finish loading or syncing."
+            case "testimonial_review_required": return "Review the publication before publishing."
+            case "testimonial_review_mismatch":
+                return "The review did not match what you entered, so it was discarded. Review again."
+            case "testimonial_draft_not_replaced":
+                return "Field could not close the previous draft. Try again."
+            case "testimonial_journal_barrier_failed":
+                return "Field could not record the publication safely before sending. Nothing was sent."
+            case "approval_not_authorized": return "Only Field's own window can publish."
+            case "operation_in_progress": return "Another wallet operation is running. Try again shortly."
+            }
+            return "Field could not continue (" + code + ")."
+        }
+
+        function draftEdited() {
+            if (!busy && root.backend && root.backend.clearTestimonialReview)
+                root.backend.clearTestimonialReview()
+        }
+        function review() {
+            if (reviewBlocker.length || busy || !root.backend)
+                return
+            root.backend.reviewWalletTestimonial(
+                testimonialComposeText.text, testimonialComposeUsername.text, capBase)
+        }
+        function publish() {
+            if (!reviewed || busy || !root.backend)
+                return
+            root.backend.publishTestimonial(String(result.requestId), capBase)
+        }
+
+        // Account changes drop the review in the backend; this also clears
+        // the on-screen result of a previous account.
+        Connections {
+            target: root
+            function onLiveAccountIdChanged() { testimonialComposerPopup.draftEdited() }
+        }
+
+        background: Rectangle {
+            radius: 15
+            color: fieldTheme.dialog
+            border.width: 1
+            border.color: root.line
+        }
+
+        component ComposerLabel: Text {
+            color: root.secondary
+            font.pixelSize: 12
+            font.weight: Font.Medium
+        }
+        component ComposerField: Rectangle {
+            property Item field
+            radius: 9
+            color: fieldTheme.inset
+            border.width: 1
+            border.color: field && field.activeFocus ? root.cyan
+                : field && field.hovered ? fieldTheme.borderInteractive : root.line
+            opacity: field && !field.enabled ? 0.55 : 1
+        }
+        component ComposerButton: Button {
+            id: composerButton
+            property bool primaryAction: false
+            hoverEnabled: true
+            implicitHeight: 40
+            leftPadding: 18
+            rightPadding: 18
+            background: Rectangle {
+                radius: 12
+                border.width: 1
+                color: !composerButton.enabled ? fieldTheme.inset
+                    : composerButton.primaryAction
+                        ? (composerButton.down ? fieldTheme.accentPressed : composerButton.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                        : (composerButton.down ? fieldTheme.inset : composerButton.hovered ? fieldTheme.accentSoft : fieldTheme.inset)
+                border.color: !composerButton.enabled ? root.line
+                    : composerButton.activeFocus ? root.cyan
+                    : composerButton.primaryAction ? fieldTheme.accentBorder : root.line
+            }
+            contentItem: Text {
+                text: composerButton.text
+                color: composerButton.enabled ? fieldTheme.textOnAccent : fieldTheme.textMuted
+                opacity: composerButton.enabled ? 1 : 0.6
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+
+        contentItem: Flickable {
+            id: testimonialComposeFlick
+            clip: true
+            contentWidth: width
+            contentHeight: testimonialComposeContent.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        ColumnLayout {
+            id: testimonialComposeContent
+            width: testimonialComposeFlick.width
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "✎"; color: root.cyan; font.pixelSize: 20 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "Write a testimonial"
+                        color: root.primary
+                        font.pixelSize: 19
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Published publicly on the LEZ testnet from the account below. "
+                            + "Nothing is signed until you press Publish."
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: payerColumn.implicitHeight + 16
+                radius: 9
+                color: fieldTheme.inset
+                border.width: 1
+                border.color: root.line
+                ColumnLayout {
+                    id: payerColumn
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 2
+                    ComposerLabel { text: "Author and fee payer" }
+                    Text {
+                        objectName: "testimonialPayerText"
+                        Layout.fillWidth: true
+                        text: testimonialComposerPopup.payerId.length
+                            ? root.selectedAccountName() + " · "
+                                + root.shortAccount(root.publicAddress(testimonialComposerPopup.payerId))
+                                + (root.liveAccountKind === "public" && !testimonialComposerPopup.payerKeycard
+                                    ? " · Public · software" : " · not eligible")
+                            : "No account selected"
+                        textFormat: Text.PlainText
+                        color: root.primary
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+
+            ComposerLabel { text: "Your testimonial" }
+            ComposerField {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 104
+                field: testimonialComposeText
+                ScrollView {
+                    anchors.fill: parent
+                    TextArea {
+                        id: testimonialComposeText
+                        objectName: "testimonialTextInput"
+                        enabled: !testimonialComposerPopup.busy
+                        hoverEnabled: true
+                        wrapMode: TextEdit.Wrap
+                        placeholderText: "What would you like to say about Field Wallet?"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectByMouse: true
+                        background: null
+                        // Testimonial v1 accepts one line: Enter does not add a break.
+                        Keys.onReturnPressed: function(event) { event.accepted = true }
+                        Keys.onEnterPressed: function(event) { event.accepted = true }
+                        onTextChanged: testimonialComposerPopup.draftEdited()
+                    }
+                }
+            }
+            Text {
+                Layout.alignment: Qt.AlignRight
+                text: testimonialComposerPopup.textBytes + " / 512 bytes"
+                color: testimonialComposerPopup.textBytes > 512 ? fieldTheme.error : root.secondary
+                font.pixelSize: 11
+            }
+
+            ComposerLabel { text: "Username (optional)" }
+            ComposerField {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 40
+                field: testimonialComposeUsername
+                TextField {
+                    id: testimonialComposeUsername
+                    objectName: "testimonialUsernameInput"
+                    anchors.fill: parent
+                    enabled: !testimonialComposerPopup.busy
+                    hoverEnabled: true
+                    placeholderText: "Shown with your testimonial"
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    selectByMouse: true
+                    background: null
+                    onTextChanged: testimonialComposerPopup.draftEdited()
+                }
+            }
+
+            // Official LEZ Core 0.8.1 quotes a call only by signing it (its
+            // dry run), and Field signs nothing before approval: no estimate.
+            Text {
+                objectName: "testimonialFeeEstimate"
+                Layout.fillWidth: true
+                text: "Network fee · Fee estimate unavailable"
+                textFormat: Text.PlainText
+                color: root.primary
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "testimonialFeeEstimateWhy"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: root.secondary
+                font.pixelSize: 11
+                text: "LEZ Core can only price this call by signing it, and Field signs nothing "
+                    + "before you approve. Choose the most you are willing to pay instead."
+            }
+            ComposerLabel { objectName: "testimonialCapLabel"; text: "Fee limit you choose (" + root.tokenSymbol + ")" }
+            ComposerField {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 40
+                field: testimonialCap
+                TextField {
+                    id: testimonialCap
+                    objectName: "testimonialCapInput"
+                    anchors.fill: parent
+                    enabled: !testimonialComposerPopup.busy
+                    hoverEnabled: true
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    placeholderText: "The most you are willing to pay"
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    selectByMouse: true
+                    background: null
+                    onTextChanged: testimonialComposerPopup.draftEdited()
+                }
+            }
+            Text {
+                objectName: "testimonialCapHelp"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: root.secondary
+                font.pixelSize: 11
+                text: (testimonialComposerPopup.capBase.length
+                        ? "= " + root.groupDigits(testimonialComposerPopup.capBase) + " base units. " : "")
+                    + "This is your limit, not an estimate. The network charges only what the "
+                    + "publication uses, never more than this. If it needs more, nothing is sent "
+                    + "and Field asks you to review again."
+            }
+
+            // Review card: exactly what Publish would send.
+            Rectangle {
+                objectName: "testimonialReviewCard"
+                visible: testimonialComposerPopup.reviewed
+                Layout.fillWidth: true
+                implicitHeight: reviewColumn.implicitHeight + 20
+                radius: 12
+                color: fieldTheme.accentSoft
+                border.width: 1
+                border.color: fieldTheme.selection
+                ColumnLayout {
+                    id: reviewColumn
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 5
+                    readonly property var r: testimonialComposerPopup.result
+                    Text {
+                        text: "Review · nothing is signed yet"
+                        color: root.cyan
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    ComposerLabel { text: "Text" }
+                    Text {
+                        objectName: "testimonialReviewText"
+                        Layout.fillWidth: true
+                        text: reviewColumn.r && reviewColumn.r.effect ? reviewColumn.r.effect.text : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        objectName: "testimonialReviewUsername"
+                        Layout.fillWidth: true
+                        text: "Username · " + (reviewColumn.r && reviewColumn.r.effect && reviewColumn.r.effect.username
+                            ? reviewColumn.r.effect.username : "none")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        objectName: "testimonialReviewPayer"
+                        Layout.fillWidth: true
+                        text: "Payer and author · " + (reviewColumn.r && reviewColumn.r.fee
+                            ? root.publicAddress(reviewColumn.r.fee.payer) : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        objectName: "testimonialReviewCap"
+                        Layout.fillWidth: true
+                        text: "Fee · estimate unavailable · your limit "
+                            + (reviewColumn.r && reviewColumn.r.fee
+                            ? root.formatBaseUnits(reviewColumn.r.fee.maxCharge)
+                              + " (" + root.groupDigits(reviewColumn.r.fee.maxCharge) + " base units)" : "")
+                            + " · charged only what it uses, up to this limit · tip none"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.primary
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        objectName: "testimonialReviewSource"
+                        Layout.fillWidth: true
+                        text: "Program · Testimonial v1 · source verified: immutable bytecode match"
+                            + " · submission identifier " + testimonialComposerPopup.submissionIdShort
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Network · LEZ testnet zone "
+                            + (reviewColumn.r ? String(reviewColumn.r.zoneId).substring(0, 10) + "…" : "")
+                            + (reviewColumn.r && reviewColumn.r.effect
+                                ? " · valid until " + new Date(Number(reviewColumn.r.effect.expiresMs)).toLocaleTimeString()
+                                : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Publish signs and sends this once. Testimonial accepts one per account."
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+                }
+            }
+
+            // Status: why an action is unavailable, or what happened.
+            Text {
+                objectName: "testimonialStatusText"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                font.pixelSize: 12
+                readonly property var r: testimonialComposerPopup.result
+                readonly property var p: testimonialComposerPopup.publication
+                color: r && (r.status === "indeterminate") ? fieldTheme.warning
+                    : r && r.ok === false ? fieldTheme.error
+                    : r && (r.status === "submitted") ? root.cyan : root.secondary
+                text: {
+                    if (testimonialComposerPopup.busy)
+                        return r && r.status === "publishing"
+                            ? "Publishing… keep Field open." : "Reviewing…"
+                    if (r && r.status === "submitted") {
+                        var line = "Submitted, not yet confirmed. Transaction " + r.txHash + "."
+                        if (p && p.requestId === String(r.requestId)) {
+                            if (p.status === "checking") return line + " Checking receipt…"
+                            if (p.status === "included" && p.effect) {
+                                // Official LEZ Core reports only that this hash is in a block;
+                                // it shows neither the transaction nor whether it applied.
+                                if (p.effect.status === "text_in_state")
+                                    return "The sequencer reports transaction " + r.txHash + " in a block, and "
+                                        + "the payer's Testimonial state holds your text"
+                                        + (p.effect.containsUsername ? " and username" : "") + ". "
+                                        + "This does not show the transaction's contents or that it applied: "
+                                        + "confirm it with the read-only verification before calling it published. "
+                                        + testimonialComposerPopup.chargedFeeLine
+                                if (p.effect.status === "state_without_text")
+                                    return "Included (sequencer report). The payer's Testimonial state changed, "
+                                        + "but your text was not found in it. Transaction " + r.txHash + "."
+                                return "Included (sequencer report). The Testimonial effect is not visible yet ("
+                                    + p.effect.status + "). Transaction " + r.txHash + "."
+                            }
+                            if (p.status === "included")
+                                return "Included (sequencer report). " + (p.code ? codeText(p.code) : "")
+                            if (p.status === "check_unavailable")
+                                return line + " The receipt could not be checked right now."
+                            return line + " Not included yet."
+                        }
+                        return line
+                    }
+                    if (r && r.status === "indeterminate")
+                        return "Outcome unknown. This testimonial may or may not have been sent. "
+                            + "Field will not send it again"
+                            + (r.unverifiedTxHash ? " (possible transaction " + r.unverifiedTxHash + ")" : "")
+                            + "."
+                    if (r && r.status === "not_sent" && r.reason === "fee_screen_refused")
+                        return "Not sent: the network needs more than you approved, or the payer cannot "
+                            + "fund it, so nothing was admitted or charged. Raise your fee limit or fund "
+                            + "the payer, then review again and approve the new limit."
+                    if (r && r.status === "not_sent" && r.reason === "would_revert")
+                        return "Not sent: the wallet's simulation showed it would revert, so it was not "
+                            + "signed or sent. Nothing was published."
+                    if (r && r.status === "not_sent")
+                        return "Not sent: LEZ refused it before signing (" + (r.reason || "lez_error")
+                            + "). Nothing was published. You can review again."
+                    if (r && r.ok === false)
+                        return testimonialComposerPopup.codeText(r.code)
+                    if (testimonialComposerPopup.reviewed)
+                        return "Review matches what you entered. Press Publish to sign and send it once."
+                    return testimonialComposerPopup.publishBlocker
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                ComposerButton {
+                    objectName: "testimonialReviewButton"
+                    Layout.fillWidth: true
+                    text: testimonialComposerPopup.reviewed ? "Reviewed" : "Review publication"
+                    enabled: !testimonialComposerPopup.busy &&
+                        testimonialComposerPopup.reviewBlocker.length === 0 &&
+                        !testimonialComposerPopup.reviewed
+                    onClicked: testimonialComposerPopup.review()
+                }
+                ComposerButton {
+                    objectName: "testimonialPublishButton"
+                    Layout.fillWidth: true
+                    primaryAction: true
+                    text: "Publish testimonial"
+                    enabled: testimonialComposerPopup.reviewed && !testimonialComposerPopup.busy
+                    onClicked: testimonialComposerPopup.publish()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                ComposerButton {
+                    objectName: "testimonialCheckReceiptButton"
+                    visible: !!testimonialComposerPopup.result &&
+                        testimonialComposerPopup.result.status === "submitted"
+                    text: testimonialComposerPopup.checkBusy ? "Checking…" : "Check receipt"
+                    enabled: !testimonialComposerPopup.checkBusy
+                    onClicked: root.backend.checkTestimonialPublication(
+                        String(testimonialComposerPopup.result.requestId))
+                }
+                Item { Layout.fillWidth: true }
+                ComposerButton {
+                    objectName: "testimonialCloseButton"
+                    text: "Close"
+                    enabled: !testimonialComposerPopup.busy
+                    onClicked: testimonialComposerPopup.close()
+                }
+            }
+        }
+        }
+    }
+
     property string openedProviderApprovalKey: ""
+
     readonly property string providerApprovalKey:
-        activeApproval ? JSON.stringify(activeApproval) : ""
+        activeApproval ? JSON.stringify([
+            String(activeApproval.requestId),
+            activeApproval.moduleName,
+            activeApproval.moduleInstance,
+            activeApproval.accountId,
+            activeApproval.destinationAccountId,
+            activeApproval.amountLe16Hex,
+            activeApproval.type,
+            activeApproval.publicProgramId,
+            activeApproval.publicProgramAccountCount,
+            activeApproval.publicProgramInstructionBytes,
+            zoneBinding ? zoneBinding.zoneId : "",
+            zoneBinding ? zoneBinding.pendingReopen : true
+        ]) : ""
+
     readonly property bool approvalVisible:
         walletState === "open"
         && !privacyMode
         && providerApprovalKey.length > 0
         && openedProviderApprovalKey === providerApprovalKey
+
+    onApprovalVisibleChanged: {
+        if (!approvalVisible) {
+            appTestimonialCap.text = ""
+            clearProgramVerification()
+            autoVerifiedApprovalKey = ""
+
+            if (backend && backend.clearProviderReview)
+                backend.clearProviderReview()
+            if (backend && backend.clearTestimonialReview && testimonialProgramRequest)
+                backend.clearTestimonialReview()
+        } else {
+            Qt.callLater(autoVerifyTestimonialSource)
+        }
+    }
+
+    Connections {
+        target: root
+
+        function onProviderApprovalKeyChanged() {
+            appTestimonialCap.text = ""
+            root.clearProgramVerification()
+            // A changed request, account or zone never inherits a review.
+            if (root.backend && root.backend.clearTestimonialReview && root.testimonialProgramRequest)
+                root.backend.clearTestimonialReview()
+        }
+
+        function onStoragePathChanged() {
+            root.clearProgramVerification()
+        }
+    }
+
+    Connections {
+        target: root
+
+        function onWalletStateChanged() {
+            if (root.walletState !== "open")
+                root.openedProviderApprovalKey = ""
+        }
+    }
+
+    component TestimonialAction: Button {
+        id: control
+        property bool primaryAction: false
+        hoverEnabled: true
+        padding: 12
+        background: Rectangle {
+            implicitHeight: 42
+            radius: 13
+            color: !control.enabled ? fieldTheme.inset
+                : control.primaryAction
+                    ? (control.down ? fieldTheme.accentPressed : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : (control.down || control.hovered ? fieldTheme.hover : fieldTheme.inset)
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? fieldTheme.focus
+                : control.enabled && control.primaryAction ? fieldTheme.accent
+                : control.hovered && control.enabled ? fieldTheme.borderInteractive : fieldTheme.border
+        }
+        contentItem: Text {
+            text: control.text
+            color: !control.enabled ? fieldTheme.textMuted
+                : control.primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    component DashboardAction: TestimonialAction {
+        id: action
+        property string glyph: ""
+        property string labelName: ""
+        property bool inbox: false
+        property bool pending: false
+        readonly property color fg: !enabled ? fieldTheme.textMuted
+            : primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
+        padding: 4
+        opacity: enabled ? 1 : 0.68
+        contentItem: Item {
+            Row {
+                id: actionLabel
+                anchors.centerIn: parent
+                spacing: 6
+                Text {
+                    visible: !action.inbox
+                    text: action.glyph
+                    color: action.fg
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Item {
+                    visible: action.inbox
+                    width: 14
+                    height: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle {
+                        width: 13; height: 9; radius: 2
+                        anchors.centerIn: parent
+                        color: "transparent"
+                        border.color: action.fg
+                    }
+                    Rectangle {
+                        width: 5; height: 1
+                        x: 4.5; y: 7
+                        color: action.fg
+                    }
+                }
+                Text {
+                    objectName: action.labelName
+                    text: action.text
+                    width: Math.max(0, Math.min(implicitWidth, action.availableWidth - 20))
+                    color: action.fg
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+            Rectangle {
+                objectName: "pendingRequestDot"
+                visible: action.pending
+                width: 8; height: 8; radius: 4
+                // Violet pending dot with a dark ring so it reads on cyan.
+                color: fieldTheme.notification
+                border.width: 1
+                border.color: fieldTheme.textOnAccent
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 5
+            }
+        }
+    }
 
     readonly property bool approvalIsKeycard:
         !!(activeApproval
@@ -961,6 +1248,192 @@ Rectangle {
     readonly property string displayedBalanceRaw:
         showKeycardDetails ? "" : liveBalanceRaw
     property bool privacyMode: false
+
+
+    // Shared presentation roles for onboarding actions.
+    component OnboardingButton: Button {
+        id: control
+
+        property string visualRole: "secondary"
+
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        implicitHeight: 44
+        leftPadding: 16
+        rightPadding: 16
+        topPadding: 8
+        bottomPadding: 8
+
+        background: Rectangle {
+            radius: 11
+            color: !control.enabled ? fieldTheme.inset
+                : control.visualRole === "primary"
+                    ? (control.down ? fieldTheme.accentPressed
+                        : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : control.down ? fieldTheme.hover
+                        : control.hovered ? fieldTheme.hover : fieldTheme.dialog
+
+            border.width: control.activeFocus ? 2 : 1
+            border.color: !control.enabled ? fieldTheme.border
+                : control.activeFocus ? fieldTheme.focus
+                    : control.visualRole === "primary" ? fieldTheme.accent
+                        : control.hovered ? fieldTheme.accent : fieldTheme.borderInteractive
+        }
+
+        contentItem: Text {
+            text: control.text
+            textFormat: Text.PlainText
+            color: !control.enabled ? fieldTheme.textMuted
+                : control.visualRole === "primary"
+                    ? fieldTheme.textOnAccent : fieldTheme.accent
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.WordWrap
+        }
+
+        HoverHandler {
+            enabled: control.enabled
+            cursorShape: Qt.PointingHandCursor
+        }
+    }
+
+    // Dark dialog action, so no button falls back to the platform's light
+    // default style. Buttons use DialogActionButton
+    // (roles: "primary", "secondary", "danger").
+    component DialogActionButton: Button {
+        id: action
+
+        property string visualRole: "secondary"
+
+        hoverEnabled: true
+        implicitHeight: 38
+        leftPadding: 14
+        rightPadding: 14
+        Accessible.name: text
+
+        background: Rectangle {
+            radius: 10
+            color: !action.enabled ? fieldTheme.muted
+                : action.visualRole === "primary"
+                    ? (action.down ? fieldTheme.accentPressed : action.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : action.visualRole === "danger"
+                        ? (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.errorSoft)
+                        : (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.surfaceRaised)
+            border.width: action.activeFocus ? 2 : 1
+            border.color: !action.enabled ? fieldTheme.border
+                : action.activeFocus ? fieldTheme.focus
+                    : action.visualRole === "primary" ? fieldTheme.accent
+                    : action.visualRole === "danger" ? fieldTheme.errorBorder
+                    : action.hovered ? fieldTheme.borderInteractive : fieldTheme.borderStrong
+        }
+
+        HoverHandler {
+            enabled: action.enabled
+            cursorShape: Qt.PointingHandCursor
+        }
+
+        contentItem: Text {
+            text: action.text
+            textFormat: Text.PlainText
+            color: !action.enabled ? fieldTheme.textMuted
+                : action.visualRole === "primary" ? fieldTheme.textOnAccent
+                : action.visualRole === "danger" ? fieldTheme.error
+                : fieldTheme.text
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+
+    component OnboardingBackButton: OnboardingButton {
+        visualRole: "navigation"
+        text: "← Back"
+        Layout.fillWidth: false
+        Layout.alignment: Qt.AlignLeft
+        Layout.preferredHeight: 36
+    }
+
+    // One cinematic reveal per view instance.
+    property real startupBackgroundOpacity: 0
+    property real startupContentOpacity: 0
+    property bool startupComplete: false
+    property bool startupStarted: false
+    property bool startupViewReady: false
+
+    readonly property bool startupPresentationReady:
+        visible && width > 0 && height > 0
+
+    onStartupPresentationReadyChanged: beginStartupReveal()
+
+    function beginStartupReveal() {
+        if (!startupViewReady || startupStarted ||
+            !startupPresentationReady)
+            return
+
+        if (onboardingHero.status !== Image.Ready &&
+            onboardingHero.status !== Image.Error)
+            return
+
+        if (!startupPresentationTimer.running)
+            startupPresentationTimer.start()
+    }
+
+    Timer {
+        id: startupPresentationTimer
+        interval: 250
+        repeat: false
+
+        onTriggered: {
+            if (!root.startupPresentationReady ||
+                root.startupStarted)
+                return
+
+            root.startupStarted = true
+            startupReveal.start()
+        }
+    }
+
+    Timer {
+        interval: 8000
+        running: root.startupViewReady && !root.startupComplete
+        repeat: false
+
+        onTriggered: {
+            startupPresentationTimer.stop()
+            startupReveal.stop()
+            root.startupStarted = true
+            root.startupBackgroundOpacity = 1
+            root.startupContentOpacity = 1
+            root.startupComplete = true
+        }
+    }
+
+    SequentialAnimation {
+        id: startupReveal
+
+        NumberAnimation {
+            target: root
+            property: "startupBackgroundOpacity"
+            to: 1
+            duration: 1000
+            easing.type: Easing.OutCubic
+        }
+
+        NumberAnimation {
+            target: root
+            property: "startupContentOpacity"
+            to: 1
+            duration: 1000
+            easing.type: Easing.InOutCubic
+        }
+
+        ScriptAction {
+            script: root.startupComplete = true
+        }
+    }
 
 
     Shortcut {
@@ -1229,105 +1702,28 @@ Rectangle {
         return /^[A-Za-z0-9_-]+$/.test(name)
     }
 
-    // LEZ account addresses are Base58-encoded 32-byte identifiers.
-    // Keep the backend and approval identity in lowercase hexadecimal.
+    function shortAccount(accountId) {
+        if (!accountId ||
+            accountId.length === 0)
+            return "No account"
+
+        if (accountId.length <= 16)
+            return accountId
+
+        return accountId.substring(0, 8)
+            + "..."
+            + accountId.substring(
+                accountId.length - 6)
+    }
+
+    // LEZ account address text (LEZ v0.4.1 AccountId Display/FromStr, as in
+    // the official wallet and CLI): Base58, Bitcoin alphabet, one '1' per
+    // leading zero byte, exactly 32 bytes. Field keeps 64 lowercase hex
+    // internally; these convert only for display, copying and input. The
+    // backend decodes input independently (AccountAddressCodec.h) and the
+    // prepared request must match both.
     readonly property string base58Alphabet:
         "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-
-    // Canonical Base58 address of a public account identifier.
-    function publicAddress(accountId) {
-        return base58FromAccountHex(accountId) || (accountId || "")
-    }
-
-
-    // Account identifiers show and copy as canonical Base58 (display only).
-    function accountAddress(accountId, accountKind) {
-        return publicAddress(accountId)
-    }
-
-    // Public account readiness from the backend, used only when it belongs
-    // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
-    // not that it does not, so the states are checking, ready and
-    // unable_to_verify; nothing is ever shown as absent.
-    readonly property var accountReadiness: {
-        if (!backend || !backend.accountReadinessJson)
-            return null
-        try {
-            var value = JSON.parse(backend.accountReadinessJson)
-            return value && value.storagePath === backend.storagePath
-                && value.accounts && typeof value.accounts === "object"
-                ? value : null
-        } catch (error) {
-            return null
-        }
-    }
-
-    // {state, code} for a public account of the open wallet, else null.
-    function readinessFor(accountId, accountKind) {
-        if (accountKind !== "public" || !accountReadiness || !accountId)
-            return null
-        var entry = accountReadiness.accounts[String(accountId).toLowerCase()]
-        if (!entry || ["checking", "ready", "unable_to_verify"].indexOf(entry.state) < 0)
-            return null
-        return entry
-    }
-
-    function readinessLabel(entry) {
-        if (!entry)
-            return ""
-        if (entry.state === "ready")
-            return "Ready"
-        if (entry.state === "checking")
-            return "Checking…"
-        return "Unable to verify"
-    }
-
-    function activityDetail(entry) {
-        var detail = "#" + entry.requestId + " · "
-        if (entry.kind === "public_program_proposal")
-            detail += "Testimonial publication"
-        else if (entry.kind === "token_initialize_holding")
-            detail += "Initialize token holding · definition "
-                + entry.tokenDefinitionId.substring(0, 10) + "…"
-        else if (entry.kind === "token_transfer")
-            detail += "Send token · " + root.le16ToDecimal(entry.amountLe16Hex)
-                + " raw units · definition "
-                + entry.tokenDefinitionId.substring(0, 10) + "…"
-                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
-        else
-            detail += root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
-                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
-        if (entry.txHash.length)
-            detail += " · tx " + entry.txHash.substring(0, 10) + "…"
-        return detail
-    }
-
-    // Native amounts. The candidate follows the official LEZ Wallet
-    // (logos-execution-zone-wallet-ui src/qml/Units.js): one token is 10^9
-    // base units under the placeholder symbol "TestToken". Main showed exact
-    // base units labelled "LEZ". Both are kept: nativeAmountStyle selects
-    // ("tokens" = candidate, the default; "base_units" = main).
-    property string nativeAmountStyle: "tokens"
-    readonly property int tokenDecimals: 9
-    readonly property string tokenSymbol: nativeAmountStyle === "tokens" ? "TestToken" : "base units"
-    function formatTokenPlain(value) {
-        if (!isDecimalString(value))
-            return "—"
-        if (nativeAmountStyle === "base_units")
-            return groupDigits(value)
-        var digits = stripLeadingZeros(value)
-        while (digits.length <= tokenDecimals)
-            digits = "0" + digits
-        var whole = digits.substring(0, digits.length - tokenDecimals)
-        var fraction = digits.substring(digits.length - tokenDecimals).replace(/0+$/, "")
-        return groupDigits(whole) + (fraction.length ? "." + fraction : "")
-    }
-
-    // Base units -> "1234.5": ungrouped, for putting back into the amount field.
-    function baseUnitsToTokenText(value) {
-        var plain = formatTokenPlain(value)
-        return plain === "—" ? "" : plain.replace(/,/g, "")
-    }
 
     function base58FromAccountHex(hex) {
         if (typeof hex !== "string" || !/^[0-9a-fA-F]{64}$/.test(hex))
@@ -1398,29 +1794,6 @@ Rectangle {
     // Typed or pasted public recipient (64 hex either case, Base58, or the
     // upstream CLI's "Public/<base58>") as the internal lowercase hex, or ""
     // when it is not a valid address. "Private/..." is refused.
-    // Fungible tokens (read-only). A balance is shown only for a verified
-    // token program and an initialized holding, so "0" is a verified zero;
-    // every other state shows a reason and never a number. Tokens tracked in
-    // another zone are dropped here.
-    readonly property var trackedTokens: {
-        if (!root.backend || !root.backend.trackedAssetsJson)
-            return []
-        try {
-            var items = JSON.parse(root.backend.trackedAssetsJson)
-            return Array.isArray(items)
-                ? items.filter(function(item) { return item.state !== "other_zone" })
-                : []
-        } catch (error) {
-            return []
-        }
-    }
-
-    function refreshTokens() {
-        if (root.backend && root.backend.refreshTrackedAssets &&
-            root.liveAccountKind === "public")
-            root.backend.refreshTrackedAssets()
-    }
-
     function accountIdFromAddress(text) {
         var value = typeof text === "string" ? text.trim() : ""
         if (value.indexOf("Public/") === 0)
@@ -1430,18 +1803,52 @@ Rectangle {
         return accountHexFromBase58(value)
     }
 
-    function shortAccount(accountId) {
-        if (!accountId ||
-            accountId.length === 0)
-            return "No account"
+    // Canonical Base58 address of a public account identifier.
+    function publicAddress(accountId) {
+        return base58FromAccountHex(accountId) || (accountId || "")
+    }
 
-        if (accountId.length <= 16)
-            return accountId
+    // Account identifiers of either kind show and copy as canonical Base58,
+    // as upstream does for public and private AccountIds (display only).
+    function accountAddress(accountId, accountKind) {
+        return publicAddress(accountId)
+    }
 
-        return accountId.substring(0, 8)
-            + "..."
-            + accountId.substring(
-                accountId.length - 6)
+    // Public account readiness from the backend, used only when it belongs
+    // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
+    // not that it does not, so the states are checking, ready and
+    // unable_to_verify; nothing is ever shown as absent.
+    readonly property var accountReadiness: {
+        if (!backend || !backend.accountReadinessJson)
+            return null
+        try {
+            var value = JSON.parse(backend.accountReadinessJson)
+            return value && value.storagePath === backend.storagePath
+                && value.accounts && typeof value.accounts === "object"
+                ? value : null
+        } catch (error) {
+            return null
+        }
+    }
+
+    // {state, code} for a public account of the open wallet, else null.
+    function readinessFor(accountId, accountKind) {
+        if (accountKind !== "public" || !accountReadiness || !accountId)
+            return null
+        var entry = accountReadiness.accounts[String(accountId).toLowerCase()]
+        if (!entry || ["checking", "ready", "unable_to_verify"].indexOf(entry.state) < 0)
+            return null
+        return entry
+    }
+
+    function readinessLabel(entry) {
+        if (!entry)
+            return ""
+        if (entry.state === "ready")
+            return "Ready"
+        if (entry.state === "checking")
+            return "Checking…"
+        return "Unable to verify"
     }
 
     function accountKindLabel() {
@@ -1475,18 +1882,15 @@ Rectangle {
 
     onPrivacyModeChanged: {
         if (privacyMode) {
-            connectedAppsOpen = false
-            accountMenu.close()
             walletMenu.close()
+            accountMenu.close()
             accountManager.close()
-            // Keyboard focus leaves the hidden controls for the toggle.
-            privacyButton.forceActiveFocus(Qt.OtherFocusReason)
         }
     }
 
     onStoragePathChanged: {
-        accountMenu.close()
         walletMenu.close()
+        accountMenu.close()
         accountManager.close()
     }
 
@@ -1496,10 +1900,11 @@ Rectangle {
     }
 
     function refreshApprovals() {
+        if (backend && root.walletState === "open" && !root.privacyMode)
+            backend.refreshConnections()
+
         if (backend && !backend.approvalBusy)
             backend.refreshApprovals()
-        if (backend && !backend.connectionBusy)
-            backend.refreshConnections()
     }
 
     function refreshExecutionAvailability() {
@@ -1559,31 +1964,6 @@ Rectangle {
         parseActivity(backend && backend.walletTransactionsJson
             ? backend.walletTransactionsJson : "[]")
 
-    // Saved, not yet submitted wallet requests of the selected account.
-    readonly property int pendingRequestCount: {
-        var account = liveAccountId.toLowerCase()
-        if (!account.length)
-            return 0
-        var n = 0
-        for (var i = 0; i < activityEntries.length; ++i) {
-            var entry = activityEntries[i]
-            if (entry && entry.outcome === "pending"
-                    && String(entry.accountId).toLowerCase() === account)
-                n++
-        }
-        return n
-    }
-
-    function openSendDialog() {
-        if (!liveAccountId.length)
-            return
-        sendDialog.accountId = liveAccountId
-        sendDialog.accountKind = liveAccountKind
-        sendDialog.open()
-        if (backend)
-            backend.refreshPendingWalletTransactions()
-    }
-
     function parseActivity(raw) {
         try {
             var list = JSON.parse(raw)
@@ -1604,7 +1984,9 @@ Rectangle {
         // own verification of the chain, and says nothing about success.
         case "included": return "Reported included by sequencer · outcome not verified"
         case "failed": return "Not sent"
-        case "rejected": return "Rejected"
+        // Activity lists only wallet requests, which become Rejected only by
+        // an explicit cancellation in this wallet (cancelWalletPending).
+        case "rejected": return "Canceled · never sent"
         case "indeterminate": return "Unknown outcome · do not resend"
         }
         return "Unknown state"
@@ -1618,6 +2000,26 @@ Rectangle {
         if (outcome === "included")
             return root.cyan
         return root.primary
+    }
+
+    function activityDetail(entry) {
+        var detail = "#" + entry.requestId + " · "
+        if (entry.kind === "public_program_proposal")
+            detail += "Testimonial publication"
+        else if (entry.kind === "token_initialize_holding")
+            detail += "Initialize token holding · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+        else if (entry.kind === "token_transfer")
+            detail += "Send token · " + root.le16ToDecimal(entry.amountLe16Hex)
+                + " raw units · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        else
+            detail += root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        if (entry.txHash.length)
+            detail += " · tx " + entry.txHash.substring(0, 10) + "…"
+        return detail
     }
 
     // Little-endian u128 hex to a decimal string without floating point.
@@ -1646,9 +2048,13 @@ Rectangle {
     }
 
     // Exact display helpers for base-unit integers held as decimal strings.
-    // No floating point: LEZ amounts are u128 and exceed 2^53. Upstream
-    // defines no decimal scale for the native token, so amounts are shown as
-    // grouped integers in base units rather than converted to a guessed unit.
+    // No floating point: LEZ amounts are u128 and exceed 2^53. The protocol
+    // and CLI publish no denomination; the official LEZ Wallet
+    // (logos-execution-zone-wallet-ui src/qml/Units.js) shows one token as
+    // 10^9 base units under the placeholder symbol "TestToken", and Field
+    // follows it. Base units stay the only internal and wire representation.
+    readonly property int tokenDecimals: 9
+    readonly property string tokenSymbol: "TestToken"
     function isDecimalString(value) {
         return typeof value === "string" && /^[0-9]+$/.test(value)
     }
@@ -1696,18 +2102,28 @@ Rectangle {
         return x === y ? 0 : (x < y ? -1 : 1)
     }
 
-    // Amount with its unit, in the selected native amount style.
-    function formatBaseUnits(value) {
-        return isDecimalString(value) ? formatTokenPlain(value) + " " + tokenSymbol : "—"
+    // Base units -> "1,234.5" (grouped whole part, fraction trimmed), exact.
+    function formatTokenPlain(value) {
+        if (!isDecimalString(value))
+            return "—"
+        var digits = stripLeadingZeros(value)
+        while (digits.length <= tokenDecimals)
+            digits = "0" + digits
+        var whole = digits.substring(0, digits.length - tokenDecimals)
+        var fraction = digits.substring(digits.length - tokenDecimals).replace(/0+$/, "")
+        return groupDigits(whole) + (fraction.length ? "." + fraction : "")
     }
 
-    // Amount text typed by the user -> base-unit digits, exact; "" for
-    // malformed input. "tokens": up to tokenDecimals fractional digits
-    // (refused, never truncated). "base_units": whole base units only.
+    // Base units -> "1234.5": ungrouped, for putting back into the amount field.
+    function baseUnitsToTokenText(value) {
+        var plain = formatTokenPlain(value)
+        return plain === "—" ? "" : plain.replace(/,/g, "")
+    }
+
+    // "1234.5" tokens -> base-unit digits, exact; "" for malformed input or
+    // more than tokenDecimals fractional digits (refused, never truncated).
     function tokensToBaseUnits(text) {
         var t = typeof text === "string" ? text.trim() : ""
-        if (nativeAmountStyle === "base_units")
-            return /^[0-9]+$/.test(t) ? t : ""
         var m = /^([0-9]*)(?:\.([0-9]*))?$/.exec(t)
         if (!m || (m[1].length === 0 && (m[2] || "").length === 0))
             return ""
@@ -1718,6 +2134,109 @@ Rectangle {
             fraction += "0"
         return stripLeadingZeros((m[1].length ? m[1] : "0") + fraction)
     }
+
+    function formatBaseUnits(value) {
+        return isDecimalString(value) ? formatTokenPlain(value) + " " + tokenSymbol : "—"
+    }
+
+    // a - b for decimal strings with a >= b; "" otherwise. Exact.
+    function subtractDecimal(a, b) {
+        var order = compareDecimal(a, b)
+        if (order === null || order < 0)
+            return ""
+        var x = stripLeadingZeros(a)
+        var y = stripLeadingZeros(b)
+        var result = ""
+        var borrow = 0
+        for (var i = x.length - 1, j = y.length - 1; i >= 0; --i, --j) {
+            var d = (x.charCodeAt(i) - 48) - borrow - (j >= 0 ? y.charCodeAt(j) - 48 : 0)
+            borrow = d < 0 ? 1 : 0
+            result = String(d < 0 ? d + 10 : d) + result
+        }
+        return stripLeadingZeros(result)
+    }
+
+    // The largest tip LEZ accepts (u64 base units).
+    readonly property string maxTipBaseUnits: "18446744073709551615"
+
+    // Tip text in TestToken -> base units; "0" when empty, "" when invalid
+    // (malformed, more than tokenDecimals digits, or above a u64).
+    function tipTextToBaseUnits(text) {
+        var t = typeof text === "string" ? text.trim() : ""
+        if (!t.length)
+            return "0"
+        var base = tokensToBaseUnits(t)
+        if (!base.length || compareDecimal(base, maxTipBaseUnits) === 1)
+            return ""
+        return base
+    }
+
+    // Every cost of a reviewed transaction, without implying guarantees the
+    // network does not make. `review` is the validated fee review, `amount`
+    // the base units moved ("0" for none), `balance` the payer's balance.
+    // Public fee: max_fee is an enforceable cap; admission holds a reserve
+    // at the fee state of inclusion and refunds what is not charged.
+    // Private fee: the reserve is not a maximum; LEZ prices it again when it
+    // submits, and the surplus returns privately.
+    function feeBreakdownText(review, amount, balance) {
+        if (!review || !isDecimalString(amount))
+            return ""
+        var isPrivate = review.kind === "private"
+        var lines = []
+        lines.push("Transaction amount · "
+            + (stripLeadingZeros(amount) === "0" ? "none" : formatBaseUnits(amount)))
+        // Public Send reviewed without signing (main): no estimate exists,
+        // and the maximum the user approved is the enforced limit.
+        if (review.estimateUnavailable === true && review.kind === "public") {
+            lines.push("Estimated network fee · Not available (LEZ can only estimate this fee"
+                + " by signing; nothing is signed until you confirm)")
+            lines.push("Tip · none")
+            lines.push("Fee limit (enforced) · " + formatBaseUnits(review.maxCharge)
+                + " (the fee charged can never exceed this; if the network needs more, nothing is sent)")
+            lines.push("Maximum debit · " + formatBaseUnits(addDecimal(amount, review.maxCharge))
+                + " (amount plus the fee limit)")
+            lines.push("Available balance · " + formatBaseUnits(balance))
+            lines.push("The transaction is sent with this fee limit. If the network needs more,"
+                + " nothing is sent and you review again.")
+            return lines.join("\n")
+        }
+        lines.push("Estimated network fee · " + formatBaseUnits(review.feeAtHead)
+            + " (includes the tip; at the fee state of block " + (review.height || "unknown") + ")")
+        lines.push("Tip · " + formatBaseUnits(review.tip)
+            + (stripLeadingZeros(review.tip || "0") === "0" ? " (none)" : " (paid to the block producer)"))
+        if (isPrivate) {
+            var refund = subtractDecimal(review.maxCharge, review.feeAtHead)
+            lines.push("Temporary reserve · " + formatBaseUnits(review.maxCharge)
+                + " (not a maximum fee: LEZ prices the reserve again when it submits,"
+                + " so the fee charged can differ from this review)")
+            if (refund.length)
+                lines.push("Potential refund · about " + formatBaseUnits(refund)
+                    + ", returned privately to your account")
+            lines.push("Total estimated debit · " + formatBaseUnits(addDecimal(amount, review.feeAtHead)))
+            lines.push("Amount plus reserve · " + formatBaseUnits(addDecimal(amount, review.maxCharge))
+                + " (what your private balance must cover)")
+            lines.push("Maximum debit · not enforceable for private fees")
+        } else {
+            lines.push("Enforceable maximum fee · " + formatBaseUnits(review.maxCharge)
+                + " (LEZ never charges more)")
+            if (isDecimalString(review.reserveAtHead || "")) {
+                var held = subtractDecimal(review.reserveAtHead, review.feeAtHead)
+                lines.push("Temporary hold · " + formatBaseUnits(review.reserveAtHead)
+                    + " at current fees, never above the maximum"
+                    + (held.length ? "; about " + formatBaseUnits(held) + " of it is refunded" : ""))
+            }
+            lines.push("Total estimated debit · " + formatBaseUnits(addDecimal(amount, review.feeAtHead)))
+            lines.push("Maximum debit · " + formatBaseUnits(addDecimal(amount, review.maxCharge)))
+        }
+        lines.push("Available balance · " + formatBaseUnits(balance))
+        lines.push(isPrivate
+            ? "A final simulation runs before sending, but it does not guarantee the fee"
+              + " charged. Any difference from this review is reported after submission."
+            : "A final simulation runs before sending. If the fee terms would exceed or"
+              + " differ from this review, nothing is sent and you review again.")
+        return lines.join("\n")
+    }
+
 
     readonly property var remoteActivity: {
         if (!root.backend ||
@@ -1753,14 +2272,14 @@ Rectangle {
                     ? "Incoming intent" : "Outgoing intent"
 
             var fee = "Network fee: " +
-                      root.formatBaseUnits(observation.receipt.chargedFee)
+                      observation.receipt.chargedFee + " raw units"
 
             if (transfer.feePayerOwned === true)
                 fee += " (wallet payer)"
             else if (transfer.feePayerOwned === false)
                 fee += " (external payer)"
 
-            return label + " · " + root.formatBaseUnits(transfer.rawAmount) + "\n" +
+            return label + " · " + transfer.rawAmount + " raw units\n" +
                    "Execution: " + observation.receipt.outcome +
                    " · Credit delivery unverified\n" + fee
         }
@@ -1794,15 +2313,32 @@ Rectangle {
     // on every execution whatever the UI shows.
     readonly property bool submissionEnabled:
         !!(backend && backend.walletExecutionAvailable === true)
-    // Shielding needs its own explicit capability on top of submission.
+    // Release route policy reported by the backend (ReleaseRoutes.h). A
+    // missing or unreadable policy keeps every gated route off.
+    readonly property var releaseRoutes: {
+        try {
+            var parsed = backend && backend.releaseRoutesJson
+                ? JSON.parse(backend.releaseRoutesJson) : null
+            return parsed && typeof parsed === "object" ? parsed : ({})
+        } catch (e) { return ({}) }
+    }
+    readonly property bool tokenInitializationReleased: releaseRoutes.tokenInitialization === true
+    readonly property bool tokenTransferReleased: releaseRoutes.tokenTransfer === true
+    readonly property bool foreignPrivateTransferReleased: releaseRoutes.foreignPrivateTransfer === true
+    readonly property string releaseRouteOffText:
+        "Off in this release: this route has not been verified live on signed LEZ Core 0.8.1."
+    readonly property bool externalFirstCreditAvailable:
+        !!(backend && backend.walletExternalFirstCreditAvailable === true)
+
     readonly property bool shieldingSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletShieldingAvailable === true)
-    // Owned private -> owned private, and deshielding (owned private -> owned
-    // public), each need their own explicit capability on top of submission.
+    // Owned private -> owned private (fee paid privately inside the proof).
     readonly property bool privateTransferSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletPrivateTransferAvailable === true)
+    // Owned private -> owned public (deshielding; fee paid privately inside
+    // the proof, the recipient and amount become public).
     readonly property bool deshieldingSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletDeshieldingAvailable === true)
@@ -1812,7 +2348,29 @@ Rectangle {
 
     // Plain explanation for a core refusal, fee-preview refusal or
     // execution blocker code. The code is kept for support.
-    function executionCodeText(code) {
+    // An unknown outcome: the transaction may or may not have been sent.
+    // Never says that nothing was sent, whatever the code.
+    function unknownOutcomeCodeText(code) {
+        var text
+        switch (code) {
+        case "submitted_fee_mismatch":
+            text = "LEZ accepted the transaction with a fee that differs from your review."; break
+        case "persistence_failed":
+            text = "The wallet could not save this request's state."; break
+        case "generic_result_invalid":
+        case "generic_result_secrets_missing":
+        case "generic_result_secrets_unexpected":
+            text = "LEZ returned a transaction result that could not be verified."; break
+        case "request_quarantined":
+            text = "A transaction with an unknown outcome is unresolved."; break
+        default:
+            text = "The outcome could not be verified."
+        }
+        return text + " The transaction may or may not have been sent. Do not resend."
+            + (code ? " (" + code + ")" : "")
+    }
+
+    function executionCodeText(code, unsignedPublicRoute) {
         var text = ""
         switch (code) {
         case "submission_disabled":
@@ -1834,8 +2392,8 @@ Rectangle {
         case "testnet_zone_unverified":
         case "testnet_pin_unavailable":
             text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
-        case "fee_policy_unapproved":
-            text = "Sending stays off: this build has no fee review for this route."; break
+        case "fee_route_unsupported":
+            text = "This wallet cannot review fees for this kind of transaction, so it cannot be sent. Nothing was sent."; break
         case "execution_status_unavailable":
             text = "Field Wallet could not confirm that sending is allowed, so it stays off."; break
         case "wallet_not_open":
@@ -1851,6 +2409,8 @@ Rectangle {
             text = "Prepare the transaction again before confirming."; break
         case "fee_review_required":
             text = "Review the fee before confirming."; break
+        case "fee_state_regressed":
+            text = "The network's fee state is behind the one you reviewed. Nothing was sent. Review the fee again."; break
         case "fee_review_changed":
         case "fee_exceeds_review":
         case "fee_kind_changed":
@@ -1859,14 +2419,36 @@ Rectangle {
         case "fee_refund_changed":
         case "fee_gas_limit_changed":
             text = "The fee changed since your review. Nothing was sent. Review the fee again."; break
-        case "fee_state_regressed":
-            text = "The network's fee data is older than your review, so the fee could not be confirmed as current. Nothing was sent. Review the fee again."; break
-        case "fee_review_cap_below_reserve":
-            text = "The network fee is now above the maximum fee you approved. Nothing was sent. Review the fee again to see and approve the current fee."; break
+        case "fee_tip_invalid":
+            text = "Enter a tip of at most 9 decimals, or leave it empty for no tip."; break
+        case "first_credit_unsupported":
+            text = "Official LEZ Core 0.8.1 cannot send a first credit to an external public account. Nothing was sent."; break
+        case "public_recipient_unverified":
+            text = "The recipient could not be verified as an initialized public account or an eligible account owned by this wallet. Nothing was sent."; break
+        case "recipient_not_admitted":
+            text = "This public account has not received funds on chain yet, so it cannot receive funds from a private account. Nothing was sent."; break
+        case "private_sync_stale":
+            text = "This wallet is not synchronized with the chain. Refresh balances, then review again. Nothing was sent."; break
+        case "private_accounts_unverified":
+            text = "The private accounts could not be verified in this wallet. Nothing was sent."; break
         case "insufficient_balance_for_fee":
         case "fee_review_insufficient_funds":
         case "fee_review_payer_cannot_fund":
-            text = "Your balance does not cover the amount plus the maximum fee. Nothing was sent."; break
+            text = "Your balance does not cover the amount plus the fee (the maximum fee, or for a private send the fee reserve). Nothing was sent."; break
+        case "fee_review_cap_below_reserve":
+            text = unsignedPublicRoute === true
+                ? "The network fee is now above the maximum fee you approved. Nothing was sent. Review the fee again to see and approve the current fee."
+                : "The maximum fee LEZ proposed is below the network's current fee reserve, so the transfer would not be accepted. Nothing was sent. Review the fee again."; break
+        case "public_review_requires_user_maximum":
+            text = "Public sends are reviewed with a maximum fee you choose; nothing is simulated or signed before you confirm."; break
+        case "fee_maximum_invalid":
+            text = "Enter the maximum fee you approve in " + root.tokenSymbol + ", greater than zero, with at most "
+                + root.tokenDecimals + " decimal places."; break
+        case "approved_maximum_required":
+        case "approved_maximum_mismatch":
+            text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
+        case "fee_state_unavailable":
+            text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "balance_unavailable":
             text = "Your balance could not be read, so nothing was sent."; break
         case "amount_overflow":
@@ -1874,9 +2456,10 @@ Rectangle {
         case "fee_preview_route_unsupported":
             text = "Fee previews are only available for public transfers from a public account."; break
         case "fee_kind_unsupported":
-        case "fee_tip_unsupported":
+        case "fee_tip_mismatch":
         case "fee_payer_mismatch":
-            text = "LEZ proposed a fee this wallet does not accept: only a public, zero-tip fee paid by your account. Nothing was sent."; break
+        case "fee_refund_unsupported":
+            text = "LEZ proposed a fee that does not match this transaction: the fee must be paid by your account, of the kind this route uses, with exactly the tip you chose. Nothing was sent."; break
         case "fee_state_height_unavailable":
         case "fee_reserve_inconsistent":
         case "fee_invalid":
@@ -1886,21 +2469,10 @@ Rectangle {
         case "fee_review_invalid_payload":
         case "fee_review_missing_report":
             text = "LEZ returned an incomplete or inconsistent fee. Nothing was sent."; break
-        case "public_review_requires_user_maximum":
-            text = "Public sends are reviewed with a maximum fee you choose; nothing is simulated or signed before you confirm."; break
-        case "fee_maximum_invalid":
-            text = root.nativeAmountStyle === "tokens"
-                ? "Enter the maximum fee you approve in " + root.tokenSymbol + ", greater than zero, with at most " + root.tokenDecimals + " decimal places."
-                : "Enter the maximum fee you approve as a whole number of base units greater than zero."; break
-        case "approved_maximum_required":
-        case "approved_maximum_mismatch":
-            text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
-        case "fee_state_unavailable":
-            text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "fee_review_would_revert":
             text = "The simulation shows this transfer would fail. Nothing was sent."; break
         case "fee_review_public_actor_not_admitted":
-            text = "The simulation shows that a public account in this transfer has not been admitted on chain, so it would fail. Nothing was sent."; break
+            text = "The simulation shows that a public account involved in this transaction has not been admitted on chain. Nothing was sent. If an account has never received funds, a first credit that carries its initial-key evidence (from a compatible sender, or from the wallet that holds it) may resolve this."; break
         case "fee_review_account_not_found":
         case "fee_review_key_not_found":
             text = "LEZ could not find this account or its signing key. Nothing was sent."; break
@@ -1933,7 +2505,7 @@ Rectangle {
         case "execution_route_unsupported":
         case "account_kind_mismatch":
         case "transaction_origin_mismatch":
-            text = "Only public transfers prepared and signed by this wallet can be sent."; break
+            text = "Only supported transfers prepared and signed by this wallet can be sent."; break
         case "persistence_failed":
             text = "The wallet could not save this request's state. Do not resend. Restart Field Wallet and check Activity."; break
         case "execution_failed":
@@ -1948,14 +2520,6 @@ Rectangle {
         case "fee_review_has_tx_hash":
         case "fee_review_not_dry_run":
             text = "The outcome could not be verified. The transaction may or may not have been sent. Do not resend."; break
-        case "wallet_context_changed":
-            text = "The wallet or network changed since this list was shown. Nothing was changed; review the list again."; break
-        case "app_not_connected":
-            text = "This app is no longer connected."; break
-        case "permission_revocation_not_saved":
-            text = "The disconnect could not be saved. All app access is blocked until Field Wallet restarts; disconnect the app again after restarting."; break
-        case "permission_update_failed":
-            text = "App access could not be updated. Nothing was changed."; break
         default:
             text = "The request was refused."
         }
@@ -1973,16 +2537,16 @@ Rectangle {
 
     // Mirrors the core's execution eligibility policy
     // (execution_eligibility.h): only wallet-originated, software-signed
-    // public-to-public transfers can ever be executed, and only while
-    // submission is enabled. Provider (dApp) approvals, Keycard signing and
-    // private routes are never offered as executable.
-    // Wallet-owned, software-signed sends from a public account, or from a
-    // private account to another of this wallet's own accounts (the route is
-    // then checked on the prepared request). Provider requests never execute.
+    // transfers from a public account, or from a private account to another
+    // owned private account or to an owned public account (deshielding), can
+    // be executed, and only while submission is
+    // enabled. Provider public transfers additionally require the explicit
+    // core capability; Keycard execution is not enabled.
     function executionPolicyAllows(origin, kind, signingSource) {
-        return origin === "wallet"
-            && (kind === "public" || kind === "private")
-            && signingSource === "software"
+        return signingSource === "software" && (
+            (origin === "wallet" && (kind === "public" || kind === "private")) ||
+            (origin === "provider" && kind === "public" &&
+                !!(backend && backend.walletProviderTransferAvailable === true)))
     }
 
     function executionRouteSupported(origin, kind, signingSource) {
@@ -1990,14 +2554,73 @@ Rectangle {
             && executionPolicyAllows(origin, kind, signingSource)
     }
 
-    // The approval dialog shows provider requests, which the policy never
-    // executes, so it offers Reject only.
-    readonly property bool approvalExecutable:
+    // Only an explicitly advertised provider route with a bound fee review
+    // can be confirmed; the core independently revalidates authority.
+
+    readonly property bool publicProgramApproval:
+        !!activeApproval && activeApproval.type === "public_program_proposal"
+
+    readonly property bool testimonialProgramRequest:
+        publicProgramApproval && activeApproval.publicProgramId ===
+            "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
+
+    readonly property bool providerReviewCandidate:
         !!activeApproval
-        && executionRouteSupported(
-            "provider",
-            activeApproval.kind,
-            approvalIsKeycard ? "keycard" : "software")
+        && activeApproval.type === "public_native_transfer"
+        && activeApproval.accountKind === "public"
+        && !approvalIsKeycard
+
+    readonly property var providerFeeReview: {
+        if (!approvalVisible || !providerReviewCandidate || !backend ||
+                !backend.approvalFeeReviewJson)
+            return null
+
+        try {
+            var r = JSON.parse(backend.approvalFeeReviewJson)
+            var a = activeApproval
+
+            if (r.ok !== true || r.origin !== "provider"
+                    || r.requestId !== String(a.requestId)
+                    || r.moduleName !== a.moduleName
+                    || r.moduleInstance !== String(a.moduleInstance || "")
+                    || r.accountId !== a.accountId
+                    || r.destinationAccountId !== a.destinationAccountId
+                    || r.amountLe16Hex !== a.amountLe16Hex
+                    || !zoneBinding
+                    || r.zoneId !== zoneBinding.zoneId)
+                return null
+
+            var f = r.feeReview
+            var decimal = /^(0|[1-9][0-9]*)$/
+
+            if (typeof r.confirmationToken !== "string"
+                    || !/^[0-9a-f]{32}$/.test(r.confirmationToken)
+                    || /^0+$/.test(r.confirmationToken)
+                    || !f || f.kind !== "public"
+                    || f.maxChargeEnforceable !== true
+                    || typeof f.maxCharge !== "string"
+                    || typeof f.feeAtHead !== "string"
+                    || typeof f.tip !== "string"
+                    || typeof f.payer !== "string"
+                    || !decimal.test(f.maxCharge)
+                    || !decimal.test(f.feeAtHead)
+                    || !decimal.test(f.tip)
+                    || !f.payer.length
+                    || compareDecimal(f.feeAtHead, f.maxCharge) === 1)
+                return null
+
+            f.confirmationToken = r.confirmationToken
+            return f
+        } catch (error) {
+            return null
+        }
+    }
+
+    readonly property bool approvalExecutable:
+        !!activeApproval && providerReviewCandidate && !!providerFeeReview
+        && providerFeeReview.tip === providerApprovalTip.text
+        && executionRouteSupported("provider", "public", "software")
+        && !approvalBusy && !executionUnsafe && !syncIncomplete && walletState === "open"
 
     readonly property bool executionUnsafe:
         !!(backend && backend.walletExecutionUnsafe)
@@ -2036,11 +2659,7 @@ Rectangle {
     Connections {
         target: root.backend
         ignoreUnknownSignals: true
-        function onAccountIdChanged() {
-            Qt.callLater(root.refreshActivity)
-            Qt.callLater(root.refreshTokens)
-        }
-        function onAccountsLoadedChanged() { Qt.callLater(root.refreshTokens) }
+        function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
         function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
     }
 
@@ -2067,7 +2686,7 @@ Rectangle {
 
         onTriggered: {
             root.refreshApprovals()
-            if (sendDialog.visible)
+            if (sendDialog.visible || tokenDialog.visible)
                 root.refreshExecutionAvailability()
         }
     }
@@ -2089,18 +2708,13 @@ Rectangle {
         }
     }
 
-
     readonly property color panel: fieldTheme.surface
     readonly property color dashboardPanel: fieldTheme.surfaceTranslucent
-
     readonly property color line: fieldTheme.border
-
     readonly property color primary: fieldTheme.text
-
-    readonly property color secondary: fieldTheme.secondary
-
+    readonly property color secondary: fieldTheme.textTertiary
     readonly property color cyan: fieldTheme.accent
-    readonly property color violet: fieldTheme.violet
+    readonly property color violet: fieldTheme.notification
 
     Image {
         id: openWalletHero
@@ -2119,9 +2733,206 @@ Rectangle {
     Rectangle {
         visible: root.walletState === "open" || root.showKeycardDetails
         anchors.fill: parent
-        color: "#9A080B0F"
+        color: fieldTheme.scrim
     }
 
+
+    // Explicit delegates: host Qt styles must never supply light hover fills.
+    component FieldMenu: Menu {
+        padding: 5
+        background: Rectangle {
+            radius: 10
+            color: root.panel
+            border.width: 1
+            border.color: root.line
+        }
+    }
+
+    component FieldMenuItem: MenuItem {
+        id: entry
+        // Long labels (account names) wrap instead of eliding in menus, so
+        // the full name is always readable there.
+        property bool wrapLabel: false
+        Accessible.name: text
+        hoverEnabled: true
+        leftPadding: entry.checkable ? 32 : 12
+        rightPadding: 12
+        topPadding: 10
+        bottomPadding: 10
+        background: Rectangle {
+            implicitHeight: 36
+            radius: 6
+            color: !entry.enabled ? "transparent"
+                : entry.down ? fieldTheme.pressed
+                : entry.highlighted || entry.hovered || entry.activeFocus
+                    ? fieldTheme.hover : "transparent"
+            border.width: entry.enabled && entry.activeFocus ? 1 : 0
+            border.color: root.cyan
+        }
+        contentItem: Text {
+            text: entry.text
+            color: entry.enabled ? root.primary : root.secondary
+            font: entry.font
+            textFormat: Text.PlainText
+            elide: entry.wrapLabel ? Text.ElideNone : Text.ElideRight
+            wrapMode: entry.wrapLabel ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+            verticalAlignment: Text.AlignVCenter
+        }
+        indicator: Text {
+            x: 12
+            y: (entry.height - height) / 2
+            visible: entry.checkable && entry.checked
+            text: "✓"
+            color: entry.enabled ? root.cyan : root.secondary
+            font.pixelSize: 14
+        }
+    }
+
+    component FieldMenuSeparator: MenuSeparator {
+        contentItem: Rectangle {
+            implicitHeight: 1
+            color: root.line
+        }
+    }
+
+    // Shared dark controls for every dialog: Send, Receive, Requests, token
+    // management, recovery. Buttons use DialogActionButton
+    // (roles: "primary", "secondary", "danger").
+    component FieldTextField: TextField {
+        id: field
+        hoverEnabled: true
+        color: enabled ? root.primary : root.secondary
+        placeholderTextColor: root.secondary
+        selectionColor: fieldTheme.selection
+        selectedTextColor: root.primary
+        selectByMouse: true
+        leftPadding: 10
+        rightPadding: 10
+        background: Rectangle {
+            implicitHeight: 38
+            radius: 8
+            color: !field.enabled ? fieldTheme.inset : field.readOnly ? fieldTheme.inset : fieldTheme.inset
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.activeFocus ? root.cyan
+                : field.hovered && field.enabled ? fieldTheme.borderInteractive : root.line
+        }
+    }
+
+    // One header for all dialogs: title, optional subtitle, same spacing.
+    component DialogHeader: ColumnLayout {
+        id: header
+        property string title: ""
+        property string subtitle: ""
+        spacing: 4
+        Text {
+            objectName: "dialogHeaderTitle"
+            Layout.fillWidth: true
+            text: header.title
+            textFormat: Text.PlainText
+            color: root.primary
+            font.pixelSize: 19
+            font.weight: Font.DemiBold
+            wrapMode: Text.WordWrap
+            Accessible.role: Accessible.Heading
+        }
+        Text {
+            objectName: "dialogHeaderSubtitle"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: header.subtitle
+            textFormat: Text.PlainText
+            color: root.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    component FieldActionButton: Button {
+        id: action
+        hoverEnabled: true
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 8
+        bottomPadding: 8
+        background: Rectangle {
+            implicitWidth: 76
+            implicitHeight: 32
+            radius: 10
+            color: action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.dialog
+            border.width: 1
+            border.color: action.activeFocus ? root.cyan : root.line
+        }
+        contentItem: Text {
+            text: action.text
+            color: action.enabled ? root.cyan : root.secondary
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            opacity: action.enabled ? 1.0 : 0.5
+        }
+    }
+
+    component DashboardRefreshButton: Button {
+        id: refreshAction
+        property string actionLabel: "Refresh"
+        property bool refreshing: false
+        property string busyLabel: "Operation in progress"
+        text: "↻"
+        Accessible.name: actionLabel
+        Accessible.description: refreshing ? busyLabel : actionLabel
+        hoverEnabled: true
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        padding: 5
+        ToolTip.visible: hovered
+        ToolTip.delay: 500
+        ToolTip.text: refreshing ? busyLabel : actionLabel
+        background: Rectangle {
+            radius: 10
+            color: refreshAction.down ? fieldTheme.pressed
+                : refreshAction.hovered ? fieldTheme.hover : fieldTheme.dialog
+            border.width: 1
+            border.color: refreshAction.activeFocus ? root.cyan : root.line
+        }
+        contentItem: Item {
+            Canvas {
+                id: refreshGlyph
+                anchors.centerIn: parent
+                width: 18
+                height: 18
+                visible: !refreshAction.refreshing
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.strokeStyle = refreshAction.enabled ? root.cyan : root.secondary
+                    ctx.lineWidth = 1.5
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.arc(9, 9, 6, -Math.PI / 4, 3 * Math.PI / 2, false)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.moveTo(6.5, 0.5)
+                    ctx.lineTo(9, 3)
+                    ctx.lineTo(6.5, 5.5)
+                    ctx.stroke()
+                }
+                // Repaint when the button's enabled state changes. (A
+                // Connections handler named onEnabledChanged would collide
+                // with Connections' own "enabled" property on Qt 6.4.)
+                property bool active: refreshAction.enabled
+                onActiveChanged: requestPaint()
+            }
+            BusyIndicator {
+                anchors.centerIn: parent
+                width: 22
+                height: 22
+                padding: 0
+                running: refreshAction.refreshing
+                visible: running
+            }
+        }
+    }
 
     // Wallet setup / import layout
     readonly property int onboardingWidth: 540
@@ -2214,9 +3025,9 @@ Rectangle {
                 Layout.preferredWidth: 210
                 Layout.preferredHeight: 40
                 hoverEnabled: true
-                text: "Wallet · " + root.currentWalletLabel + root.connectionPendingSuffix + "  ▾"
-                Accessible.name: text + (root.connectionPendingSuffix.length
-                    ? " · Pending app connections" + root.connectionPendingSuffix : "")
+                text: "Wallet · " + root.currentWalletLabel + connectedAppsPanel.pendingSuffix + "  ▾"
+                Accessible.name: text + (connectedAppsPanel.pendingSuffix.length
+                    ? " · Pending app connections" + connectedAppsPanel.pendingSuffix : "")
                 enabled: !root.privacyMode && !root.walletHomeVisible
                 onClicked: walletMenu.open()
                 background: Rectangle {
@@ -2261,9 +3072,9 @@ Rectangle {
                     }
                     FieldMenuItem {
                         objectName: "connectedAppsButton"
-                        text: "Connected apps" + root.connectionPendingSuffix
+                        text: "Connected apps" + connectedAppsPanel.pendingSuffix
                         enabled: !root.privacyMode && root.walletState === "open"
-                        onTriggered: root.openConnectedApps()
+                        onTriggered: connectedAppsPanel.openPanel()
                     }
                     FieldMenuSeparator {}
                     FieldMenuItem {
@@ -2870,8 +3681,21 @@ Rectangle {
                             policy: ScrollBar.AsNeeded
                         }
 
-                        // Tokens tracked in another zone are not listed.
-                        model: root.liveAccountKind === "public" ? root.trackedTokens : []
+                        model: {
+                            if (!root.backend ||
+                                root.liveAccountKind !== "public")
+                                return []
+
+                            try {
+                                var items = JSON.parse(
+                                    root.backend.trackedAssetsJson || "[]")
+                                return Array.isArray(items)
+                                    ? items.filter(function(item) { return item.state !== "other_zone" })
+                                    : []
+                            } catch (error) {
+                                return []
+                            }
+                        }
 
                         delegate: RowLayout {
                             required property var modelData
@@ -2904,7 +3728,6 @@ Rectangle {
                                         if (modelData.state === "unverified_program")
                                             return "Unverified program"
                                         return modelData.state === "unverified"
-                                                || modelData.state === "checking"
                                             ? "Awaiting verification"
                                             : "Balance unavailable"
                                     }
@@ -4017,7 +4840,6 @@ Rectangle {
                                 }
 
                                 Rectangle {
-                                    objectName: "walletOpen_" + (walletCard.modelData.walletId || "")
                                     Layout.preferredWidth: 132
                                     Layout.preferredHeight: 34
 
@@ -5603,136 +6425,6 @@ Rectangle {
 
 
     Popup {
-        id: tokenDialog
-        objectName: "tokenDiscoveryDialog"
-        modal: true
-        focus: true
-        anchors.centerIn: parent
-        width: Math.min(520, root.width - 40)
-        padding: 24
-        closePolicy: Popup.CloseOnEscape
-
-        property string accountId: ""
-        readonly property var result: {
-            if (!root.backend || !root.backend.tokenDiscoveryJson)
-                return null
-            try {
-                var value = JSON.parse(root.backend.tokenDiscoveryJson)
-                return value && typeof value === "object" ? value : null
-            } catch (error) {
-                return null
-            }
-        }
-        readonly property string definitionId: root.accountIdFromAddress(tokenDefinitionField.text)
-
-        onOpened: {
-            tokenDefinitionField.text = ""
-            if (root.backend && root.backend.clearTokenDiscovery)
-                root.backend.clearTokenDiscovery()
-            tokenDefinitionField.forceActiveFocus()
-        }
-        onClosed: {
-            if (root.backend && root.backend.clearTokenDiscovery)
-                root.backend.clearTokenDiscovery()
-        }
-
-        function resultText() {
-            var r = result
-            if (!r)
-                return ""
-            if (r.state === "checking")
-                return "Checking the token on the verified zone..."
-            if (r.state === "unable_to_verify")
-                return "Could not verify this token (" + (r.code || "unknown") + ")."
-            if (r.state !== "ready")
-                return ""
-            var lines = [(r.name || "Unnamed token") + ", supply " + root.groupDigits(r.totalSupplyRaw) + " raw units"]
-            if (!r.programVerified)
-                lines.push("The token program is not on this wallet's trusted list; its balance will not be shown.")
-            else if (r.holdingStatus === "initialized")
-                lines.push("Balance: " + root.groupDigits(r.balanceRaw) + " raw units")
-            else if (r.holdingStatus === "not_initialized")
-                lines.push("This account has no holding for this token.")
-            else
-                lines.push("This account's holding could not be verified.")
-            lines.push("Token sends are not available in this release.")
-            return lines.join("\n")
-        }
-
-        background: Rectangle {
-            color: fieldTheme.dialog
-            radius: 16
-            border.color: root.line
-        }
-
-        ColumnLayout {
-            width: parent.width
-            spacing: 12
-
-            Text {
-                Layout.fillWidth: true
-                text: "Add token"
-                color: root.primary
-                font.pixelSize: 19
-                font.weight: Font.DemiBold
-            }
-            Text {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: root.secondary
-                font.pixelSize: 13
-                text: "Enter the token definition address. Field reads it from the verified zone for "
-                    + root.shortAccount(tokenDialog.accountId) + "."
-            }
-            TextField {
-                id: tokenDefinitionField
-                objectName: "tokenDefinitionField"
-                Layout.fillWidth: true
-                placeholderText: "Token definition address"
-                onAccepted: if (checkTokenButton.enabled) checkTokenButton.clicked()
-            }
-            Text {
-                objectName: "tokenDiscoveryResultText"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                color: root.primary
-                font.pixelSize: 13
-                text: tokenDialog.resultText()
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Item { Layout.fillWidth: true }
-                Button {
-                    text: "Cancel"
-                    onClicked: tokenDialog.close()
-                }
-                Button {
-                    id: checkTokenButton
-                    objectName: "checkTokenButton"
-                    text: "Check"
-                    enabled: tokenDialog.definitionId.length === 64 &&
-                        !(tokenDialog.result && tokenDialog.result.state === "checking")
-                    onClicked: root.backend.discoverToken(
-                        tokenDialog.accountId, tokenDialog.definitionId)
-                }
-                Button {
-                    objectName: "trackDiscoveredTokenButton"
-                    text: "Track"
-                    enabled: !!tokenDialog.result &&
-                        tokenDialog.result.state === "ready" &&
-                        tokenDialog.result.definitionId === tokenDialog.definitionId
-                    onClicked: {
-                        root.backend.trackDiscoveredToken()
-                        tokenDialog.close()
-                    }
-                }
-            }
-        }
-    }
-
-    Popup {
         id: restoreRecoveryDialog
         objectName: "restoreRecoveryDialog"
         modal: true
@@ -5778,7 +6470,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button {
+                OnboardingButton {
                     text: "Close"
                     onClicked: restoreRecoveryDialog.close()
                 }
@@ -5832,11 +6524,12 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button {
+                OnboardingButton {
                     text: "Cancel"
                     onClicked: pendingBackupDialog.close()
                 }
-                Button {
+                OnboardingButton {
+                    visualRole: "primary"
                     objectName: "pendingBackupConfirmButton"
                     text: "I wrote it down"
                     enabled: !!root.backend && !!pendingBackupDialog.wallet
@@ -5977,9 +6670,19 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
-            TextField {
+            Text {
+                objectName: "label_unlockPassword"
+                Layout.fillWidth: true
+                text: "Wallet password"
+                color: fieldTheme.textSecondary
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            FieldTextField {
                 id: unlockPassword
                 objectName: "unlockPassword"
+                Accessible.name: "Wallet password"
                 Layout.fillWidth: true
                 placeholderText: "Wallet password"
                 echoMode: TextInput.Password
@@ -5988,7 +6691,8 @@ Rectangle {
                 onAccepted: unlockWalletDialog.submit()
             }
 
-            Button {
+            OnboardingButton {
+                visualRole: "primary"
                 id: unlockWalletButton
                 objectName: "unlockWalletButton"
                 Layout.fillWidth: true
@@ -5997,10 +6701,8 @@ Rectangle {
                 onClicked: unlockWalletDialog.submit()
             }
 
-            Button {
+            OnboardingBackButton {
                 objectName: "unlockCancelButton"
-                Layout.fillWidth: true
-                text: "Back to wallet setup"
                 enabled: !unlockWalletDialog.pending
                 onClicked: {
                     if (!unlockWalletDialog.pending) {
@@ -6064,9 +6766,10 @@ Rectangle {
                 Layout.fillWidth: true
                 text: cancelPendingDialog.request
                     ? "Recipient:\n"
-                        + cancelPendingDialog.request.destinationAccountId
-                        + "\n\nAmount (raw LE16):\n"
-                        + cancelPendingDialog.request.amountLe16Hex
+                        + root.publicAddress(cancelPendingDialog.request.destinationAccountId)
+                        + "\n\nAmount:\n"
+                        + root.formatBaseUnits(root.le16ToDecimal(
+                            cancelPendingDialog.request.amountLe16Hex))
                     : ""
                 color: root.secondary
                 font.pixelSize: 12
@@ -6075,7 +6778,7 @@ Rectangle {
 
             Text {
                 Layout.fillWidth: true
-                text: "This permanently rejects the pending request. "
+                text: "This permanently cancels the pending request; it is shown as Canceled. "
                     + "It does not sign, submit, or broadcast a transaction."
                 color: root.secondary
                 font.pixelSize: 12
@@ -6103,7 +6806,7 @@ Rectangle {
                 palette.buttonText: fieldTheme.text
 
                 background: Rectangle {
-                    color: "#633638"
+                    color: fieldTheme.errorSoft
                     radius: 8
                     border.color: root.line
                 }
@@ -6135,6 +6838,1373 @@ Rectangle {
     }
 
     Popup {
+        id: tokenDialog
+        objectName: "tokenDiscoveryDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        height: Math.min(
+            tokenHeader.implicitHeight + tokenForm.implicitHeight
+                + tokenFooter.implicitHeight + 32 + topPadding + bottomPadding,
+            Math.max(0, root.height - 40))
+        padding: 24
+        closePolicy: root.backend && root.backend.sendExecuteBusy
+            ? Popup.NoAutoClose : Popup.CloseOnEscape
+
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 16
+            border.color: root.line
+        }
+
+        property string accountId: ""
+        property string executionAttempt: ""
+        property string transferExecutionAttempt: ""
+
+        readonly property string transferTipBaseUnits:
+            root.tipTextToBaseUnits(tokenTransferTip.text)
+
+        readonly property var transferFeeReview: {
+            if (!transferPreflight || !root.backend)
+                return null
+            try {
+                var prepared = JSON.parse(root.backend.sendPreparedJson || "{}")
+                var review = JSON.parse(root.backend.sendFeeReviewJson || "{}")
+                return prepared.kind === "token_transfer"
+                    && prepared.requestId === transferPreflight.requestId
+                    && review.requestId === prepared.requestId
+                    && review.kind === "public" ? review : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool transferTipChangedSinceReview:
+            transferFeeReview !== null &&
+            transferFeeReview.tip !== transferTipBaseUnits
+
+        readonly property var transferExecutionOutcome: {
+            if (!transferExecutionAttempt || !transferPreflight || !root.backend)
+                return null
+            try {
+                var outcome = JSON.parse(root.backend.sendExecuteOutcome || "{}")
+                return outcome.attempt === transferExecutionAttempt
+                    && outcome.requestId === transferPreflight.requestId
+                    ? outcome : null
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property var matchingPendingTransfer: {
+            if (!transferPreflight)
+                return null
+            var matches = pendingTokenTransfers.filter(function(request) {
+                return request.accountId === transferPreflight.accountId
+                    && request.destinationAccountId ===
+                        transferPreflight.destinationAccountId
+                    && request.tokenDefinitionId === transferPreflight.definitionId
+                    && request.tokenProgramId === transferPreflight.programId
+                    && request.amountLe16Hex === transferPreflight.amountLe16Hex
+            })
+            return matches.length === 1 ? matches[0] : null
+        }
+
+        readonly property var pendingTokenTransfers: {
+            if (!root.backend)
+                return []
+            try {
+                var requests = JSON.parse(
+                    root.backend.tokenPendingTransactionsJson || "[]")
+                return Array.isArray(requests)
+                    ? requests.filter(function(request) {
+                        return request.kind === "token_transfer"
+                            && request.accountId === accountId.toLowerCase()
+                            && request.status === "pending"
+                            && result !== null
+                            && request.tokenDefinitionId === result.definitionId
+                            && request.tokenProgramId === result.programId
+                    }) : []
+            } catch (error) {
+                return []
+            }
+        }
+
+        // The tip the user chose for the fee review, in base units ("0"
+        // when empty, "" when invalid).
+        readonly property string tipBaseUnits: root.tipTextToBaseUnits(tokenTip.text)
+
+        // The validated fee review of this dialog's prepared holding
+        // initialization, or null.
+        readonly property var feeReview: {
+            if (!result || !root.backend)
+                return null
+            try {
+                var prepared = JSON.parse(root.backend.sendPreparedJson || "{}")
+                var review = JSON.parse(root.backend.sendFeeReviewJson || "{}")
+                if (prepared.kind !== "token_initialize_holding"
+                    || prepared.requestId !== result.requestId
+                    || review.requestId !== prepared.requestId
+                    || review.kind !== "public")
+                    return null
+                return review
+            } catch (error) {
+                return null
+            }
+        }
+
+        // A tip that differs from the reviewed one (or is invalid) needs a
+        // new review before confirmation; the review stays available.
+        readonly property bool tipChangedSinceReview:
+            feeReview !== null && feeReview.tip !== tipBaseUnits
+
+        property bool cancellationRequested: false
+
+        readonly property var matchingPendingInitialization: {
+            if (!result)
+                return null
+
+            var matches = pendingInitializations.filter(function(request) {
+                return request.accountId === result.accountId
+                    && request.tokenDefinitionId === result.definitionId
+                    && request.tokenProgramId === result.programId
+            })
+
+            return matches.length === 1 ? matches[0] : null
+        }
+
+
+        readonly property var pendingInitializations: {
+            if (!root.backend)
+                return []
+
+            try {
+                var requests = JSON.parse(
+                    root.backend.tokenPendingTransactionsJson || "[]")
+
+                return Array.isArray(requests)
+                    ? requests.filter(function(request) {
+                        return request.kind === "token_initialize_holding"
+                            && request.accountId === accountId.toLowerCase()
+                            && request.status === "pending"
+                    })
+                    : []
+            } catch (error) {
+                return []
+            }
+        }
+
+        property int executionSequence: 0
+
+        readonly property var executionOutcome: {
+            if (!executionAttempt || !result || !root.backend)
+                return null
+
+            try {
+                var outcome = JSON.parse(
+                    root.backend.sendExecuteOutcome || "{}")
+
+                if (outcome.attempt !== executionAttempt
+                    || outcome.requestId !== result.requestId)
+                    return null
+
+                return outcome
+            } catch (error) {
+                return null
+            }
+        }
+
+        readonly property bool contextValid:
+            root.accountControlsEnabled
+            && root.liveAccountKind === "public"
+            && root.liveAccountId === accountId
+
+        onContextValidChanged: {
+            if (!contextValid && visible)
+                close()
+        }
+
+        property bool preflightExpanded: false
+
+        readonly property bool canCheckTokenTransfer:
+            contextValid
+            && result !== null
+            && result.state === "ready"
+            && result.programVerified === true
+            && result.holdingStatus === "initialized"
+            && !result.initializationState
+            && !executionAttempt
+
+        readonly property var transferPreflight: {
+            if (!root.backend || !root.backend.tokenTransferPreflightJson)
+                return null
+            try {
+                return JSON.parse(root.backend.tokenTransferPreflightJson)
+            } catch (error) {
+                return null
+            }
+        }
+
+        onCanCheckTokenTransferChanged: {
+            if (!canCheckTokenTransfer) {
+                preflightExpanded = false
+                if (opened && root.backend)
+                    root.backend.clearTokenTransferPreflight()
+            }
+        }
+
+        readonly property var result: {
+            if (!root.backend || !root.backend.tokenDiscoveryJson)
+                return null
+            try {
+                var value = JSON.parse(root.backend.tokenDiscoveryJson)
+                if (value.state === "ready"
+                    && value.accountId !== accountId.toLowerCase())
+                    return null
+                return value
+            } catch (error) {
+                return null
+            }
+        }
+
+        onOpened: {
+            tokenTip.text = ""
+            root.refreshExecutionAvailability()
+            executionAttempt = ""
+            transferExecutionAttempt = ""
+            cancellationRequested = false
+            root.backend.clearTokenDiscovery()
+            root.backend.refreshPendingWalletTransactions()
+            preflightExpanded = false
+            tokenScroll.contentY = 0
+            tokenTransferRecipient.text = ""
+            tokenTransferAmount.text = ""
+            tokenTransferTip.text = ""
+            tokenDefinitionInput.text = ""
+            tokenDefinitionInput.forceActiveFocus()
+        }
+
+        onClosed: {
+            if (root.backend)
+                root.backend.clearTokenDiscovery()
+            tokenDefinitionInput.text = ""
+        }
+
+        contentItem: Item {
+          // A layout directly as a Popup's contentItem crashes Qt 6.4 on
+          // resize; the wrapper item keeps it a plain child.
+          implicitWidth: sendDialogColumn.implicitWidth
+          implicitHeight: sendDialogColumn.implicitHeight
+        ColumnLayout {
+          id: sendDialogColumn
+          anchors.fill: parent
+          spacing: 16
+
+          DialogHeader {
+              Layout.fillWidth: true
+            id: tokenHeader
+            objectName: "tokenHeader"
+            title: "Add token"
+            subtitle: "Inspect a token by its definition address, then track or use it."
+          }
+
+          Flickable {
+            id: tokenScroll
+            objectName: "tokenDialogScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: tokenForm.implicitHeight
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
+
+            ColumnLayout {
+                id: tokenForm
+                width: Math.max(0, tokenScroll.width
+                    - (tokenScroll.contentHeight > tokenScroll.height
+                        ? 12 : 0))
+                height: implicitHeight
+                spacing: 14
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Token definition address"
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+
+                TextField {
+                    id: tokenDefinitionInput
+                    objectName: "tokenDefinitionInput"
+                    Layout.fillWidth: true
+                    placeholderText: "Base58 address"
+                    maximumLength: 128
+                    readOnly: !!tokenDialog.executionAttempt
+                        || (tokenDialog.result !== null
+                            && !!tokenDialog.result.initializationState)
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    selectionColor: fieldTheme.selection
+                    selectedTextColor: root.primary
+
+                    background: Rectangle {
+                        color: fieldTheme.inset
+                        radius: 8
+                        border.color: tokenDefinitionInput.activeFocus
+                            ? root.cyan : root.line
+                    }
+
+                    onTextChanged: {
+                        if (tokenDialog.opened && root.backend)
+                            root.backend.clearTokenDiscovery()
+                    }
+                }
+
+                Button {
+                    id: discoverTokenAction
+                    objectName: "discoverTokenButton"
+
+                    background: Rectangle {
+                        radius: 10
+                        color: discoverTokenAction.enabled
+                            ? fieldTheme.accent : fieldTheme.muted
+                        border.color: discoverTokenAction.enabled
+                            ? fieldTheme.accentBorder : root.line
+                    }
+
+                    contentItem: Text {
+                        text: discoverTokenAction.text
+                        color: discoverTokenAction.enabled
+                            ? fieldTheme.textOnAccent : fieldTheme.textMuted
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    text: tokenDialog.result
+                        && tokenDialog.result.state === "checking"
+                        ? "Checking..." : "Inspect"
+
+                    enabled: tokenDialog.contextValid
+                        && tokenDefinitionInput.text.trim().length > 0
+                        && !tokenDialog.executionAttempt
+                        && (!tokenDialog.result
+                            || !tokenDialog.result.initializationState)
+                        && (!tokenDialog.result
+                            || tokenDialog.result.state !== "checking")
+
+                    onClicked: root.backend.discoverToken(
+                        tokenDialog.accountId,
+                        tokenDefinitionInput.text.trim())
+                }
+
+                Text {
+                    objectName: "tokenDetailsTitle"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                    text: "Token details"
+                    color: root.secondary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
+
+                ColumnLayout {
+                    objectName: "tokenDetailsCard"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.state === "ready"
+                    spacing: 8
+
+                    Text {
+                        objectName: "discoveredTokenName"
+                        Layout.fillWidth: true
+                        text: tokenDialog.result
+                            ? String(tokenDialog.result.name || "").replace(
+                                /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+                                "\ufffd") : ""
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                        font.pixelSize: 20
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Total supply (raw units): "
+                            + (tokenDialog.result
+                               ? tokenDialog.result.totalSupplyRaw || "" : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.secondary
+                    }
+
+                    Text {
+                        objectName: "tokenHoldingStatus"
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.primary
+
+                        text: {
+                            var r = tokenDialog.result
+                            if (!r)
+                                return ""
+                            switch (r.holdingStatus) {
+                            case "initialized":
+                                return "Balance (raw units): " + r.balanceRaw
+                            case "not_initialized":
+                                return "Token holding not initialized"
+                            case "conflicting_token":
+                                return "Account already holds another token"
+                            default:
+                                return "Unable to verify token holding"
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: !tokenDialog.result
+                            || tokenDialog.result.mintable === null
+                            ? "Mint authority not verified"
+                            : tokenDialog.result.mintable
+                                ? "Mint authority present"
+                                : "No mint authority"
+                        color: root.secondary
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.state === "unable_to_verify"
+                    textFormat: Text.PlainText
+                    text: tokenDialog.result
+                        ? "Unable to verify token: "
+                            + (tokenDialog.result.code || "unknown")
+                        : ""
+                    wrapMode: Text.WordWrap
+                    color: root.secondary
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    objectName: "tokenProgramTrustStatus"
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.state === "ready"
+                    text: tokenDialog.result
+                        && tokenDialog.result.programVerified === true
+                        ? "Program matches trusted deployment registry"
+                        : "Unverified program · Inspection only"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    visible: tokenActionsTitle.visible
+                    color: root.line
+                }
+
+                Text {
+                    id: tokenActionsTitle
+                    objectName: "tokenActionsTitle"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.state === "ready"
+                    text: "Actions"
+                    color: root.secondary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
+
+                Button {
+                    id: tokenPreflightToggle
+                    objectName: "tokenPreflightToggle"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.canCheckTokenTransfer
+                    enabled: !root.backend.sendExecuteBusy
+                        && !tokenDialog.transferExecutionAttempt
+
+                    text: tokenDialog.preflightExpanded
+                        ? "Hide transfer check" : "Check token transfer"
+
+                    onClicked: {
+                        tokenDialog.preflightExpanded =
+                            !tokenDialog.preflightExpanded
+
+                        root.backend.clearTokenTransferPreflight()
+                    }
+
+                    background: Rectangle {
+                        radius: 10
+                        color: fieldTheme.inset
+                        border.color: root.line
+                    }
+
+                    contentItem: Text {
+                        text: tokenPreflightToggle.text
+                        color: root.primary
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.canCheckTokenTransfer
+                        && tokenDialog.preflightExpanded
+                    spacing: 8
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Token transfer · enter raw units"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+
+                    TextField {
+                        id: tokenTransferRecipient
+                        objectName: "tokenTransferRecipient"
+                        Layout.fillWidth: true
+                        placeholderText: "Recipient account address"
+                        readOnly: tokenDialog.transferPreflight
+                            && (tokenDialog.transferPreflight.state === "preparing"
+                                || tokenDialog.transferPreflight.state === "verifying"
+                                || tokenDialog.transferPreflight.state === "prepared")
+                            || !!tokenDialog.transferExecutionAttempt
+                        selectByMouse: true
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectionColor: fieldTheme.selection
+                        selectedTextColor: root.primary
+
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 8
+                            border.color: tokenTransferRecipient.activeFocus
+                                ? root.cyan : root.line
+                        }
+
+                        onTextChanged: {
+                            if (tokenDialog.opened && root.backend)
+                                root.backend.clearTokenTransferPreflight()
+                        }
+                    }
+
+                    TextField {
+                        id: tokenTransferAmount
+                        objectName: "tokenTransferAmount"
+                        Layout.fillWidth: true
+                        placeholderText: "Amount (raw integer units)"
+                        readOnly: tokenDialog.transferPreflight
+                            && (tokenDialog.transferPreflight.state === "preparing"
+                                || tokenDialog.transferPreflight.state === "verifying"
+                                || tokenDialog.transferPreflight.state === "prepared")
+                            || !!tokenDialog.transferExecutionAttempt
+                        selectByMouse: true
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectionColor: fieldTheme.selection
+                        selectedTextColor: root.primary
+
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 8
+                            border.color: tokenTransferAmount.activeFocus
+                                ? root.cyan : root.line
+                        }
+
+                        onTextChanged: {
+                            if (tokenDialog.opened && root.backend)
+                                root.backend.clearTokenTransferPreflight()
+                        }
+                    }
+
+                    Button {
+                        id: tokenPreflightAction
+                        objectName: "tokenPreflightButton"
+                        Layout.fillWidth: true
+
+                        text: tokenDialog.transferPreflight
+                            && tokenDialog.transferPreflight.state === "checking"
+                            ? "Checking..." : "Check transfer"
+
+                        enabled: tokenDialog.canCheckTokenTransfer
+                            && tokenDialog.preflightExpanded
+                            && !tokenTransferRecipient.readOnly
+                            && !tokenTransferAmount.readOnly
+                            && tokenTransferRecipient.text.trim().length > 0
+                            && /^[0-9]{1,39}$/.test(tokenTransferAmount.text)
+                            && (!tokenDialog.transferPreflight
+                                || tokenDialog.transferPreflight.state !== "checking")
+
+                        onClicked: root.backend.preflightTokenTransfer(
+                            tokenTransferRecipient.text.trim(),
+                            tokenTransferAmount.text)
+
+                        background: Rectangle {
+                            radius: 10
+                            color: tokenPreflightAction.enabled
+                                ? fieldTheme.accent : fieldTheme.muted
+                            border.color: tokenPreflightAction.enabled
+                                ? fieldTheme.accentBorder : root.line
+                        }
+
+                        contentItem: Text {
+                            text: tokenPreflightAction.text
+                            color: tokenPreflightAction.enabled
+                                ? fieldTheme.textOnAccent : fieldTheme.textMuted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    Text {
+                        objectName: "tokenPreflightStatus"
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+
+                        text: {
+                            var r = tokenDialog.transferPreflight
+
+                            if (!r)
+                                return "Token precision metadata is unavailable. Enter exact raw units; the network fee is paid separately in native "
+                                    + root.tokenSymbol + "."
+
+                            switch (r.state) {
+                            case "checking":
+                                return "Checking account and token state..."
+                            case "verified":
+                                return "Holdings and token definition verified. Prepare a request to review the native network fee."
+                            case "preparing":
+                            case "verifying":
+                                return "Verifying the saved token transfer request..."
+                            case "prepared":
+                                return "Token transfer prepared. Review the network fee before confirming."
+                            case "preparation_unverified":
+                                return "Preparation status unknown. Check pending requests; do not prepare again yet."
+                            case "refused":
+                                return "Preflight refused: " + (r.code || "unknown")
+                            default:
+                                return "Preflight unavailable."
+                            }
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "prepareTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferPreflight !== null
+                            && tokenDialog.transferPreflight.state === "verified"
+                        enabled: visible && tokenDialog.contextValid
+                            && root.tokenTransferReleased
+                            && !root.backend.sendBusy
+                            && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                        text: tokenDialog.matchingPendingTransfer
+                            ? "Resume saved transfer" : "Prepare token transfer"
+                        onClicked: {
+                            if (tokenDialog.matchingPendingTransfer)
+                                root.backend.resumePendingTokenTransfer(
+                                    Number(tokenDialog.matchingPendingTransfer.requestId))
+                            else
+                                root.backend.prepareTokenTransfer()
+                        }
+                    }
+
+                    Text {
+                        objectName: "tokenTransferReleaseNotice"
+                        Layout.fillWidth: true
+                        visible: !root.tokenTransferReleased && tokenDialog.transferPreflight !== null
+                            && tokenDialog.transferPreflight.state === "verified"
+                        text: "Token transfer is o" + root.releaseRouteOffText.substring(1)
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+
+                    TextField {
+                        id: tokenTransferTip
+                        objectName: "tokenTransferTipField"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferPreflight !== null
+                            && tokenDialog.transferPreflight.state === "prepared"
+                        placeholderText: "Native fee tip (optional, default 0)"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectByMouse: true
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 9
+                            border.color: tokenTransferTip.activeFocus
+                                ? root.cyan : root.line
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "reviewTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                        enabled: visible && tokenDialog.contextValid
+                            && tokenDialog.transferTipBaseUnits.length > 0
+                            && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                            && !tokenDialog.transferExecutionAttempt
+                            && (!root.backend.sendPreparedJson
+                                || tokenDialog.transferFeeReview !== null)
+                        text: root.backend.sendReviewBusy
+                            ? "Reviewing fee..."
+                            : tokenDialog.transferFeeReview
+                                ? "Review network fee again" : "Review network fee"
+                        onClicked: if (root.tokenTransferReleased)
+                            root.backend.reviewTokenTransferWithTip(
+                                tokenDialog.transferTipBaseUnits)
+                    }
+
+                    Text {
+                        objectName: "tokenTransferReviewError"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                            && !!root.backend.sendReviewError
+                        text: visible ? root.backend.sendReviewError : ""
+                        color: fieldTheme.error
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    DialogActionButton {
+                        objectName: "checkTokenTransferStatusButton"
+                        Layout.fillWidth: true
+                        visible: tokenTransferTip.visible
+                            && !!tokenDialog.transferPreflight.requestId
+                        enabled: visible && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                        text: "Check request status"
+                        onClicked: root.backend.reconcileWalletReview(
+                            Number(tokenDialog.transferPreflight.requestId))
+                    }
+
+                    Text {
+                        objectName: "tokenTransferFeeSummary"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferFeeReview !== null
+                        text: !visible ? "" :
+                            "Action · Send "
+                            + root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex)
+                            + " raw token units"
+                            + "\nToken definition · "
+                            + root.publicAddress(tokenDialog.transferPreflight.definitionId)
+                            + "\nToken program · "
+                            + root.publicAddress(tokenDialog.transferPreflight.programId)
+                            + "\nRecipient · "
+                            + root.publicAddress(tokenDialog.transferPreflight.destinationAccountId)
+                            + "\nNetwork · " + root.sendNetworkLabel
+                            + "\nNative fee payer · " + tokenDialog.transferFeeReview.payer
+                            + "\n" + root.feeBreakdownText(
+                                tokenDialog.transferFeeReview, "0", root.liveBalanceRaw)
+                        color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        objectName: "confirmTokenTransferButtonRepeatNotice"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferFeeReview !== null
+                        text: tokenDialog.transferFeeReview && tokenDialog.transferFeeReview.equivalentUnresolved === true
+                            ? "An identical transfer is unresolved. This is a new payment; both may settle."
+                            : "If you repeat an unresolved payment, both may settle."
+                        color: tokenDialog.transferFeeReview && tokenDialog.transferFeeReview.equivalentUnresolved === true
+                            ? fieldTheme.warning : root.secondary
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    DialogActionButton {
+                        objectName: "confirmTokenTransferButton"
+                        Layout.fillWidth: true
+                        visualRole: "primary"
+                        visible: tokenDialog.transferFeeReview !== null
+                        enabled: visible && tokenDialog.contextValid
+                            && tokenDialog.transferPreflight.executionSupported === true
+                            && root.tokenTransferReleased
+                            && !tokenDialog.transferTipChangedSinceReview
+                            && root.backend.walletExecutionAvailable
+                            && !root.backend.sendExecuteBusy
+                            && !root.backend.sendReviewBusy
+                            && !tokenDialog.transferExecutionAttempt
+                        text: "Confirm token transfer"
+                        onClicked: {
+                            tokenDialog.executionSequence += 1
+                            tokenDialog.transferExecutionAttempt =
+                                "token-transfer-" + Date.now() + "-"
+                                + tokenDialog.executionSequence
+                            root.backend.executeTokenTransfer(
+                                tokenDialog.transferExecutionAttempt)
+                        }
+                    }
+
+                    Text {
+                        objectName: "tokenTransferOutcome"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.transferExecutionAttempt
+                        text: {
+                            var outcome = tokenDialog.transferExecutionOutcome
+                            if (!outcome)
+                                return root.backend.sendExecuteBusy
+                                    ? "Submitting token transfer..."
+                                    : "Awaiting verified transaction outcome."
+                            switch (outcome.state) {
+                            case "submitted":
+                                return "Transfer submitted. Inclusion and execution are not yet verified."
+                            case "refused": return "Transfer refused: " + (outcome.code || "unknown")
+                            case "rejected": return "Transfer rejected."
+                            case "indeterminate":
+                                return "Unknown outcome. Do not resend; check Activity."
+                            default: return "Unable to verify transaction outcome."
+                            }
+                        }
+                        color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.pendingTokenTransfers.length > 0
+                        spacing: 6
+
+                        Text {
+                            text: "Saved pending token transfers"
+                            color: root.primary
+                            font.weight: Font.DemiBold
+                        }
+
+                        Repeater {
+                            model: tokenDialog.pendingTokenTransfers
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.le16ToDecimal(modelData.amountLe16Hex)
+                                        + " raw units → "
+                                        + root.shortAccount(
+                                            root.publicAddress(modelData.destinationAccountId))
+                                    color: root.secondary
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                }
+                                DialogActionButton {
+                                    text: "Check"
+                                    enabled: tokenDialog.contextValid
+                                        && !root.backend.sendReviewBusy
+                                        && !root.backend.sendExecuteBusy
+                                        && !tokenDialog.transferExecutionAttempt
+                                    onClicked: {
+                                        tokenTransferRecipient.text =
+                                            root.publicAddress(modelData.destinationAccountId)
+                                        tokenTransferAmount.text =
+                                            root.le16ToDecimal(modelData.amountLe16Hex)
+                                        root.backend.preflightTokenTransfer(
+                                            tokenTransferRecipient.text,
+                                            tokenTransferAmount.text)
+                                    }
+                                }
+                                DialogActionButton {
+                                    text: "Cancel"
+                                    visualRole: "danger"
+                                    enabled: tokenDialog.contextValid
+                                        && !root.backend.sendCancelBusy
+                                        && !root.backend.sendReviewBusy
+                                        && !root.backend.sendExecuteBusy
+                                        && !root.backend.sendPreparedJson
+                                    onClicked: root.backend.cancelPendingTokenTransfer(
+                                        Number(modelData.requestId))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    id: initializeTokenAction
+                    objectName: "initializeTokenButton"
+                    Layout.fillWidth: true
+
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.state === "ready"
+                        && tokenDialog.result.holdingStatus === "not_initialized"
+
+                    enabled: tokenDialog.contextValid
+                        && visible
+                        && root.tokenInitializationReleased
+                        && tokenDialog.result.programVerified === true
+                        && tokenDialog.result.previewSupported === true
+                        && !tokenDialog.result.initializationState
+
+                    text: tokenDialog.matchingPendingInitialization
+                        ? "Resume initialization" : "Initialize holding"
+
+                    onClicked: {
+                        var pending = tokenDialog.matchingPendingInitialization
+
+                        if (pending)
+                            root.backend.resumePendingTokenInitialization(
+                                Number(pending.requestId))
+                        else
+                            root.backend.prepareTokenInitialization()
+                    }
+
+                    background: Rectangle {
+                        radius: 10
+                        color: initializeTokenAction.enabled
+                            ? fieldTheme.accent : fieldTheme.muted
+                        border.color: initializeTokenAction.enabled
+                            ? fieldTheme.accentBorder : root.line
+                    }
+
+                    contentItem: Text {
+                        text: initializeTokenAction.text
+                        color: initializeTokenAction.enabled
+                            ? fieldTheme.textOnAccent : fieldTheme.textMuted
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: initializeTokenAction.visible
+                        && !initializeTokenAction.enabled
+                        && !tokenDialog.result.initializationState
+                    text: tokenDialog.result
+                        && tokenDialog.result.programVerified === true
+                        ? "Holding initialization awaits fee-preview support."
+                        : "This token program is not trusted for transactions."
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 12
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && !!tokenDialog.result.initializationState
+                    text: {
+                        if (!tokenDialog.result)
+                            return ""
+                        switch (tokenDialog.result.initializationState) {
+                        case "preparing":
+                            return "Preparing holding initialization..."
+                        case "verifying":
+                            return "Verifying prepared request..."
+                        case "prepared":
+                            return "Holding initialization prepared."
+                        case "preparation_unverified":
+                            return "Request status unknown. Do not retry."
+                        case "preparation_failed":
+                            return "Preparation refused."
+                        default:
+                            return ""
+                        }
+                    }
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                }
+
+                TextField {
+                    id: tokenTip
+                    objectName: "tokenTipField"
+                    Layout.fillWidth: true
+                    visible: reviewTokenAction.visible
+                    placeholderText: "Tip in " + root.tokenSymbol + " (optional, default 0)"
+                    selectByMouse: true
+                    color: root.primary
+                    placeholderTextColor: root.secondary
+                    background: Rectangle {
+                        color: fieldTheme.inset
+                        radius: 9
+                        border.color: tokenTip.activeFocus ? fieldTheme.accentBorder : root.line
+                    }
+                }
+
+                Text {
+                    objectName: "tokenTipGuidance"
+                    Layout.fillWidth: true
+                    visible: tokenTip.visible
+                    text: !tokenDialog.tipBaseUnits.length
+                        ? "Enter a tip of at most 9 decimals and no more than "
+                          + root.formatBaseUnits(root.maxTipBaseUnits) + "."
+                        : tokenDialog.tipChangedSinceReview
+                            ? "The tip changed since the fee review. Review the fee again to confirm."
+                            : "An optional tip paid to the block producer on top of network fees."
+                    color: tokenDialog.tipBaseUnits.length && !tokenDialog.tipChangedSinceReview
+                        ? root.secondary : fieldTheme.warning
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+
+                DialogActionButton {
+                    id: reviewTokenAction
+                    objectName: "reviewTokenInitializationButton"
+                    Layout.fillWidth: true
+
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.initializationState === "prepared"
+
+                    enabled: visible
+                        && tokenDialog.contextValid
+                        && root.tokenInitializationReleased
+                        && tokenDialog.result.programVerified === true
+                        && tokenDialog.result.previewSupported === true
+                        && !root.backend.sendReviewBusy
+                        && !root.backend.sendExecuteBusy
+                        && !tokenDialog.executionAttempt
+                        // A first review, or a new review of the reviewed
+                        // request (for example after changing the tip).
+                        && (!root.backend.sendPreparedJson || tokenDialog.feeReview !== null)
+                        && tokenDialog.tipBaseUnits.length > 0
+
+                    text: root.backend.sendReviewBusy
+                        ? "Reviewing fee..."
+                        : tokenDialog.feeReview ? "Review network fee again" : "Review network fee"
+
+                    onClicked: root.backend.reviewTokenInitializationWithTip(
+                        tokenDialog.tipBaseUnits)
+                }
+
+                // A refused fee review sent nothing; the request stays
+                // pending and can be reviewed again or cancelled.
+                Text {
+                    objectName: "tokenInitializationReviewError"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.initializationState === "prepared"
+                        && !!root.backend
+                        && !!root.backend.sendReviewError
+                    readonly property string indeterminateCode: {
+                        var error = String(root.backend ? root.backend.sendReviewError || "" : "")
+                        var prefix = "review: indeterminate: "
+                        return error.indexOf(prefix) === 0 ? error.substring(prefix.length) : ""
+                    }
+                    text: !visible ? "" :
+                        indeterminateCode.length
+                            ? "Unknown outcome · The fee simulation could not be verified as not sent. "
+                              + root.unknownOutcomeCodeText(indeterminateCode)
+                              + " Check Activity."
+                            : "Fee review refused: "
+                              + String(root.backend.sendReviewError).replace(/^review: /, "")
+                              + ". Nothing was sent. The request stays pending; "
+                              + "you can review it again or cancel it."
+                    color: fieldTheme.error
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+
+                DialogActionButton {
+                    objectName: "checkTokenInitializationStatusButton"
+                    Layout.fillWidth: true
+
+                    text: "Check request status"
+
+                    visible: tokenDialog.result !== null
+                        && tokenDialog.result.initializationState === "prepared"
+                        && !!tokenDialog.result.requestId
+                        && !tokenDialog.executionAttempt
+
+                    enabled: visible
+                        && tokenDialog.contextValid
+                        && !root.backend.sendReviewBusy
+                        && !root.backend.sendExecuteBusy
+                        && !root.backend.sendCancelBusy
+
+                    onClicked: root.backend.reconcileWalletReview(
+                        Number(tokenDialog.result.requestId))
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+
+                    readonly property var fee: tokenDialog.feeReview
+
+                    visible: fee !== null
+                    spacing: 6
+
+                    // The complete fee review: every reviewed value, in native
+                    // TestToken. Token names and supply are unverified metadata.
+                    Text {
+                        objectName: "tokenInitializationFeeSummary"
+                        text: !parent.fee || !tokenDialog.result ? "" :
+                            "Action · Initialize a holding of "
+                                + (tokenDialog.result.name || "this token")
+                                + " (name is unverified token metadata)"
+                            + "\nToken definition · " + root.publicAddress(tokenDialog.result.definitionId || "")
+                            + "\nToken program · " + root.publicAddress(tokenDialog.result.programId || "")
+                                + " (matches your local trusted registry)"
+                            + "\nHolding account · " + root.publicAddress(tokenDialog.result.accountId || "")
+                            + "\nNetwork · " + root.sendNetworkLabel
+                            + "\nFee paid in · " + root.tokenSymbol
+                                + " (native), from the holding account"
+                            + "\nFee payer · " + parent.fee.payer
+                            + "\nToken amount moved · none (only the network fee is charged)"
+                            + "\n" + root.feeBreakdownText(parent.fee, "0", root.liveBalanceRaw)
+                        color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        objectName: "tokenInitializationPreviewNotice"
+                        visible: tokenDialog.result !== null
+                            && (tokenDialog.result.executionSupported !== true
+                                || !root.tokenInitializationReleased)
+                        text: !root.tokenInitializationReleased
+                            ? "Token holding initialization is o" + root.releaseRouteOffText.substring(1)
+                            : "Preview only. Nothing was signed for submission or sent. "
+                              + "Submitting holding initialization is not available for this token."
+                        color: root.secondary
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+
+                    DialogActionButton {
+                        id: confirmTokenAction
+                        objectName: "confirmTokenInitializationButton"
+                        Layout.fillWidth: true
+                        visualRole: "primary"
+
+                        text: "Confirm initialization"
+
+                        enabled: parent.fee !== null
+                            && tokenDialog.contextValid
+                            && tokenDialog.result !== null
+                            && tokenDialog.result.programVerified === true
+                            && tokenDialog.result.executionSupported === true
+                            && root.tokenInitializationReleased
+                            // Confirm only the tip that was reviewed.
+                            && !tokenDialog.tipChangedSinceReview
+                            && root.backend.walletExecutionAvailable
+                            && !root.backend.sendExecuteBusy
+                            && !root.backend.sendReviewBusy
+                            && !tokenDialog.executionAttempt
+
+                        onClicked: {
+                            tokenDialog.executionSequence += 1
+                            tokenDialog.executionAttempt =
+                                "token-" + Date.now() + "-"
+                                + tokenDialog.executionSequence
+
+                            root.backend.executeTokenInitialization(
+                                tokenDialog.executionAttempt)
+                        }
+                    }
+
+                    Text {
+                        objectName: "tokenConfirmBlocker"
+                        visible: !confirmTokenAction.enabled
+                            && !tokenDialog.executionAttempt
+                            && tokenDialog.result !== null
+                            && tokenDialog.result.executionSupported === true
+                        text: tokenDialog.tipChangedSinceReview
+                            ? "The tip changed since the fee review. Review the fee again to confirm."
+                            : "Transaction submission is unavailable."
+                        color: root.secondary
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Text {
+                    objectName: "tokenInitializationOutcome"
+                    Layout.fillWidth: true
+
+                    visible: !!tokenDialog.executionAttempt
+
+                    text: {
+                        var outcome = tokenDialog.executionOutcome
+
+                        if (!outcome)
+                            return root.backend.sendExecuteBusy
+                                ? "Submitting initialization..."
+                                : "Awaiting verified transaction outcome."
+
+                        switch (outcome.state) {
+                        case "submitted":
+                            return "Initialization submitted. "
+                                + "Inclusion is not yet verified."
+                        case "refused":
+                            return "Initialization refused."
+                        case "rejected":
+                            return "Transaction rejected."
+                        case "indeterminate":
+                            return "Transaction outcome unknown. "
+                                + root.unknownOutcomeCodeText(outcome.code || "")
+                        default:
+                            return "Unable to verify transaction outcome."
+                        }
+                    }
+
+                    color: root.primary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.executionOutcome !== null
+                        && !!tokenDialog.executionOutcome.txHash
+
+                    text: visible
+                        ? tokenDialog.executionOutcome.txHash : ""
+
+                    color: root.secondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    font.pixelSize: 12
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.pendingInitializations.length > 0
+                    spacing: 6
+
+                    Text {
+                        text: "Pending initializations"
+                        color: root.primary
+                        font.weight: Font.DemiBold
+                    }
+
+                    ListView {
+                        objectName: "pendingTokenInitializationList"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(
+                            126, tokenDialog.pendingInitializations.length * 42)
+
+                        clip: true
+                        spacing: 4
+                        model: tokenDialog.pendingInitializations
+
+                        delegate: RowLayout {
+                            required property var modelData
+
+                            width: ListView.view.width
+                            height: 38
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.tokenDefinitionId
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: root.secondary
+                                font.pixelSize: 12
+                            }
+
+                            DialogActionButton {
+                                text: "Inspect"
+                                enabled: tokenDialog.contextValid
+                                    && !tokenDialog.executionAttempt
+                                    && !root.backend.sendCancelBusy
+                                    && (!tokenDialog.result
+                                        || !tokenDialog.result.initializationState)
+
+                                onClicked: {
+                                    tokenDefinitionInput.text =
+                                        modelData.tokenDefinitionId
+                                }
+                            }
+
+                            DialogActionButton {
+                                text: "Cancel"
+                                visualRole: "danger"
+                                enabled: tokenDialog.contextValid
+                                    && !root.backend.sendCancelBusy
+                                    && !root.backend.sendReviewBusy
+                                    && !root.backend.sendExecuteBusy
+                                    && !root.backend.sendPreparedJson
+                                    && (!tokenDialog.result
+                                        || !tokenDialog.result.initializationState)
+
+                                onClicked: {
+                                    tokenDialog.cancellationRequested = true
+                                    root.backend.cancelPendingTokenInitialization(
+                                        Number(modelData.requestId))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.cancellationRequested
+
+                    text: root.backend.sendCancelBusy
+                        ? "Verifying cancellation..."
+                        : root.backend.sendCancelError
+                            || root.backend.sendCancelResult || ""
+
+                    color: root.secondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+
+            }
+          }
+
+          // Footer: Close left, Track in Assets right; always visible.
+          RowLayout {
+            id: tokenFooter
+            objectName: "tokenFooter"
+            Layout.fillWidth: true
+            spacing: 10
+
+            DialogActionButton {
+                id: closeTokenAction
+                objectName: "closeTokenButton"
+                Layout.preferredWidth: 100
+                enabled: !root.backend.sendExecuteBusy
+                text: "Close"
+                onClicked: tokenDialog.close()
+            }
+
+            Item { Layout.fillWidth: true }
+
+            DialogActionButton {
+                id: trackAssetAction
+                objectName: "trackDiscoveredTokenButton"
+                visualRole: "primary"
+                text: "Track in Assets"
+                visible: tokenDialog.result !== null
+                    && tokenDialog.result.state === "ready"
+                enabled: visible
+                    && tokenDialog.contextValid
+                    && !root.backend.sendExecuteBusy
+                onClicked: root.backend.trackDiscoveredToken()
+            }
+          }
+        }
+        }
+    }
+
+    Popup {
         id: sendDialog
         objectName: "sendDialog"
 
@@ -6142,6 +8212,9 @@ Rectangle {
         focus: true
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
+        height: Math.min(sendHeader.implicitHeight + sendContent.implicitHeight
+                             + sendFooter.implicitHeight + 32 + topPadding + bottomPadding,
+                         Math.max(100, root.height - 40))
         padding: 24
         // Never dismissed while a confirmation is waiting for its outcome.
         closePolicy: executePending ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -6212,7 +8285,7 @@ Rectangle {
             case "unresolved":
                 return "Unknown outcome · The fee preview for request " + id
                     + " returned no verifiable answer, and the wallet's records could not be read."
-                    + " It cannot be reviewed, confirmed or cancelled until they show nothing was sent."
+                    + " It cannot be reviewed, confirmed or cancelled until they confirm it was not sent."
             case "executing":
                 return "Unknown outcome · Request " + id + " is still being processed by the wallet."
                     + " It cannot be reviewed, confirmed or cancelled yet."
@@ -6237,7 +8310,7 @@ Rectangle {
                 return ""
             var prefix = "review: "
             var code = error.indexOf(prefix) === 0 ? error.substring(prefix.length) : ""
-            return /^[a-z_]+$/.test(code) ? root.executionCodeText(code) : error
+            return /^[a-z_]+$/.test(code) ? root.executionCodeText(code, publicUnsignedRoute) : error
         }
 
         property string accountId: ""
@@ -6245,6 +8318,108 @@ Rectangle {
         property bool reviewing: false
 
         property bool preparationRequested: false
+        property bool autoReviewPending: false
+        property bool autoReviewSawBusy: false
+        property string autoReviewPreviousPrepared: ""
+        property string autoReviewResumeId: ""
+        property string autoReviewStorage: ""
+        property string autoReviewAmount: ""
+
+        function armAutomaticReview(resumeId) {
+            // Public Send waits for the maximum fee the user approves; the
+            // review is then requested explicitly (main's unsigned review).
+            if (expectedTransferKind === "public_native_transfer" && !maximumFeeValue.length)
+                return
+            autoReviewPreviousPrepared = root.backend.sendPreparedJson || ""
+            autoReviewResumeId = resumeId
+            autoReviewStorage = root.backend.storagePath
+            autoReviewAmount = amountBaseUnits
+            autoReviewSawBusy = false
+            autoReviewTimedOut = false
+            autoReviewPending = true
+        }
+
+        readonly property bool canReviewFee:
+            visible && reviewing && !!root.backend && !root.privacyMode
+            && preparedTransaction !== null && !preparing
+            && (!preparedTransaction.destinationInitialKey || root.externalFirstCreditAvailable)
+            && tipBaseUnits.length > 0 && !reviewBlocked
+            && (!publicUnsignedRoute || maximumFeeValue.length > 0)
+            && !reviewIndeterminateCode.length && !feeReviewBusy
+            && !executePending && !executeFinished && !root.backend.sendExecuteBusy
+            && root.walletState === "open"
+            && accountId.toLowerCase() === root.liveAccountId.toLowerCase()
+            && (!autoReviewTimedOut || (root.backend.storagePath === autoReviewStorage
+                && (autoReviewSawBusy || root.backend.sendPreparedJson !== autoReviewPreviousPrepared)
+                && (!autoReviewResumeId.length || String(preparedTransaction.requestId) === autoReviewResumeId)
+                && root.le16ToDecimal(preparedTransaction.amountLe16Hex) === autoReviewAmount
+                && amountBaseUnits === autoReviewAmount))
+
+        function requestFeeReview() {
+            if (!canReviewFee)
+                return
+            var id = Number(preparedTransaction.requestId)
+            if (!Number.isSafeInteger(id) || id <= 0)
+                return
+            autoReviewPending = false
+            autoReviewTimedOut = false
+            if (executeOutcome && executeOutcome.state === "refused")
+                executeAttempt = ""
+            if (publicUnsignedRoute)
+                root.backend.reviewWalletSendWithMaximum(id, maximumFeeValue)
+            else
+                root.backend.reviewWalletSendWithTip(id, tipBaseUnits)
+        }
+
+        // The verified response must belong to this preparation, not a
+        // previously cached request. A resume also pins the exact request ID.
+        readonly property bool freshAutomaticReview:
+            autoReviewPending && canReviewFee
+            && root.backend.storagePath === autoReviewStorage
+            && (autoReviewSawBusy || root.backend.sendPreparedJson !== autoReviewPreviousPrepared)
+            && (!autoReviewResumeId.length || String(preparedTransaction.requestId) === autoReviewResumeId)
+            && root.le16ToDecimal(preparedTransaction.amountLe16Hex) === autoReviewAmount
+            && amountBaseUnits === autoReviewAmount
+
+        // Only an explicit Continue or Resume arms this one-shot review.
+        Timer {
+            interval: 1
+            repeat: false
+            running: sendDialog.freshAutomaticReview
+            onTriggered: {
+                if (sendDialog.freshAutomaticReview)
+                    sendDialog.requestFeeReview()
+            }
+        }
+        onPreparingChanged: {
+            if (autoReviewPending && preparing)
+                autoReviewSawBusy = true
+        }
+        onAutoReviewPendingChanged: {
+            if (!autoReviewPending)
+                autoReviewDeadline.stop()
+            else
+                autoReviewDeadline.restart()
+        }
+        // UI fallback only: never repeats preparation or a fee request.
+        Timer {
+            id: autoReviewDeadline
+            interval: 65000
+            repeat: false
+            onTriggered: {
+                sendDialog.autoReviewPending = false
+                sendDialog.autoReviewTimedOut = true
+            }
+        }
+        property bool autoReviewTimedOut: false
+        onPreparationErrorChanged: {
+            if (preparationError.length)
+                autoReviewPending = false
+        }
+        onReviewBlockedChanged: {
+            if (reviewBlocked)
+                autoReviewPending = false
+        }
 
         readonly property bool preparing:
             !!(root.backend && root.backend.sendBusy)
@@ -6266,7 +8441,9 @@ Rectangle {
                     && result.signingSource === "software"
                     && result.kind === expectedTransferKind
                     && result.accountId === accountId.toLowerCase()
-                    && result.destinationAccountId === sendDialog.recipientAccountId
+                    && recipientAccountId.length === 64
+                    && result.destinationAccountId === recipientAccountId
+                    && (result.destinationInitialKey || "") === initialKeyText
                     ? result : null
             } catch (error) {
                 return null
@@ -6274,10 +8451,8 @@ Rectangle {
         }
 
 
-        // Fee review for the prepared request (gate 4). Public Send: the
-        // maximum the user approves, checked without signing or a dry run.
-        // Shielding and the private-sender routes: the unsigned dry-run
-        // preview. Nothing is broadcast.
+        // Dry-run fee review for the prepared request (gate 4). Nothing is
+        // signed for submission or broadcast while reviewing.
         readonly property var feeReview: {
             if (!preparedTransaction || !root.backend
                     || !root.backend.sendFeeReviewJson)
@@ -6286,14 +8461,12 @@ Rectangle {
                 var review = JSON.parse(root.backend.sendFeeReviewJson)
                 if (review.requestId !== preparedTransaction.requestId)
                     return null
-                // A Public Send review is the user's own maximum, reviewed
-                // without signing. Editing the maximum voids it.
-                if (preparedTransaction.kind === "public_native_transfer")
-                    return review.estimateUnavailable === true
-                        && review.limitChosenBy === "user"
-                        && review.tip === "0"
-                        && review.maxCharge === maximumFeeValue
-                        ? review : null
+                // Public Send: only the unsigned review at exactly the
+                // maximum entered; a signing preview is never accepted.
+                if (publicUnsignedRoute
+                        && (review.limitChosenBy !== "user" || review.estimateUnavailable !== true
+                            || review.maxCharge !== maximumFeeValue))
+                    return null
                 return review
             } catch (error) {
                 return null
@@ -6308,138 +8481,92 @@ Rectangle {
         readonly property bool feeReviewBusy:
             !!(root.backend && root.backend.sendReviewBusy)
 
+        // The tip the user chose, in base units ("0" when empty, "" when
+        // invalid). Part of the reviewed fee: a different tip needs a new
+        // review before confirmation.
+        readonly property string tipBaseUnits: "0"
+
+        // Public Send (main): reviewed without signing at the user's maximum.
+        readonly property bool publicUnsignedRoute:
+            !!preparedTransaction && preparedTransaction.kind === "public_native_transfer"
+        // Canonical maximum fee in base units, entered in TestToken; "" when invalid.
+        readonly property string maximumFeeValue: {
+            var value = root.tokensToBaseUnits(sendMaxFee.text)
+            if (!/^[1-9][0-9]*$/.test(value))
+                return ""
+            var maximum = "340282366920938463463374607431768211455"
+            if (value.length > maximum.length
+                    || (value.length === maximum.length && value > maximum))
+                return ""
+            return value
+        }
+        // An invalid tip ("") never matches the reviewed one.
+        readonly property bool tipChangedSinceReview:
+            !!feeReview && feeReview.tip !== tipBaseUnits
+
         // Exact: amount from the prepared request plus the reviewed maximum fee.
+        readonly property bool privateFeeReview:
+            !!feeReview && (feeReview.kind === "private")
+
         readonly property string maximumDebit:
             feeReview && preparedTransaction && preparedTransaction.amountLe16Hex
                 ? root.addDecimal(root.le16ToDecimal(preparedTransaction.amountLe16Hex),
                                   feeReview.maxCharge)
                 : ""
 
-        // Fee review rows: display only. They read the same review the
-        // confirmation gate uses and never change it. A value the review does
-        // not carry is shown as not available, never as zero.
-        function feeAmountText(value) {
-            return root.isDecimalString(value) ? root.formatBaseUnits(value) : "Not available"
-        }
-
-        // A reserve is never shown as a limit: the core marks private-sender
-        // reviews chargeIsMaximum false.
-        readonly property bool feeIsReserve:
-            feeReview !== null
-            && (feeReview.kind === "private" || feeReview.chargeIsMaximum === false)
-        readonly property bool feeIsLimit:
-            feeReview !== null && !feeIsReserve && feeReview.kind === "public"
-
-        readonly property var feeRows: {
-            // After a final outcome (submitted, rejected or unknown) the
-            // reviewed terms are no longer shown, so nothing suggests what was
-            // charged.
-            if (!feeReview || !preparedTransaction || executeFinished)
-                return []
-            var amount = root.isDecimalString(root.le16ToDecimal(preparedTransaction.amountLe16Hex || ""))
-                ? root.le16ToDecimal(preparedTransaction.amountLe16Hex) : ""
-            var debit = root.addDecimal(amount, feeReview.maxCharge)
-            var payer = typeof feeReview.payer === "string" && feeReview.payer.length
-                ? root.shortAccount(feeReview.payer)
-                    + (feeReview.payer.toLowerCase() === accountId.toLowerCase() ? " · this account" : "")
-                : "Not available"
-            if (feeIsLimit)
-                return [
-                    {key: "estimate", label: "Estimated network fee",
-                     value: feeReview.estimateUnavailable === true
-                         ? "Not available" : feeAmountText(feeReview.feeAtHead),
-                     note: feeReview.estimateUnavailable === true
-                         ? "LEZ can only estimate this fee by signing; nothing is signed until you confirm."
-                         : "At the current chain state."},
-                    {key: "limit", label: "Fee limit (enforced)",
-                     value: feeAmountText(feeReview.maxCharge),
-                     note: "The fee charged can never exceed this. If the network needs more, nothing is sent."},
-                    {key: "payer", label: "Fee payer", value: payer, note: ""},
-                    {key: "debit", label: "Maximum total debit",
-                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
-                     note: "Amount plus the fee limit."}
-                ]
-            if (feeIsReserve)
-                return [
-                    {key: "estimate", label: "Estimated network fee",
-                     value: feeAmountText(feeReview.feeAtHead),
-                     note: "At the current chain state; not a quote."},
-                    {key: "reserve", label: "Fee reserve (not a limit)",
-                     value: feeAmountText(feeReview.maxCharge),
-                     note: "The fee is recalculated at submission and could be higher. If it needs a larger "
-                         + "reserve, nothing is sent; any unused reserve returns to this account privately."},
-                    {key: "payer", label: "Fee payer", value: payer, note: ""},
-                    {key: "debit", label: "Amount plus reserve (not a maximum)",
-                     value: debit.length ? root.formatBaseUnits(debit) : "Not available",
-                     note: ""}
-                ]
-            return [
-                {key: "terms", label: "Fee terms", value: "Not available",
-                 note: "This review does not say whether the fee is limited, so no limit is shown."}
-            ]
-        }
-
         // Every value shown before confirmation; empty until a valid review
         // for the prepared request exists.
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
-            // A private sender pays a fee reserve inside the proof. It is not
-            // a maximum: LEZ re-prices it at submission and returns any
-            // surplus to the sender privately.
-            if (privateSenderRoute)
-                return (preparedTransaction.kind === "private_to_owned_private_native_transfer"
-                        ? "Route · Private transfer to your own private account"
-                        : "Route · Deshield to your own public account")
-                    + "\nRecipient · " + preparedTransaction.destinationAccountId
-                    + "\nAmount · " + root.formatBaseUnits(
-                        root.le16ToDecimal(preparedTransaction.amountLe16Hex))
-                    + "\nNetwork · " + root.sendNetworkLabel
-                    + "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
-                    + "\nReviewed fee reserve · " + root.formatBaseUnits(feeReview.maxCharge)
-                    + "\nThe reserve is not a maximum: it is re-priced when sent, and"
-                    + " any surplus returns to this account privately. Field sends"
-                    + " nothing if the final check needs a larger reserve."
-                    + "\nAmount plus reviewed reserve · " + root.formatBaseUnits(maximumDebit)
-            return (preparedTransaction.kind === "public_to_owned_private_native_transfer"
-                    ? "Route · Shield to your own private account\n" : "")
-                + "Recipient · " + preparedTransaction.destinationAccountId
-                + "\nAmount · " + root.formatBaseUnits(
-                    root.le16ToDecimal(preparedTransaction.amountLe16Hex))
+            return (preparedTransaction.kind === "private_to_public_native_transfer"
+                    ? "Leaving private state · The recipient address and the amount become"
+                      + " public on chain once this is sent.\n"
+                    : "")
+                + "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
+                + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
+                    ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
+                    : "address")
                 + "\nNetwork · " + root.sendNetworkLabel
-                + (feeReview.estimateUnavailable === true
-                    ? "\nNetwork fee estimate unavailable"
-                        + "\nMaximum fee you approve · " + root.formatBaseUnits(feeReview.maxCharge)
-                    : "\nEstimated fee · " + root.formatBaseUnits(feeReview.feeAtHead)
-                        + "\nMaximum fee · " + root.formatBaseUnits(feeReview.maxCharge))
-                + "\nTotal maximum debit · " + root.formatBaseUnits(maximumDebit)
+                + "\nFee payer · " + root.shortAccount(feeReview.payer)
+                    + (privateFeeReview ? " (private reserve)" : "")
+                + "\n" + root.feeBreakdownText(
+                    feeReview, root.le16ToDecimal(preparedTransaction.amountLe16Hex),
+                    root.liveBalanceRaw)
         }
 
         // Explicit confirmation is offered only for a wallet-owned,
-        // software-signed public transfer, or shielding into an owned private
-        // account while the core reports that capability, with a valid
-        // review of this exact request and both execution gates open.
+        // software-signed public transfer with a valid review of this exact
+        // request, while the core reports both execution gates open.
         readonly property bool canConfirm:
             !!root.backend
             && root.executionRouteSupported(
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
             && preparedTransaction !== null
-            && preparedTransaction.kind === expectedTransferKind
+            && (!preparedTransaction.destinationInitialKey ||
+                root.externalFirstCreditAvailable)
             && ((accountKind === "public"
-                 && (preparedTransaction.kind === "public_native_transfer"
-                     || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
-                         && root.shieldingSubmissionEnabled))
-                 && feeReview !== null
-                 && feeReview.kind === "public")
+                    && (preparedTransaction.kind === "public_native_transfer"
+                        || (preparedTransaction.kind === "public_to_owned_private_native_transfer"
+                            && ownedPrivateRecipient
+                            && root.shieldingSubmissionEnabled)))
                 || (accountKind === "private"
-                    && ((preparedTransaction.kind === "private_to_owned_private_native_transfer"
-                         && root.privateTransferSubmissionEnabled)
-                        || (preparedTransaction.kind === "private_to_public_native_transfer"
-                            && root.deshieldingSubmissionEnabled))
-                    && feeReview !== null
-                    && feeReview.kind === "private"
-                    && feeReview.chargeIsMaximum === false))
+                    && preparedTransaction.kind === "private_to_owned_private_native_transfer"
+                    && ownedPrivateRecipient
+                    && root.privateTransferSubmissionEnabled)
+                || (accountKind === "private"
+                    && preparedTransaction.kind === "private_to_public_native_transfer"
+                    && deshieldingTransfer
+                    && root.deshieldingSubmissionEnabled))
+            && feeReview !== null
+            // Private-sender routes' fee is private (in-proof); others are public.
+            && feeReview.kind === (accountKind === "private" ? "private" : "public")
+            // Confirm only the tip that was reviewed.
+            && !tipChangedSinceReview
+            && !autoReviewPending
+            && !autoReviewTimedOut
+            && !reviewIndeterminateCode.length
             && confirmationSummary.length > 0
             && !executePending
             && !executeFinished
@@ -6474,13 +8601,18 @@ Rectangle {
                     + ". Not yet confirmed on chain; track it in Activity."
                     + (o.code === "persistence_failed"
                         ? " The wallet could not save this result. Do not resend." : "")
+                    + (o.code === "submitted_fee_differs"
+                        ? " The fee LEZ declared at submission differs from your review ("
+                          + (o.reason || "fee changed") + "). It was sent; do not resend."
+                        : "")
             case "rejected":
                 return "Rejected · Request " + o.requestId + ". " + root.executionCodeText(o.code)
             case "indeterminate":
                 return "Unknown outcome · Request " + o.requestId + ". "
-                    + "Do not resend. Check Activity. This request cannot be retried or cancelled."
+                    + root.unknownOutcomeCodeText(o.code)
+                    + " It cannot be retried or cancelled; check its status in Activity."
             }
-            return "Not sent. " + root.executionCodeText(o.code)
+            return "Not sent. " + root.executionCodeText(o.code, publicUnsignedRoute)
         }
 
         readonly property var recoveredPending: {
@@ -6502,46 +8634,20 @@ Rectangle {
             }
         }
 
+        // Internal lowercase hex of the typed recipient (hex or Base58).
         readonly property string recipientAccountId:
             root.accountIdFromAddress(sendRecipient.text)
+
         readonly property bool recipientValid:
-            recipientAccountId.length === 64 &&
-            (!ownedPrivateRecipient || /^[0-9a-fA-F]{64}$/.test(sendRecipient.text.trim())) &&
-            // A private account sends only to this wallet's own accounts.
-            (accountKind !== "private" || ownedPrivateRecipient || ownedPublicRecipient)
+            recipientAccountId.length === 64
 
-        // One of this wallet's own public accounts: from a private account,
-        // sending to it is deshielding.
-        readonly property bool ownedPublicRecipient: {
-            if (recipientAccountId.length !== 64 || !root.backend || !root.backend.accountsJson)
-                return false
-            var recipient = recipientAccountId
-            try {
-                var accounts = JSON.parse(root.backend.accountsJson)
-                return Array.isArray(accounts) && accounts.some(function(account) {
-                    return String(account.accountId).toLowerCase() === recipient
-                        && account.accountKind === "public"
-                })
-            } catch (error) {
-                return false
-            }
-        }
-
-        readonly property bool privateSenderRoute:
-            !!preparedTransaction
-            && (preparedTransaction.kind === "private_to_owned_private_native_transfer"
-                || preparedTransaction.kind === "private_to_public_native_transfer")
-
-        // One of this wallet's own private accounts, by the loaded account
-        // inventory. Sending to it is shielding; the core re-checks it.
         readonly property bool ownedPrivateRecipient: {
-            if (recipientAccountId.length !== 64 || !root.backend || !root.backend.accountsJson)
+            if (!recipientValid || !root.backend || !root.backend.accountsJson)
                 return false
-            var recipient = recipientAccountId
             try {
                 var accounts = JSON.parse(root.backend.accountsJson)
                 return Array.isArray(accounts) && accounts.some(function(account) {
-                    return String(account.accountId).toLowerCase() === recipient
+                    return account.accountId === recipientAccountId
                         && account.accountKind === "private"
                 })
             } catch (error) {
@@ -6549,34 +8655,105 @@ Rectangle {
             }
         }
 
-        // The route the prepared request must have, as the core names it.
-        // From a private account only this wallet's own accounts are routes.
-        readonly property string expectedTransferKind:
-            accountKind === "private"
-                ? (ownedPrivateRecipient ? "private_to_owned_private_native_transfer"
-                   : ownedPublicRecipient ? "private_to_public_native_transfer" : "")
-                : (ownedPrivateRecipient ? "public_to_owned_private_native_transfer"
-                   : "public_native_transfer")
-
-        readonly property bool publicSend:
-            expectedTransferKind === "public_native_transfer"
-
-        // Canonical maximum fee the user approves, or "" when invalid.
-        readonly property string maximumFeeValue: {
-            // Entered in the selected native amount style.
-            var value = root.tokensToBaseUnits(sendMaxFee.text)
-            if (!/^[1-9][0-9]*$/.test(value))
-                return ""
-            var maximum = "340282366920938463463374607431768211455"
-            if (value.length > maximum.length
-                    || (value.length === maximum.length && value > maximum))
-                return ""
-            return value
+        // Another public account of this wallet (never the sender).
+        readonly property bool ownedPublicRecipient: {
+            if (!recipientValid || !root.backend || !root.backend.accountsJson
+                    || recipientAccountId === accountId.toLowerCase())
+                return false
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return Array.isArray(accounts) && accounts.some(function(account) {
+                    return account.accountId === recipientAccountId
+                        && account.accountKind === "public"
+                })
+            } catch (error) {
+                return false
+            }
         }
 
-        // The amount in base units, entered in the selected native amount
-        // style ("" when malformed).
+        // Deshielding: a private sender paying one of its own public accounts.
+        readonly property bool deshieldingTransfer:
+            accountKind === "private" && ownedPublicRecipient && !ownedPrivateRecipient
+
+        readonly property string expectedTransferKind: deshieldingTransfer
+            ? "private_to_public_native_transfer"
+            : accountKind === "private"
+            ? "private_to_owned_private_native_transfer"
+            : ownedPrivateRecipient
+            ? "public_to_owned_private_native_transfer"
+            : "public_native_transfer"
+
+
+        // Optional first-credit key: empty, or canonical 66 lowercase hex
+        // (the backend verifies it derives the recipient).
+        readonly property string initialKeyText: sendInitialKey.text.trim()
+        readonly property bool initialKeyValid:
+            initialKeyText.length === 0 ||
+            (root.externalFirstCreditAvailable &&
+                !ownedPrivateRecipient && accountKind !== "private"
+                && /^[0-9a-f]{66}$/.test(initialKeyText))
+
+        // Recipient guidance (never a gate): asked once per normalized
+        // recipient, shown only for that recipient and the open wallet.
+        onRecipientAccountIdChanged: {
+            if (recipientAccountId.length === 64 && accountKind === "public"
+                    && !ownedPrivateRecipient
+                    && root.backend && root.backend.refreshRecipientReadiness)
+                root.backend.refreshRecipientReadiness(recipientAccountId)
+        }
+        readonly property var recipientReadiness: {
+            if (!root.backend || !root.backend.recipientReadinessJson
+                    || recipientAccountId.length !== 64)
+                return null
+            try {
+                var value = JSON.parse(root.backend.recipientReadinessJson)
+                return value.recipient === recipientAccountId
+                    && value.storagePath === root.backend.storagePath
+                    && ["checking", "ready", "unable_to_verify"].indexOf(value.state) >= 0
+                    ? value : null
+            } catch (error) {
+                return null
+            }
+        }
+        readonly property string recipientGuidance: {
+            if (ownedPrivateRecipient && accountKind === "private")
+                return "Transfer between your own private accounts. Review the fee reserve."
+            if (deshieldingTransfer)
+                return (root.deshieldingSubmissionEnabled
+                    ? "Move funds to your own public account. "
+                    : "Move funds to your own public account. Submission is not enabled yet. ")
+                    + "The recipient address and the amount become public. "
+                    + "The fee is paid privately from this account."
+            if (accountKind === "private")
+                return "A private account can send only to another account in this wallet."
+            if (ownedPrivateRecipient)
+                return root.shieldingSubmissionEnabled
+                    ? "Shield funds into your own private account. Review the fee before confirming."
+                    : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled yet."
+            var r = recipientReadiness
+            if (!r)
+                return ""
+            if (r.state === "checking")
+                return "Checking the recipient…"
+            if (r.state === "ready")
+                return "This recipient exists on chain: an ordinary address-based transfer. "
+                    + "The fee review and final check still decide whether it can be sent."
+            if (r.owned === true)
+                return "This recipient is an account in this wallet, so LEZ Core attaches its "
+                    + "initial-key evidence for a first credit. The fee review and final check "
+                    + "still decide whether it can be sent."
+            if (!root.externalFirstCreditAvailable)
+                return "This external recipient could not be verified on chain. "
+                    + "External first credits require a newer supported LEZ Core."
+            return "Field could not confirm this recipient on chain. If it has never received "
+                + "funds, add its initial public key below to send a first credit. The fee "
+                + "review shows whether this transfer would be refused."
+        }
+
+        // Base units of the typed token amount ("" when malformed or with
+        // more than tokenDecimals fractional digits).
         readonly property string amountBaseUnits: root.tokensToBaseUnits(sendAmount.text)
+
         readonly property bool amountValid: {
             var value = amountBaseUnits
 
@@ -6599,7 +8776,22 @@ Rectangle {
             return true
         }
 
+        // Do not inherit a previous dialog's scroll offset, or leave the
+        // user at the bottom of Compose when entering Review.
+        function resetSendScroll() {
+            var flick = sendScroll.contentItem
+            if (flick)
+                flick.contentY = flick.originY
+        }
+        onOpened: resetSendScroll()
+        onReviewingChanged: {
+            if (reviewing && visible)
+                resetSendScroll()
+        }
+
         onClosed: {
+            autoReviewPending = false
+            autoReviewTimedOut = false
             reviewing = false
             preparationRequested = false
             executeAttempt = ""
@@ -6607,7 +8799,9 @@ Rectangle {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            sendTip.text = ""
             sendMaxFee.text = ""
+            sendInitialKey.text = ""
         }
 
         background: Rectangle {
@@ -6616,699 +8810,866 @@ Rectangle {
             border.color: root.line
         }
 
+        contentItem: Item {
+          // A layout directly as a Popup's contentItem crashes Qt 6.4 on
+          // resize; the wrapper item keeps it a plain child.
+          implicitWidth: tokenDialogColumn.implicitWidth
+          implicitHeight: tokenDialogColumn.implicitHeight
         ColumnLayout {
-            width: parent.width
-            spacing: 16
+          id: tokenDialogColumn
+          anchors.fill: parent
+          spacing: 16
 
-            Text {
-                text: sendDialog.reviewing ? "Review transaction" : "Send"
-                color: root.primary
-                font.pixelSize: 22
-                font.weight: Font.DemiBold
-            }
+          DialogHeader {
+              Layout.fillWidth: true
+            id: sendHeader
+            objectName: "sendHeader"
+            title: sendDialog.executeFinished ? "Transaction result"
+                : sendDialog.executePending ? "Sending transaction"
+                : sendDialog.reviewing ? "Review transaction" : "Send"
+          }
 
-            Text {
-                objectName: "sendSubmissionNotice"
-                Layout.fillWidth: true
-                visible: !root.submissionEnabled
-                text: "Transaction preview only — submission is not enabled. "
-                    + root.executionCodeText(root.executionBlocker)
-                color: root.secondary
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-            }
-
-            Text {
-                text: "From · " + sendDialog.accountKind
-                color: root.secondary
-                font.pixelSize: 12
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: sendDialog.accountId
-                color: root.primary
-                font.pixelSize: 11
-                wrapMode: Text.WrapAnywhere
-            }
+          ScrollView {
+            id: sendScroll
+            objectName: "sendScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+            contentHeight: sendContent.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
             ColumnLayout {
-                visible: !sendDialog.reviewing
-                Layout.fillWidth: true
-                spacing: 12
-
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "Existing pending wallet transactions"
-                    color: root.primary
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: !!root.backend && root.backend.sendRecoveryBusy
-                    text: "Checking saved pending requests…"
-                    color: root.secondary
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: !!root.backend
-                        && !!root.backend.sendRecoveryError
-                    text: root.backend
-                        ? root.backend.sendRecoveryError : ""
-                    color: fieldTheme.error
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: !!root.backend
-                        && !!root.backend.sendCancelResult
-                    text: root.backend
-                        ? root.backend.sendCancelResult : ""
-                    color: root.primary
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: !!root.backend
-                        && !!root.backend.sendCancelError
-                    text: root.backend
-                        ? root.backend.sendCancelError : ""
-                    color: fieldTheme.error
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Repeater {
-                    objectName: "recoveredPendingRepeater"
-                    model: sendDialog.recoveredPending
-
-                    delegate: ColumnLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        Text {
-                            Layout.fillWidth: true
-                            color: root.secondary
-                            font.pixelSize: 11
-                            wrapMode: Text.WrapAnywhere
-                            text: "Request " + modelData.requestId
-                                + " · Pending · " + modelData.signingSource
-                                + "\nTo: " + modelData.destinationAccountId
-                                + "\nAmount (raw LE16): "
-                                + modelData.amountLe16Hex
-                        }
-
-                        Button {
-                            objectName: "resumePendingButton"
-                            text: modelData.kind === "public_to_owned_private_native_transfer"
-                                ? "Review shielding"
-                                : modelData.kind === "private_to_owned_private_native_transfer"
-                                    ? "Review private transfer"
-                                    : modelData.kind === "private_to_public_native_transfer"
-                                        ? "Review deshielding" : "Review and confirm"
-                            visible: modelData.signingSource === "software"
-                                && modelData.routeMismatch !== true
-                                && !sendDialog.requestReviewBlocked(modelData.requestId)
-                            enabled: !!root.backend
-                                && !!root.backend.resumePendingWalletSend
-                                && !root.backend.sendBusy
-                                && !root.backend.sendCancelBusy
-                                && !root.backend.sendRecoveryBusy
-                                && !root.backend.sendExecuteBusy
-                                && root.walletState === "open"
-                                && (sendDialog.accountKind === "public"
-                                    || sendDialog.accountKind === "private")
-                                && sendDialog.accountId.toLowerCase()
-                                    === root.liveAccountId.toLowerCase()
-
-                            onClicked: {
-                                var id = Number(modelData.requestId)
-                                if (!Number.isSafeInteger(id) || id <= 0)
-                                    return
-                                // The core re-reads and verifies the saved
-                                // request; a fresh fee review is required.
-                                sendRecipient.text = modelData.destinationAccountId
-                                sendAmount.text = root.baseUnitsToTokenText(root.le16ToDecimal(modelData.amountLe16Hex))
-                                sendDialog.executeAttempt = ""
-                                sendDialog.preparationRequested = true
-                                sendDialog.reviewing = true
-                                root.backend.resumePendingWalletSend(id)
-                            }
-                        }
-
-                        Button {
-                            objectName: "cancelPendingButton"
-                            text: "Cancel pending request"
-                            visible: !sendDialog.requestReviewBlocked(modelData.requestId)
-                            enabled: !!root.backend
-                                && !root.backend.sendCancelBusy
-                                && !root.backend.sendRecoveryBusy
-                                && !root.backend.sendBusy
-                                && root.walletState === "open"
-                                && sendDialog.accountId.toLowerCase()
-                                    === root.liveAccountId.toLowerCase()
-
-                            onClicked: {
-                                cancelPendingDialog.request = modelData
-                                cancelPendingDialog.accountId =
-                                    sendDialog.accountId
-                                cancelPendingDialog.open()
-                            }
-                        }
-                    }
-                }
-
-                TextField {
-                    id: sendRecipient
-                    objectName: "sendRecipientField"
-                    Layout.fillWidth: true
-                    placeholderText: "Recipient public address or 64-character identifier"
-                    selectByMouse: true
-                    maximumLength: 64
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-                    background: Rectangle {
-                        color: fieldTheme.inset
-                        radius: 9
-                        border.color: sendRecipient.activeFocus
-                            ? fieldTheme.focus : root.line
-                    }
-                }
-
-                TextField {
-                    id: sendAmount
-                    objectName: "sendAmountField"
-                    Layout.fillWidth: true
-                    placeholderText: root.nativeAmountStyle === "tokens"
-                        ? "Amount (" + root.tokenSymbol + ")"
-                        : "Native amount (integer base units)"
-                    selectByMouse: true
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-                    background: Rectangle {
-                        color: fieldTheme.inset
-                        radius: 9
-                        border.color: sendAmount.activeFocus
-                            ? fieldTheme.focus : root.line
-                    }
-                }
-
-                Text {
-                    objectName: "sendAmountPreview"
-                    Layout.fillWidth: true
-                    visible: root.isDecimalString(sendDialog.amountBaseUnits)
-                    text: root.nativeAmountStyle === "tokens"
-                        ? "= " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
-                        : "= " + root.formatBaseUnits(sendDialog.amountBaseUnits)
-                    color: root.secondary
-                    font.pixelSize: 11
-                }
-
-                Text {
-                    objectName: "sendPublicRecipientGuidance"
-                    Layout.fillWidth: true
-                    visible: sendDialog.recipientValid && !sendDialog.ownedPrivateRecipient
-                        && sendDialog.accountKind !== "private"
-                    text: "Address format checked only. Confirm it with the recipient before sending."
-                    color: root.secondary
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "sendPrivateSourceNotice"
-                    Layout.fillWidth: true
-                    visible: sendDialog.accountKind === "private"
-                    text: !sendDialog.ownedPrivateRecipient && !sendDialog.ownedPublicRecipient
-                        ? "From a private account you can send only to another of this wallet's own accounts."
-                        : sendDialog.ownedPrivateRecipient
-                            ? (root.privateTransferSubmissionEnabled
-                                ? "Private transfer to your own private account. Review the fee reserve before confirming."
-                                : "Private transfer to your own private account. Fee preview only; private transfers are not enabled in this build.")
-                            : (root.deshieldingSubmissionEnabled
-                                ? "Deshield into your own public account. Review the fee reserve before confirming."
-                                : "Deshield into your own public account. Fee preview only; deshielding is not enabled in this build.")
-                    color: root.violet
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "sendShieldingNotice"
-                    Layout.fillWidth: true
-                    visible: sendDialog.accountKind !== "private"
-                        && sendDialog.ownedPrivateRecipient && sendDialog.recipientValid
-                    text: root.shieldingSubmissionEnabled
-                        ? "Shield funds into your own private account. Review the fee before confirming."
-                        : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled in this build."
-                    color: root.violet
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: sendRecipient.text.length > 0
-                        && !sendDialog.recipientValid
-                    text: "Enter a valid public address (Base58 or 64 hex characters). For your own private account, use its 64-character identifier."
-                    color: fieldTheme.error
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: sendAmount.text.length > 0
-                        && !sendDialog.amountValid
-                    text: root.nativeAmountStyle === "tokens"
-                        ? "Enter a positive amount with at most " + root.tokenDecimals + " decimal places."
-                        : "Enter a positive integer within the 128-bit amount range."
-                    color: fieldTheme.error
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: "Review transaction"
-                    enabled: sendDialog.recipientValid
-                        && sendDialog.amountValid
-                        && sendDialog.accountId.length > 0
-
-                    onClicked: sendDialog.reviewing = true
-                }
-            }
-
-            ColumnLayout {
-                visible: sendDialog.reviewing
-                Layout.fillWidth: true
+                id: sendContent
+                width: sendScroll.availableWidth
+                height: implicitHeight
                 spacing: 12
 
                 Text {
-                    text: "Recipient"
+                    objectName: "sendSubmissionNotice"
+                    Layout.fillWidth: true
+                    visible: !root.submissionEnabled
+                    text: "Transaction preview only — submission is not enabled. "
+                        + root.executionCodeText(root.executionBlocker)
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    text: "From · " + sendDialog.accountKind
                     color: root.secondary
                     font.pixelSize: 12
                 }
 
                 Text {
-                    objectName: "sendReviewRecipient"
                     Layout.fillWidth: true
-                    text: (sendDialog.ownedPrivateRecipient
-                        ? "Owned private account · "
-                        : sendDialog.accountKind === "private" && sendDialog.ownedPublicRecipient
-                            ? "Owned public account · " : "")
-                        + sendRecipient.text.trim()
+                    text: root.accountAddress(sendDialog.accountId, sendDialog.accountKind)
                     color: root.primary
                     font.pixelSize: 11
                     wrapMode: Text.WrapAnywhere
-                }
-
-                Text {
-                    text: "Amount · " + root.tokenSymbol
-                    color: root.secondary
-                    font.pixelSize: 12
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: root.formatBaseUnits(sendDialog.amountBaseUnits)
-                    color: root.primary
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                    wrapMode: Text.WrapAnywhere
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: "Back to editing"
-                palette.button: fieldTheme.muted
-                palette.buttonText: fieldTheme.text
-                    enabled: !sendDialog.preparing && !sendDialog.executePending
-                    onClicked: {
-                        sendDialog.preparationRequested = false
-                        sendDialog.reviewing = false
-                        sendDialog.executeAttempt = ""
-                    }
-                }
-
-                Button {
-                    id: sendPrepareButton
-                    Layout.fillWidth: true
-
-                    text: sendDialog.preparing
-                        ? "Preparing transaction…"
-                        : "Prepare transaction"
-
-                    enabled: !!root.backend
-                        && !sendDialog.preparing
-                        && !sendDialog.preparationRequested
-                        && !root.backend.walletBusy
-                        && !root.backend.walletSwitchBusy
-                        && !root.backend.accountBusy
-                        && root.walletState === "open"
-                        && (sendDialog.accountKind === "public"
-                            || sendDialog.accountKind === "private")
-                        && sendDialog.accountId.toLowerCase()
-                            === root.liveAccountId.toLowerCase()
-                        && sendDialog.recipientValid
-                        && sendDialog.amountValid
-
-                    onClicked: {
-                        sendDialog.preparationRequested = true
-
-                        root.backend.prepareWalletSend(
-                            sendDialog.accountId,
-                            sendDialog.recipientAccountId,
-                            sendDialog.amountBaseUnits)
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparing
-                    text: "Preparing and checking the wallet-owned request…"
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "sendPreparationError"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparationError.length > 0
-                    text: sendDialog.preparationError
-                    color: fieldTheme.error
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparedTransaction !== null
-                    text: sendDialog.preparedTransaction
-                        ? "Prepared and verified · Request "
-                            + sendDialog.preparedTransaction.requestId
-                            + " · Pending · Software signing"
-                        : ""
-                    color: root.primary
-                    font.pixelSize: 12
-                    wrapMode: Text.WrapAnywhere
-                }
-
-                TextField {
-                    id: sendMaxFee
-                    objectName: "sendMaxFeeField"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparedTransaction !== null
-                        && sendDialog.preparedTransaction.kind === "public_native_transfer"
-                        && !sendDialog.reviewBlocked
-                    placeholderText: root.nativeAmountStyle === "tokens"
-                        ? "Maximum fee you approve (" + root.tokenSymbol + ")"
-                        : "Maximum fee you approve (integer base units)"
-                    selectByMouse: true
-                    enabled: !sendDialog.feeReviewBusy && !sendDialog.executePending
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-                    background: Rectangle {
-                        color: fieldTheme.inset
-                        radius: 9
-                        border.color: sendMaxFee.activeFocus ? fieldTheme.focus : root.line
-                    }
-                }
-
-                Text {
-                    objectName: "sendMaxFeeNotice"
-                    Layout.fillWidth: true
-                    visible: sendMaxFee.visible
-                    text: "Network fee estimate unavailable. LEZ can only estimate this fee by signing the transaction, so nothing is signed until you confirm. "
-                        + "The fee charged can never exceed the maximum you approve; if the network needs more, nothing is sent."
-                        + (sendDialog.maximumFeeValue.length
-                            ? " = " + root.formatBaseUnits(sendDialog.maximumFeeValue) : "")
-                    color: root.secondary
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-
-                Button {
-                    objectName: "sendReviewFeeButton"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparedTransaction !== null
-                        && !sendDialog.reviewBlocked
-                    text: sendDialog.feeReviewBusy
-                        ? "Reviewing fee…"
-                        : sendDialog.feeReview ? "Review fee again" : "Review fee"
-                palette.button: fieldTheme.muted
-                palette.buttonText: fieldTheme.text
-                    enabled: !!root.backend
-                        && sendDialog.preparedTransaction !== null
-                        && (sendDialog.preparedTransaction.kind !== "public_native_transfer"
-                            || sendDialog.maximumFeeValue.length > 0)
-                        && !sendDialog.feeReviewBusy
-                        && !sendDialog.executePending
-                        && !(root.backend.sendExecuteBusy)
-                    onClicked: {
-                        // A new review replaces any earlier refusal.
-                        if (sendDialog.executeOutcome
-                                && sendDialog.executeOutcome.state === "refused")
-                            sendDialog.executeAttempt = ""
-                        var id = Number(sendDialog.preparedTransaction.requestId)
-                        // Public Send has one review: the user's maximum,
-                        // checked without signing. The signing preview is
-                        // never offered for it.
-                        if (sendDialog.preparedTransaction.kind === "public_native_transfer")
-                            root.backend.reviewWalletSendWithMaximum(id, sendDialog.maximumFeeValue)
-                        else
-                            root.backend.reviewWalletSend(id)
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: sendDialog.feeReviewBusy
-                    text: sendDialog.preparedTransaction
-                            && sendDialog.preparedTransaction.kind === "public_native_transfer"
-                        ? "Checking your balance against the amount plus your maximum fee. Nothing is signed or sent."
-                        : "Simulating this exact transaction. Nothing is signed for submission or sent."
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "sendReviewRefusal"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparedTransaction !== null
-                        && sendDialog.reviewRefusalText.length > 0
-                    text: sendDialog.reviewRefusalText
-                    color: fieldTheme.error
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "sendReviewUnresolved"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparationRequested
-                        && sendDialog.reviewUnresolvedText.length > 0
-                    text: sendDialog.reviewUnresolvedText
-                    color: sendDialog.reviewBlocked ? fieldTheme.warning : root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                Button {
-                    // Reads the wallet's records again; never re-runs the
-                    // preview.
-                    objectName: "sendReviewReconcileButton"
-                    Layout.fillWidth: true
-                    visible: sendDialog.preparationRequested
-                        && !!sendDialog.reviewUnresolved
-                        && (sendDialog.reviewUnresolved.state === "unresolved"
-                            || sendDialog.reviewUnresolved.state === "executing")
-                    text: "Check status again"
-                palette.button: fieldTheme.muted
-                palette.buttonText: fieldTheme.text
-                    enabled: !!root.backend && !!root.backend.reconcileWalletReview
-                    onClicked: root.backend.reconcileWalletReview(
-                        Number(sendDialog.reviewUnresolved.requestId))
-                }
-
-                Text {
-                    objectName: "sendReviewIndeterminate"
-                    Layout.fillWidth: true
-                    visible: sendDialog.reviewIndeterminateCode.length > 0
-                    text: "Unknown outcome · The fee simulation could not be verified as not sent. "
-                        + root.executionCodeText(sendDialog.reviewIndeterminateCode)
-                        + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
-                    color: fieldTheme.warning
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
                 }
 
                 ColumnLayout {
-                    objectName: "sendFeeReviewDetails"
-                    visible: sendDialog.feeReview !== null
+                    visible: !sendDialog.reviewing
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 12
+
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendDialog.recoveredPending.length > 0
+                        text: "Pending transactions"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!root.backend && root.backend.sendRecoveryBusy
+                        text: "Checking saved pending requests…"
+                        color: root.secondary
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!root.backend
+                            && !!root.backend.sendRecoveryError
+                        text: root.backend
+                            ? root.backend.sendRecoveryError : ""
+                        color: fieldTheme.error
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!root.backend
+                            && !!root.backend.sendCancelResult
+                        text: root.backend
+                            ? root.backend.sendCancelResult : ""
+                        color: root.primary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!root.backend
+                            && !!root.backend.sendCancelError
+                        text: root.backend
+                            ? root.backend.sendCancelError : ""
+                        color: fieldTheme.error
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
 
                     Repeater {
-                        objectName: "sendReviewRows"
-                        model: sendDialog.feeRows
+                        objectName: "recoveredPendingRepeater"
+                        model: sendDialog.recoveredPending
 
                         delegate: ColumnLayout {
                             required property var modelData
-                            objectName: "sendReviewRow_" + modelData.key
                             Layout.fillWidth: true
-                            spacing: 1
+                            spacing: 6
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
-
-                                Text {
-                                    objectName: "sendReviewRowLabel"
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: modelData.label
-                                    textFormat: Text.PlainText
-                                    color: root.secondary
-                                    font.pixelSize: 12
-                                    wrapMode: Text.Wrap
-                                }
-                                Text {
-                                    objectName: "sendReviewRowValue"
-                                    Layout.maximumWidth: parent.width * 0.55
-                                    horizontalAlignment: Text.AlignRight
-                                    text: modelData.value
-                                    textFormat: Text.PlainText
-                                    color: modelData.value === "Not available" ? fieldTheme.warning : root.primary
-                                    font.pixelSize: 13
-                                    font.weight: modelData.key === "limit" || modelData.key === "reserve"
-                                        ? Font.DemiBold : Font.Normal
-                                    wrapMode: Text.WrapAnywhere
-                                }
-                            }
                             Text {
-                                objectName: "sendReviewRowNote"
                                 Layout.fillWidth: true
-                                visible: text.length > 0
-                                text: modelData.note
-                                textFormat: Text.PlainText
                                 color: root.secondary
                                 font.pixelSize: 11
-                                wrapMode: Text.Wrap
+                                wrapMode: Text.WrapAnywhere
+                                text: "Request " + modelData.requestId
+                                    + " · Pending · " + modelData.signingSource
+                                    + "\nTo: " + root.publicAddress(modelData.destinationAccountId)
+                                    + "\nAmount: "
+                                    + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
+                            }
+
+                            DialogActionButton {
+                                objectName: "resumePendingButton"
+                                Layout.fillWidth: true
+                                text: modelData.kind === "public_to_owned_private_native_transfer"
+                                    ? "Review shielding"
+                                    : modelData.kind === "private_to_owned_private_native_transfer"
+                                    ? "Review private transfer"
+                                    : modelData.kind === "private_to_public_native_transfer"
+                                    ? "Review move to public" : "Review and confirm"
+                                visible: modelData.signingSource === "software"
+                                    && modelData.routeMismatch !== true
+                                    && !sendDialog.requestReviewBlocked(modelData.requestId)
+                                enabled: !!root.backend
+                                    && !!root.backend.resumePendingWalletSend
+                                    && !root.backend.sendBusy
+                                    && !root.backend.sendCancelBusy
+                                    && !root.backend.sendRecoveryBusy
+                                    && !root.backend.sendExecuteBusy
+                                    && root.walletState === "open"
+                                    && (sendDialog.accountKind === "public"
+                                        || sendDialog.accountKind === "private")
+                                    && sendDialog.accountId.toLowerCase()
+                                        === root.liveAccountId.toLowerCase()
+
+                                onClicked: {
+                                    var id = Number(modelData.requestId)
+                                    if (!Number.isSafeInteger(id) || id <= 0)
+                                        return
+                                    // The core re-reads and verifies the saved
+                                    // request; a fresh fee review is required.
+                                    sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
+                                    sendInitialKey.text = modelData.destinationInitialKey || ""
+                                    sendAmount.text = root.baseUnitsToTokenText(
+                                        root.le16ToDecimal(modelData.amountLe16Hex))
+                                    sendDialog.executeAttempt = ""
+                                    sendDialog.preparationRequested = true
+                                    sendDialog.reviewing = true
+                                    sendDialog.armAutomaticReview(String(id))
+                                    root.backend.resumePendingWalletSend(id)
+                                    if (sendDialog.preparationError.length)
+                                        sendDialog.autoReviewPending = false
+                                }
+                            }
+
+                            DialogActionButton {
+                                objectName: "cancelPendingButton"
+                                Layout.fillWidth: true
+                                text: "Cancel pending request"
+                                visible: !sendDialog.requestReviewBlocked(modelData.requestId)
+                                enabled: !!root.backend
+                                    && !root.backend.sendCancelBusy
+                                    && !root.backend.sendRecoveryBusy
+                                    && !root.backend.sendBusy
+                                    && root.walletState === "open"
+                                    && sendDialog.accountId.toLowerCase()
+                                        === root.liveAccountId.toLowerCase()
+
+                                onClicked: {
+                                    cancelPendingDialog.request = modelData
+                                    cancelPendingDialog.accountId =
+                                        sendDialog.accountId
+                                    cancelPendingDialog.open()
+                                }
                             }
                         }
+                    }
+
+                    TextField {
+                        id: sendRecipient
+                        objectName: "sendRecipientField"
+                        Layout.fillWidth: true
+                        placeholderText: "Recipient address (Base58 or 64-character hex)"
+                        selectByMouse: true
+                        maximumLength: 64
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 9
+                            border.color: sendRecipient.activeFocus
+                                ? fieldTheme.accentBorder : root.line
+                        }
+                    }
+
+                    // Optional first-credit evidence: the recipient's canonical
+                    // initial public key. The backend verifies it derives the
+                    // recipient and never falls back to an address-only send.
+                    TextField {
+                        id: sendInitialKey
+                        objectName: "sendInitialKeyField"
+                        Layout.fillWidth: true
+                        visible: (root.externalFirstCreditAvailable &&
+                                  !sendDialog.ownedPrivateRecipient &&
+                                  sendDialog.accountKind !== "private") ||
+                            sendDialog.initialKeyText.length > 0
+                        placeholderText: "Recipient initial public key (optional, for a first credit)"
+                        selectByMouse: true
+                        maximumLength: 66
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 9
+                            border.color: sendInitialKey.activeFocus ? fieldTheme.accentBorder : root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "sendInitialKeyError"
+                        Layout.fillWidth: true
+                        visible: !sendDialog.initialKeyValid
+                        text: sendDialog.ownedPrivateRecipient
+                            ? "Remove the initial public key for this private recipient."
+                            : sendDialog.accountKind === "private"
+                            ? "Remove the initial public key: a private account sends only to accounts in this wallet."
+                            : "Enter the recipient's initial public key as 66 lowercase hexadecimal characters, or leave it empty."
+                        color: fieldTheme.error
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    TextField {
+                        id: sendAmount
+                        objectName: "sendAmountField"
+                        Layout.fillWidth: true
+                        placeholderText: "Amount in " + root.tokenSymbol + " (up to 9 decimals)"
+                        selectByMouse: true
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 9
+                            border.color: sendAmount.activeFocus
+                                ? fieldTheme.accentBorder : root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "sendAmountPreview"
+                        Layout.fillWidth: true
+                        visible: sendDialog.amountValid
+                        text: "= " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendRecipient.text.length > 0
+                            && !sendDialog.recipientValid
+                        text: "Enter a valid public account address (Base58, Public/<Base58>, or 64 hexadecimal characters)."
+                        color: fieldTheme.error
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendRecipientGuidance"
+                        Layout.fillWidth: true
+                        visible: sendDialog.recipientValid && sendDialog.recipientGuidance.length > 0
+                        text: sendDialog.recipientGuidance
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendAmount.text.length > 0
+                            && !sendDialog.amountValid
+                        text: "Enter a positive integer within the 128-bit amount range."
+                        color: fieldTheme.error
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    DialogActionButton {
+                        id: sendPrepareButton
+                        Layout.fillWidth: true
+
+                        objectName: "sendPrepareButton"
+                        visualRole: "primary"
+                        text: "Continue"
+
+                        enabled: !!root.backend
+                            && !sendDialog.preparing
+                            && !sendDialog.preparationRequested
+                            && !sendDialog.reviewing
+                            && !root.backend.sendReviewBusy
+                            && !root.backend.sendExecuteBusy
+                            && sendDialog.tipBaseUnits.length > 0
+                            && !root.backend.walletBusy
+                            && !root.backend.walletSwitchBusy
+                            && !root.backend.accountBusy
+                            && root.walletState === "open"
+                            && (sendDialog.accountKind === "public"
+                                || (sendDialog.accountKind === "private"
+                                    && (sendDialog.ownedPrivateRecipient
+                                        || sendDialog.deshieldingTransfer)
+                                    && sendDialog.initialKeyText.length === 0))
+                            && sendDialog.accountId.toLowerCase()
+                                === root.liveAccountId.toLowerCase()
+                            && sendDialog.recipientValid
+                            && sendDialog.initialKeyValid
+                            && sendDialog.amountValid
+
+                        onClicked: {
+                            if (!enabled)
+                                return
+                            sendDialog.preparationRequested = true
+                            sendDialog.reviewing = true
+                            sendDialog.armAutomaticReview("")
+
+                            if (sendDialog.initialKeyText.length)
+                                root.backend.prepareWalletSendWithInitialKey(
+                                    sendDialog.accountId,
+                                    sendRecipient.text.trim(),
+                                    sendDialog.initialKeyText,
+                                    sendDialog.amountBaseUnits)
+                            else
+                                root.backend.prepareWalletSend(
+                                    sendDialog.accountId,
+                                    sendRecipient.text.trim(),
+                                    sendDialog.amountBaseUnits)
+                            if (sendDialog.preparationError.length)
+                                sendDialog.autoReviewPending = false
+                        }
+                    }
+
+                }
+
+                ColumnLayout {
+                    visible: sendDialog.reviewing && !sendDialog.executeFinished && !sendDialog.executePending
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        visible: !sendDialog.feeReview && !sendDialog.executePending
+                        text: "Recipient"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        objectName: "sendReviewRecipient"
+                        visible: !sendDialog.feeReview && !sendDialog.executePending
+                        text: (sendDialog.ownedPrivateRecipient
+                            ? "Owned private account · "
+                            : sendDialog.deshieldingTransfer
+                            ? "Owned public account (address and amount become public) · " : "")
+                            + root.publicAddress(sendDialog.recipientAccountId)
+                            + (sendDialog.initialKeyText.length
+                                ? "\nFirst credit · identified by initial public key "
+                                  + sendDialog.initialKeyText
+                                : "")
+                        color: root.primary
+                        font.pixelSize: 11
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        visible: !sendDialog.feeReview && !sendDialog.executePending
+                        text: "Amount"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !sendDialog.feeReview && !sendDialog.executePending
+                        text: root.formatBaseUnits(sendDialog.amountBaseUnits)
+                        color: root.primary
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    DialogActionButton {
+                        Layout.fillWidth: true
+                        text: "Edit transaction"
+                        visible: !!sendDialog.preparationError.length
+                            && !sendDialog.preparedTransaction && !sendDialog.reviewBlocked
+                            && !sendDialog.reviewIndeterminateCode.length
+                        enabled: !sendDialog.preparing && !sendDialog.executePending
+                        onClicked: {
+                            sendDialog.autoReviewPending = false
+                            sendDialog.autoReviewTimedOut = false
+                            sendDialog.preparationRequested = false
+                            sendDialog.reviewing = false
+                            sendDialog.executeAttempt = ""
+                        }
+                    }
+
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendDialog.preparing || (sendDialog.autoReviewPending
+                            && !sendDialog.preparedTransaction)
+                        text: "Preparing transaction…"
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendDialog.autoReviewTimedOut
+                        text: "Automatic review did not complete. Check the prepared request or close and check Activity."
+                        color: fieldTheme.warning
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendPreparationError"
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: sendDialog.preparationError.length > 0
+                        text: sendDialog.preparationError
+                        color: fieldTheme.error
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: sendDialog.preparedTransaction !== null
+                            && !sendDialog.executePending && !sendDialog.reviewBlocked
+                        // Public Send is reviewed without signing at the maximum
+                        // fee you approve: official LEZ Core 0.8.1 can only
+                        // estimate a public fee by signing.
+                        TextField {
+                            id: sendMaxFee
+                            objectName: "sendMaxFeeField"
+                            Layout.fillWidth: true
+                            visible: sendDialog.publicUnsignedRoute
+                            placeholderText: "Maximum fee you approve (" + root.tokenSymbol + ")"
+                            enabled: !sendDialog.feeReviewBusy && !sendDialog.preparing
+                                && !sendDialog.executePending && !sendDialog.executeFinished
+                                && !sendDialog.reviewBlocked
+                            selectByMouse: true
+                            color: root.primary
+                            placeholderTextColor: root.secondary
+                            background: Rectangle {
+                                color: fieldTheme.inset
+                                radius: 9
+                                border.color: sendMaxFee.activeFocus
+                                    ? fieldTheme.accentBorder : root.line
+                            }
+                        }
+
+                        Text {
+                            objectName: "sendMaxFeeNotice"
+                            Layout.fillWidth: true
+                            visible: sendMaxFee.visible
+                            text: "Network fee estimate unavailable. LEZ can only estimate this fee by signing the transaction, so nothing is signed until you confirm. "
+                                + "The fee charged can never exceed the maximum you approve; if the network needs more, nothing is sent."
+                                + (sendDialog.maximumFeeValue.length
+                                    ? " = " + root.groupDigits(sendDialog.maximumFeeValue) + " base units." : "")
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+
+                        // Reviewed fees use a zero tip (fee_review.h), so no tip
+                        // is offered.
+                        TextField {
+                            id: sendTip
+                            objectName: "sendTipField"
+                            visible: false
+                            Layout.fillWidth: true
+                            placeholderText: "Tip in " + root.tokenSymbol + " (optional, default 0)"
+                            enabled: !sendDialog.feeReviewBusy && !sendDialog.preparing
+                                && !sendDialog.autoReviewPending && !sendDialog.executePending
+                                && !sendDialog.executeFinished && !sendDialog.reviewBlocked
+                            selectByMouse: true
+                            color: root.primary
+                            placeholderTextColor: root.secondary
+                            background: Rectangle {
+                                color: fieldTheme.inset
+                                radius: 9
+                                border.color: sendTip.activeFocus
+                                    ? fieldTheme.accentBorder : root.line
+                            }
+                        }
+
+                        Text {
+                            objectName: "sendTipGuidance"
+                            visible: false
+                            Layout.fillWidth: true
+                            text: !sendDialog.tipBaseUnits.length
+                                ? "Enter a tip of at most 9 decimals and no more than "
+                                  + root.formatBaseUnits(root.maxTipBaseUnits) + "."
+                                : sendDialog.tipChangedSinceReview
+                                    ? "The tip changed since the fee review. Review the fee again to confirm."
+                                    : "Optional tip paid to the block producer."
+                            color: !sendDialog.tipBaseUnits.length || sendDialog.tipChangedSinceReview
+                                ? fieldTheme.warning : root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "sendReviewFeeButton"
+                        Layout.fillWidth: true
+                        visible: sendDialog.canReviewFee && !sendDialog.autoReviewPending
+                            && (!sendDialog.feeReview || sendDialog.tipChangedSinceReview
+                                || sendDialog.autoReviewTimedOut || !!sendDialog.reviewRefusalText.length)
+                        text: sendDialog.publicUnsignedRoute && !sendDialog.feeReview
+                            ? "Review fee" : "Review fee again"
+                        enabled: visible && sendDialog.canReviewFee
+                        visualRole: "primary"
+                        onClicked: sendDialog.requestFeeReview()
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: sendDialog.feeReviewBusy || (sendDialog.autoReviewPending
+                            && !!sendDialog.preparedTransaction)
+                        text: "Calculating fees… No submission requested."
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendReviewRefusal"
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: sendDialog.preparedTransaction !== null
+                            && sendDialog.reviewRefusalText.length > 0
+                        text: sendDialog.reviewRefusalText
+                        color: fieldTheme.error
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendReviewUnresolved"
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: sendDialog.preparationRequested
+                            && sendDialog.reviewUnresolvedText.length > 0
+                        text: sendDialog.reviewUnresolvedText
+                        color: sendDialog.reviewBlocked ? fieldTheme.warning : root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    DialogActionButton {
+                        // Reads the wallet's records again; never re-runs the
+                        // preview.
+                        objectName: "sendReviewReconcileButton"
+                        Layout.fillWidth: true
+                        visible: sendDialog.preparationRequested
+                            && !!sendDialog.reviewUnresolved
+                            && (sendDialog.reviewUnresolved.state === "unresolved"
+                                || sendDialog.reviewUnresolved.state === "executing")
+                        text: "Check status again"
+                        enabled: !!root.backend && !!root.backend.reconcileWalletReview
+                        onClicked: root.backend.reconcileWalletReview(
+                            Number(sendDialog.reviewUnresolved.requestId))
+                    }
+
+                    Text {
+                        objectName: "sendReviewIndeterminate"
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: sendDialog.reviewIndeterminateCode.length > 0
+                        text: "Unknown outcome · The fee simulation could not be verified as not sent. "
+                            + root.unknownOutcomeCodeText(sendDialog.reviewIndeterminateCode)
+                            + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
+                        color: fieldTheme.warning
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
                     }
 
                     Text {
                         objectName: "sendFeeBalanceWarning"
                         Layout.fillWidth: true
-                        visible: sendDialog.maximumDebit.length > 0
+                        visible: !sendDialog.executePending && !sendDialog.tipChangedSinceReview
+                            && sendDialog.maximumDebit.length > 0
                             && root.compareDecimal(root.liveBalanceRaw, sendDialog.maximumDebit) === -1
                         text: "Your balance (" + root.formatBaseUnits(root.liveBalanceRaw)
-                            + (sendDialog.feeIsReserve
-                                ? ") may not cover the amount plus the fee reserve."
-                                : ") may not cover the amount plus the fee limit.")
+                            + (sendDialog.privateFeeReview
+                               ? ") may not cover the amount plus the reviewed fee reserve."
+                               : ") may not cover the amount plus the maximum fee.")
                         color: fieldTheme.warning
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    ColumnLayout {
+                        id: sendReviewSummary
+                        objectName: "sendConfirmSummary"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: text.length > 0 && !sendDialog.executePending
+                            && !sendDialog.tipChangedSinceReview && !sendDialog.feeReviewBusy
+                            && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+
+                        // Presentation only. Retain the exact validated summary;
+                        // neither grouping nor formatting participates in approval.
+                        readonly property string text: sendDialog.confirmationSummary
+                        readonly property var reviewLines: {
+                            if (!text.length)
+                                return []
+                            var lines = text.split("\n")
+                            for (var i = 0; i < lines.length; ++i) {
+                                if (lines[i].indexOf("Transaction amount · ") === 0) {
+                                    var amountLine = lines.splice(i, 1)[0]
+                                    lines.splice(lines[0].indexOf("Leaving private state · ") === 0
+                                        ? 1 : 0, 0, amountLine)
+                                    break
+                                }
+                            }
+                            return lines
+                        }
+
+                        Repeater {
+                            objectName: "sendReviewRows"
+                            model: sendReviewSummary.reviewLines
+
+                            delegate: Item {
+                                id: reviewRow
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                // Row height follows wrapped text; widths follow the
+                                // assigned row width, never layout preferred sizes.
+                                implicitHeight: Math.max(labelText.y + labelText.height,
+                                    valueText.y + valueText.height)
+                                    + (noteText.text.length ? 2 + noteText.height : 0)
+                                readonly property real labelWidth: stacked ? width
+                                    : Math.floor(Math.max(0, width - 10) * 0.39)
+
+                                readonly property int separator: modelData.indexOf(" · ")
+                                readonly property string rowLabel: separator < 0
+                                    ? "" : modelData.slice(0, separator)
+                                readonly property string rowValue: separator < 0
+                                    ? modelData : modelData.slice(separator + 3)
+                                readonly property bool amountRow: rowLabel === "Transaction amount"
+                                readonly property bool totalRow: rowLabel === "Total estimated debit"
+                                    || rowLabel === "Maximum debit" || rowLabel === "Amount plus reserve"
+                                readonly property bool privacyRow: rowLabel === "Leaving private state"
+                                readonly property bool stacked: amountRow || privacyRow || !rowLabel.length
+                                    || rowLabel === "Recipient" || rowLabel === "Recipient identified by"
+                                    || rowLabel === "Temporary hold" || rowLabel === "Potential refund"
+                                    || rowLabel === "Network"
+                                // Separate explanatory parentheses from reviewed
+                                // fee values without deleting or interpreting them.
+                                readonly property int noteOffset: (rowLabel === "Estimated network fee"
+                                    || rowLabel === "Tip" || rowLabel === "Enforceable maximum fee"
+                                    || rowLabel === "Temporary reserve" || rowLabel === "Amount plus reserve")
+                                    ? rowValue.indexOf(" (") : -1
+
+                                Text {
+                                    id: labelText
+                                    objectName: "sendReviewRowLabel"
+                                    width: reviewRow.labelWidth
+                                    height: text.length ? implicitHeight : 0
+                                    visible: text.length > 0
+                                    text: reviewRow.rowLabel
+                                    textFormat: Text.PlainText
+                                    color: reviewRow.privacyRow ? fieldTheme.warning : root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    id: valueText
+                                    objectName: "sendReviewRowValue"
+                                    x: reviewRow.stacked ? 0 : reviewRow.labelWidth + 10
+                                    y: reviewRow.stacked && labelText.text.length
+                                        ? labelText.height + 2 : 0
+                                    width: Math.max(0, reviewRow.width - x)
+                                    height: implicitHeight
+                                    text: reviewRow.noteOffset < 0 ? reviewRow.rowValue
+                                        : reviewRow.rowValue.slice(0, reviewRow.noteOffset)
+                                    textFormat: Text.PlainText
+                                    color: reviewRow.privacyRow ? fieldTheme.warning
+                                        : reviewRow.rowLabel.length ? root.primary : root.secondary
+                                    font.pixelSize: reviewRow.amountRow ? 24 : reviewRow.totalRow ? 14 : 12
+                                    font.weight: reviewRow.amountRow || reviewRow.totalRow
+                                        ? Font.DemiBold : Font.Normal
+                                    horizontalAlignment: reviewRow.stacked ? Text.AlignLeft : Text.AlignRight
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    id: noteText
+                                    objectName: "sendReviewRowNote"
+                                    width: reviewRow.width
+                                    y: Math.max(labelText.y + labelText.height,
+                                        valueText.y + valueText.height) + 2
+                                    height: text.length ? implicitHeight : 0
+                                    visible: text.length > 0
+                                    text: reviewRow.noteOffset < 0 ? ""
+                                        : reviewRow.rowValue.slice(reviewRow.noteOffset + 1)
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        objectName: "sendConfirmButtonRepeatNotice"
+                        Layout.fillWidth: true
+                        visible: !sendDialog.executeFinished && !sendDialog.executePending
+                            && sendDialog.feeReview !== null && !sendDialog.tipChangedSinceReview
+                            && !sendDialog.feeReviewBusy && !sendDialog.autoReviewPending
+                            && !sendDialog.autoReviewTimedOut && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+                        text: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
+                            ? "An identical transfer is unresolved. This is a new payment; both may settle."
+                            : "If you repeat an unresolved payment, both may settle."
+                        color: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
+                            ? fieldTheme.warning : root.secondary
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendConfirmBlocker"
+                        Layout.fillWidth: true
+                        visible: sendDialog.feeReview !== null && !sendDialog.canConfirm
+                            && !sendDialog.tipChangedSinceReview && !sendDialog.feeReviewBusy
+                            && !sendDialog.autoReviewPending && !sendDialog.reviewBlocked
+                            && !sendDialog.executePending && !sendDialog.executeFinished
+                        text: !root.submissionEnabled
+                            ? root.executionCodeText(root.executionBlocker)
+                            : root.executionUnsafe
+                                ? root.executionCodeText("request_quarantined")
+                                : root.syncIncomplete
+                                    ? root.executionCodeText("wallet_sync_incomplete")
+                                    : "Confirmation is unavailable for this request."
+                        color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
                 }
 
+                BusyIndicator {
+                    objectName: "sendProgressIndicator"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    visible: sendDialog.executePending
+                    running: visible
+                }
+
                 Text {
-                    objectName: "sendConfirmSummary"
                     Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: sendDialog.confirmationSummary
+                    visible: sendDialog.executeFinished || sendDialog.executePending
+                    text: root.formatBaseUnits(sendDialog.amountBaseUnits)
+                        + " → " + root.publicAddress(sendDialog.recipientAccountId)
                     color: root.primary
-                    font.pixelSize: 12
+                    font.pixelSize: 14
                     wrapMode: Text.WrapAnywhere
                 }
 
-                // Deliberate repeat (candidate ef37cfb): a payment identical to
-                // one submitted or with an unknown outcome is a new payment;
-                // the earlier request is never sent again, and both may settle.
                 Text {
-                    objectName: "sendConfirmButtonRepeatNotice"
-                    Layout.fillWidth: true
-                    visible: !sendDialog.executeFinished && !sendDialog.executePending
-                        && sendDialog.feeReview !== null
-                        && !sendDialog.feeReviewBusy && !sendDialog.reviewBlocked
-                    text: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
-                        ? "An identical transfer is unresolved. This is a new payment; both may settle."
-                        : "If you repeat an unresolved payment, both may settle."
-                    color: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
-                        ? fieldTheme.warning : root.secondary
-                    font.pixelSize: 11
+                    objectName: "sendExecuteOutcomeText"
                     textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                }
-
-                Button {
-                    objectName: "sendConfirmButton"
                     Layout.fillWidth: true
-                    visible: !sendDialog.executeFinished
-                    text: !root.submissionEnabled
-                        ? "Submission not enabled"
-                        : sendDialog.executePending
-                            ? "Sending…"
-                            : "Confirm and send"
-                palette.button: sendDialog.canConfirm ? fieldTheme.accent : fieldTheme.muted
-                palette.buttonText: sendDialog.canConfirm ? fieldTheme.textOnAccent : fieldTheme.text
-                    enabled: sendDialog.canConfirm
-                    onClicked: sendDialog.confirmExecution()
-                }
-
-                Text {
-                    objectName: "sendConfirmBlocker"
-                    Layout.fillWidth: true
-                    visible: sendDialog.feeReview !== null && !sendDialog.canConfirm
-                        && !sendDialog.executePending && !sendDialog.executeFinished
-                    text: !root.submissionEnabled
-                        ? root.executionCodeText(root.executionBlocker)
-                        : root.executionUnsafe
-                            ? root.executionCodeText("request_quarantined")
-                            : root.syncIncomplete
-                                ? root.executionCodeText("wallet_sync_incomplete")
-                                : "Confirmation is unavailable for this request."
-                    color: root.secondary
+                    visible: text.length > 0
+                    text: sendDialog.executeOutcomeText
+                    color: !sendDialog.executeOutcome ? root.secondary
+                        : sendDialog.executeOutcome.state === "indeterminate" ? fieldTheme.warning
+                        : sendDialog.executeOutcome.state === "submitted" ? root.primary
+                        : fieldTheme.error
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
-            }
 
-            Text {
-                objectName: "sendExecuteOutcomeText"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: sendDialog.executeOutcomeText
-                color: !sendDialog.executeOutcome ? root.secondary
-                    : sendDialog.executeOutcome.state === "indeterminate" ? fieldTheme.warning
-                    : sendDialog.executeOutcome.state === "submitted" ? root.primary
-                    : fieldTheme.error
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
+          }
 
-            Button {
+          // Footer: always visible. Secondary on the left, primary right.
+          RowLayout {
+            id: sendFooter
+            objectName: "sendFooter"
+            Layout.fillWidth: true
+            spacing: 10
+
+            DialogActionButton {
                 objectName: "sendCloseButton"
                 Layout.fillWidth: true
-                text: sendDialog.executeFinished ? "Close" : "Cancel"
+                Layout.preferredWidth: 1
+                text: sendDialog.executeFinished || !sendDialog.preparedTransaction
+                    ? "Close" : sendDialog.reviewBlocked || sendDialog.reviewIndeterminateCode.length
+                        ? "Close · check Activity" : "Close · request stays pending"
+                visible: !sendDialog.executePending
                 enabled: !sendDialog.executePending
-            palette.button: fieldTheme.muted
-            palette.buttonText: fieldTheme.text
                 onClicked: sendDialog.close()
             }
+
+            DialogActionButton {
+                objectName: "sendConfirmButton"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                visualRole: "primary"
+                visible: !sendDialog.executeFinished && !sendDialog.executePending
+                    && sendDialog.feeReview !== null && !sendDialog.tipChangedSinceReview
+                    && !sendDialog.feeReviewBusy && !sendDialog.autoReviewPending
+                    && !sendDialog.autoReviewTimedOut && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+                text: !root.submissionEnabled
+                    ? "Submission not enabled"
+                    : sendDialog.executePending
+                        ? "Sending…"
+                        : "Confirm and send"
+                enabled: sendDialog.canConfirm
+                onClicked: sendDialog.confirmExecution()
+            }
+          }
+        }
         }
     }
 
@@ -7352,33 +9713,38 @@ Rectangle {
                     + "Your keys and encrypted storage are not changed. Sending stays disabled."
             }
 
+            // A fixed list of rows whose values are bindings: rebuilding the
+            // delegates on every zone update left stale items in this closed
+            // popup's layout (a crash on the next window resize).
             Repeater {
-                model: [
-                    {label: "Network", value: root.zoneBinding.network || ""},
-                    {label: "Sequencer", value: root.zoneBinding.sequencer || ""},
-                    {label: "Zone ID", value: zoneBindDialog.shownZone},
-                    {label: "Genesis hash", value: root.zoneBinding.genesisHash || ""},
-                    {label: "Channel", value: root.zoneBinding.channelId || ""},
-                    {label: "Verified", value: root.zoneBinding.source || ""}
-                ]
+                model: ["Network", "Sequencer", "Zone ID", "Genesis hash", "Channel", "Verified"]
 
                 ColumnLayout {
-                    required property var modelData
+                    required property string modelData
                     Layout.fillWidth: true
                     spacing: 2
 
                     Text {
-                        text: modelData.label
+                        text: modelData
                         color: root.secondary
                         font.pixelSize: 10
                     }
                     Text {
                         // Hex values in monospace; prose in the app font.
-                        readonly property bool hex: modelData.label !== "Network"
-                            && modelData.label !== "Verified"
+                        readonly property bool hex: modelData !== "Network"
+                            && modelData !== "Verified"
                         Layout.fillWidth: true
                         wrapMode: hex ? Text.WrapAnywhere : Text.WordWrap
-                        text: modelData.value
+                        text: {
+                            switch (modelData) {
+                            case "Network": return root.zoneBinding.network || ""
+                            case "Sequencer": return root.zoneBinding.sequencer || ""
+                            case "Zone ID": return zoneBindDialog.shownZone
+                            case "Genesis hash": return root.zoneBinding.genesisHash || ""
+                            case "Channel": return root.zoneBinding.channelId || ""
+                            default: return root.zoneBinding.source || ""
+                            }
+                        }
                         color: root.primary
                         font.pixelSize: 12
                         font.family: hex ? "Menlo" : Qt.application.font.family
@@ -7410,13 +9776,14 @@ Rectangle {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                DialogActionButton {
                     text: root.backend && root.backend.zoneBindingResult === "zone_bound"
                         ? "Close" : "Cancel"
                     onClicked: zoneBindDialog.close()
                 }
 
-                Button {
+                DialogActionButton {
+                    visualRole: "primary"
                     objectName: "zoneBindConfirmButton"
                     text: root.backend && root.backend.zoneBindingBusy ? "Binding…" : "Bind wallet to this zone"
                     visible: !(root.backend && root.backend.zoneBindingResult === "zone_bound")
@@ -7438,102 +9805,98 @@ Rectangle {
         width: Math.min(520, root.width - 40)
         padding: 24
         closePolicy: Popup.CloseOnEscape
-        onOpened: requestDetails()
+        property bool keyWaitExpired: false
+        function requestInitialKey() {
+            if (addressKind !== "public" || root.privacyMode || !root.backend
+                    || !root.backend.refreshReceiveInitialKey
+                    || accountId.toLowerCase() !== root.liveAccountId.toLowerCase()
+                    || root.walletState !== "open")
+                return
+            keyWaitExpired = false
+            receiveKeyDeadline.restart()
+            root.backend.refreshReceiveInitialKey(accountId)
+        }
+        Timer {
+            id: receiveKeyDeadline
+            interval: 35000
+            repeat: false
+            onTriggered: receiveDialog.keyWaitExpired = true
+        }
         onClosed: {
             expanded = false
-            copied = false
-            clearDetails()
+            receiveKeyDeadline.stop()
+            keyWaitExpired = false
         }
-        onAccountIdChanged: {
-            copied = false
-            clearDetails()
-            requestDetails()
+        // Fresh lookup each time: the key is never carried over from an
+        // earlier opening or another account.
+        onOpened: {
+            requestInitialKey()
+            requestPrivateKeys()
         }
-        onAccountKindChanged: {
-            clearDetails()
-            requestDetails()
+        // Private accounts: receive keys (public keys only), while the
+        // foreign private route is released.
+        function requestPrivateKeys() {
+            if (addressKind !== "private" || root.privacyMode || !root.backend
+                    || !root.foreignPrivateTransferReleased
+                    || !root.backend.refreshReceivePrivateKeys
+                    || accountId.toLowerCase() !== root.liveAccountId.toLowerCase()
+                    || root.walletState !== "open")
+                return
+            root.backend.refreshReceivePrivateKeys(accountId)
+        }
+        readonly property string privateKeysText: {
+            if (addressKind !== "private" || !root.foreignPrivateTransferReleased
+                    || !root.backend || !root.backend.receivePrivateKeysJson)
+                return ""
+            try {
+                var value = JSON.parse(root.backend.receivePrivateKeysJson)
+                var id = accountId.toLowerCase()
+                return value.accountId === id && value.state === "ready"
+                    && root.liveAccountId.toLowerCase() === id
+                    && /^[0-9a-f]{64}\n[0-9a-f]{2368}\n$/.test(value.shareText || "")
+                    ? value.shareText : ""
+            } catch (error) {
+                return ""
+            }
         }
 
         property string accountId: ""
         property string accountKind: ""
+        property string addressKind: ""
         property bool expanded: false
-        property bool copied: false
-        property bool keyCopied: false
-        readonly property bool publicAccount: accountKind === "public"
-        readonly property string displayedAddress: publicAccount
-            ? root.base58FromAccountHex(accountId) : accountId
+        // Shown and copied: canonical Base58 for a public account.
+        readonly property string address:
+            root.accountAddress(accountId, addressKind)
 
-        // Read-only account details for the shown public account in the
-        // verified zone. Never shown in Privacy Mode or for another account:
-        // the backend clears them on account, wallet or zone changes and
-        // ignores late replies; this re-checks the account as well.
-        readonly property var details: {
-            if (!root.backend || !publicAccount || root.privacyMode
-                    || !root.backend.receiveDetailsJson)
+        // The backend's answer, used only when it names this dialog's account,
+        // which is still the selected public account.
+        readonly property var initialKeyState: {
+            if (addressKind !== "public" || !root.backend
+                    || !root.backend.receiveInitialKeyJson)
                 return null
-            var parsed = null
             try {
-                parsed = JSON.parse(root.backend.receiveDetailsJson)
+                var value = JSON.parse(root.backend.receiveInitialKeyJson)
+                var id = accountId.toLowerCase()
+                return value.accountId === id
+                    && root.liveAccountId.toLowerCase() === id
+                    && root.liveAccountKind === "public"
+                    ? value : null
             } catch (error) {
                 return null
             }
-            return parsed && parsed.accountId === accountId.toLowerCase() ? parsed : null
         }
-        // The initial key is offered only when the backend verified that it
-        // derives this account in a verified zone.
-        readonly property string verifiedInitialKey: details
-                && typeof details.initialKey === "string"
-                && /^[0-9a-f]{66}$/.test(details.initialKey)
-                && typeof details.zoneId === "string"
-                && /^[0-9a-f]{64}$/.test(details.zoneId)
-            ? details.initialKey : ""
-        readonly property string statusText: {
-            if (!publicAccount)
-                return ""
-            if (root.privacyMode)
-                return "Account details hidden in Privacy Mode"
-            if (!details)
-                return "Account details not loaded"
-            switch (details.state) {
-            case "loading":
-                return "Checking this account on the verified network…"
-            case "funded":
-                return "Balance · " + root.formatBaseUnits(details.balance)
-            case "known_zero":
-                return "Balance · " + root.formatBaseUnits("0")
-                    + " · this account exists on the verified network"
-            case "unknown":
-                return details.code === "zone_unverified"
-                    ? "Account details are unavailable until this wallet's network is verified."
-                    : "Balance and account status unknown. LEZ cannot tell a new account from one it could not reach, so Field does not say this account is missing."
-            default:
-                return "Account details unavailable right now."
+        onInitialKeyStateChanged: {
+            if (initialKeyState && initialKeyState.state !== "loading") {
+                receiveKeyDeadline.stop()
+                keyWaitExpired = false
             }
         }
-
-        function requestDetails() {
-            keyCopied = false
-            // accountKind, not publicAccount: change handlers can run before
-            // dependent bindings are re-evaluated.
-            if (opened && accountKind === "public" && !root.privacyMode
-                    && accountId.length && root.backend)
-                root.backend.refreshReceiveDetails(accountId)
-        }
-        function clearDetails() {
-            keyCopied = false
-            if (root.backend)
-                root.backend.clearReceiveDetails()
-        }
-
-        Connections {
-            target: root
-            function onPrivacyModeChanged() {
-                if (root.privacyMode)
-                    receiveDialog.clearDetails()
-                else
-                    receiveDialog.requestDetails()
-            }
-        }
+        // Canonical upstream text (type byte + commitment, 66 lowercase hex),
+        // or "" when not verified for this account.
+        readonly property string initialKey:
+            initialKeyState && initialKeyState.state === "ready"
+                && /^[0-9a-f]{66}$/.test(initialKeyState.initialKey || "")
+                ? initialKeyState.initialKey : ""
 
         background: Rectangle {
             color: fieldTheme.dialog
@@ -7545,19 +9908,11 @@ Rectangle {
             width: parent.width
             spacing: 16
 
-            Text {
-                text: "Receive"
-                color: root.primary
-                font.pixelSize: 22
-                font.weight: Font.DemiBold
-            }
-
-            Text {
-                objectName: "receiveAccountLabel"
-                text: receiveDialog.publicAccount
-                    ? "Public account address" : "Private account identifier"
-                color: root.secondary
-                font.pixelSize: 13
+            DialogHeader {
+                Layout.fillWidth: true
+                objectName: "receiveHeader"
+                title: "Receive"
+                subtitle: receiveDialog.accountKind + " identifier"
             }
 
             ColumnLayout {
@@ -7581,11 +9936,11 @@ Rectangle {
                             Layout.fillWidth: true
                             text: root.privacyMode
                                 ? "Hidden in Privacy Mode"
-                                : receiveDialog.displayedAddress.length > 30
-                                    ? receiveDialog.displayedAddress.slice(0, 18)
+                                : receiveDialog.address.length > 30
+                                    ? receiveDialog.address.slice(0, 18)
                                       + "…"
-                                      + receiveDialog.displayedAddress.slice(-12)
-                                    : receiveDialog.displayedAddress
+                                      + receiveDialog.address.slice(-12)
+                                    : receiveDialog.address
                             color: root.primary
                             font.family: "Monospace"
                             font.pixelSize: 13
@@ -7604,7 +9959,7 @@ Rectangle {
 
                             background: Rectangle {
                                 radius: 8
-                                color: "#252B31"
+                                color: fieldTheme.muted
                                 border.color: root.line
                             }
 
@@ -7631,7 +9986,7 @@ Rectangle {
                         && !root.privacyMode
                     spacing: 6
 
-                    Button {
+                    DialogActionButton {
                         id: receiveScrollLeft
                         text: "◀"
                         implicitWidth: 36
@@ -7663,7 +10018,8 @@ Rectangle {
 
                             Text {
                                 id: receiveAddressText
-                                text: root.privacyMode ? "" : receiveDialog.displayedAddress
+                                objectName: "receiveAddressText"
+                                text: receiveDialog.address
                                 color: root.primary
                                 font.family: "Monospace"
                                 font.pixelSize: 13
@@ -7673,7 +10029,7 @@ Rectangle {
                         }
                     }
 
-                    Button {
+                    DialogActionButton {
                         id: receiveScrollRight
                         text: "▶"
                         implicitWidth: 36
@@ -7704,136 +10060,189 @@ Rectangle {
                 }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                visible: receiveDialog.publicAccount
-                spacing: 10
-
-                Text {
-                    objectName: "receiveAccountStatus"
-                    Layout.fillWidth: true
-                    text: receiveDialog.statusText
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Button {
-                    id: receiveRefreshButton
-                    objectName: "receiveRefreshButton"
-                    text: "Check again"
-                    implicitHeight: 30
-                    visible: !root.privacyMode
-                        && (!receiveDialog.details
-                            || receiveDialog.details.state === "unknown"
-                            || receiveDialog.details.state === "unavailable")
-                    onClicked: receiveDialog.requestDetails()
-                }
-            }
-
             Text {
                 Layout.fillWidth: true
-                objectName: "receiveGuidance"
-                text: receiveDialog.publicAccount
-                    ? "Share this address for ordinary public transfers. A new account may need separate first-time funding."
-                    : "This private identifier is not a public receiving address. Do not use it for Public Send."
+                text: "Verify the receiving format before transferring funds."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
             }
 
+            // Public accounts only: private accounts have no initial public key.
             ColumnLayout {
                 objectName: "receiveInitialKeySection"
+                visible: receiveDialog.addressKind === "public"
                 Layout.fillWidth: true
-                spacing: 6
-                visible: receiveDialog.verifiedInitialKey.length > 0
-                    && !root.privacyMode
+                spacing: 8
 
                 Text {
+                    text: "Initial public key"
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+
+                // Admission guidance from verified readiness (account- and
+                // wallet-correlated by readinessFor). Ready is verified
+                // existence only; nothing is ever read as absence.
+                Text {
+                    objectName: "receiveAdmissionGuidance"
+                    readonly property var entry:
+                        root.readinessFor(receiveDialog.accountId, receiveDialog.addressKind)
                     Layout.fillWidth: true
-                    text: "Some senders name a new account by its initial public key. Field checked that this key belongs to this account on the verified network. Share the account address for ordinary transfers."
+                    visible: entry !== null
+                    text: !entry ? ""
+                        : entry.state === "ready"
+                            ? "This account exists on chain, so its Base58 address is enough for "
+                              + "ordinary transfers. Existence does not guarantee that every "
+                              + "transfer will be accepted."
+                        : entry.state === "checking"
+                            ? "Checking whether this account exists on chain…"
+                            : "Field could not confirm this account on chain. If it has never "
+                              + "received funds, its first deposit may need the initial public key."
+                    color: root.primary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    objectName: "receiveInitialKeyExplanation"
+                    Layout.fillWidth: true
+                    text: "Share this public key for a first deposit. It cannot spend funds. "
+                        + "Use a sender that supports initial-key evidence, such as the upstream LEZ wallet."
                     color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
                 }
 
-                Button {
-                    id: receiveKeyButton
-                    objectName: "receiveCopyInitialKeyButton"
-                    Layout.alignment: Qt.AlignRight
-                    text: receiveDialog.keyCopied ? "Copied initial public key"
-                        : "Copy verified initial public key"
-                    implicitHeight: 32
-                    enabled: receiveDialog.verifiedInitialKey.length > 0
-                        && !root.privacyMode
+                Text {
+                    objectName: "receiveInitialKeyText"
+                    Layout.fillWidth: true
+                    visible: receiveDialog.initialKey.length > 0
+                    text: root.privacyMode ? "Hidden in Privacy Mode"
+                                           : receiveDialog.initialKey
+                    color: root.primary
+                    font.family: "Monospace"
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    objectName: "receiveInitialKeyStatus"
+                    Layout.fillWidth: true
+                    visible: receiveDialog.initialKey.length === 0
+                    text: receiveDialog.initialKeyState
+                            && receiveDialog.initialKeyState.state === "loading"
+                            && !receiveDialog.keyWaitExpired
+                        ? "Loading the initial public key…"
+                        : receiveDialog.keyWaitExpired
+                            ? "Initial key lookup timed out. Retry the lookup."
+                            : "The initial public key is unavailable. A first deposit may still require it."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                DialogActionButton {
+                    objectName: "receiveInitialKeyRetryButton"
+                    text: "Retry key lookup"
+                    visible: receiveDialog.initialKey.length === 0
+                        && (receiveDialog.keyWaitExpired || !receiveDialog.initialKeyState
+                            || receiveDialog.initialKeyState.state !== "loading")
+                    enabled: visible && !root.privacyMode
+                        && root.liveAccountKind === "public"
+                        && receiveDialog.accountId.toLowerCase() === root.liveAccountId.toLowerCase()
+                        && root.walletState === "open"
+                    onClicked: receiveDialog.requestInitialKey()
+                }
+
+                DialogActionButton {
+                    id: receiveInitialKeyCopyButton
+                    objectName: "receiveInitialKeyCopyButton"
+                    text: "Copy initial public key"
+                    Layout.preferredWidth: 200
+                    enabled: !root.privacyMode
+                        && receiveDialog.initialKey.length > 0
                     onClicked: {
-                        root.copyToClipboard(receiveDialog.verifiedInitialKey)
-                        receiveDialog.keyCopied = true
+                        if (!receiveDialog.initialKey.length)
+                            return
+                        root.copyToClipboard(receiveDialog.initialKey)
+                        text = "Initial key copied"
                     }
                 }
             }
 
+            // Private accounts: receive keys for other users' wallets.
+            ColumnLayout {
+                objectName: "receivePrivateKeysSection"
+                visible: receiveDialog.addressKind === "private"
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    text: "Receive keys"
+                    color: root.secondary
+                    font.pixelSize: 13
+                }
+
+                Text {
+                    objectName: "receivePrivateKeysExplanation"
+                    Layout.fillWidth: true
+                    text: root.foreignPrivateTransferReleased
+                        ? "Another user's wallet sends to this private account with its receive keys. "
+                          + "They are public keys and cannot spend funds."
+                        : "Receiving from another user's private account is not available in this "
+                          + "release: Field cannot yet receive the pending private credit such a "
+                          + "transfer creates. Move funds between your own accounts instead."
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            // Footer: Close on the left, copy actions on the right.
             RowLayout {
-                Layout.alignment: Qt.AlignRight
-                spacing: 12
+                objectName: "receiveFooter"
+                Layout.fillWidth: true
+                spacing: 10
 
-                Button {
-                    id: receiveCopyButton
-                    objectName: "receiveCopyButton"
-                    text: receiveDialog.copied ? "Copied"
-                        : receiveDialog.publicAccount ? "Copy account address" : "Copy identifier"
-                    implicitWidth: 168
-                    implicitHeight: 38
+                DialogActionButton {
+                    id: receiveCloseButton
+                    objectName: "receiveCloseButton"
+                    text: "Close"
+                    Layout.preferredWidth: 100
+                    onClicked: receiveDialog.close()
+                }
 
-                    enabled: !root.privacyMode
-                        && receiveDialog.displayedAddress.length > 0
+                Item { Layout.fillWidth: true }
 
-                    background: Rectangle {
-                        radius: 10
-                        color: receiveCopyButton.enabled
-                            ? (receiveCopyButton.hovered ? fieldTheme.hover : fieldTheme.raised)
-                            : fieldTheme.inset
-                        border.color: receiveCopyButton.activeFocus ? root.cyan
-                            : receiveCopyButton.enabled ? fieldTheme.interactive : root.line
-                    }
-
-                    contentItem: Text {
-                        text: receiveCopyButton.text
-                        color: receiveCopyButton.enabled
-                            ? root.primary : root.secondary
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
+                DialogActionButton {
+                    objectName: "receivePrivateKeysCopyButton"
+                    visible: receiveDialog.addressKind === "private"
+                        && root.foreignPrivateTransferReleased
+                    text: "Copy keys"
+                    Layout.preferredWidth: 110
+                    enabled: visible && !root.privacyMode
+                        && receiveDialog.privateKeysText.length > 0
                     onClicked: {
-                        root.copyToClipboard(receiveDialog.displayedAddress)
-                        receiveDialog.copied = true
+                        if (!receiveDialog.privateKeysText.length)
+                            return
+                        root.copyToClipboard(receiveDialog.privateKeysText)
+                        text = "Keys copied"
                     }
                 }
 
-                Button {
-                    id: receiveCloseButton
-                    text: "Close"
-                    implicitWidth: 110
-                    implicitHeight: 38
-
-                    background: Rectangle {
-                        radius: 10
-                        color: receiveCloseButton.hovered ? fieldTheme.hover : fieldTheme.raised
-                        border.color: receiveCloseButton.activeFocus ? root.cyan : root.line
+                DialogActionButton {
+                    id: receiveCopyButton
+                    objectName: "receiveCopyButton"
+                    visualRole: "primary"
+                    text: "Copy address"
+                    Layout.preferredWidth: 130
+                    enabled: !root.privacyMode
+                        && receiveDialog.address.length > 0
+                    onClicked: {
+                        root.copyToClipboard(receiveDialog.address)
+                        text = "Copied"
                     }
-
-                    contentItem: Text {
-                        text: receiveCloseButton.text
-                        color: root.primary
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    onClicked: receiveDialog.close()
                 }
             }
         }
@@ -7843,9 +10252,9 @@ Rectangle {
         id: accountManager
         objectName: "accountManager"
         palette.window: root.panel
-        palette.button: "#18332F"
+        palette.button: fieldTheme.accentSoft
         palette.buttonText: root.primary
-        palette.base: fieldTheme.dialog
+        palette.base: fieldTheme.inset
         palette.text: root.primary
         parent: Overlay.overlay
         width: Math.min(620, parent ? parent.width - 32 : 620)
@@ -7871,7 +10280,7 @@ Rectangle {
                     font.pixelSize: 20
                     elide: Text.ElideRight
                 }
-                Button { text: "Done"; onClicked: accountManager.close() }
+                DialogActionButton { text: "Done"; onClicked: accountManager.close() }
             }
             Text {
                 Layout.fillWidth: true
@@ -7908,12 +10317,21 @@ Rectangle {
                                     maximumLength: 64
                                     color: root.primary
                                     selectByMouse: true
-                                    background: Rectangle { color: fieldTheme.dialog; radius: 6; border.color: root.line }
+                                    background: Rectangle { color: fieldTheme.inset; radius: 6; border.color: root.line }
                                     onEditingFinished: {
                                         var newName = text.trim()
                                         if (newName.length && newName !== modelData.name)
                                             root.backend.renameAccount(modelData.accountId, newName)
                                     }
+                                }
+                                Text {
+                                    objectName: "managedAccountReadiness"
+                                    readonly property var entry:
+                                        root.readinessFor(modelData.accountId, modelData.accountKind)
+                                    visible: entry !== null
+                                    text: root.readinessLabel(entry)
+                                    color: entry && entry.state === "ready" ? root.cyan : root.secondary
+                                    font.pixelSize: 11
                                 }
                                 Text {
                                     text: modelData.accountKind === "private" ? "Private" : "Public"
@@ -7925,17 +10343,17 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.accountId
+                                    text: root.accountAddress(modelData.accountId, modelData.accountKind)
                                     elide: Text.ElideMiddle
                                     color: root.secondary
                                     font.family: "Monospace"
                                     font.pixelSize: 11
                                 }
-                                Button {
+                                DialogActionButton {
                                     text: "Copy"
-                                    onClicked: root.copyToClipboard(modelData.accountId)
+                                    onClicked: root.copyToClipboard(root.accountAddress(modelData.accountId, modelData.accountKind))
                                 }
-                                Button {
+                                DialogActionButton {
                                     text: modelData.accountId === root.liveAccountId ? "Selected" : "Use"
                                     enabled: modelData.accountId !== root.liveAccountId && root.accountControlsEnabled
                                     onClicked: {
@@ -7953,7 +10371,7 @@ Rectangle {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Button {
+                DialogActionButton {
                     text: "Create private account"
                     enabled: root.accountControlsEnabled && root.accountsLoaded
                     onClicked: {
@@ -7961,7 +10379,7 @@ Rectangle {
                         root.runOperation("Creating private account…", function() { root.backend.createPrivateAccount() })
                     }
                 }
-                Button {
+                DialogActionButton {
                     text: "Create public account"
                     enabled: root.accountControlsEnabled && root.accountsLoaded
                     onClicked: {
@@ -8169,7 +10587,7 @@ Rectangle {
                         radius: 10
                         color: root.panel
                         border.width: 1
-                        border.color: "#31524f"
+                        border.color: fieldTheme.accentBorder
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
@@ -8199,7 +10617,7 @@ Rectangle {
                     color: root.secondary
                     font.pixelSize: 13
                 }
-                TextField {
+                FieldTextField {
                     id: recoveryCheck0
                     objectName: "recoveryCheck0"
                     Layout.fillWidth: true
@@ -8212,7 +10630,7 @@ Rectangle {
                     color: root.secondary
                     font.pixelSize: 13
                 }
-                TextField {
+                FieldTextField {
                     id: recoveryCheck1
                     objectName: "recoveryCheck1"
                     Layout.fillWidth: true
@@ -8225,7 +10643,7 @@ Rectangle {
                     color: root.secondary
                     font.pixelSize: 13
                 }
-                TextField {
+                FieldTextField {
                     id: recoveryCheck2
                     objectName: "recoveryCheck2"
                     Layout.fillWidth: true
@@ -8259,7 +10677,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 12
 
-                Button {
+                DialogActionButton {
                     objectName: "recoveryBackButton"
                     visible: recoveryBackup.verifying
                     text: "Back to the phrase"
@@ -8268,7 +10686,8 @@ Rectangle {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                DialogActionButton {
+                    visualRole: "primary"
                     objectName: "recoveryWrittenButton"
                     visible: !recoveryBackup.verifying
                     text: "I've written it down"
@@ -8278,7 +10697,8 @@ Rectangle {
                     }
                 }
 
-                Button {
+                DialogActionButton {
+                    visualRole: "primary"
                     objectName: "recoveryConfirmButton"
                     visible: recoveryBackup.verifying
                     text: "Confirm backup"
@@ -8414,9 +10834,9 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: 13
-                    color: "#17152a"
+                    color: fieldTheme.notificationSoft
                     border.width: 1
-                    border.color: "#40365e"
+                    border.color: fieldTheme.notification
 
                     Text {
                         anchors.centerIn: parent
@@ -8461,7 +10881,7 @@ Rectangle {
                         || (root.backend && root.backend.accountBusy)
 
         anchors.fill: parent
-        color: "#cc0b0d10"
+        color: fieldTheme.scrim
         z: 100
 
         MouseArea {
@@ -8495,7 +10915,7 @@ Rectangle {
                     radius: width / 2
                     color: "transparent"
                     border.width: 2
-                    border.color: "#34414b"
+                    border.color: fieldTheme.borderStrong
                 }
 
                 Rectangle {
@@ -8548,647 +10968,827 @@ Rectangle {
     }
 
     Rectangle {
-        objectName: "connectedAppsPanel"
-        visible: root.connectedAppsOpen && root.walletState === "open" && !root.privacyMode
-        anchors.fill: parent
-        color: fieldTheme.scrim
-        z: 48
-
-        MouseArea { anchors.fill: parent }
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: Math.min(520, parent.width - 32)
-            height: Math.min(520, parent.height - 32)
-            radius: 20
-            color: fieldTheme.dialog
-            border.color: fieldTheme.border
-            border.width: 1
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 20
-                spacing: 10
-
-                Text {
-                    text: "Connected apps"
-                    color: root.primary
-                    font.pixelSize: 19
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "Apps connected to this wallet on this network. Disconnecting removes all of an app's access here; it has to ask again to reconnect."
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    objectName: "connectedAppsEmpty"
-                    Layout.fillWidth: true
-                    visible: !!root.connectedApps && root.connectedApps.apps.length === 0
-                    text: "No apps are connected."
-                    color: root.secondary
-                    font.pixelSize: 12
-                }
-                Text {
-                    objectName: "connectedAppsLoading"
-                    Layout.fillWidth: true
-                    visible: !root.connectedApps && !!root.backend && root.backend.connectionBusy
-                    text: "Loading connected apps…"
-                    color: root.secondary
-                    font.pixelSize: 12
-                }
-
-                Flickable {
-                    id: connectedAppsScroll
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    contentWidth: width
-                    contentHeight: connectedAppsColumn.implicitHeight
-
-                    Column {
-                        id: connectedAppsColumn
-                        width: connectedAppsScroll.width
-                        spacing: 10
-
-                        Repeater {
-                            objectName: "connectedAppsRepeater"
-                            model: root.connectedApps ? root.connectedApps.apps : []
-
-                            delegate: Rectangle {
-                                id: appCard
-                                required property var modelData
-                                readonly property string appKey: root.connectedAppKey(modelData)
-                                readonly property bool confirming: root.confirmDisconnectKey === appKey
-                                objectName: "connectedApp_" + modelData.moduleName
-                                width: connectedAppsColumn.width
-                                height: appColumn.implicitHeight + 24
-                                radius: 12
-                                color: fieldTheme.raised
-                                border.width: 1
-                                border.color: confirming ? fieldTheme.warning : fieldTheme.border
-
-                                ColumnLayout {
-                                    id: appColumn
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    anchors.margins: 12
-                                    spacing: 6
-
-                                    Text {
-                                        objectName: "connectedAppName"
-                                        Layout.fillWidth: true
-                                        text: root.connectedAppLabel(appCard.modelData)
-                                        textFormat: Text.PlainText
-                                        color: root.primary
-                                        font.pixelSize: 14
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Repeater {
-                                        model: appCard.modelData.grants
-                                        delegate: Text {
-                                            required property var modelData
-                                            objectName: "connectedAppGrant"
-                                            Layout.fillWidth: true
-                                            text: root.shortAccount(modelData.accountId)
-                                                + " · " + modelData.capabilities.map(root.capabilityLabel).join(", ")
-                                            textFormat: Text.PlainText
-                                            color: root.secondary
-                                            font.pixelSize: 11
-                                            wrapMode: Text.Wrap
-                                        }
-                                    }
-
-                                    Text {
-                                        objectName: "connectedAppConfirmText"
-                                        Layout.fillWidth: true
-                                        visible: appCard.confirming
-                                        text: "Disconnect " + root.connectedAppLabel(appCard.modelData)
-                                            + "? It loses access to these accounts in this wallet until you approve a new connection."
-                                        color: fieldTheme.warning
-                                        font.pixelSize: 12
-                                        wrapMode: Text.Wrap
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-                                        Item { Layout.fillWidth: true }
-                                        Button {
-                                            objectName: "connectedAppCancelButton"
-                                            visible: appCard.confirming
-                                            text: "Keep connected"
-                                            onClicked: root.confirmDisconnectKey = ""
-                                        }
-                                        Button {
-                                            objectName: "connectedAppDisconnectButton"
-                                            text: appCard.confirming ? "Disconnect now" : "Disconnect…"
-                                            enabled: !!root.backend && !root.backend.connectionBusy
-                                            onClicked: {
-                                                if (!appCard.confirming) {
-                                                    root.confirmDisconnectKey = appCard.appKey
-                                                    return
-                                                }
-                                                root.confirmDisconnectKey = ""
-                                                root.backend.disconnectApp(appCard.modelData.moduleName,
-                                                                           appCard.modelData.moduleInstance)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    objectName: "connectedAppsError"
-                    Layout.fillWidth: true
-                    visible: !!root.backend && root.backend.connectionError.length > 0
-                    text: visible ? root.executionCodeText(root.backend.connectionError) : ""
-                    color: fieldTheme.error
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Button {
-                        objectName: "connectedAppsRefreshButton"
-                        text: "Refresh"
-                        enabled: !!root.backend && !root.backend.connectionBusy
-                        onClicked: root.backend.refreshConnectedApps()
-                    }
-                    Item { Layout.fillWidth: true }
-                    Button {
-                        objectName: "connectedAppsCloseButton"
-                        text: "Close"
-                        onClicked: root.connectedAppsOpen = false
-                    }
-                }
-            }
-        }
-    }
-
-    Rectangle {
-        visible: root.activeConnection !== null && root.walletState === "open"
-        anchors.fill: parent
-        color: fieldTheme.scrim
-        z: 49
-
-        Rectangle {
-            objectName: "testimonialConnectionDialog"
-            anchors.centerIn: parent
-            width: Math.min(480, parent.width - 32)
-            height: Math.min(440, parent.height - 32)
-            radius: 20
-            color: fieldTheme.dialog
-            border.color: fieldTheme.border
-            border.width: 1
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 20
-                spacing: 12
-                Text {
-                    text: "Connect Testimonial"
-                    color: root.primary
-                    font.pixelSize: 19
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: root.activeConnection
-                        ? "Requesting app: " + root.activeConnection.moduleName
-                        : ""
-                    color: root.cyan
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "Choose one public account. The app may read its identity and request a Testimonial review. This does not authorize publication."
-                    color: root.secondary
-                    wrapMode: Text.Wrap
-                }
-                Flickable {
-                    id: connectionAccountScroll
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    contentWidth: width
-                    contentHeight: connectionAccounts.implicitHeight
-                    Column {
-                        id: connectionAccounts
-                        width: connectionAccountScroll.width
-                        spacing: 6
-                        Repeater {
-                            model: root.accounts.filter(function(a) {
-                                return a.accountKind === "public" &&
-                                    (!root.backend || !root.backend.keycardAccountId ||
-                                     a.accountId !== root.backend.keycardAccountId)
-                            })
-                            delegate: Rectangle {
-                                required property var modelData
-                                objectName: "connectionAccountOption"
-                                width: connectionAccounts.width
-                                height: 42
-                                radius: 9
-                                color: root.selectedConnectionAccount === modelData.accountId
-                                    ? fieldTheme.selection : fieldTheme.raised
-                                border.width: 1
-                                border.color: fieldTheme.border
-                                Text {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 16
-                                    elide: Text.ElideMiddle
-                                    text: root.shortAccount(parent.modelData.accountId)
-                                    color: root.primary
-                                    horizontalAlignment: Text.AlignHCenter
-                                }
-                                MouseArea {
-                                    objectName: "connectionAccountMouse"
-                                    anchors.fill: parent
-                                    onClicked: root.selectedConnectionAccount = parent.modelData.accountId
-                                }
-                            }
-                        }
-                    }
-                }
-                Text {
-                    visible: !!root.backend && root.backend.connectionError.length > 0
-                    text: visible ? root.backend.connectionError : ""
-                    color: fieldTheme.error
-                    wrapMode: Text.Wrap
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Button {
-                        objectName: "connectionDenyButton"
-                        Layout.fillWidth: true
-                        text: "Deny"
-                        background: Rectangle { radius: 9; color: fieldTheme.raised; border.color: fieldTheme.border }
-                        contentItem: Text { text: parent.text; color: root.primary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        enabled: !!root.backend && !root.backend.connectionBusy
-                        onClicked: root.backend.rejectConnection(
-                            String(root.activeConnection.requestId))
-                    }
-                    Button {
-                        objectName: "connectionApproveButton"
-                        Layout.fillWidth: true
-                        text: "Connect selected account"
-                        background: Rectangle { radius: 9; color: fieldTheme.selection; border.color: fieldTheme.interactive }
-                        contentItem: Text { text: parent.text; color: root.primary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        enabled: !!root.backend && !root.backend.connectionBusy &&
-                            root.selectedConnectionAccount.length > 0
-                        onClicked: root.backend.approveConnection(
-                            String(root.activeConnection.requestId),
-                            root.selectedConnectionAccount)
-                    }
-                }
-            }
-        }
-    }
-
-    Rectangle {
         visible: root.approvalVisible
         anchors.fill: parent
         color: fieldTheme.scrim
         z: 50
 
+        // Clicks on the dim layer never reach the dashboard behind it.
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+
         Rectangle {
-            width: Math.min(440, parent.width - 32)
-            height: root.approvalIsTestimonial ? Math.min(550, parent.height - 32)
-                : root.approvalIsKeycard && root.approvalExecutable ? 490 : 430
+            id: providerApprovalDialogBox
+            objectName: "providerApprovalDialog"
+            readonly property bool narrow: width < 470
+            width: Math.min(480, Math.max(0, parent.width - 24))
+            readonly property int preferredHeight: root.testimonialProgramRequest ? 600
+                : root.publicProgramApproval ? 430
+                : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
+                : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
+            height: Math.min(Math.max(0, parent.height - 24),
+                             Math.max(preferredHeight, approvalHeader.implicitHeight
+                                 + approvalContent.implicitHeight + approvalFooter.implicitHeight + 80))
+            clip: true
             anchors.centerIn: parent
             radius: 22
-            color: "#11161b"
+            color: fieldTheme.dialog
             border.width: 1
-            border.color: "#304039"
+            border.color: fieldTheme.borderStrong
 
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 22
-                spacing: 12
+                spacing: 14
 
-                Text {
-                    text: root.approvalIsTestimonial
-                        ? "Testimonial review" : "Transaction request"
-                    color: root.primary
-                    font.pixelSize: 19
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    text: root.activeApproval
-                        ? (root.activeApproval.moduleName
-                            + " / "
-                            + root.activeApproval.moduleInstance)
-                        : ""
-                    color: root.cyan
-                    font.pixelSize: 10
-                }
-
-                Rectangle {
+                DialogHeader {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.approvalIsTestimonial ? 130 : 90
-                    radius: 15
-                    color: fieldTheme.inset
-                    border.width: 1
-                    border.color: root.line
+                    id: approvalHeader
+                    objectName: "providerApprovalHeader"
+                    title: root.testimonialProgramRequest ? "Publish a testimonial" : "Transaction request"
+                    subtitle: root.activeApproval
+                        ? "Requested by " + root.activeApproval.moduleName
+                            + (root.activeApproval.moduleInstance ? " / " + root.activeApproval.moduleInstance : "")
+                        : ""
+                }
 
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 4
-                        visible: !root.approvalIsTestimonial
+                Flickable {
+                    id: approvalViewport
+                    objectName: "providerApprovalViewport"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: width
+                    contentHeight: approvalContent.implicitHeight
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    clip: true
+                    onVisibleChanged: if (!visible) contentY = 0
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "Native transfer"
-                            color: root.secondary
-                            font.pixelSize: 10
+                    ColumnLayout {
+                        id: approvalContent
+                        // Fixed scrollbar gutter: a width that depended on
+                        // overflow would re-wrap the text in a loop.
+                        width: Math.max(0, approvalViewport.width - 12)
+                        spacing: 12
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: !root.testimonialProgramRequest
+                        Layout.preferredHeight: 90
+                        radius: 15
+                        color: fieldTheme.inset
+                        border.width: 1
+                        border.color: root.line
+
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root.testimonialProgramRequest ? "Publish on LEZ testnet"
+                                    : root.publicProgramApproval ? "Public program proposal" : "Native transfer"
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root.publicProgramApproval
+                                    ? root.testimonialProgramRequest
+                                      ? root.shortAccount(root.accountAddress(root.activeApproval.accountId, root.activeApproval.accountKind))
+                                      : root.activeApproval.publicProgramAccountCount + " accounts · "
+                                        + root.activeApproval.publicProgramInstructionBytes + " instruction bytes"
+                                    : root.activeApproval
+                                    ? root.formatBaseUnits(root.le16ToDecimal(root.activeApproval.amountLe16Hex))
+                                    : ""
+                                color: root.primary
+                                font.family: "Monospace"
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                objectName: "programSourceVerificationLabel"
+                                text: root.testimonialEffectPreview ? "Source verified · Immutable bytecode match"
+                                    : root.testimonialProgramRequest && root.programVerificationLabel === "Source not verified · Not executable"
+                                      ? "Verify the program source to continue"
+                                      : root.publicProgramApproval ? root.programVerificationLabel : "amount"
+                                color: root.secondary
+                                font.pixelSize: 9
+                            }
+                        }
+                    }
+
+                        DialogActionButton {
+                            id: verifyProgramSourceButton
+                            objectName: "verifyProgramSourceButton"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !root.testimonialProgramRequest
+                            enabled: visible && root.programVerificationPossible
+                            text: root.programSourceVerifying ? "Verifying..." : "Verify Source"
+                            onClicked: root.requestProgramVerification()
                         }
 
+                        // ---- Testimonial request: post, payer, source, fee ----
+                        ColumnLayout {
+                            objectName: "testimonialApprovalSections"
+                            Layout.fillWidth: true
+                            visible: root.testimonialProgramRequest
+                            spacing: 14
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    text: "Post"
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: postColumn.implicitHeight + 20
+                                    radius: 12
+                                    color: fieldTheme.inset
+                                    border.width: 1
+                                    border.color: root.line
+                                    ColumnLayout {
+                                        id: postColumn
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 10
+                                        spacing: 6
+                                        TextEdit {
+                                            Layout.fillWidth: true
+                                            objectName: "testimonialEffectText"
+                                            visible: !!root.testimonialEffectPreview
+                                            readOnly: true
+                                            selectByMouse: true
+                                            text: root.testimonialEffectPreview ? root.testimonialEffectPreview.text : ""
+                                            textFormat: TextEdit.PlainText
+                                            wrapMode: TextEdit.Wrap
+                                            color: root.primary
+                                            selectionColor: fieldTheme.selection
+                                            font.pixelSize: 14
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            objectName: "testimonialEffectUsername"
+                                            visible: !!root.testimonialEffectPreview &&
+                                                root.testimonialEffectPreview.username !== null
+                                            text: visible ? "Username · " + root.testimonialEffectPreview.username : ""
+                                            textFormat: Text.PlainText
+                                            wrapMode: Text.Wrap
+                                            color: root.secondary
+                                            font.pixelSize: 12
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            objectName: "testimonialPostPending"
+                                            visible: !root.testimonialEffectPreview
+                                            text: "The post appears here once Field has verified the program source."
+                                            wrapMode: Text.WordWrap
+                                            color: root.secondary
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    text: "Payer and author"
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                TextEdit {
+                                    Layout.fillWidth: true
+                                    objectName: "approvalPayerAddress"
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: root.activeApproval
+                                        ? root.accountAddress(root.activeApproval.accountId, root.activeApproval.accountKind)
+                                        : ""
+                                    wrapMode: TextEdit.WrapAnywhere
+                                    color: root.primary
+                                    selectionColor: fieldTheme.selection
+                                    font.family: "Monospace"
+                                    font.pixelSize: 12
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text {
+                                    text: "Program source"
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    BusyIndicator {
+                                        objectName: "programSourceVerifying"
+                                        Layout.preferredWidth: 18
+                                        Layout.preferredHeight: 18
+                                        visible: root.programSourceVerifying
+                                        running: visible
+                                    }
+                                    Text {
+                                        objectName: "testimonialSourceStatus"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        color: root.testimonialEffectPreview ? root.cyan
+                                            : root.programSourceFailed ? fieldTheme.warning : root.secondary
+                                        font.pixelSize: 12
+                                        text: root.testimonialEffectPreview
+                                            ? "Verified · Testimonial v1, immutable bytecode match"
+                                            : root.programSourceVerifying ? "Verifying the program source…"
+                                            : root.programSourceFailed
+                                                ? "Could not verify the source (" + root.programVerificationLabel.replace(" · Not executable", "") + "). Nothing can be published."
+                                            : "Waiting to verify the program source."
+                                    }
+                                    DialogActionButton {
+                                        objectName: "retryProgramSourceButton"
+                                        text: "Retry"
+                                        visible: !root.programSourceVerifying && !root.testimonialEffectPreview
+                                            && (root.programSourceFailed || root.programVerificationKey !== root.providerApprovalKey)
+                                        enabled: visible && root.programVerificationPossible
+                                        onClicked: root.requestProgramVerification()
+                                    }
+                                }
+                            }
+
+                            // Fee terms. Official LEZ Core 0.8.1 quotes a call only
+                            // by signing it; Field signs nothing before approval.
+                            ColumnLayout {
+                                id: appTestimonialPublication
+                                objectName: "appTestimonialPublication"
+                                Layout.fillWidth: true
+                                spacing: 6
+                                enabled: !!root.testimonialEffectPreview
+
+                                readonly property string feeBase: testimonialComposerPopup.capBaseUnits(appTestimonialCap.text)
+                                readonly property string reviewKey: root.providerApprovalKey + "|" + feeBase
+                                property string autoReviewedKey: ""
+                                property var review: {
+                                    try {
+                                        return root.backend && root.backend.testimonialReviewJson
+                                            ? JSON.parse(root.backend.testimonialReviewJson) : null
+                                    } catch (error) { return null }
+                                }
+                                // Valid only for this exact request, payer, post and fee.
+                                readonly property bool reviewed: !!review && review.ok === true &&
+                                    review.origin === "app" && !!review.fee && !!review.effect &&
+                                    !!root.activeApproval && !!root.zoneBinding &&
+                                    review.requestId === String(root.activeApproval.requestId) &&
+                                    review.zoneId === root.zoneBinding.zoneId &&
+                                    review.fee.payer === root.activeApproval.accountId &&
+                                    feeBase.length > 0 &&
+                                    review.fee.maxCharge === feeBase &&
+                                    !!root.testimonialEffectPreview &&
+                                    review.effect.text === root.testimonialEffectPreview.text &&
+                                    review.effect.username === root.testimonialEffectPreview.username
+                                readonly property bool canReview: root.approvalVisible &&
+                                    root.testimonialProgramRequest && !!root.testimonialEffectPreview &&
+                                    feeBase.length > 0 && !!root.backend && !!root.backend.reviewAppTestimonial &&
+                                    !root.approvalBusy && !root.backend.testimonialBusy &&
+                                    !!root.activeApproval && !!root.zoneBinding &&
+                                    !root.zoneBinding.pendingReopen && !reviewed
+                                function review_() {
+                                    if (!canReview)
+                                        return
+                                    autoReviewedKey = reviewKey
+                                    root.backend.reviewAppTestimonial(
+                                        String(root.activeApproval.requestId),
+                                        String(root.activeApproval.publicProgramId),
+                                        String(root.zoneBinding.zoneId),
+                                        String(root.activeApproval.accountId),
+                                        root.testimonialEffectPreview.text,
+                                        root.testimonialEffectPreview.username === null
+                                            ? "" : root.testimonialEffectPreview.username,
+                                        feeBase)
+                                }
+                                // Prepares the exact review once per request and fee
+                                // limit, a moment after typing stops. Review reads
+                                // and checks; it never signs or sends.
+                                onReviewKeyChanged: autoReviewTimer.restart()
+                                onCanReviewChanged: if (canReview) autoReviewTimer.restart()
+                                Timer {
+                                    id: autoReviewTimer
+                                    objectName: "appTestimonialAutoReviewTimer"
+                                    interval: 450
+                                    onTriggered: {
+                                        if (appTestimonialPublication.canReview &&
+                                                appTestimonialPublication.autoReviewedKey !== appTestimonialPublication.reviewKey)
+                                            appTestimonialPublication.review_()
+                                    }
+                                }
+
+                                Text {
+                                    text: "Network fee"
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    objectName: "appTestimonialFeeEstimate"
+                                    Layout.fillWidth: true
+                                    text: "Fee estimate unavailable"
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    text: "LEZ Core can only price this call by signing it, and Field signs nothing "
+                                        + "before you approve. Choose the most you are willing to pay."
+                                }
+                                FieldTextField {
+                                    id: appTestimonialCap
+                                    objectName: "appTestimonialCapInput"
+                                    Layout.fillWidth: true
+                                    placeholderText: "Fee limit you choose (" + root.tokenSymbol + ")"
+                                    Accessible.name: "Fee limit you choose, in " + root.tokenSymbol
+                                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                    enabled: !!root.backend && !root.backend.testimonialBusy && !root.approvalBusy
+                                    onTextEdited: {
+                                        if (root.backend && root.backend.clearTestimonialReview)
+                                            root.backend.clearTestimonialReview()
+                                    }
+                                }
+                                Text {
+                                    objectName: "appTestimonialFeeTerms"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    text: appTestimonialPublication.feeBase.length
+                                        ? "Your limit " + root.formatBaseUnits(appTestimonialPublication.feeBase)
+                                            + " · charged only what it uses, up to this limit · tip none"
+                                        : "No default: Field never picks a limit for you."
+                                }
+                                Text {
+                                    objectName: "appTestimonialStatusText"
+                                    Layout.fillWidth: true
+                                    color: {
+                                        var r = appTestimonialPublication.review
+                                        return r && (r.status === "indeterminate") ? fieldTheme.warning
+                                            : r && r.ok === false ? fieldTheme.error
+                                            : appTestimonialPublication.reviewed ? root.cyan : root.secondary
+                                    }
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 12
+                                    text: {
+                                        var r = appTestimonialPublication.review
+                                        if (r && r.status === "submitted")
+                                            return "Submitted, not yet confirmed. Transaction " + r.txHash + "."
+                                        if (r && r.status === "indeterminate")
+                                            return "Outcome unknown. Field will not send it again."
+                                        if (r && r.status === "not_sent" && r.reason === "fee_screen_refused")
+                                            return "Not sent: the network needs more than you approved, or the payer "
+                                                + "cannot fund it. Nothing was charged. Raise the limit to review again."
+                                        if (r && r.status === "not_sent")
+                                            return "Not sent (" + (r.reason || "lez_error") + "). Nothing was published."
+                                        if (!root.testimonialEffectPreview)
+                                            return "Fee terms are reviewed after the source is verified."
+                                        if (appTestimonialPublication.reviewed)
+                                            return "Reviewed for this post, payer and limit. Approve and publish "
+                                                + "signs and sends it once."
+                                        if (r && r.ok === false && r.code === "official_core_actor_authorization_unavailable")
+                                            return "Publishing is not available on official LEZ Core 0.8.1: it does not pass "
+                                                + "the payer's authorization to the program. The post and its source are shown for review only."
+                                        if (r && r.ok === false && r.code)
+                                            return "Review failed: " + r.code + ". Change the limit or try again."
+                                        if (root.backend && root.backend.testimonialBusy)
+                                            return "Preparing the review…"
+                                        return appTestimonialCap.text.length && !appTestimonialPublication.feeBase.length
+                                            ? "Enter a positive fee limit in " + root.tokenSymbol + ", up to 9 decimals."
+                                            : "Enter a fee limit to prepare the review."
+                                    }
+                                }
+                                DialogActionButton {
+                                    objectName: "appTestimonialReviewButton"
+                                    text: "Try review again"
+                                    visible: {
+                                        var r = appTestimonialPublication.review
+                                        return !!r && r.ok === false && !!r.code && r.status === undefined
+                                            && r.code !== "official_core_actor_authorization_unavailable"
+                                    }
+                                    enabled: visible && appTestimonialPublication.canReview
+                                    onClicked: appTestimonialPublication.review_()
+                                }
+                            }
+                        }
+
+                    Text {
+                        visible: !root.testimonialProgramRequest
+                        text: root.activeApproval
+                            ? "From     "
+                                + root.shortAccount(root.accountAddress(
+                                    root.activeApproval.accountId,
+                                    root.activeApproval.accountKind))
+                                + "  (" + root.activeApproval.accountKind + ")"
+                            : ""
+                        color: root.primary
+                        font.family: "Monospace"
+                        font.pixelSize: 10
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !root.testimonialProgramRequest
+                        wrapMode: Text.WrapAnywhere
+                        text: root.publicProgramApproval
+                            ? "Program  " + String(root.activeApproval.publicProgramId)
+                            : root.activeApproval
+                            ? "To       "
+                                + root.shortAccount(root.accountAddress(
+                                    root.activeApproval.destinationAccountId,
+                                    /_to_public_|^public_native/.test(
+                                        String(root.activeApproval.type))
+                                        ? "public" : "private"))
+                            : ""
+                        color: root.primary
+                        font.family: "Monospace"
+                        font.pixelSize: 10
+                    }
+
+                    Text {
+                        visible: !root.testimonialProgramRequest
+                        text: root.activeApproval
+                            ? "Type     "
+                                + String(root.activeApproval.type)
+                                    .replace(/_/g, " ")
+                            : ""
+                        color: root.cyan
+                        font.pixelSize: 10
+                    }
+
+                    Text {
+                        visible: root.approvalIsKeycard
+                        text: "Hardware signer · Keycard"
+                        color: root.violet
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+
+                    FieldTextField {
+                        id: approvalPin
+                        objectName: "approvalPin"
+
+                        // A PIN is asked for only when the request can execute.
+                        visible: root.approvalIsKeycard && root.approvalExecutable
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+
+                        placeholderText: "Keycard PIN"
+                        echoMode: TextInput.Password
+                        enabled: !root.approvalBusy
+                        selectByMouse: true
+
+                        onAccepted: {
+                            if (!root.activeApproval
+                                    || !root.backend
+                                    || root.approvalBusy
+                                    || !root.approvalExecutable
+                                    || text.length === 0)
+                                return
+
+                            var enteredPin = text
+                            text = ""
+
+                            root.backend.executeKeycardTransaction(
+                                root.activeApproval.requestId,
+                                enteredPin)
+
+                            enteredPin = ""
+                        }
+                    }
+
+
+                    ColumnLayout {
+                        objectName: "providerFeeReviewPanel"
+                        Layout.fillWidth: true
+                        visible: root.providerReviewCandidate
+                        spacing: 5
+
                         Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: root.activeApproval ? root.activeApproval.amountLe16Hex : ""
+                            Layout.fillWidth: true
+                            text: "Network fee review"
                             color: root.primary
-                            font.family: "Monospace"
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "raw LE16 amount"
-                            color: root.secondary
-                            font.pixelSize: 9
-                        }
-                    }
-                    Flickable {
-                        id: testimonialPostScroll
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        visible: root.approvalIsTestimonial
-                        clip: true
-                        contentWidth: width
-                        contentHeight: testimonialPostContent.implicitHeight
-                        Column {
-                            id: testimonialPostContent
-                            width: testimonialPostScroll.width
-                            spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+
                             Text {
-                                text: "Exact post requested by the app"
+                                text: "Tip (raw)"
                                 color: root.secondary
-                                font.pixelSize: 10
+                                font.pixelSize: 11
                             }
-                            Text {
-                                objectName: "testimonialPostText"
-                                width: parent.width
-                                text: root.activeApproval ? root.activeApproval.text : ""
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WrapAnywhere
+
+                            TextField {
+                                id: providerApprovalTip
+                                objectName: "providerApprovalTip"
+                                onTextEdited: {
+                                    if (root.backend && root.backend.clearProviderReview)
+                                        root.backend.clearProviderReview()
+                                }
+                                Layout.fillWidth: true
+                                text: "0"
+                                placeholderText: "Tip (raw units)"
                                 color: root.primary
-                                font.pixelSize: 13
+                                placeholderTextColor: root.secondary
+                                background: Rectangle {
+                                    color: fieldTheme.inset
+                                    radius: 7
+                                    border.color: root.line
+                                }
+                                enabled: !root.approvalBusy
+                                validator: RegularExpressionValidator {
+                                    regularExpression: /^(0|[1-9][0-9]{0,19})$/
+                                }
                             }
-                        }
-                    }
-                }
 
-                Text {
-                    visible: root.approvalIsTestimonial
-                    Layout.fillWidth: true
-                    text: root.activeApproval
-                        ? "Username: " + (root.activeApproval.username || "(none)")
-                            + " · Account: " + root.shortAccount(root.activeApproval.accountId)
-                        : ""
-                    color: root.primary
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    visible: root.approvalIsTestimonial
-                    Layout.fillWidth: true
-                    objectName: "testimonialSourceLabel"
-                    text: !root.activeApproval || !root.testimonialSource ||
-                        Number(root.testimonialSource.requestId) !== Number(root.activeApproval.requestId)
-                        ? "Source verification pending"
-                        : "Source: " + root.testimonialSource.artifactStatus
-                    color: root.cyan
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    text: root.activeApproval
-                        ? "From     "
-                            + root.shortAccount(root.activeApproval.accountId)
-                            + "  (" + root.activeApproval.accountKind + ")"
-                        : ""
-                    color: root.primary
-                    font.family: "Monospace"
-                    font.pixelSize: 10
-                }
+                            DialogActionButton {
+                                objectName: "approvalReviewFeeButton"
+                                palette.button: fieldTheme.muted
+                                palette.buttonText: root.primary
+                                text: root.approvalBusy
+                                    ? "Reviewing…"
+                                    : "Review fee"
+                                enabled: !root.approvalBusy
+                                    && providerApprovalTip.acceptableInput
+                                    && !!root.backend
+                                    && !!root.backend.reviewProviderTransfer
+                                    && !!root.activeApproval
+                                onClicked: {
+                                    var id = root.activeApproval.requestId
 
-                Text {
-                    visible: !root.approvalIsTestimonial
-                    text: root.activeApproval
-                        ? "To       "
-                            + root.shortAccount(
-                                root.activeApproval.destinationAccountId)
-                        : ""
-                    color: root.primary
-                    font.family: "Monospace"
-                    font.pixelSize: 10
-                }
-
-                Text {
-                    text: root.activeApproval
-                        ? "Type     "
-                            + String(root.activeApproval.type)
-                                .replace(/_/g, " ")
-                        : ""
-                    color: root.cyan
-                    font.pixelSize: 10
-                }
-
-                Text {
-                    visible: root.approvalIsKeycard
-                    text: "Hardware signer · Keycard"
-                    color: root.violet
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                }
-
-                TextField {
-                    id: approvalPin
-                    objectName: "approvalPin"
-
-                    // A PIN is asked for only when the request can execute.
-                    visible: root.approvalIsKeycard && root.approvalExecutable
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 40
-
-                    placeholderText: "Keycard PIN"
-                    echoMode: TextInput.Password
-                    enabled: !root.approvalBusy
-                    selectByMouse: true
-
-                    onAccepted: {
-                        if (!root.activeApproval
-                                || !root.backend
-                                || root.approvalBusy
-                                || !root.approvalExecutable
-                                || text.length === 0)
-                            return
-
-                        var enteredPin = text
-                        text = ""
-
-                        root.backend.executeKeycardTransaction(
-                            root.activeApproval.requestId,
-                            enteredPin)
-
-                        enteredPin = ""
-                    }
-                }
-
-                Text {
-                    visible: root.approvalError.length > 0
-                    Layout.fillWidth: true
-
-                    text: root.approvalError
-                    color: fieldTheme.error
-                    font.pixelSize: 9
-                    wrapMode: Text.Wrap
-                }
-
-                Item {
-                    Layout.fillHeight: true
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 44
-                    spacing: 9
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 13
-                        color: fieldTheme.inset
-                        border.width: 1
-                        border.color: root.line
-                        opacity: root.approvalBusy ? 0.5 : 1.0
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Reject"
-                            color: root.primary
-                            font.pixelSize: 11
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: !root.approvalBusy
-                            cursorShape: Qt.PointingHandCursor
-
-                            onClicked: {
-                                approvalPin.text = ""
-
-                                if (root.activeApproval
-                                        && root.backend)
-                                    root.backend.rejectTransaction(
-                                        root.activeApproval.requestId)
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 13
-                        color: fieldTheme.accentSoft
-                        border.width: 1
-                        border.color: fieldTheme.accentBorder
-                        objectName: "approvalExecuteButton"
-                        // Submission is disabled in this preview: approving
-                        // would only ever fail, so the control is inert.
-                        opacity: root.approvalBusy || !root.approvalExecutable ? 0.4 : 1.0
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: root.approvalIsTestimonial
-                                ? "Publication unavailable"
-                                : !root.approvalExecutable
-                                ? "Sending disabled"
-                                : root.approvalBusy
-                                ? "Working…"
-                                : root.approvalIsKeycard
-                                    ? "Sign & approve"
-                                    : "Approve"
-                            color: root.primary
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            objectName: "approvalExecuteMouse"
-                            anchors.fill: parent
-                            enabled: !root.approvalIsTestimonial &&
-                                !root.approvalBusy && root.approvalExecutable
-                            cursorShape: Qt.PointingHandCursor
-
-                            onClicked: {
-                                if (!root.activeApproval
-                                        || !root.backend
-                                        || !root.approvalExecutable)
-                                    return
-
-                                if (root.approvalIsKeycard) {
-                                    if (approvalPin.text.length === 0)
+                                    if (!root.validProviderApprovalId(id))
                                         return
 
-                                    var enteredPin =
-                                        approvalPin.text
-
-                                    approvalPin.text = ""
-
-                                    root.backend
-                                        .executeKeycardTransaction(
-                                            root.activeApproval.requestId,
-                                            enteredPin)
-
-                                    enteredPin = ""
-                                } else {
-                                    approvalPin.text = ""
-
-                                    root.backend
-                                        .executeTransaction(
-                                            root.activeApproval.requestId)
+                                    root.backend.reviewProviderTransfer(
+                                        id, providerApprovalTip.text)
                                 }
                             }
                         }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            visible: !!root.providerFeeReview
+                                && root.providerFeeReview.tip === providerApprovalTip.text
+
+                            Text {
+                                objectName: "providerFeeEstimate"
+                                Layout.fillWidth: true
+                                text: root.providerFeeReview
+                                    ? "Estimated fee · " +
+                                        root.formatBaseUnits(root.providerFeeReview.feeAtHead)
+                                    : ""
+                                color: root.primary
+                                font.pixelSize: 12
+                                wrapMode: Text.WrapAnywhere
+                            }
+
+                            Text {
+                                objectName: "providerFeeMaximum"
+                                Layout.fillWidth: true
+                                text: root.providerFeeReview
+                                    ? "Enforceable maximum fee · " +
+                                        root.formatBaseUnits(root.providerFeeReview.maxCharge)
+                                    : ""
+                                color: root.primary
+                                font.pixelSize: 12
+                                wrapMode: Text.WrapAnywhere
+                            }
+
+                            Text {
+                                objectName: "providerFeeMaximumDebit"
+                                Layout.fillWidth: true
+                                text: root.providerFeeReview && root.activeApproval
+                                    ? "Maximum debit · " +
+                                        root.formatBaseUnits(root.addDecimal(
+                                            root.le16ToDecimal(root.activeApproval.amountLe16Hex),
+                                            root.providerFeeReview.maxCharge))
+                                    : ""
+                                color: root.primary
+                                font.pixelSize: 12
+                                wrapMode: Text.WrapAnywhere
+                            }
+
+                            Text {
+                                objectName: "providerFeePayer"
+                                Layout.fillWidth: true
+                                text: root.providerFeeReview
+                                    ? "Fee payer · " +
+                                        root.providerFeeReview.payer
+                                    : ""
+                                color: root.secondary
+                                font.pixelSize: 10
+                                wrapMode: Text.WrapAnywhere
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Simulation only. Reviewing fees does not authorize sending."
+                            color: root.secondary
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Text {
+                        objectName: "providerApprovalError"
+                        visible: root.approvalError.length > 0
+                        Layout.fillWidth: true
+
+                        text: root.approvalError
+                        color: fieldTheme.error
+                        font.pixelSize: 9
+                        wrapMode: Text.Wrap
+                    }
+
                     }
                 }
 
-                Text {
+                // Footer: fixed, always visible. Later and Reject on the left,
+                // the one primary action on the right.
+                RowLayout {
+                    id: approvalFooter
+                    objectName: "providerApprovalFooter"
                     Layout.fillWidth: true
-                    text: root.approvalIsTestimonial
-                        ? "Review only. Stock Core 0.8.1 cannot preserve the required actor authorization. No signing or publication is available."
-                        : !root.submissionEnabled
-                        ? "Sending is disabled in this testnet preview. You can reject the request."
-                        : !root.approvalExecutable
-                        ? "Field does not execute requests from apps. You can reject the request."
-                        : root.approvalIsKeycard
-                        ? "PIN is requested only for this hardware signature."
-                        : "Approve executes this pending LEZ transaction."
-                    color: "#6f7b88"
-                    font.pixelSize: 8
-                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillHeight: false
+                    Layout.preferredHeight: 44
+                    Layout.maximumHeight: 44
+                    spacing: 9
+
+                    DialogActionButton {
+                        objectName: "approvalLaterButton"
+                        Layout.preferredWidth: 100
+                        Layout.minimumWidth: 64
+                        Layout.fillWidth: providerApprovalDialogBox.narrow
+                        Layout.fillHeight: true
+                        text: "Later"
+                        enabled: !root.approvalBusy
+                        onClicked: root.openedProviderApprovalKey = ""
+                    }
+
+                    DialogActionButton {
+                        id: approvalRejectAction
+                        objectName: "approvalRejectButton"
+                        Layout.preferredWidth: 100
+                        Layout.minimumWidth: 64
+                        Layout.fillWidth: providerApprovalDialogBox.narrow
+                        Layout.fillHeight: true
+                        visualRole: "danger"
+                        text: "Reject"
+                        enabled: !root.approvalBusy && !(root.backend && root.backend.testimonialBusy)
+                        onClicked: {
+                            approvalPin.text = ""
+                            if (root.activeApproval && root.backend)
+                                root.backend.rejectTransaction(root.activeApproval.requestId)
+                        }
+                        // Kept for older tests that click the area directly.
+                        MouseArea {
+                            objectName: "approvalRejectMouse"
+                            anchors.fill: parent
+                            enabled: approvalRejectAction.enabled
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: approvalRejectAction.clicked()
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true; visible: !providerApprovalDialogBox.narrow }
+
+                    DialogActionButton {
+                        objectName: "appTestimonialPublishButton"
+                        visible: root.testimonialProgramRequest
+                        Layout.preferredWidth: 180
+                        Layout.minimumWidth: 120
+                        Layout.fillHeight: true
+                        visualRole: "primary"
+                        text: root.backend && root.backend.testimonialBusy && appTestimonialPublication.reviewed
+                            ? "Publishing…" : "Approve and publish"
+                        Accessible.description: enabled ? "Signs and sends this reviewed post once"
+                            : "Available after the source is verified and the review is current"
+                        enabled: appTestimonialPublication.reviewed && root.approvalVisible &&
+                            !!root.backend && !!root.backend.publishTestimonial &&
+                            !root.backend.testimonialBusy && !root.approvalBusy
+                        onClicked: root.backend.publishTestimonial(
+                            String(root.activeApproval.requestId), appTestimonialPublication.feeBase)
+                    }
+
+                        Rectangle {
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: 150
+                            Layout.fillHeight: true
+                            radius: 13
+                            color: fieldTheme.accentSoft
+                            border.width: 1
+                            border.color: fieldTheme.accentBorder
+                            objectName: "approvalExecuteButton"
+                            visible: !root.testimonialProgramRequest
+                            // The core advertises execution availability; a current
+                            // review and explicit click are independently required.
+                            opacity: root.approvalBusy || !root.approvalExecutable ? 0.4 : 1.0
+
+                            Text {
+                                anchors.centerIn: parent
+                                width: parent.width - 8
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: root.approvalBusy
+                                    ? "Working…"
+                                    : !root.approvalExecutable
+                                    ? "Sending disabled"
+                                    : root.approvalIsKeycard
+                                        ? "Sign & approve"
+                                        : "Confirm and send"
+                                color: root.primary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                objectName: "approvalExecuteMouse"
+                                anchors.fill: parent
+                                enabled: !root.approvalBusy && root.approvalExecutable
+                                cursorShape: Qt.PointingHandCursor
+
+                                onClicked: {
+                                    if (!root.activeApproval
+                                            || !root.backend
+                                            || !root.approvalExecutable)
+                                        return
+
+                                    if (root.approvalIsKeycard) {
+                                        if (approvalPin.text.length === 0)
+                                            return
+
+                                        var enteredPin =
+                                            approvalPin.text
+
+                                        approvalPin.text = ""
+
+                                        root.backend
+                                            .executeKeycardTransaction(
+                                                root.activeApproval.requestId,
+                                                enteredPin)
+
+                                        enteredPin = ""
+                                    } else {
+                                        approvalPin.text = ""
+
+                                        root.backend
+                                            .executeTransaction(
+                                                root.activeApproval.requestId,
+                                                root.providerFeeReview.confirmationToken)
+                                    }
+                                }
+                            }
+                        }
                 }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: !root.testimonialProgramRequest
+                        text: root.publicProgramApproval
+                            ? "Program effect preview is unavailable. You may reject this proposal; it cannot be sent."
+                            : !root.submissionEnabled
+                            ? "Sending is disabled in this testnet preview. You can reject the request."
+                            : !root.executionRouteSupported("provider", "public", "software")
+                            ? "App transaction execution is unavailable in this session."
+                            : !root.approvalExecutable
+                            ? "A current fee review is required before confirming."
+                            : root.approvalIsKeycard
+                            ? "PIN is requested only for this hardware signature."
+                            : "Confirm and send executes this reviewed LEZ transaction."
+                        color: fieldTheme.textMuted
+                        font.pixelSize: 8
+                        horizontalAlignment: Text.AlignHCenter
+                    }
             }
         }
     }
@@ -9205,7 +11805,7 @@ Rectangle {
         width: Math.min(420, Math.max(0, parent.width - 28))
         height: experimentalText.implicitHeight + 12
         radius: 13
-        color: "#E61A1608"
+        color: fieldTheme.warningSoft
         border.width: 1
         border.color: fieldTheme.warningBorder
 
@@ -9256,10 +11856,10 @@ Rectangle {
             }
         }
 
-        // Always-available privacy toggle. Visual privacy only: LEZ cannot
-        // close an open wallet, so this never claims to lock it.
+        // Always-available privacy toggle.
         Rectangle {
             id: privacyButton
+
             objectName: "privacyButton"
 
             readonly property string actionLabel:
@@ -9273,19 +11873,10 @@ Rectangle {
                 "Visual privacy only. Does not lock the wallet."
             Accessible.onPressAction: root.togglePrivacyMode()
 
-            ToolTip.visible: privacyMouse.containsMouse || activeFocus
+            ToolTip.visible: privacyMouse.containsMouse
             ToolTip.delay: 500
             ToolTip.text:
-                actionLabel + " — the wallet stays open"
-
-            activeFocusOnTab: true
-            Keys.onSpacePressed: root.togglePrivacyMode()
-            Keys.onReturnPressed: root.togglePrivacyMode()
-            Keys.onEnterPressed: root.togglePrivacyMode()
-            // While the screen is hidden, keyboard focus cannot reach the
-            // wallet controls underneath.
-            Keys.onTabPressed: function(event) { event.accepted = root.privacyMode }
-            Keys.onBacktabPressed: function(event) { event.accepted = root.privacyMode }
+                actionLabel + " — wallet session remains unchanged"
 
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -9297,24 +11888,19 @@ Rectangle {
             radius: 10
 
             color:
-                privacyMouse.containsMouse || activeFocus
-                    ? "#401B2229"
+                privacyMouse.containsMouse
+                    ? fieldTheme.muted
                     : "transparent"
 
             border.width:
-                activeFocus
-                    ? 2
-                    : privacyMouse.containsMouse ? 1 : 0
+                privacyMouse.containsMouse
+                    ? 1
+                    : 0
 
-            border.color: activeFocus ? root.cyan : "#48545E"
+            border.color: fieldTheme.borderStrong
 
             Canvas {
                 id: privacyIcon
-                objectName: "privacyIcon"
-
-                // "eye" while contents are shown, "eye-off" while hidden.
-                readonly property string glyph:
-                    root.privacyMode ? "eye-off" : "eye"
 
                 anchors.centerIn: parent
 
@@ -9325,7 +11911,7 @@ Rectangle {
                     var ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
 
-                    ctx.strokeStyle = "#B8C3CB"
+                    ctx.strokeStyle = fieldTheme.textSecondary
                     ctx.lineWidth = 1.5
                     ctx.lineCap = "round"
                     ctx.lineJoin = "round"
@@ -9343,7 +11929,7 @@ Rectangle {
                     ctx.arc(9, 10, 2.7, 0, Math.PI * 2)
                     ctx.stroke()
 
-                    // Slash while the privacy screen is active.
+                    // Eye-off when the privacy screen is active.
                     if (root.privacyMode) {
                         ctx.beginPath()
                         ctx.moveTo(2, 3)
@@ -9375,5 +11961,694 @@ Rectangle {
             }
         }
     }
+
+
+    // Connected Apps: explicit review only. Never auto-approve.
+    Rectangle {
+        id: connectedAppsPanel
+        objectName: "connectedAppsPanel"
+        anchors.fill: parent
+        z: 49
+        color: fieldTheme.scrim
+
+        property bool opened: false
+        property string reviewedSnapshot: ""
+        property string reviewAction: ""
+        property string requestId: ""
+        property string moduleName: ""
+        property string moduleInstance: ""
+        property string selectedAccount: ""
+        property string selectedKind: ""
+
+        readonly property string snapshotText:
+            backend ? backend.connectionSnapshotJson : "{}"
+        readonly property var snapshot: parse(snapshotText, {})
+        readonly property var requests: snapshot.requests || []
+        readonly property var apps: snapshot.apps || []
+        readonly property bool busy: backend ? backend.connectionBusy : true
+        readonly property bool inventoryReady: snapshot.ok === true
+
+        readonly property var accounts:
+            backend ? parse(backend.accountsJson, []) : []
+
+        readonly property string pendingSuffix:
+            !root.privacyMode && requests.length > 0
+            ? " (" + requests.length + ")" : ""
+
+        readonly property var reviewedRequest: findRequest()
+        readonly property var reviewedApp: findApp()
+
+        visible: opened && !root.privacyMode &&
+                 root.walletState === "open" && !root.approvalVisible
+        enabled: visible
+        focus: visible
+
+        function parse(value, fallback) {
+            try {
+                return JSON.parse(value)
+            } catch (error) {
+                return fallback
+            }
+        }
+
+        // Render control characters and directional formatting
+        // explicitly. Identity values sent to Core remain unchanged.
+        function safe(value) {
+            return String(value === undefined || value === null ? "" : value)
+                .replace(/[\\\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+                    function(character) {
+                        return "\\u" +
+                            ("0000" + character.charCodeAt(0).toString(16)).slice(-4)
+                    })
+        }
+
+        function grantAccountLabel(grant) {
+            var kind = grant.accountKind === "private" ? "Private" :
+                grant.accountKind === "public" ? "Public" : safe(grant.accountKind)
+            var inventory = root.accounts
+            for (var i = 0; i < inventory.length; ++i) {
+                var account = inventory[i]
+                if (account.accountId === grant.accountId &&
+                        account.accountKind === grant.accountKind && account.name)
+                    return safe(account.name) + " · " + kind + " account"
+            }
+            return kind + " account"
+        }
+
+        function capabilityLabel(capability) {
+            switch (capability) {
+            case "account.identity.read":
+                return "Read this account's address"
+            case "account.balance.read":
+                return "Read this account's balance"
+            case "transaction.propose":
+                return "Propose native transfers (separate approval required)"
+            case "program.public.propose":
+            case "public_program.propose":
+                return "Propose public program calls (execution unavailable)"
+            default:
+                return "Unsupported capability"
+            }
+        }
+
+        function appliedText(outcome) {
+            if (outcome.cleanupPending)
+                return "Access revoked. The transaction journal could not be written, so older"
+                    + " pending proposals from this app may not have been cleared. They cannot"
+                    + " execute without a new grant, and Field clears them before transaction"
+                    + " access can be granted again."
+            const count = outcome.rejectedProposals
+            if (typeof count === "number" && count > 0)
+                return "Action confirmed by wallet. " + count + " older pending proposal"
+                    + (count === 1 ? " from this app was" : "s from this app were")
+                    + " rejected and can no longer be executed."
+            return "Action confirmed by wallet."
+        }
+
+        function errorText(code) {
+            switch (code) {
+            case "transaction_rejection_not_saved":
+            case "transaction_state_unavailable":
+                return "Nothing changed. Transaction access cannot be granted while the"
+                    + " transaction journal cannot be written, because this app's older"
+                    + " proposals must be rejected first. Try again once wallet storage is"
+                    + " writable."
+            case "permission_revocation_not_saved":
+                return "The revocation could not be saved. All connected-app access is blocked"
+                    + " until Field restarts; repeat the action after restarting."
+            case "permission_update_not_saved":
+                return "The permission change could not be saved. All connected-app access is"
+                    + " blocked until Field restarts."
+            default:
+                return safe(code)
+            }
+        }
+
+        function outcomeLabel(outcome) {
+            const target = safe(outcome.target)
+            switch (outcome.action) {
+            case "approve":
+                return "approval of request " + target
+            case "reject":
+                return "rejection of request " + target
+            case "disconnect":
+                return "disconnect of " + target
+            default:
+                return "the last action"
+            }
+        }
+
+        function clearReview() {
+            reviewedSnapshot = ""
+            reviewAction = ""
+            requestId = ""
+            moduleName = ""
+            moduleInstance = ""
+            selectedAccount = ""
+            selectedKind = ""
+        }
+
+        function openPanel() {
+            if (!backend || root.privacyMode || root.walletState !== "open")
+                return
+            clearReview()
+            opened = true
+            backend.refreshConnections()
+            forceActiveFocus()
+        }
+
+        function closePanel() {
+            clearReview()
+            opened = false
+        }
+
+        function reviewRequest(request) {
+            if (busy || !inventoryReady)
+                return
+            clearReview()
+            reviewedSnapshot = snapshotText
+            requestId = request.requestId
+            reviewAction = "request"
+        }
+
+        function reviewDisconnect(app) {
+            if (busy || !inventoryReady)
+                return
+            clearReview()
+            reviewedSnapshot = snapshotText
+            moduleName = app.moduleName
+            moduleInstance = app.moduleInstance
+            reviewAction = "disconnect"
+        }
+
+        function findRequest() {
+            const reviewed = parse(reviewedSnapshot, {})
+            const items = reviewed.requests || []
+            for (let i = 0; i < items.length; ++i) {
+                if (items[i].requestId === requestId)
+                    return items[i]
+            }
+            return null
+        }
+
+        function findApp() {
+            const reviewed = parse(reviewedSnapshot, {})
+            const items = reviewed.apps || []
+            for (let i = 0; i < items.length; ++i) {
+                if (items[i].moduleName === moduleName &&
+                    items[i].moduleInstance === moduleInstance)
+                    return items[i]
+            }
+            return null
+        }
+
+        function programPermissionRequested() {
+            return reviewedRequest && reviewedRequest.capabilities.indexOf("program.public.propose") >= 0
+        }
+
+        function accountAvailable() {
+            if (programPermissionRequested() && selectedKind !== "public")
+                return false
+            if (!selectedAccount || !backend || !backend.accountsLoaded)
+                return false
+
+            for (let i = 0; i < accounts.length; ++i) {
+                if (accounts[i].accountId === selectedAccount &&
+                    accounts[i].accountKind === selectedKind)
+                    return true
+            }
+            return false
+        }
+
+        readonly property bool reviewCurrent:
+            visible && !busy && inventoryReady &&
+            reviewedSnapshot !== "" && reviewedSnapshot === snapshotText
+
+        onSnapshotTextChanged: {
+            if (reviewedSnapshot !== "" && reviewedSnapshot !== snapshotText)
+                clearReview()
+        }
+
+        onVisibleChanged: {
+            if (!visible)
+                clearReview()
+        }
+
+        Keys.onEscapePressed: closePanel()
+
+        Connections {
+            target: root
+
+            function onPrivacyModeChanged() {
+                if (root.privacyMode)
+                    connectedAppsPanel.closePanel()
+            }
+
+            function onStoragePathChanged() {
+                connectedAppsPanel.closePanel()
+            }
+
+            function onWalletStateChanged() {
+                connectedAppsPanel.closePanel()
+            }
+        }
+
+        Connections {
+            target: backend
+
+            function onWalletSwitchBusyChanged() {
+                if (backend.walletSwitchBusy)
+                    connectedAppsPanel.closePanel()
+            }
+
+            function onZoneBindingBusyChanged() {
+                if (backend.zoneBindingBusy)
+                    connectedAppsPanel.closePanel()
+            }
+
+            function onZoneBindingJsonChanged() {
+                connectedAppsPanel.closePanel()
+            }
+        }
+
+        // Prevent interaction with wallet controls behind the overlay.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onClicked: {}
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+
+        component ConnectionText: Text {
+            Layout.fillWidth: true
+            color: root.primary
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(560, parent.width - 32)
+            height: Math.min(720, parent.height - 32)
+            radius: 12
+            color: fieldTheme.dialog
+            border.color: root.line
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 14
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    ConnectionText {
+                        text: connectedAppsPanel.reviewAction === "request"
+                              ? "Review connection request"
+                              : connectedAppsPanel.reviewAction === "disconnect"
+                                ? "Confirm disconnect" : "Connected apps"
+                        font.pixelSize: 20
+                        font.bold: true
+                    }
+
+                    FieldActionButton {
+                        text: "Done"
+                        onClicked: connectedAppsPanel.closePanel()
+                    }
+                }
+
+                ConnectionText {
+                    objectName: "connectionWalletScope"
+                    text: "Wallet · " + connectedAppsPanel.safe(root.currentWalletLabel)
+                    color: root.secondary
+                }
+
+                ConnectionText {
+                    objectName: "connectionErrorText"
+                    visible: backend && backend.connectionError !== ""
+                    text: visible ? connectedAppsPanel.errorText(backend.connectionError) : ""
+                    color: fieldTheme.error
+                }
+
+                ConnectionText {
+                    objectName: "connectionOutcomeText"
+                    readonly property var outcome:
+                        backend ? connectedAppsPanel.parse(backend.connectionResult, {}) : ({})
+                    visible: outcome.state === "applied" || outcome.state === "unknown"
+                    text: outcome.state === "applied"
+                          ? connectedAppsPanel.appliedText(outcome)
+                          : "Outcome unknown: " + connectedAppsPanel.outcomeLabel(outcome)
+                            + " may or may not have been applied. It will not be retried."
+                            + " Check the list before deciding what to do next."
+                    color: root.secondary
+                }
+
+                ScrollView {
+                    id: connectionScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        width: connectionScroll.availableWidth
+                        spacing: 12
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: connectedAppsPanel.reviewAction === ""
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                ConnectionText {
+                                    text: "Pending requests"
+                                    font.bold: true
+                                }
+
+                                FieldActionButton {
+                                    objectName: "refreshConnectionsButton"
+                                    text: "Refresh"
+                                    enabled: !connectedAppsPanel.busy
+                                    onClicked: backend.refreshConnections()
+                                }
+                            }
+
+                            ConnectionText {
+                                visible: !connectedAppsPanel.inventoryReady
+                                text: connectedAppsPanel.busy
+                                      ? "Loading connections..."
+                                      : "Connection inventory unavailable."
+                                color: root.secondary
+                            }
+
+                            ConnectionText {
+                                visible: connectedAppsPanel.inventoryReady &&
+                                         connectedAppsPanel.requests.length === 0
+                                text: "No pending requests"
+                                color: root.secondary
+                            }
+
+                            Repeater {
+                                model: connectedAppsPanel.requests
+
+                                delegate: ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    ConnectionText {
+                                        text: "Module: " + connectedAppsPanel.safe(modelData.moduleName)
+                                        color: root.cyan
+                                    }
+
+                                    ConnectionText {
+                                        text: "Instance: " + (modelData.moduleInstance === ""
+                                            ? "(default)" : connectedAppsPanel.safe(modelData.moduleInstance))
+                                        color: root.secondary
+                                    }
+
+                                    FieldActionButton {
+                                        text: "Review request"
+                                        objectName: "reviewConnectionRequestButton"
+                                        enabled: !connectedAppsPanel.busy
+                                        onClicked: connectedAppsPanel.reviewRequest(modelData)
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: root.line
+                            }
+
+                            ConnectionText {
+                                text: "Connected applications"
+                                font.bold: true
+                            }
+
+                            ConnectionText {
+                                visible: connectedAppsPanel.inventoryReady &&
+                                         connectedAppsPanel.apps.length === 0
+                                text: "No connected apps"
+                                color: root.secondary
+                            }
+
+                            Repeater {
+                                model: connectedAppsPanel.apps
+
+                                delegate: ColumnLayout {
+                                    id: applicationRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    ConnectionText {
+                                        text: "Module: " + connectedAppsPanel.safe(applicationRow.modelData.moduleName)
+                                        color: root.cyan
+                                    }
+
+                                    ConnectionText {
+                                        text: "Instance: " + (applicationRow.modelData.moduleInstance === ""
+                                            ? "(default)" : connectedAppsPanel.safe(applicationRow.modelData.moduleInstance))
+                                        color: root.secondary
+                                    }
+
+                                    Repeater {
+                                        model: applicationRow.modelData.grants
+
+                                        delegate: ColumnLayout {
+                                            id: grantRow
+                                            required property var modelData
+                                            Layout.fillWidth: true
+
+                                            ConnectionText {
+                                                objectName: "connectionGrantAccount"
+                                                text: connectedAppsPanel.grantAccountLabel(grantRow.modelData)
+                                                font.bold: true
+                                            }
+                                            ConnectionText {
+                                                objectName: "connectionGrantAddress"
+                                                text: connectedAppsPanel.safe(root.accountAddress(
+                                                    grantRow.modelData.accountId, grantRow.modelData.accountKind))
+                                                color: root.secondary
+                                            }
+
+                                            Repeater {
+                                                model: grantRow.modelData.capabilities
+
+                                                delegate: ConnectionText {
+                                                    required property var modelData
+                                                    text: connectedAppsPanel.capabilityLabel(modelData)
+                                                    color: root.secondary
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    FieldActionButton {
+                                        id: disconnectAction
+                                        objectName: "reviewDisconnectButton"
+                                        text: "Disconnect application"
+                                        enabled: !connectedAppsPanel.busy
+                                        background: Rectangle {
+                                            radius: 10
+                                            color: disconnectAction.hovered ? fieldTheme.errorSoft : fieldTheme.errorSoft
+                                            border.width: 1
+                                            border.color: disconnectAction.activeFocus ? fieldTheme.error : fieldTheme.errorBorder
+                                        }
+                                        contentItem: Text {
+                                            text: disconnectAction.text
+                                            color: fieldTheme.error
+                                            opacity: disconnectAction.enabled ? 1 : 0.5
+                                            font.pixelSize: 13
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        onClicked: connectedAppsPanel.reviewDisconnect(applicationRow.modelData)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Immutable requested capabilities and explicit account choice.
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: connectedAppsPanel.reviewAction === "request" &&
+                                     connectedAppsPanel.reviewedRequest !== null
+                            spacing: 10
+
+                            ConnectionText {
+                                text: connectedAppsPanel.reviewedRequest
+                                      ? "Module: " + connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleName)
+                                      : ""
+                                color: root.cyan
+                            }
+
+                            ConnectionText {
+                                text: connectedAppsPanel.reviewedRequest
+                                      ? "Instance: " + (connectedAppsPanel.reviewedRequest.moduleInstance === ""
+                                          ? "(default)" : connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleInstance))
+                                      : ""
+                            }
+
+                            ConnectionText {
+                                text: "Requested permissions"
+                                font.bold: true
+                            }
+
+                            Repeater {
+                                model: connectedAppsPanel.reviewedRequest
+                                       ? connectedAppsPanel.reviewedRequest.capabilities : []
+
+                                delegate: ConnectionText {
+                                    required property var modelData
+                                    text: connectedAppsPanel.capabilityLabel(modelData)
+                                }
+                            }
+
+                            ConnectionText {
+                                text: "Approve all requested permissions or reject this request."
+                                color: root.secondary
+                            }
+
+                            ConnectionText {
+                                text: "Choose an account"
+                                font.bold: true
+                            }
+
+                            Repeater {
+                                model: connectedAppsPanel.accounts
+
+                                delegate: ColumnLayout {
+                                    id: accountChoice
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    ConnectionText {
+                                        text: connectedAppsPanel.safe(
+                                            accountChoice.modelData.displayName ||
+                                            accountChoice.modelData.name ||
+                                            accountChoice.modelData.accountKind + " account")
+                                        font.bold: true
+                                    }
+
+                                    ConnectionText {
+                                        objectName: "connectionChoiceAddress"
+                                        text: connectedAppsPanel.safe(accountChoice.modelData.accountKind) +
+                                              " · " + connectedAppsPanel.safe(root.accountAddress(
+                                                  accountChoice.modelData.accountId, accountChoice.modelData.accountKind))
+                                        color: root.secondary
+                                    }
+
+                                    FieldActionButton {
+                                        objectName: "chooseConnectionAccountButton"
+                                        text: connectedAppsPanel.selectedAccount === accountChoice.modelData.accountId
+                                              ? "Selected" : "Select"
+                                        enabled: connectedAppsPanel.reviewCurrent &&
+                                            (!connectedAppsPanel.programPermissionRequested() ||
+                                             accountChoice.modelData.accountKind === "public")
+                                        onClicked: {
+                                            connectedAppsPanel.selectedAccount = accountChoice.modelData.accountId
+                                            connectedAppsPanel.selectedKind = accountChoice.modelData.accountKind
+                                        }
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                FieldActionButton {
+                                    text: "Back"
+                                    onClicked: connectedAppsPanel.clearReview()
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                FieldActionButton {
+                                    objectName: "rejectConnectionButton"
+                                    text: "Reject"
+                                    enabled: connectedAppsPanel.reviewCurrent
+                                    onClicked: {
+                                        backend.rejectConnection(
+                                            connectedAppsPanel.reviewedSnapshot,
+                                            connectedAppsPanel.requestId)
+                                        connectedAppsPanel.clearReview()
+                                    }
+                                }
+
+                                FieldActionButton {
+                                    objectName: "approveConnectionButton"
+                                    text: "Approve"
+                                    enabled: connectedAppsPanel.reviewCurrent &&
+                                             connectedAppsPanel.accountAvailable()
+                                    onClicked: {
+                                        backend.approveConnection(
+                                            connectedAppsPanel.reviewedSnapshot,
+                                            connectedAppsPanel.requestId,
+                                            connectedAppsPanel.selectedAccount,
+                                            connectedAppsPanel.selectedKind)
+                                        connectedAppsPanel.clearReview()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Explicit confirmation bound to the reviewed inventory.
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: connectedAppsPanel.reviewAction === "disconnect" &&
+                                     connectedAppsPanel.reviewedApp !== null
+
+                            ConnectionText {
+                                text: "Module: " + connectedAppsPanel.safe(connectedAppsPanel.moduleName)
+                                color: root.cyan
+                            }
+
+                            ConnectionText {
+                                text: "Instance: " + (connectedAppsPanel.moduleInstance === ""
+                                    ? "(default)" : connectedAppsPanel.safe(connectedAppsPanel.moduleInstance))
+                            }
+
+                            ConnectionText {
+                                text: "Disconnecting revokes this application's permissions for every granted account in the current wallet and zone."
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                FieldActionButton {
+                                    objectName: "cancelDisconnectButton"
+                                    text: "Cancel"
+                                    onClicked: connectedAppsPanel.clearReview()
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                FieldActionButton {
+                                    objectName: "confirmDisconnectButton"
+                                    text: "Confirm disconnect"
+                                    enabled: connectedAppsPanel.reviewCurrent
+                                    onClicked: {
+                                        backend.disconnectApp(
+                                            connectedAppsPanel.reviewedSnapshot,
+                                            connectedAppsPanel.moduleName,
+                                            connectedAppsPanel.moduleInstance)
+                                        connectedAppsPanel.clearReview()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 
 }

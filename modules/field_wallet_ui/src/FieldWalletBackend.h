@@ -112,6 +112,36 @@ public slots:
                             QString programId, QString definitionId) override;
     void refreshTrackedAssets() override;
     void refreshAssets() override;
+    void refreshAccountReadiness() override;
+    void refreshRecipientReadiness(QString recipient) override;
+    void refreshReceiveInitialKey(QString accountId) override;
+    void refreshReceivePrivateKeys(QString accountId) override;
+    void clearTokenTransferPreflight() override;
+    void preflightTokenTransfer(QString recipientAddress, QString amountRaw) override;
+    void prepareTokenInitialization() override;
+    void reviewTokenInitialization() override;
+    void reviewTokenInitializationWithTip(QString tipBaseUnits) override;
+    void executeTokenInitialization(QString attemptId) override;
+    void cancelPendingTokenInitialization(qulonglong requestId) override;
+    void resumePendingTokenInitialization(qulonglong requestId) override;
+    void prepareTokenTransfer() override;
+    void reviewTokenTransferWithTip(QString tipBaseUnits) override;
+    void executeTokenTransfer(QString attemptId) override;
+    void cancelPendingTokenTransfer(qulonglong requestId) override;
+    void resumePendingTokenTransfer(qulonglong requestId) override;
+    void prepareWalletSendWithInitialKey(QString sender, QString recipient,
+                                         QString initialKey, QString amountBaseUnits) override;
+    void reviewProviderTransfer(QString requestId, QString tip) override;
+    void clearProviderReview() override;
+    void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits) override;
+    void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId) override;
+    void clearApprovalProgramVerification() override;
+    void reviewWalletTestimonial(QString text, QString username, QString maxFee) override;
+    void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer,
+                              QString text, QString username, QString maxFee) override;
+    void publishTestimonial(QString requestId, QString maxFee) override;
+    void checkTestimonialPublication(QString requestId) override;
+    void clearTestimonialReview() override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
@@ -120,20 +150,28 @@ public slots:
     void syncPrivateBalance() override;
     void refreshApprovals() override;
     void refreshConnections() override;
-    void approveConnection(QString requestId, QString accountId) override;
-    void rejectConnection(QString requestId) override;
-    void refreshConnectedApps() override;
-    void disconnectApp(QString moduleName, QString moduleInstance) override;
+    void approveConnection(QString reviewedSnapshot, QString requestId,
+                           QString accountId, QString accountKind) override;
+    void rejectConnection(QString reviewedSnapshot, QString requestId) override;
+    void disconnectApp(QString reviewedSnapshot, QString moduleName,
+                       QString moduleInstance) override;
     void verifyTestimonialSource(qulonglong requestId) override;
     void refreshExecutionAvailability() override;
-    void rejectTransaction(qulonglong requestId) override;
-    void executeTransaction(qulonglong requestId) override;
-    void executeKeycardTransaction(qulonglong requestId, QString pin) override;
+    void rejectTransaction(QString requestId) override;
+    void executeTransaction(QString requestId, QString confirmationToken) override;
+    void executeKeycardTransaction(QString requestId, QString pin) override;
 
 private:
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
-    void finishConnection(QString requestId, QString accountId, bool approve);
+    quint64 m_connectionGeneration = 0;
+    quint64 m_connectionInventory = 0;
+    QString m_connectionSession;
+    void invalidateConnections();
+    bool connectionContextAvailable() const;
+    void connectionAction(QString action, QString reviewedSnapshot,
+                          QString target, QString instance,
+                          QString accountId, QString accountKind);
     void clearAccountData();
     void loadAccountsAndBalance(const QString& preferredAccountId = QString());
     void createAccount(bool isPrivate);
@@ -163,6 +201,26 @@ private:
     // Tokens: each discovery, refresh and invalidation advances its
     // generation, so a late reply never restores an old view.
     quint64 m_tokenDiscoveryGeneration = 0;
+
+    // Readiness and Receive keys (candidate): each request and invalidation
+    // advances its generation, so a late reply never restores old state.
+    quint64 m_readinessGeneration = 0;
+    quint64 m_tokenPreflightGeneration = 0;
+    quint64 m_programVerificationGeneration = 0;
+    void executeApproval(qulonglong requestId);
+    quint64 m_recipientReadinessGeneration = 0;
+    quint64 m_receiveKeyGeneration = 0;
+    quint64 m_receivePrivateKeysGeneration = 0;
+    QString m_readinessStorage;
+    QString m_readinessZone;
+    QJsonObject m_readinessAccounts;
+    void invalidateAccountReadiness();
+    void publishAccountReadiness();
+    void invalidateReceiveInitialKey();
+    void publishReceiveInitialKey(const QString& accountId, const QString& state,
+                                  const QString& initialKey, const QString& code);
+    void publishReceivePrivateKeys(const QString& accountId, const QString& state,
+                                   const QString& shareText, const QString& code);
     quint64 m_assetRefreshGeneration = 0;
     void clearTokenViews();
     void resolveTrackedAsset(quint64 generation, QString storage,

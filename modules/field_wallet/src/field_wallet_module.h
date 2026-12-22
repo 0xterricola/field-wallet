@@ -75,6 +75,15 @@ public:
     /// Receive details of one public account owned by this wallet, in the
     /// verified zone: existence, balance and the verified initial public key
     /// (receive_details.h). Read only.
+    /// Read only: whether a public account (owned or a Send recipient) is
+    /// in the public state of the verified zone: ready or unable_to_verify,
+    /// never absent. Trusted wallet UI only.
+    std::string wallet_get_public_account_readiness(const std::string& account_id);
+
+    /// Read only: the verified initial public key of an owned public account
+    /// (it must derive the account). Trusted wallet UI only.
+    std::string wallet_get_public_account_initial_key(const std::string& account_id);
+
     std::string wallet_get_receive_details(
         const std::string& account_id);
 

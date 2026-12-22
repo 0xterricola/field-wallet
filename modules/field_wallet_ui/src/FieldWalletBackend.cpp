@@ -1,7 +1,10 @@
 #include "ActivityRemoteView.h"
 #include "FieldWalletBackend.h"
 
+#include "AccountAddressCodec.h"
 #include "InitialKeyCodec.h"
+#include "PrivateReceiveKeysCodec.h"
+#include "ReleaseRoutes.h"
 #include "SendAmountCodec.h"
 
 #include "logos_api.h"
@@ -17,6 +20,7 @@
 #include <QSet>
 #include <QCryptographicHash>
 #include <QSettings>
+#include <QUuid>
 #include <QDebug>
 #include <algorithm>
 #include <memory>
@@ -294,11 +298,32 @@ FieldWalletBackend::FieldWalletBackend(
     setApprovalBusy(false);
     setApprovalError(QString());
     setApprovalResult(QString());
-    setConnectionRequestsJson(QStringLiteral("[]"));
     setTrackedAssetsJson(QStringLiteral("[]"));
+    setConnectionSnapshotJson(QStringLiteral("{}"));
+    setConnectionResult(QString());
+    // A per-process identifier for reviewed connection snapshots.
+    {
+        const QByteArray seed = QUuid::createUuid().toRfc4122();
+        m_connectionSession = QString::fromLatin1(seed.toHex());
+    }
+    connect(this, &FieldWalletBackend::walletStateChanged,
+            this, [this] { invalidateConnections(); });
+    connect(this, &FieldWalletBackend::storagePathChanged,
+            this, [this] { invalidateConnections(); });
+    connect(this, &FieldWalletBackend::walletBusyChanged,
+            this, [this] { invalidateConnections(); });
+    connect(this, &FieldWalletBackend::walletSwitchBusyChanged,
+            this, [this] { invalidateConnections(); });
+    connect(this, &FieldWalletBackend::zoneBindingBusyChanged,
+            this, [this] { invalidateConnections(); });
+    connect(this, &FieldWalletBackend::zoneBindingJsonChanged,
+            this, [this] { invalidateConnections(); });
+    setReleaseRoutesJson(field_wallet_ui::releaseRoutesJson());
+    setTokenPendingTransactionsJson(QStringLiteral("[]"));
+    setWalletExternalFirstCreditAvailable(false);
+    setWalletProviderTransferAvailable(false);
     setConnectionBusy(false);
     setConnectionError(QString());
-    setConnectedAppsJson(QString());
     setTestimonialSourceJson(QString());
     setTestimonialSourceBusy(false);
 
@@ -324,12 +349,15 @@ void FieldWalletBackend::clearAccountData()
     setApprovalTransactionsJson(QStringLiteral("[]"));
     setApprovalBusy(false);
     setApprovalError(QString());
-    setConnectionRequestsJson(QStringLiteral("[]"));
-    setConnectedAppsJson(QString());
+    invalidateConnections();
     setConnectionBusy(false);
     setTestimonialSourceJson(QString());
     setTestimonialSourceBusy(false);
     clearTokenViews();
+    invalidateReceiveInitialKey();
+    invalidateAccountReadiness();
+    ++m_recipientReadinessGeneration;
+    setRecipientReadinessJson(QString());
     invalidateSendPreparation();
     setWalletExecutionAvailable(false);
     setWalletExecutionBlocker(QStringLiteral("wallet_not_open"));
@@ -923,6 +951,10 @@ void FieldWalletBackend::loadAccountsAndBalance(
             .toString());
 
     setWalletError(QString());
+
+    // After creation, restoration, unlocking, selection and manual refresh,
+    // which all reload the inventory here (candidate).
+    refreshAccountReadiness();
 }
 
 // Display metadata is per profile. Its file is the one the core module
@@ -1806,6 +1838,41 @@ void FieldWalletBackend::connectKeycard(QString pin)
 
 
 
+namespace {
+
+// The candidate's request shape: string request IDs, and a Testimonial
+// review request presented as a public program proposal for the Testimonial
+// program (the same program ID), with its instruction size. Field Core keeps
+// its own review-only model underneath.
+QJsonArray candidateApprovalShape(const QJsonArray& requests)
+{
+    QJsonArray out;
+    for (const auto& value : requests) {
+        QJsonObject request = value.toObject();
+        const QJsonValue id = request.value(QStringLiteral("requestId"));
+        if (id.isDouble())
+            request.insert(QStringLiteral("requestId"),
+                QString::number(static_cast<qulonglong>(id.toDouble())));
+        if (request.value(QStringLiteral("type")).toString() == QStringLiteral("testimonial_review")) {
+            request.insert(QStringLiteral("type"), QStringLiteral("public_program_proposal"));
+            request.insert(QStringLiteral("publicProgramId"), request.value(QStringLiteral("programId")));
+        }
+        out.append(request);
+    }
+    return out;
+}
+
+std::optional<qulonglong> approvalRequestId(const QString& text)
+{
+    bool ok = false;
+    const qulonglong id = text.toULongLong(&ok);
+    if (!ok || id == 0 || QString::number(id) != text)
+        return std::nullopt;
+    return id;
+}
+
+} // namespace
+
 void FieldWalletBackend::refreshApprovals()
 {
     if (approvalBusy())
@@ -1874,158 +1941,13 @@ void FieldWalletBackend::refreshApprovals()
                 setApprovalTransactionsJson(
                     QString::fromUtf8(
                         QJsonDocument(
-                            requests.toArray())
+                            candidateApprovalShape(requests.toArray()))
                             .toJson(
                                 QJsonDocument::Compact)));
 
                 setApprovalBusy(false);
             },
             Timeout(30000));
-}
-
-void FieldWalletBackend::refreshConnections()
-{
-    if (connectionBusy() || walletState() != QStringLiteral("open"))
-        return;
-    const auto generation = m_requestContextGeneration;
-    const auto wallet = storagePath();
-    setConnectionBusy(true);
-    setConnectionError(QString());
-    m_logos->field_wallet.approval_list_connection_requestsAsyncResult(
-        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
-            if (generation != m_requestContextGeneration || wallet != storagePath())
-                return;
-            QJsonObject result;
-            if (!outcome.ok() || !parseObject(outcome.value, result) ||
-                !result.value(QStringLiteral("ok")).isBool() ||
-                !result.value(QStringLiteral("ok")).toBool() ||
-                !result.value(QStringLiteral("requests")).isArray()) {
-                setConnectionRequestsJson(QStringLiteral("[]"));
-                setConnectionError(QStringLiteral("Connection requests could not be refreshed."));
-            } else {
-                setConnectionRequestsJson(QString::fromUtf8(QJsonDocument(
-                    result.value(QStringLiteral("requests")).toArray())
-                    .toJson(QJsonDocument::Compact)));
-            }
-            setConnectionBusy(false);
-        }, Timeout(30000));
-}
-
-void FieldWalletBackend::approveConnection(QString requestId, QString accountId)
-{
-    finishConnection(std::move(requestId), std::move(accountId), true);
-}
-
-void FieldWalletBackend::rejectConnection(QString requestId)
-{
-    finishConnection(std::move(requestId), QString(), false);
-}
-
-void FieldWalletBackend::finishConnection(QString requestId, QString accountId,
-                                           bool approve)
-{
-    if (connectionBusy() || walletState() != QStringLiteral("open") ||
-        requestId.isEmpty() || (approve && accountId.isEmpty()))
-        return;
-    const auto generation = m_requestContextGeneration;
-    const auto wallet = storagePath();
-    setConnectionBusy(true);
-    setConnectionError(QString());
-    auto complete = [this, generation, wallet](logos::AsyncResult<QString> outcome) {
-        if (generation != m_requestContextGeneration || wallet != storagePath())
-            return;
-        QJsonObject result;
-        if (!outcome.ok() || !parseObject(outcome.value, result) ||
-            !result.value(QStringLiteral("ok")).isBool() ||
-            !result.value(QStringLiteral("ok")).toBool()) {
-            setConnectionError(outcome.ok()
-                ? resultCode(result, QStringLiteral("connection_update_failed"))
-                : QStringLiteral("Connection update failed."));
-            setConnectionBusy(false);
-            return;
-        }
-        setConnectionBusy(false);
-        refreshConnections();
-    };
-    if (approve)
-        m_logos->field_wallet.approval_approve_connectionAsyncResult(
-            requestId, accountId, complete, Timeout(30000));
-    else
-        m_logos->field_wallet.approval_reject_connectionAsyncResult(
-            requestId, complete, Timeout(30000));
-}
-
-void FieldWalletBackend::refreshConnectedApps()
-{
-    if (connectionBusy() || walletState() != QStringLiteral("open"))
-        return;
-    const auto generation = m_requestContextGeneration;
-    const auto wallet = storagePath();
-    setConnectionBusy(true);
-    setConnectionError(QString());
-    m_logos->field_wallet.approval_list_connected_appsAsyncResult(
-        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
-            if (generation != m_requestContextGeneration || wallet != storagePath())
-                return;
-            QJsonObject result;
-            if (!outcome.ok() || !parseObject(outcome.value, result) ||
-                !result.value(QStringLiteral("ok")).isBool() ||
-                !result.value(QStringLiteral("ok")).toBool() ||
-                !result.value(QStringLiteral("walletScope")).isString() ||
-                !result.value(QStringLiteral("zoneId")).isString() ||
-                !result.value(QStringLiteral("apps")).isArray()) {
-                setConnectedAppsJson(QString());
-                setConnectionError(QStringLiteral("Connected apps could not be loaded."));
-            } else {
-                const QJsonObject view{
-                    {QStringLiteral("walletScope"), result.value(QStringLiteral("walletScope"))},
-                    {QStringLiteral("zoneId"), result.value(QStringLiteral("zoneId"))},
-                    {QStringLiteral("apps"), result.value(QStringLiteral("apps"))}};
-                setConnectedAppsJson(QString::fromUtf8(
-                    QJsonDocument(view).toJson(QJsonDocument::Compact)));
-            }
-            setConnectionBusy(false);
-        }, Timeout(30000));
-}
-
-void FieldWalletBackend::disconnectApp(QString moduleName, QString moduleInstance)
-{
-    if (connectionBusy() || walletState() != QStringLiteral("open") ||
-        moduleName.isEmpty())
-        return;
-    // The disconnect names the wallet and zone of the list the user reviewed;
-    // the core refuses it if either has changed since.
-    QJsonObject view;
-    if (!parseObject(connectedAppsJson(), view))
-        return;
-    const QString scope = view.value(QStringLiteral("walletScope")).toString();
-    const QString zone = view.value(QStringLiteral("zoneId")).toString();
-    if (scope.isEmpty() || zone.isEmpty())
-        return;
-    const auto generation = m_requestContextGeneration;
-    const auto wallet = storagePath();
-    setConnectionBusy(true);
-    setConnectionError(QString());
-    m_logos->field_wallet.approval_disconnect_appAsyncResult(
-        moduleName, moduleInstance, scope, zone,
-        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
-            if (generation != m_requestContextGeneration || wallet != storagePath())
-                return;
-            QJsonObject result;
-            QString error;
-            if (!outcome.ok() || !parseObject(outcome.value, result) ||
-                !result.value(QStringLiteral("ok")).isBool() ||
-                !result.value(QStringLiteral("ok")).toBool()) {
-                error = outcome.ok()
-                    ? resultCode(result, QStringLiteral("disconnect_failed"))
-                    : QStringLiteral("Disconnect failed.");
-            }
-            setConnectionBusy(false);
-            // Always show the core's current state, never an assumed one.
-            refreshConnectedApps();
-            if (!error.isEmpty())
-                setConnectionError(error);
-        }, Timeout(30000));
 }
 
 void FieldWalletBackend::verifyTestimonialSource(qulonglong requestId)
@@ -2053,9 +1975,12 @@ void FieldWalletBackend::verifyTestimonialSource(qulonglong requestId)
         }, Timeout(30000));
 }
 
-void FieldWalletBackend::rejectTransaction(
-    qulonglong requestId)
+void FieldWalletBackend::rejectTransaction(QString requestText)
 {
+    const auto id = approvalRequestId(requestText);
+    if (!id)
+        return;
+    const qulonglong requestId = *id;
     if (approvalBusy())
         return;
 
@@ -4336,8 +4261,25 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
             Timeout(30000));
 }
 
-void FieldWalletBackend::executeTransaction(
-    qulonglong requestId)
+// App proposals execute only on a route that Field advertises, after a
+// bound fee review (the candidate's confirmation token). Official Core 0.8.1
+// cannot give one without signing (a public dry run signs), so no app route
+// is advertised and nothing reaches Field Core here.
+void FieldWalletBackend::executeTransaction(QString requestText, QString confirmationToken)
+{
+    Q_UNUSED(confirmationToken);
+    if (approvalBusy() || !approvalRequestId(requestText))
+        return;
+    if (!walletProviderTransferAvailable()) {
+        setApprovalError(QStringLiteral(
+            "App transfers cannot be sent in this release: a reviewed fee needs "
+            "a signing preview on official LEZ Core 0.8.1."));
+        return;
+    }
+    executeApproval(*approvalRequestId(requestText));
+}
+
+void FieldWalletBackend::executeApproval(qulonglong requestId)
 {
     if (approvalBusy())
         return;
@@ -4384,11 +4326,15 @@ void FieldWalletBackend::executeTransaction(
 }
 
 void FieldWalletBackend::executeKeycardTransaction(
-    qulonglong requestId,
+    QString requestText,
     QString pin)
 {
-    if (approvalBusy())
+    const auto parsed = approvalRequestId(requestText);
+    if (approvalBusy() || !parsed || !walletProviderTransferAvailable()) {
+        pin.fill(QChar('\0'));
         return;
+    }
+    const qulonglong requestId = *parsed;
 
     if (pin.isEmpty()) {
         setApprovalError(
@@ -4530,6 +4476,8 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
         shown.insert(QLatin1String(key), r.value(QLatin1String(key)));
     if (holding == QStringLiteral("initialized"))
         shown.insert(QStringLiteral("balanceRaw"), r.value(QStringLiteral("balanceRaw")));
+    shown.insert(QStringLiteral("previewSupported"), false);
+    shown.insert(QStringLiteral("executionSupported"), false);
     shown.insert(QStringLiteral("state"), QStringLiteral("ready"));
     return shown;
 }
@@ -4746,7 +4694,7 @@ void FieldWalletBackend::refreshTrackedAssets()
             {QStringLiteral("zoneId"), parsed->zone},
             {QStringLiteral("programId"), parsed->program},
             {QStringLiteral("definitionId"), parsed->definition},
-            {QStringLiteral("state"), QStringLiteral("checking")}});
+            {QStringLiteral("state"), QStringLiteral("unverified")}});
     }
     setTrackedAssetsJson(compactJson(assets));
     if (!assets.isEmpty())
@@ -4821,4 +4769,1256 @@ void FieldWalletBackend::resolveTrackedAsset(
             resolveTrackedAsset(generation, storage, account, index + 1);
         },
         Timeout(30000));
+}
+
+
+// ---------------------------------------------------------------------------
+// Dec 20 candidate: public account readiness, Send recipient readiness, and
+// the Receive dialog's initial key and private receive keys.
+
+void FieldWalletBackend::invalidateAccountReadiness()
+{
+    ++m_readinessGeneration;
+    m_readinessStorage.clear();
+    m_readinessZone.clear();
+    m_readinessAccounts = QJsonObject();
+    setAccountReadinessJson(QString());
+}
+
+void FieldWalletBackend::publishAccountReadiness()
+{
+    const QJsonObject value{
+        {QStringLiteral("storagePath"), m_readinessStorage},
+        {QStringLiteral("zoneId"),
+         m_readinessZone.size() == 64 ? m_readinessZone : QString()},
+        {QStringLiteral("accounts"), m_readinessAccounts},
+    };
+    setAccountReadinessJson(QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact)));
+}
+
+// Asks the core about every public account of the open wallet. An answer is
+// used only for the current generation and wallet, for an account still in
+// the inventory as public, naming that account, and (when ready) for the
+// same verified zone as every other ready answer. Anything else is
+// unable_to_verify; nothing is ever shown as absent.
+void FieldWalletBackend::refreshAccountReadiness()
+{
+    invalidateAccountReadiness();
+    const quint64 generation = m_readinessGeneration;
+
+    if (walletState() != QStringLiteral("open") || !accountsLoaded())
+        return;
+
+    QStringList ids;
+    const QJsonArray accounts =
+        QJsonDocument::fromJson(accountsJson().toUtf8()).array();
+    for (const QJsonValue& value : accounts) {
+        const QJsonObject account = value.toObject();
+        if (account.value(QStringLiteral("accountKind")).toString() != QStringLiteral("public"))
+            continue;
+        const QString id = account.value(QStringLiteral("accountId")).toString().toLower();
+        if (id.size() == 64 && !ids.contains(id))
+            ids << id;
+    }
+    if (ids.isEmpty())
+        return;
+
+    m_readinessStorage = storagePath();
+    for (const QString& id : ids)
+        m_readinessAccounts.insert(id, QJsonObject{{QStringLiteral("state"), QStringLiteral("checking")}});
+    publishAccountReadiness();
+
+    const QString storage = m_readinessStorage;
+    for (const QString& id : ids) {
+        m_logos->field_wallet.wallet_get_public_account_readinessAsyncResult(
+            id,
+            [this, id, generation, storage](logos::AsyncResult<QString> outcome) {
+                if (generation != m_readinessGeneration || storagePath() != storage ||
+                    !m_readinessAccounts.contains(id))
+                    return;
+
+                QString state = QStringLiteral("unable_to_verify");
+                QString code;
+                QJsonObject result;
+                if (!outcome.ok()) {
+                    code = QStringLiteral("readiness_unavailable");
+                } else if (!parseObject(outcome.value, result) ||
+                           !result.value(QStringLiteral("ok")).isBool()) {
+                    code = QStringLiteral("readiness_invalid");
+                } else if (!result.value(QStringLiteral("ok")).toBool()) {
+                    code = QStringLiteral("readiness_refused");
+                } else if (result.value(QStringLiteral("accountId")).toString() != id) {
+                    code = QStringLiteral("readiness_invalid");
+                } else {
+                    const QString readiness = result.value(QStringLiteral("readiness")).toString();
+                    const QString zone = result.value(QStringLiteral("zoneId")).toString();
+                    const bool zoneHex = zone.size() == 64 &&
+                        std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                            const ushort u = c.unicode();
+                            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+                        });
+                    if (readiness == QStringLiteral("ready")) {
+                        if (!zoneHex) {
+                            code = QStringLiteral("readiness_invalid");
+                        } else if (!m_readinessZone.isEmpty() && m_readinessZone != zone) {
+                            // Answers from different zones: none can be trusted.
+                            code = QStringLiteral("zone_changed");
+                            m_readinessZone = QStringLiteral("conflict");
+                            for (auto it = m_readinessAccounts.begin();
+                                 it != m_readinessAccounts.end(); ++it) {
+                                if (it.value().toObject().value(QStringLiteral("state")).toString() ==
+                                    QStringLiteral("ready"))
+                                    it.value() = QJsonObject{
+                                        {QStringLiteral("state"), QStringLiteral("unable_to_verify")},
+                                        {QStringLiteral("code"), QStringLiteral("zone_changed")}};
+                            }
+                        } else {
+                            m_readinessZone = zone;
+                            state = QStringLiteral("ready");
+                        }
+                    } else if (readiness == QStringLiteral("unable_to_verify")) {
+                        const QString reason = result.value(QStringLiteral("code")).toString();
+                        const bool known = !reason.isEmpty() && reason.size() <= 64 &&
+                            std::all_of(reason.cbegin(), reason.cend(), [](QChar c) {
+                                return (c >= 'a' && c <= 'z') || c == '_';
+                            });
+                        code = known ? reason : QStringLiteral("readiness_invalid");
+                    } else {
+                        code = QStringLiteral("readiness_invalid");
+                    }
+                }
+
+                QJsonObject entry{{QStringLiteral("state"), state}};
+                if (!code.isEmpty())
+                    entry.insert(QStringLiteral("code"), code);
+                m_readinessAccounts.insert(id, entry);
+                publishAccountReadiness();
+
+                // Once every public account has answered, the selected
+                // account's tracked tokens are resolved (candidate).
+                for (const auto& value : m_readinessAccounts)
+                    if (value.toObject().value(QStringLiteral("state")).toString() ==
+                        QStringLiteral("checking"))
+                        return;
+                refreshTrackedAssets();
+            },
+            Timeout(60000));
+    }
+}
+
+// Recipient guidance for Send. The recipient is normalized exactly as
+// prepareWalletSend normalizes it; the answer is used only for the latest
+// request, the same wallet and recipient, and (when ready) the verified zone
+// that answered the inventory's readiness, if any.
+void FieldWalletBackend::refreshRecipientReadiness(QString recipient)
+{
+    ++m_recipientReadinessGeneration;
+    const quint64 generation = m_recipientReadinessGeneration;
+    const auto normalized = field_wallet_ui::accountIdHexFromAddress(recipient);
+    const QString storage = storagePath();
+
+    auto publish = [this](const QString& id, const QString& storagePath, bool owned,
+                          const QString& zone, const QString& state, const QString& code) {
+        QJsonObject value{
+            {QStringLiteral("recipient"), id},
+            {QStringLiteral("storagePath"), storagePath},
+            {QStringLiteral("zoneId"), zone},
+            {QStringLiteral("owned"), owned},
+            {QStringLiteral("state"), state},
+        };
+        if (!code.isEmpty())
+            value.insert(QStringLiteral("code"), code);
+        setRecipientReadinessJson(QString::fromUtf8(
+            QJsonDocument(value).toJson(QJsonDocument::Compact)));
+    };
+
+    if (!normalized.has_value() || walletState() != QStringLiteral("open")) {
+        setRecipientReadinessJson(QString());
+        return;
+    }
+    const QString id = *normalized;
+
+    // Owned only when this wallet's inventory lists it as public and the core
+    // agrees; LEZ Core then supplies the initial-key evidence itself.
+    bool listedPublic = false;
+    for (const QJsonValue& value : QJsonDocument::fromJson(accountsJson().toUtf8()).array()) {
+        const QJsonObject account = value.toObject();
+        if (account.value(QStringLiteral("accountId")).toString().toLower() == id &&
+            account.value(QStringLiteral("accountKind")).toString() == QStringLiteral("public"))
+            listedPublic = true;
+    }
+
+    publish(id, storage, false, QString(), QStringLiteral("checking"), QString());
+
+    m_logos->field_wallet.wallet_get_public_account_readinessAsyncResult(
+        id,
+        [this, id, storage, generation, listedPublic, publish](logos::AsyncResult<QString> outcome) {
+            if (generation != m_recipientReadinessGeneration || storagePath() != storage)
+                return;
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).toBool() ||
+                result.value(QStringLiteral("accountId")).toString() != id ||
+                !result.value(QStringLiteral("owned")).isBool()) {
+                publish(id, storage, false, QString(), QStringLiteral("unable_to_verify"),
+                        QStringLiteral("readiness_invalid"));
+                return;
+            }
+            const bool owned = listedPublic && result.value(QStringLiteral("owned")).toBool();
+            const QString readiness = result.value(QStringLiteral("readiness")).toString();
+            const QString zone = result.value(QStringLiteral("zoneId")).toString();
+            const bool zoneHex = zone.size() == 64 &&
+                std::all_of(zone.cbegin(), zone.cend(), [](QChar c) {
+                    const ushort u = c.unicode();
+                    return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+                });
+            if (readiness == QStringLiteral("ready") && zoneHex &&
+                (m_readinessZone.size() != 64 || m_readinessZone == zone)) {
+                publish(id, storage, owned, zone, QStringLiteral("ready"), QString());
+                return;
+            }
+            const QString code = readiness == QStringLiteral("ready")
+                ? (zoneHex ? QStringLiteral("zone_changed") : QStringLiteral("readiness_invalid"))
+                : readiness == QStringLiteral("unable_to_verify")
+                    ? QStringLiteral("existence_unverified")
+                    : QStringLiteral("readiness_invalid");
+            publish(id, storage, owned, QString(), QStringLiteral("unable_to_verify"), code);
+        },
+        Timeout(60000));
+}
+
+void FieldWalletBackend::invalidateReceiveInitialKey()
+{
+    ++m_receiveKeyGeneration;
+    setReceiveInitialKeyJson(QString());
+    ++m_receivePrivateKeysGeneration;
+    setReceivePrivateKeysJson(QString());
+}
+
+void FieldWalletBackend::publishReceivePrivateKeys(
+    const QString& accountId, const QString& state,
+    const QString& shareText, const QString& code)
+{
+    QJsonObject value{
+        {QStringLiteral("accountId"), accountId},
+        {QStringLiteral("state"), state},
+    };
+    if (!shareText.isEmpty())
+        value.insert(QStringLiteral("shareText"), shareText);
+    if (!code.isEmpty())
+        value.insert(QStringLiteral("code"), code);
+    setReceivePrivateKeysJson(QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact)));
+}
+
+// Read-only lookup for the Receive dialog of a private account: its receive
+// keys (public keys only) in the LEZ CLI share format. Off while the foreign
+// private route is closed (ReleaseRoutes.h). Published only for the request
+// that is still current, for the selected private account, and only when
+// the keys re-parse exactly; anything else is unavailable.
+void FieldWalletBackend::refreshReceivePrivateKeys(QString requestedAccountId)
+{
+    ++m_receivePrivateKeysGeneration;
+    const quint64 generation = m_receivePrivateKeysGeneration;
+    const QString id = requestedAccountId.trimmed().toLower();
+
+    if (!field_wallet_ui::kReleaseForeignPrivateTransfer) {
+        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                  QString::fromLatin1(field_wallet_ui::kRouteDisabledCode));
+        return;
+    }
+    const bool lowerHex64 = id.size() == 64 &&
+        std::all_of(id.cbegin(), id.cend(), [](QChar c) {
+            const ushort u = c.unicode();
+            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        });
+    if (!lowerHex64 || walletState() != QStringLiteral("open") ||
+        id != accountId().toLower()) {
+        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                  QStringLiteral("account_not_selected"));
+        return;
+    }
+    if (accountKind() != QStringLiteral("private")) {
+        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                  QStringLiteral("account_not_private"));
+        return;
+    }
+
+    publishReceivePrivateKeys(id, QStringLiteral("loading"), QString(), QString());
+
+    m_logos->field_wallet.wallet_private_receive_keysAsyncResult(
+        id,
+        [this, id, generation](logos::AsyncResult<QString> outcome) {
+            if (generation != m_receivePrivateKeysGeneration)
+                return;
+            if (id != accountId().toLower() ||
+                accountKind() != QStringLiteral("private") ||
+                walletState() != QStringLiteral("open")) {
+                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                          QStringLiteral("account_changed"));
+                return;
+            }
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).toBool() ||
+                result.value(QStringLiteral("accountId")).toString() != id) {
+                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                          QStringLiteral("receive_keys_unavailable"));
+                return;
+            }
+            const auto keys = field_wallet_ui::parsePrivateReceiveKeys(
+                result.value(QStringLiteral("shareText")).toString());
+            if (!keys) {
+                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
+                                          QStringLiteral("receive_keys_unverified"));
+                return;
+            }
+            publishReceivePrivateKeys(id, QStringLiteral("ready"),
+                                      field_wallet_ui::privateReceiveKeysShareText(*keys),
+                                      QString());
+        },
+        Timeout(30000));
+}
+
+void FieldWalletBackend::publishReceiveInitialKey(
+    const QString& accountId, const QString& state,
+    const QString& initialKey, const QString& code)
+{
+    QJsonObject value{
+        {QStringLiteral("accountId"), accountId},
+        {QStringLiteral("state"), state},
+    };
+    if (!initialKey.isEmpty())
+        value.insert(QStringLiteral("initialKey"), initialKey);
+    if (!code.isEmpty())
+        value.insert(QStringLiteral("code"), code);
+    setReceiveInitialKeyJson(QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact)));
+}
+
+// Read-only lookup for the Receive dialog. The answer is published only for
+// the request that is still current (same generation), for the account that
+// is still selected and public, naming that account, and with a key that
+// derives it; anything else is unavailable, never a guessed key.
+void FieldWalletBackend::refreshReceiveInitialKey(QString requestedAccountId)
+{
+    ++m_receiveKeyGeneration;
+    const quint64 generation = m_receiveKeyGeneration;
+    const QString id = requestedAccountId.trimmed().toLower();
+
+    const bool lowerHex64 = id.size() == 64 &&
+        std::all_of(id.cbegin(), id.cend(), [](QChar c) {
+            const ushort u = c.unicode();
+            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        });
+
+    if (!lowerHex64 || walletState() != QStringLiteral("open") ||
+        id != accountId().toLower()) {
+        publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                 QStringLiteral("account_not_selected"));
+        return;
+    }
+    if (accountKind() != QStringLiteral("public")) {
+        publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                 QStringLiteral("account_not_public"));
+        return;
+    }
+
+    publishReceiveInitialKey(id, QStringLiteral("loading"), QString(), QString());
+
+    m_logos->field_wallet.wallet_get_public_account_initial_keyAsyncResult(
+        id,
+        [this, id, generation](logos::AsyncResult<QString> outcome) {
+            if (generation != m_receiveKeyGeneration)
+                return;
+            if (id != accountId().toLower() ||
+                accountKind() != QStringLiteral("public") ||
+                walletState() != QStringLiteral("open")) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("account_changed"));
+                return;
+            }
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result)) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("initial_key_unavailable"));
+                return;
+            }
+            if (!result.value(QStringLiteral("ok")).toBool()) {
+                const QString code = result.value(QStringLiteral("code")).toString();
+                const bool known = !code.isEmpty() && code.size() <= 64 &&
+                    std::all_of(code.cbegin(), code.cend(), [](QChar c) {
+                        return (c >= 'a' && c <= 'z') || c == '_';
+                    });
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         known ? code : QStringLiteral("initial_key_unavailable"));
+                return;
+            }
+            const QString key = result.value(QStringLiteral("initialKey")).toString();
+            if (result.value(QStringLiteral("accountId")).toString() != id ||
+                !field_wallet_ui::initialKeyDerivesAccount(key, id)) {
+                publishReceiveInitialKey(id, QStringLiteral("unavailable"), QString(),
+                                         QStringLiteral("initial_key_unverified"));
+                return;
+            }
+            publishReceiveInitialKey(id, QStringLiteral("ready"), key, QString());
+        },
+        Timeout(30000));
+}
+
+// ---------------------------------------------------------------------------
+// Connections (Dec 20 candidate): one reviewed snapshot of pending requests
+// and connected apps; every action is bound to the snapshot that was shown.
+
+namespace {
+
+QString connectionCompact(const QJsonObject& value)
+{
+    return QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact));
+}
+
+QString connectionCompactArray(const QJsonArray& value)
+{
+    return QString::fromUtf8(
+        QJsonDocument(value).toJson(QJsonDocument::Compact));
+}
+
+bool connectionHex(const QString& value, int length)
+{
+    if (value.size() != length)
+        return false;
+
+    for (const auto c : value) {
+        if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
+              (c >= QLatin1Char('a') && c <= QLatin1Char('f'))))
+            return false;
+    }
+    return true;
+}
+
+bool connectionKind(const QString& value)
+{
+    return value == QStringLiteral("public") ||
+           value == QStringLiteral("private");
+}
+
+bool connectionCapsValid(const QJsonValue& value)
+{
+    if (!value.isArray())
+        return false;
+
+    const auto caps = value.toArray();
+    if (caps.isEmpty() || caps.size() > 4)
+        return false;
+
+    QJsonArray seen;
+
+    for (const auto& cap : caps) {
+        if (!cap.isString() || seen.contains(cap))
+            return false;
+
+        const auto name = cap.toString();
+
+        // Field Core names the program capability public_program.propose.
+        if (name != QStringLiteral("account.identity.read") &&
+            name != QStringLiteral("account.balance.read") &&
+            name != QStringLiteral("transaction.propose") &&
+            name != QStringLiteral("public_program.propose") &&
+            name != QStringLiteral("program.public.propose"))
+            return false;
+
+        seen.append(cap);
+    }
+    return true;
+}
+
+bool connectionIdentityValid(const QJsonObject& value)
+{
+    const auto name = value.value(QStringLiteral("moduleName"));
+    const auto instance = value.value(QStringLiteral("moduleInstance"));
+
+    return name.isString() && instance.isString() &&
+           !name.toString().isEmpty() &&
+           name.toString().toUtf8().size() <= 256 &&
+           instance.toString().toUtf8().size() <= 256;
+}
+
+bool connectionOk(const QJsonObject& value)
+{
+    const auto ok = value.value(QStringLiteral("ok"));
+    return ok.isBool() && ok.toBool();
+}
+
+bool connectionSnapshotValid(const QJsonObject& value)
+{
+    if (!connectionOk(value) ||
+        !value.value(QStringLiteral("walletScope")).isString() ||
+        value.value(QStringLiteral("walletScope")).toString().isEmpty() ||
+        !value.value(QStringLiteral("zoneId")).isString() ||
+        !connectionHex(value.value(QStringLiteral("zoneId")).toString(), 64) ||
+        !value.value(QStringLiteral("generation")).isString() ||
+        !value.value(QStringLiteral("sessionId")).isString() ||
+        !connectionHex(value.value(QStringLiteral("sessionId")).toString(), 32) ||
+        !value.value(QStringLiteral("requests")).isArray() ||
+        !value.value(QStringLiteral("apps")).isArray())
+        return false;
+
+    bool converted = false;
+    const auto generation =
+        value.value(QStringLiteral("generation")).toString();
+    const auto number = generation.toULongLong(&converted);
+
+    if (!converted || number == 0 ||
+        QString::number(number) != generation)
+        return false;
+
+    QJsonArray requestIds;
+    for (const auto& item : value.value(QStringLiteral("requests")).toArray()) {
+        if (!item.isObject())
+            return false;
+
+        const auto request = item.toObject();
+        const auto id = request.value(QStringLiteral("requestId"));
+
+        if (!id.isString() || !connectionHex(id.toString(), 32) ||
+            id.toString() == QString(32, QLatin1Char('0')) ||
+            requestIds.contains(id) ||
+            !connectionIdentityValid(request) ||
+            !connectionCapsValid(request.value(QStringLiteral("capabilities"))))
+            return false;
+
+        requestIds.append(id);
+    }
+
+    QJsonArray identities;
+
+    for (const auto& item : value.value(QStringLiteral("apps")).toArray()) {
+        if (!item.isObject())
+            return false;
+
+        const auto app = item.toObject();
+        if (!connectionIdentityValid(app) ||
+            !app.value(QStringLiteral("grants")).isArray())
+            return false;
+
+        const auto grants = app.value(QStringLiteral("grants")).toArray();
+        if (grants.isEmpty())
+            return false;
+
+        const QJsonValue identity(QJsonArray{
+            app.value(QStringLiteral("moduleName")),
+            app.value(QStringLiteral("moduleInstance"))
+        });
+
+        if (identities.contains(identity))
+            return false;
+
+        identities.append(identity);
+
+        QJsonArray accounts;
+        for (const auto& itemGrant : grants) {
+            if (!itemGrant.isObject())
+                return false;
+
+            const auto grant = itemGrant.toObject();
+            const auto id = grant.value(QStringLiteral("accountId"));
+            const auto kind = grant.value(QStringLiteral("accountKind"));
+
+            if (!id.isString() || !connectionHex(id.toString(), 64) ||
+                !kind.isString() || !connectionKind(kind.toString()) ||
+                accounts.contains(id) ||
+                !connectionCapsValid(grant.value(QStringLiteral("capabilities"))))
+                return false;
+
+            accounts.append(id);
+        }
+    }
+
+    return true;
+}
+
+QString connectionSafeCode(QString code)
+{
+    if (code.isEmpty() || code.size() > 96)
+        return QStringLiteral("connection_failed");
+
+    for (const auto c : code) {
+        if (!((c >= QLatin1Char('a') && c <= QLatin1Char('z')) ||
+              (c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
+              c == QLatin1Char('_')))
+            return QStringLiteral("connection_failed");
+    }
+
+    return code;
+}
+
+} // namespace
+
+void FieldWalletBackend::invalidateConnections()
+{
+    ++m_connectionGeneration;
+    setConnectionSnapshotJson(QStringLiteral("{}"));
+
+    // An unknown mutation outcome stays visible across context changes: the
+    // user must learn that an approval or disconnect may have applied.
+    if (QJsonDocument::fromJson(connectionResult().toUtf8()).object()
+            .value(QStringLiteral("state")).toString() != QStringLiteral("unknown")) {
+        setConnectionError(QString());
+        setConnectionResult(QString());
+    }
+
+    // An outstanding operation still owns the busy flag.
+    // Invalidation must not allow overlapping mutations.
+}
+
+bool FieldWalletBackend::connectionContextAvailable() const
+{
+    return walletState() == QStringLiteral("open") &&
+           !storagePath().isEmpty() &&
+           !walletBusy() && !walletSwitchBusy() &&
+           !zoneBindingBusy() && accountsLoaded();
+}
+
+void FieldWalletBackend::refreshConnections()
+{
+    if (connectionBusy() || !connectionContextAvailable())
+        return;
+
+    const auto generation = m_connectionGeneration;
+    setConnectionBusy(true);
+    setConnectionError(QString());
+
+    // Field Core lists pending connection requests and connected apps
+    // separately; the reviewed snapshot carries both, with this session's
+    // inventory generation, so any action is bound to what was shown.
+    const auto fail = [this](const QJsonObject& result, bool answered) {
+        if (!answered) {
+            setConnectionError(QStringLiteral("connection_inventory_unavailable"));
+        } else {
+            const QString code = connectionSafeCode(
+                resultCode(result, QStringLiteral("connection_inventory_failed")));
+            if (code != QStringLiteral("operation_in_progress"))
+                setConnectionSnapshotJson(QStringLiteral("{}"));
+            setConnectionError(code);
+        }
+        setConnectionBusy(false);
+    };
+
+    m_logos->field_wallet.approval_list_connection_requestsAsyncResult(
+        [this, generation, fail](logos::AsyncResult<QString> outcome) {
+            if (generation != m_connectionGeneration || !connectionContextAvailable()) {
+                setConnectionBusy(false);
+                return;
+            }
+            QJsonObject requests;
+            if (!outcome.ok() || !parseObject(outcome.value, requests)) {
+                fail(requests, false);
+                return;
+            }
+            if (!connectionOk(requests)) {
+                fail(requests, true);
+                return;
+            }
+            m_logos->field_wallet.approval_list_connected_appsAsyncResult(
+                [this, generation, fail, requests](logos::AsyncResult<QString> outcome) {
+                    if (generation != m_connectionGeneration || !connectionContextAvailable()) {
+                        setConnectionBusy(false);
+                        return;
+                    }
+                    QJsonObject apps;
+                    if (!outcome.ok() || !parseObject(outcome.value, apps)) {
+                        fail(apps, false);
+                        return;
+                    }
+                    if (!connectionOk(apps)) {
+                        fail(apps, true);
+                        return;
+                    }
+                    const QJsonObject snapshot{
+                        {QStringLiteral("ok"), true},
+                        {QStringLiteral("walletScope"), apps.value(QStringLiteral("walletScope"))},
+                        {QStringLiteral("zoneId"), apps.value(QStringLiteral("zoneId"))},
+                        {QStringLiteral("generation"), QString::number(++m_connectionInventory)},
+                        {QStringLiteral("sessionId"), m_connectionSession},
+                        {QStringLiteral("requests"), requests.value(QStringLiteral("requests"))},
+                        {QStringLiteral("apps"), apps.value(QStringLiteral("apps"))},
+                    };
+                    if (!connectionSnapshotValid(snapshot)) {
+                        setConnectionSnapshotJson(QStringLiteral("{}"));
+                        setConnectionError(QStringLiteral("invalid_connection_inventory"));
+                    } else {
+                        setConnectionSnapshotJson(connectionCompact(snapshot));
+                    }
+                    setConnectionBusy(false);
+                }, Timeout(30000));
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::approveConnection(
+    QString reviewedSnapshot, QString requestId,
+    QString accountId, QString accountKind)
+{
+    connectionAction(QStringLiteral("approve"), reviewedSnapshot,
+                     requestId, QString(), accountId, accountKind);
+}
+
+void FieldWalletBackend::rejectConnection(
+    QString reviewedSnapshot, QString requestId)
+{
+    connectionAction(QStringLiteral("reject"), reviewedSnapshot,
+                     requestId, QString(), QString(), QString());
+}
+
+void FieldWalletBackend::disconnectApp(
+    QString reviewedSnapshot, QString moduleName, QString moduleInstance)
+{
+    connectionAction(QStringLiteral("disconnect"), reviewedSnapshot,
+                     moduleName, moduleInstance, QString(), QString());
+}
+
+void FieldWalletBackend::connectionAction(
+    QString action, QString reviewedSnapshot, QString target,
+    QString instance, QString accountId, QString accountKind)
+{
+    if (connectionBusy())
+        return;
+
+    setConnectionResult(QString());
+    setConnectionError(QString());
+
+    QJsonObject snapshot;
+
+    if (!connectionContextAvailable() ||
+        reviewedSnapshot != connectionSnapshotJson() ||
+        !parseObject(reviewedSnapshot, snapshot) ||
+        !connectionSnapshotValid(snapshot)) {
+        setConnectionError(QStringLiteral("connection_review_stale"));
+        return;
+    }
+
+    const bool disconnect = action == QStringLiteral("disconnect");
+    const bool approve = action == QStringLiteral("approve");
+
+    QJsonArray caps;
+    QJsonArray reviewedGrants;
+    bool found = false;
+
+    if (disconnect) {
+        for (const auto& item : snapshot.value(QStringLiteral("apps")).toArray()) {
+            const auto app = item.toObject();
+
+            if (app.value(QStringLiteral("moduleName")).toString() == target &&
+                app.value(QStringLiteral("moduleInstance")).toString() == instance) {
+                reviewedGrants = app.value(QStringLiteral("grants")).toArray();
+                found = true;
+                break;
+            }
+        }
+    } else {
+        for (const auto& item : snapshot.value(QStringLiteral("requests")).toArray()) {
+            const auto request = item.toObject();
+
+            if (request.value(QStringLiteral("requestId")).toString() == target) {
+                found = true;
+                caps = request.value(QStringLiteral("capabilities")).toArray();
+                break;
+            }
+        }
+    }
+
+    if (!found) {
+        setConnectionError(QStringLiteral("connection_target_missing"));
+        return;
+    }
+
+    if (approve) {
+        bool owned = false;
+        const auto inventory =
+            QJsonDocument::fromJson(accountsJson().toUtf8());
+
+        for (const auto& item : inventory.array()) {
+            const auto account = item.toObject();
+
+            if (account.value(QStringLiteral("accountId")).toString() == accountId &&
+                account.value(QStringLiteral("accountKind")).toString() == accountKind) {
+                owned = true;
+                break;
+            }
+        }
+
+        // Field Core grants app connections to public accounts only.
+        if (!owned || !connectionHex(accountId, 64) ||
+            accountKind != QStringLiteral("public")) {
+            setConnectionError(QStringLiteral("connection_account_unavailable"));
+            return;
+        }
+    }
+
+    const auto generation = m_connectionGeneration;
+    setConnectionBusy(true);
+
+    const auto complete =
+        [this, generation, action, target, instance, accountId, accountKind, caps]
+        (logos::AsyncResult<QString> outcome) {
+            if (generation != m_connectionGeneration ||
+                !connectionContextAvailable()) {
+                // The wallet context changed while Core decided. The mutation
+                // may or may not have applied: report it as unknown. Never
+                // retry; only a fresh inventory shows what happened.
+                const QString unknown = QStringLiteral("connection_outcome_unknown");
+                setConnectionError(unknown);
+                setConnectionResult(connectionCompact(QJsonObject{
+                    {QStringLiteral("action"), action},
+                    {QStringLiteral("target"), target},
+                    {QStringLiteral("instance"), instance},
+                    {QStringLiteral("state"), QStringLiteral("unknown")},
+                    {QStringLiteral("code"), unknown}
+                }));
+                setConnectionBusy(false);
+                return;
+            }
+
+            QJsonObject result;
+            QString state = QStringLiteral("unknown");
+            QString code = QStringLiteral("connection_outcome_unknown");
+            bool cleanupPending = false;
+            // Proposals the wallet rejected durably; null when not reported.
+            QJsonValue rejectedProposals;
+
+            if (outcome.ok() && parseObject(outcome.value, result) &&
+                result.value(QStringLiteral("ok")).isBool()) {
+                if (!connectionOk(result)) {
+                    state = QStringLiteral("refused");
+                    code = connectionSafeCode(
+                        resultCode(result, QStringLiteral("connection_failed")));
+                } else {
+                    bool matches = false;
+
+                    const auto status =
+                        result.value(QStringLiteral("status")).toString();
+
+                    if (action == QStringLiteral("disconnect")) {
+                        matches = status == QStringLiteral("disconnected");
+                    } else {
+                        matches =
+                            result.value(QStringLiteral("requestId")).toString() == target &&
+                            status == (action == QStringLiteral("approve")
+                                ? QStringLiteral("approved")
+                                : QStringLiteral("rejected"));
+
+                        if (action == QStringLiteral("approve")) {
+                            const auto returnedCaps =
+                                result.value(QStringLiteral("capabilities"));
+
+                            matches = matches &&
+                                result.value(QStringLiteral("accountId")).toString() == accountId &&
+                                result.value(QStringLiteral("accountKind")).toString() == accountKind &&
+                                connectionCapsValid(returnedCaps) &&
+                                returnedCaps.toArray().size() == caps.size();
+
+                            for (const auto& cap : caps)
+                                matches = matches && returnedCaps.toArray().contains(cap);
+                        }
+                    }
+
+                    if (matches) {
+                        state = QStringLiteral("applied");
+                        code.clear();
+                        const bool disconnected = action == QStringLiteral("disconnect");
+                        cleanupPending = disconnected &&
+                            result.value(QStringLiteral("proposalCleanupPending")).isBool() &&
+                            result.value(QStringLiteral("proposalCleanupPending")).toBool();
+
+                        const auto count = result.contains(QStringLiteral("rejectedTransactionRequests"))
+                            ? result.value(QStringLiteral("rejectedTransactionRequests"))
+                            : result.value(QStringLiteral("closedRequests"));
+                        if (action != QStringLiteral("reject") && !cleanupPending &&
+                            count.isDouble() && count.toDouble() >= 0 &&
+                            count.toDouble() <= 1e9 &&
+                            count.toDouble() == static_cast<double>(count.toInteger()))
+                            rejectedProposals = count.toInteger();
+                    }
+                }
+            }
+
+            setConnectionSnapshotJson(QStringLiteral("{}"));
+            setConnectionError(code);
+            setConnectionResult(connectionCompact(QJsonObject{
+                {QStringLiteral("action"), action},
+                {QStringLiteral("target"), target},
+                {QStringLiteral("instance"), instance},
+                {QStringLiteral("state"), state},
+                {QStringLiteral("code"), code},
+                {QStringLiteral("cleanupPending"), cleanupPending},
+                {QStringLiteral("rejectedProposals"), rejectedProposals}
+            }));
+            setConnectionBusy(false);
+
+            // Only an inventory refresh may follow. Never retry a mutation.
+        };
+
+    if (disconnect) {
+        // Field Core re-checks the reviewed wallet scope and zone.
+        Q_UNUSED(reviewedGrants);
+        m_logos->field_wallet.approval_disconnect_appAsyncResult(
+            target, instance,
+            snapshot.value(QStringLiteral("walletScope")).toString(),
+            snapshot.value(QStringLiteral("zoneId")).toString(),
+            complete, Timeout(30000));
+    } else if (approve) {
+        m_logos->field_wallet.approval_approve_connectionAsyncResult(
+            target, accountId, complete, Timeout(30000));
+    } else {
+        m_logos->field_wallet.approval_reject_connectionAsyncResult(
+            target, complete, Timeout(30000));
+    }
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Remaining candidate routes. Each is either read-only, or closed on
+// official LEZ Core 0.8.1 with the reason below; closed routes never reach
+// Field Core.
+
+void FieldWalletBackend::clearTokenTransferPreflight()
+{
+    ++m_tokenPreflightGeneration;
+    setTokenTransferPreflightJson(QString());
+}
+
+void FieldWalletBackend::preflightTokenTransfer(
+    QString recipientAddress, QString amountRaw)
+{
+    clearTokenTransferPreflight();
+
+    const quint64 generation = m_tokenPreflightGeneration;
+
+    const auto publish = [this](const QJsonObject& result) {
+        setTokenTransferPreflightJson(QString::fromUtf8(
+            QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    };
+
+    const auto fail = [publish](const QString& code) {
+        publish({
+            {"state", "refused"},
+            {"code", code},
+            {"previewSupported", false},
+            {"executionSupported", false}
+        });
+    };
+
+    if (walletState() != QStringLiteral("open") ||
+        !accountsLoaded() || walletBusy() ||
+        walletSwitchBusy() || accountBusy() ||
+        accountKind() != QStringLiteral("public") ||
+        storagePath().isEmpty()) {
+        fail(QStringLiteral("wallet_not_ready"));
+        return;
+    }
+
+    const QString snapshot = tokenDiscoveryJson();
+    const QString storage = storagePath();
+    const QString sender = accountId().toLower();
+    const QString zone = m_readinessZone;
+
+    QJsonObject token;
+
+    if (!parseObject(snapshot, token) ||
+        token.value("state").toString() != "ready" ||
+        token.value("programVerified") != QJsonValue(true) ||
+        token.value("holdingStatus").toString() != "initialized" ||
+        token.value("accountId").toString() != sender ||
+        token.value("zoneId").toString() != zone ||
+        !validTokenIdentity(sender) ||
+        !validTokenIdentity(zone)) {
+        fail(QStringLiteral("token_context_unverified"));
+        return;
+    }
+
+    const QString definition =
+        token.value("definitionId").toString();
+    const QString program =
+        token.value("programId").toString();
+
+    if (!validTokenIdentity(definition) ||
+        !validTokenIdentity(program)) {
+        fail(QStringLiteral("token_context_unverified"));
+        return;
+    }
+
+    const auto recipient =
+        field_wallet_ui::accountIdHexFromAddress(recipientAddress);
+
+    if (!recipient || *recipient == sender) {
+        fail(QStringLiteral("invalid_recipient"));
+        return;
+    }
+
+    const auto amount = field_wallet_ui::decimalToLe16Hex(amountRaw);
+
+    if (!amount || amount->size() != 32 ||
+        *amount == QString(32, QLatin1Char('0'))) {
+        fail(QStringLiteral("invalid_amount"));
+        return;
+    }
+
+    const QJsonObject identity{
+        {"accountId", sender},
+        {"destinationAccountId", *recipient},
+        {"definitionId", definition},
+        {"programId", program},
+        {"zoneId", zone},
+        {"amountLe16Hex", *amount}
+    };
+
+    auto pending = identity;
+    pending.insert("state", "checking");
+    pending.insert("previewSupported", false);
+    pending.insert("executionSupported", false);
+    publish(pending);
+
+    const auto current = [
+        this, generation, snapshot, storage, sender, zone
+    ]() {
+        return generation == m_tokenPreflightGeneration &&
+            tokenDiscoveryJson() == snapshot &&
+            storagePath() == storage &&
+            accountId().toLower() == sender &&
+            m_readinessZone == zone &&
+            walletState() == QStringLiteral("open") &&
+            accountsLoaded() &&
+            accountKind() == QStringLiteral("public") &&
+            !walletBusy() && !walletSwitchBusy() && !accountBusy();
+    };
+
+    m_logos->field_wallet.wallet_preflight_token_transferAsyncResult(
+        sender, *recipient, definition, program, *amount, zone,
+        [this, generation, current, identity, publish, fail](
+            logos::AsyncResult<QString> outcome) {
+
+            if (generation != m_tokenPreflightGeneration)
+                return;
+
+            if (!current()) {
+                clearTokenTransferPreflight();
+                return;
+            }
+
+            QJsonObject result;
+
+            if (!outcome.ok() ||
+                !parseObject(outcome.value, result) ||
+                !result.value("ok").isBool()) {
+                fail(QStringLiteral("preflight_unavailable"));
+                return;
+            }
+
+            if (!result.value("ok").toBool()) {
+                const QString code = result.value("code").toString();
+
+                const QStringList known{
+                    "permission_denied",
+                    "wallet_not_ready",
+                    "wallet_context_changed",
+                    "wallet_context_unverified",
+                    "token_zone_unverified",
+                    "token_transfer_invalid",
+                    "token_discovery_failed",
+                    "token_deployment_unverified",
+                    "software_signer_required",
+                    "token_sender_not_owned_public",
+                    "token_recipient_not_public",
+                    "token_sender_unverified",
+                    "token_recipient_unverified",
+                    "token_sender_holding_invalid",
+                    "token_recipient_holding_invalid",
+                    "token_amount_zero",
+                    "token_balance_insufficient",
+                    "token_recipient_balance_overflow",
+                    "account_persistence_unverified"
+                };
+
+                fail(known.contains(code)
+                    ? code : QStringLiteral("preflight_refused"));
+                return;
+            }
+
+            for (auto it = identity.constBegin();
+                 it != identity.constEnd(); ++it) {
+                if (result.value(it.key()) != it.value()) {
+                    fail(QStringLiteral("preflight_identity_mismatch"));
+                    return;
+                }
+            }
+
+            // Field Core never offers token preview or execution on
+            // official Core 0.8.1: a verified preflight is guidance only.
+            if (result.value("previewSupported") != QJsonValue(false) ||
+                result.value("executionSupported") != QJsonValue(false)) {
+                fail(QStringLiteral("preflight_invalid"));
+                return;
+            }
+
+            auto verified = identity;
+            verified.insert("state", "verified");
+            verified.insert("previewSupported", false);
+            verified.insert("executionSupported", false);
+
+            publish(verified);
+        },
+        Timeout(60000));
+}
+
+// Token holding initialization and transfers: closed (ReleaseRoutes.h). Both
+// need the holder's authorization, which official lez_core 0.8.1 drops.
+void FieldWalletBackend::prepareTokenInitialization() {}
+void FieldWalletBackend::reviewTokenInitialization() {}
+void FieldWalletBackend::reviewTokenInitializationWithTip(QString) {}
+void FieldWalletBackend::executeTokenInitialization(QString) {}
+void FieldWalletBackend::cancelPendingTokenInitialization(qulonglong) {}
+void FieldWalletBackend::resumePendingTokenInitialization(qulonglong) {}
+void FieldWalletBackend::prepareTokenTransfer() {}
+void FieldWalletBackend::reviewTokenTransferWithTip(QString) {}
+void FieldWalletBackend::executeTokenTransfer(QString) {}
+void FieldWalletBackend::cancelPendingTokenTransfer(qulonglong) {}
+void FieldWalletBackend::resumePendingTokenTransfer(qulonglong) {}
+
+// First credit to an external public account: official lez_core 0.8.1 has
+// no send that carries the recipient's initial key.
+void FieldWalletBackend::prepareWalletSendWithInitialKey(
+    QString sender, QString recipient, QString initialKey, QString amountBaseUnits)
+{
+    Q_UNUSED(sender); Q_UNUSED(recipient); Q_UNUSED(amountBaseUnits);
+    initialKey.fill(QChar('\0'));
+    setSendError(QStringLiteral(
+        "A first credit to an account outside this wallet is not supported by "
+        "official LEZ Core 0.8.1 (first_credit_unsupported)."));
+}
+
+// App transfer review: a reviewed public fee needs a dry run, and official
+// Core 0.8.1 signs during one. Public reviews here are unsigned only (Send
+// asks for your maximum fee), and app transfers are not sent in this release.
+void FieldWalletBackend::reviewProviderTransfer(QString requestId, QString tip)
+{
+    Q_UNUSED(tip);
+    setApprovalFeeReviewJson(QString::fromUtf8(QJsonDocument(QJsonObject{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("origin"), QStringLiteral("provider")},
+        {QStringLiteral("requestId"), requestId},
+        {QStringLiteral("code"), QStringLiteral("public_review_requires_user_maximum")}})
+        .toJson(QJsonDocument::Compact)));
+}
+
+void FieldWalletBackend::clearProviderReview()
+{
+    setApprovalFeeReviewJson(QString());
+}
+
+// Testimonial source check (read-only): Field Core verifies the program
+// bytecode and decodes the post; publication stays closed.
+void FieldWalletBackend::verifyApprovalProgramSource(
+    QString requestText, QString programId, QString zoneId)
+{
+    const auto parsed = approvalRequestId(requestText);
+    if (!parsed || approvalProgramVerificationBusy() || walletState() != QStringLiteral("open"))
+        return;
+    const qulonglong requestId = *parsed;
+    const auto generation = ++m_programVerificationGeneration;
+    const QString wallet = storagePath();
+    setApprovalProgramVerificationJson(QString());
+    setApprovalProgramVerificationBusy(true);
+    m_logos->field_wallet.approval_verify_testimonial_sourceAsyncResult(
+        requestId,
+        [this, generation, wallet, requestText, programId, zoneId](logos::AsyncResult<QString> outcome) {
+            if (generation != m_programVerificationGeneration || wallet != storagePath())
+                return;
+            QJsonObject result;
+            QJsonObject shown{
+                {QStringLiteral("requestId"), requestText},
+                {QStringLiteral("programId"), programId},
+                {QStringLiteral("zoneId"), zoneId},
+                {QStringLiteral("executionAuthorized"), false},
+            };
+            if (outcome.ok() && parseObject(outcome.value, result) &&
+                result.value(QStringLiteral("ok")) == QJsonValue(true) &&
+                QString::number(result.value(QStringLiteral("requestId")).toVariant().toULongLong()) == requestText &&
+                result.value(QStringLiteral("programId")).toString() == programId &&
+                result.value(QStringLiteral("zoneId")).toString() == zoneId &&
+                result.value(QStringLiteral("executionAuthorized")) == QJsonValue(false)) {
+                const QJsonObject effect = result.value(QStringLiteral("effect")).toObject();
+                shown.insert(QStringLiteral("ok"), true);
+                shown.insert(QStringLiteral("artifactStatus"), result.value(QStringLiteral("artifactStatus")));
+                shown.insert(QStringLiteral("publicationBlocker"), result.value(QStringLiteral("publicationBlocker")));
+                shown.insert(QStringLiteral("effectPreview"), QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("testimonial_publication")},
+                    {QStringLiteral("text"), effect.value(QStringLiteral("text"))},
+                    {QStringLiteral("username"), effect.value(QStringLiteral("username"))}});
+            } else {
+                shown.insert(QStringLiteral("ok"), false);
+                shown.insert(QStringLiteral("artifactStatus"), QStringLiteral("verification_unavailable"));
+            }
+            setApprovalProgramVerificationJson(QString::fromUtf8(
+                QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+            setApprovalProgramVerificationBusy(false);
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::clearApprovalProgramVerification()
+{
+    ++m_programVerificationGeneration;
+    setApprovalProgramVerificationBusy(false);
+    setApprovalProgramVerificationJson(QString());
+}
+
+// Testimonial publication (app and wallet-composed): closed on official
+// lez_core 0.8.1, whose generic adapter drops the signer's authorization, so
+// a review cannot be prepared and nothing is published.
+namespace {
+QString testimonialRefusal(const QString& origin, const QString& requestId)
+{
+    QJsonObject value{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("origin"), origin},
+        {QStringLiteral("code"), QStringLiteral("official_core_actor_authorization_unavailable")}};
+    if (!requestId.isEmpty())
+        value.insert(QStringLiteral("requestId"), requestId);
+    return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
+}
+} // namespace
+
+void FieldWalletBackend::reviewWalletTestimonial(QString, QString, QString)
+{
+    setTestimonialReviewJson(testimonialRefusal(QStringLiteral("wallet"), QString()));
+}
+
+void FieldWalletBackend::reviewAppTestimonial(
+    QString requestId, QString, QString, QString, QString, QString, QString)
+{
+    setTestimonialReviewJson(testimonialRefusal(QStringLiteral("app"), requestId));
+}
+
+void FieldWalletBackend::publishTestimonial(QString, QString) {}
+
+void FieldWalletBackend::checkTestimonialPublication(QString) {}
+
+void FieldWalletBackend::clearTestimonialReview()
+{
+    setTestimonialReviewJson(QString());
+    setTestimonialPublicationJson(QString());
+}
+
+// The candidate lets the user add a tip to a reviewed fee. Field keeps the
+// reviewed fee at a zero tip (fee_review.h: the reviewed reserve must be the
+// sender's zero-tip fee), so only a zero tip is reviewed.
+void FieldWalletBackend::reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits)
+{
+    const QString tip = tipBaseUnits.trimmed();
+    if (!tip.isEmpty() && tip != QStringLiteral("0")) {
+        setSendReviewError(QStringLiteral("review: tip_not_supported"));
+        return;
+    }
+    reviewWalletSend(requestId);
 }
