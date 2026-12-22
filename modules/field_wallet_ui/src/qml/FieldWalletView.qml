@@ -888,7 +888,7 @@ Rectangle {
                     Text {
                         objectName: "testimonialReviewSource"
                         Layout.fillWidth: true
-                        text: "Program · Testimonial v1 · source verified: immutable bytecode match"
+                        text: "Program · Testimonial v1 · pinned bytecode matches (immutable)"
                             + " · submission identifier " + testimonialComposerPopup.submissionIdShort
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -11072,7 +11072,7 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 objectName: "programSourceVerificationLabel"
-                                text: root.testimonialEffectPreview ? "Source verified · Immutable bytecode match"
+                                text: root.testimonialEffectPreview ? "Pinned bytecode matches · Immutable"
                                     : root.testimonialProgramRequest && root.programVerificationLabel === "Source not verified · Not executable"
                                       ? "Verify the program source to continue"
                                       : root.publicProgramApproval ? root.programVerificationLabel : "amount"
@@ -11212,7 +11212,7 @@ Rectangle {
                                             : root.programSourceFailed ? fieldTheme.warning : root.secondary
                                         font.pixelSize: 12
                                         text: root.testimonialEffectPreview
-                                            ? "Verified · Testimonial v1, immutable bytecode match"
+                                            ? "Pinned bytecode matches · Testimonial v1, immutable"
                                             : root.programSourceVerifying ? "Verifying the program source…"
                                             : root.programSourceFailed
                                                 ? "Could not verify the source (" + root.programVerificationLabel.replace(" · Not executable", "") + "). Nothing can be published."

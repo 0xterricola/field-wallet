@@ -1,0 +1,156 @@
+{
+  "artifacts": {
+    "artifacts/builder-provenance.txt": {
+      "sha256": "6d64079f63598b467dffb2d5aa473444aed68fdb85ce36317cf27f4c90cc5d6e",
+      "size_bytes": 558
+    },
+    "artifacts/cargo-build-config.toml": {
+      "sha256": "817c1139f5f06e98f65527321100fe89b3815a7296470a2891ecc0f8af66d47f",
+      "size_bytes": 268
+    },
+    "artifacts/field_testimonial.bin": {
+      "sha256": "971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb",
+      "size_bytes": 248092
+    },
+    "artifacts/field_testimonial.kernel.elf": {
+      "sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+      "size_bytes": 32392
+    },
+    "artifacts/field_testimonial.rs": {
+      "sha256": "8de4b97bf9ed7031758d8896ed814988a0eff8032fc77f5823c0f1bcdab7cdad",
+      "size_bytes": 851
+    },
+    "artifacts/field_testimonial.user.elf": {
+      "sha256": "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a",
+      "size_bytes": 215668
+    },
+    "artifacts/protocol.rs": {
+      "sha256": "fceaed81a1f05ee1e3b3d0eea6867962eebf1d4c3971053fa7d8110b0dc51668",
+      "size_bytes": 5802
+    },
+    "artifacts/segments/segment-00.bin": {
+      "sha256": "ba207ee67afa29ed31756cdbc8a17d47336d5661d2af9eb21789385d797d5435",
+      "size_bytes": 98304
+    },
+    "artifacts/segments/segment-01.bin": {
+      "sha256": "3778ce106517fcb6062b596239543d57bbe4ad79a7a83485936091617e9bbda8",
+      "size_bytes": 98304
+    },
+    "artifacts/segments/segment-02.bin": {
+      "sha256": "b705ffd3fedb4eff8c952636e691719c43fbc8b4cb25889867551e3291f6fce6",
+      "size_bytes": 19060
+    },
+    "artifacts/upstream-Cargo.lock": {
+      "sha256": "9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986",
+      "size_bytes": 345007
+    },
+    "artifacts/upstream-revision.txt": {
+      "sha256": "caadb4fdaca79c9ed8fd821dde272f0f4dbabd2b430f71fd24483153d8b99214",
+      "size_bytes": 41
+    }
+  },
+  "deployment": {
+    "total_fees_base_units": 4413488,
+    "transactions": [
+      {
+        "account": "5pBjmEt5NSmZg2KAJ4k5vMWXC2jkcw49UV44SxDi9mWm",
+        "approved_max_fee_base_units": 256776,
+        "fee_paid_base_units": 158016,
+        "inclusion_block": 21078,
+        "receipt": "evidence/segment-02-receipt.json",
+        "receipt_sha256": "c77abd41543b701604a69cc948d8bcf1b425ea06054b6ae056a23e07d00fc05e",
+        "role": "segment-02",
+        "transaction_hash": "0ab5265b3b61bfe6e1d503085da32938d9dd86e65ffc01732046aeee2247cee1"
+      },
+      {
+        "account": "6sXnDUSp6z4yCazRZ4RXQcpPfDGwoi848HTAYhe6xmop",
+        "approved_max_fee_base_units": 1597193,
+        "fee_paid_base_units": 944752,
+        "inclusion_block": 21087,
+        "receipt": "evidence/segment-01-receipt.json",
+        "receipt_sha256": "cc9b940ea25e12844c68673c405e4e114af9f4390476302035c0cf5a121762bf",
+        "role": "segment-01",
+        "transaction_hash": "2595b4b2375907653a917ccf1a2088d04599c2956aca5f8f3b8240a1a169e007"
+      },
+      {
+        "account": "3JKrtJJyGZ2kBR4Vhtj4FeEHMsEsg5SaCQJ1VWS6bfFp",
+        "approved_max_fee_base_units": 2885428,
+        "fee_paid_base_units": 1578960,
+        "inclusion_block": 21091,
+        "receipt": "evidence/segment-00-receipt.json",
+        "receipt_sha256": "9d9690a4d7ef5912b6435b1d9c2ba32ae1c9c468d111b70c48c14222cdda4df4",
+        "role": "segment-00",
+        "transaction_hash": "613ace53e1cb81ec0669298b6f9021f4553beff772ca5c664ce9e14cf2edcd6e"
+      },
+      {
+        "account": "9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg",
+        "approved_max_fee_base_units": 3515304,
+        "fee_paid_base_units": 1731760,
+        "inclusion_block": 21102,
+        "receipt": "evidence/header-receipt.json",
+        "receipt_sha256": "19984627e39f04f84ccf32c49f87b945e3c3e12432bbaf385f536c6ddfe0385b",
+        "role": "header",
+        "transaction_hash": "ad05ac4c22e6c1923b6dee9de2b80f760c3050ebf3814d381672d339cfac1d5b"
+      }
+    ]
+  },
+  "manifest_status": "integration_candidate",
+  "network": {
+    "endpoint": "https://testnet.lez.logos.co/",
+    "name": "lez-testnet",
+    "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+  },
+  "program": {
+    "account": "9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg",
+    "image_id": "f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9",
+    "immutable": true,
+    "loader_account": "JAQ5MVHbCkSYRzXunsrNuM2m1LS859PGveHfoYPAmcvZ",
+    "segments": [
+      {
+        "account": "3JKrtJJyGZ2kBR4Vhtj4FeEHMsEsg5SaCQJ1VWS6bfFp",
+        "index": 0,
+        "sha256": "ba207ee67afa29ed31756cdbc8a17d47336d5661d2af9eb21789385d797d5435",
+        "size_bytes": 98304,
+        "successor": "6sXnDUSp6z4yCazRZ4RXQcpPfDGwoi848HTAYhe6xmop"
+      },
+      {
+        "account": "6sXnDUSp6z4yCazRZ4RXQcpPfDGwoi848HTAYhe6xmop",
+        "index": 1,
+        "sha256": "3778ce106517fcb6062b596239543d57bbe4ad79a7a83485936091617e9bbda8",
+        "size_bytes": 98304,
+        "successor": "5pBjmEt5NSmZg2KAJ4k5vMWXC2jkcw49UV44SxDi9mWm"
+      },
+      {
+        "account": "5pBjmEt5NSmZg2KAJ4k5vMWXC2jkcw49UV44SxDi9mWm",
+        "index": 2,
+        "sha256": "b705ffd3fedb4eff8c952636e691719c43fbc8b4cb25889867551e3291f6fce6",
+        "size_bytes": 19060,
+        "successor": null
+      }
+    ],
+    "user_elf_sha256": "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a",
+    "user_elf_size_bytes": 215668
+  },
+  "program_name": "Field Testimonial",
+  "schema_version": 1,
+  "source": {
+    "field_revision": "54e970a33b323b7266d00c1c36382c785b9a93e4",
+    "tracked_source_matches": {
+      "field_testimonial.rs": [
+        "programs/testimonial/field_testimonial.rs"
+      ],
+      "protocol.rs": [
+        "programs/testimonial/protocol.rs"
+      ]
+    },
+    "upstream_revision": "347821138182b9daf09b5a8472ef003d959f51b2"
+  },
+  "verification": {
+    "contract_safety_attested": false,
+    "deployment_verified_at_acceptance": true,
+    "execution_authorized": false,
+    "independent_reproduction": false,
+    "local_reproducible_build": true,
+    "public_receipts_verified": true
+  }
+}

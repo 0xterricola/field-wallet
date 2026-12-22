@@ -1063,7 +1063,8 @@ Item {
             verify(findChild(popup, "testimonialReviewCap").text.indexOf("Fee · estimate unavailable · your limit 0.000025 TestToken") === 0)
             verify(findChild(popup, "testimonialReviewCap").text.indexOf("up to this limit") > 0)
             verify(findChild(popup, "testimonialCapHelp").text.indexOf("not an estimate") > 0)
-            verify(findChild(popup, "testimonialReviewSource").text.indexOf("immutable bytecode match") > 0)
+            verify(findChild(popup, "testimonialReviewSource").text.indexOf("pinned bytecode matches (immutable)") > 0)
+            verify(findChild(popup, "testimonialReviewSource").text.indexOf("source verified") < 0)
 
             // Editing the text drops the review; Publish turns off.
             var clears = fakeBackend.testimonialClears
@@ -2150,7 +2151,8 @@ Item {
                 artifactStatus: "artifact_match_immutable", executionAuthorized: false,
                 effectPreview: {kind: "testimonial_publication", text: "From the app, a longer post that wraps over several lines in the request dialog.",
                                 username: "terricola"}})
-            tryVerify(function() { return source.text.indexOf("Verified") === 0 })
+            tryVerify(function() { return source.text.indexOf("Pinned bytecode matches") === 0 })
+            compare(findChild(view, "programSourceVerificationLabel").text, "Pinned bytecode matches · Immutable")
             compare(findChild(view, "testimonialEffectText").text,
                     "From the app, a longer post that wraps over several lines in the request dialog.")
             compare(findChild(view, "appTestimonialFeeEstimate").text, "Fee estimate unavailable")

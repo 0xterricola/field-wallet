@@ -49,43 +49,75 @@ helper, and it calls LEZ wallet and Keycard APIs. Whether any of it was copied o
 sources is not established. Until the maintainer confirms, it is outside the blanket grant (it is
 legacy and not used by the official Core 0.8.1 build).
 
-## 3. Compiled Testimonial program: `modules/field_wallet/src/testimonial_reference_bytes.inc`
+## 3. Testimonial program: source, deployment record and compiled bytes
+
+### 3a. Guest source and build recipe (`programs/testimonial/`), covered by the grant
+
+These files were restored unchanged from Field revision `54e970a33b323b7266d00c1c36382c785b9a93e4`
+("implement authorized on-chain publication guest"):
+
+| File | License marker |
+|---|---|
+| `field_testimonial.rs` | `SPDX-License-Identifier: MIT OR Apache-2.0` |
+| `protocol.rs` | `SPDX-License-Identifier: MIT OR Apache-2.0` |
+| `build-guest.sh` (pinned recipe: LEZ `v0.4.1` at `3478211`, `cargo risczero build`) | `SPDX-License-Identifier: MIT OR Apache-2.0` |
+| `configure-fetch.py` | no marker |
+| `README.md` | no marker |
+
+All five are Field's own work and covered by the grant. Two files lack a marker; the README grant
+applies to them.
+
+### 3b. Deployment record (`programs/testimonial/deployments/lez-testnet-v1/`)
+
+Copied from the accepted deployment record, public data only:
+
+- **Record files:** `manifest.json` (SHA256
+  `745faa25fbef586836a8de2588e7df0ac949460cd1606fdd6305c93d8635373b`, which Field pins in
+  `builtin_program_artifacts.h`), `SHA256SUMS`, `README.md` and `evidence/*-receipt.json` (public
+  transaction receipts). These are records produced by Field's deployment and covered by the grant.
+- **Build environment files:** `artifacts/upstream-revision.txt`, `artifacts/builder-provenance.txt`
+  and `artifacts/cargo-build-config.toml` describe the build environment, and are covered by the
+  grant.
+- **`artifacts/upstream-Cargo.lock` is third-party.** It is the unmodified `Cargo.lock` of
+  logos-execution-zone at `347821138182b9daf09b5a8472ef003d959f51b2` (byte-identical, SHA256
+  `9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986`), under LEZ's MIT license
+  (§1). It is not covered by the grant.
+
+The build binaries (`.elf`, `.bin`, segments) and the duplicate guest sources listed in
+`SHA256SUMS` are intentionally left out. No wallet files, credentials or keys are included.
+
+### 3c. Compiled bytes (`modules/field_wallet/src/testimonial_reference_bytes.inc`), excluded
 
 This is a byte array of the accepted Testimonial user ELF:
-- SHA256 `dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a`;
-- program `9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg` on zone
-  `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`;
+- program `9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg`;
+- zone `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`;
 - image ID `f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9`.
 
-Field compares on-chain bytes against it. It is **excluded from the blanket grant**, because the
-binary combines Field code with third-party code.
+The binary combines the Field guest (3a) with LEZ guest crates (MIT, Vac), RISC Zero guest runtime
+crates and Rust `core`/`alloc`, so it is **excluded from the blanket grant**.
 
-**What is verified** (from the deployment record, without rebuilding):
-- **Field guest sources:** `programs/testimonial/field_testimonial.rs` (SHA256 `8de4b97b…`) and
-  `programs/testimonial/protocol.rs` (SHA256 `fceaed81…`), both marked
-  `SPDX-License-Identifier: MIT OR Apache-2.0`.
-  - They are committed at Field revision `54e970a33b323b7266d00c1c36382c785b9a93e4` ("implement
-    authorized on-chain publication guest").
-  - That commit is on the Dec 20 candidate history, **not on `main`**.
-  - `programs/testimonial/build-guest.sh` there is the build recipe.
-- **Build context:** official logos-execution-zone `v0.4.1` (`3478211`), example crate
-  `examples/program_deployment/methods/guest`, with the guest sources copied in.
-  - Its `Cargo.lock` (SHA256 `9433401b…`) is byte-identical to the official `Cargo.lock` at
-    `3478211`.
-  - The ELF therefore also contains LEZ guest crates (MIT, Vac, as above) and RISC Zero guest
-    runtime crates and Rust `core`/`alloc`.
-- **Builder:** `risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…`, locally extended with
-  `git` and `ca-certificates` as `r0.1.97.0-field-git` (image `sha256:73cdefe7…`); rustc
-  `1.97.0-dev (e638c6cfe 2026-07-15)`.
-- **Deployment manifest:** SHA256 `745faa25fbef586836a8de2588e7df0ac949460cd1606fdd6305c93d8635373b`.
-  It records the hashes above, the segments and the deployment receipts.
+**Verified, without rebuilding** (`scripts/release/tests/test_testimonial_provenance.py`):
+- **ELF:** the embedded bytes are the recorded user ELF (SHA256
+  `dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a`, 215,668 bytes).
+- **Segments:** split in order, they give the three recorded segment hashes.
+- **Field's pin:** Field records the same zone, program, loader, image, ELF, segment accounts and
+  manifest hash.
+- **Sources and lock:** the tracked guest sources and the Cargo.lock match the manifest.
+- **Builder** (recorded, not re-run):
+  - base image `risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…`, locally extended with
+    `git` and `ca-certificates` as `r0.1.97.0-field-git` (image `sha256:73cdefe7…`);
+  - rustc `1.97.0-dev (e638c6cfe 2026-07-15)`.
+
+This shows the pinned bytecode matches the record. It does **not** show that the sources rebuild to
+it. The deployment record states `independent_reproduction: false`. Until a reproducible rebuild is
+verified, Field's UI says "Pinned bytecode matches", not "Source verified".
 
 **Open:**
-- the licenses of every crate in that `Cargo.lock` that ends up in the ELF (RISC Zero crates and
-  any others), and their required notices;
-- whether to restore `programs/testimonial/` from `54e970a` to `main`, so the corresponding source
-  ships with the bytes;
-- independent third-party reproduction of the ELF.
+- the licenses and required notices of every crate from that `Cargo.lock` that is compiled into the
+  ELF (RISC Zero runtime and others);
+- the rights in the locally extended builder image layer (the base image's license, and the
+  packages added);
+- an independent, reproducible rebuild of the ELF from `programs/testimonial/`.
 
 ## 4. Images (open provenance)
 
