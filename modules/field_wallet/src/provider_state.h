@@ -23,6 +23,7 @@ public:
     {
         store_ = PermissionStore{};
         repository_.reset();
+        quarantined_ = 0;
         status_ = ProviderStateStatus::Uninitialized;
 
         if (persistence_dir.empty())
@@ -39,10 +40,20 @@ public:
             status_ = ProviderStateStatus::Ready;
             break;
 
-        case PermissionLoadStatus::Loaded:
-            store_ = result.store;
+        case PermissionLoadStatus::Loaded: {
+            // Zone-less grants from older state are revoked durably before
+            // the provider opens. If that cannot be saved, the provider stays
+            // closed: an unsaved quarantine must not look like a clean store.
+            PermissionStore candidate = result.store;
+            quarantined_ = candidate.quarantineZonelessGrants();
+            if (quarantined_ > 0 && !repository_->save(candidate)) {
+                status_ = ProviderStateStatus::IoError;
+                break;
+            }
+            store_ = std::move(candidate);
             status_ = ProviderStateStatus::Ready;
             break;
+        }
 
         case PermissionLoadStatus::Invalid:
             status_ = ProviderStateStatus::InvalidStore;
@@ -64,6 +75,12 @@ public:
         return status_;
     }
 
+    // Legacy zone-less grants revoked when this store was opened.
+    std::size_t quarantinedLegacyGrants() const
+    {
+        return quarantined_;
+    }
+
     const PermissionStore& permissions() const
     {
         return store_;
@@ -77,33 +94,6 @@ public:
         PermissionStore candidate = store_;
 
         if (!candidate.put(grant))
-            return false;
-
-        if (!repository_->save(candidate))
-            return false;
-
-        store_ = std::move(candidate);
-        return true;
-    }
-
-    bool grantCapability(
-        const std::string& caller_key,
-        const std::string& account_id,
-        AccountKind account_kind,
-        Capability capability,
-        const std::string& wallet_storage_path = {})
-    {
-        if (!ready() || !repository_.has_value())
-            return false;
-
-        PermissionStore candidate = store_;
-
-        if (!candidate.grantCapability(
-                caller_key,
-                account_id,
-                account_kind,
-                capability,
-                wallet_storage_path))
             return false;
 
         if (!repository_->save(candidate))
@@ -250,6 +240,7 @@ private:
 
     PermissionStore store_;
     std::optional<PermissionRepository> repository_;
+    std::size_t quarantined_ = 0;
 };
 
 } // namespace field

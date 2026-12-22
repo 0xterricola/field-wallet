@@ -417,6 +417,80 @@ private slots:
         QCOMPARE(backend.connectionSnapshotJson(), QString("{}"));
     }
 
+    // Polling: unchanged inventories keep the reviewed snapshot; any material
+    // change, failure or zone change invalidates it.
+    void connectionReviewSurvivesUnchangedPollsOnly() {
+        auto& st = account_test::state;
+        const QString requestId(32, '2');
+        const auto listWith = [&](QJsonArray capabilities) {
+            return account_test::encode({{"ok", true}, {"requests", QJsonArray{
+                QJsonObject{{"requestId", requestId}, {"moduleName", "testimonial"},
+                            {"moduleInstance", ""}, {"capabilities", capabilities}}}}});
+        };
+        const auto appsIn = [&](const QString& zone) {
+            return account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
+                {"zoneId", zone}, {"apps", QJsonArray{}}});
+        };
+        st.connectionListReply = listWith({"account.identity.read", "public_program.propose"});
+        st.connectedAppsReply = appsIn(QString(64, 'c'));
+        st.connectionApprovals = 0;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshConnections();
+        const QString reviewed = backend.connectionSnapshotJson();
+        QVERIFY(snapshotOf(backend).value("ok").toBool());
+        int changes = 0;
+        QObject::connect(&backend, &FieldWalletBackend::connectionSnapshotJsonChanged,
+                         [&changes] { ++changes; });
+        // Two unchanged polls: same text, no change signal.
+        backend.refreshConnections();
+        backend.refreshConnections();
+        QCOMPARE(backend.connectionSnapshotJson(), reviewed);
+        QCOMPARE(changes, 0);
+
+        // Changed scopes: a new generation; the earlier review is stale.
+        st.connectionListReply = listWith({"account.identity.read"});
+        backend.refreshConnections();
+        QVERIFY(backend.connectionSnapshotJson() != reviewed);
+        backend.approveConnection(reviewed, requestId, publicId, "public");
+        QCOMPARE(st.connectionApprovals, 0);
+        QCOMPARE(backend.connectionError(), QString("connection_review_stale"));
+
+        // Back to the original contents: still a new generation, never the
+        // old reviewed text.
+        st.connectionListReply = listWith({"account.identity.read", "public_program.propose"});
+        backend.refreshConnections();
+        QVERIFY(backend.connectionSnapshotJson() != reviewed);
+        const QString second = backend.connectionSnapshotJson();
+
+        // A failed refresh clears the view; identical contents afterwards
+        // get a new generation too.
+        st.connectedAppsReply = account_test::encode({{"ok", false}, {"code", "wallet_not_ready"}});
+        backend.refreshConnections();
+        QCOMPARE(backend.connectionSnapshotJson(), QString("{}"));
+        st.connectedAppsReply = appsIn(QString(64, 'c'));
+        backend.refreshConnections();
+        QVERIFY(backend.connectionSnapshotJson() != second);
+        QVERIFY(backend.connectionSnapshotJson() != QString("{}"));
+        const QString third = backend.connectionSnapshotJson();
+
+        // Zone change: new generation, the earlier review is stale.
+        st.connectedAppsReply = appsIn(QString(64, 'd'));
+        backend.refreshConnections();
+        QVERIFY(backend.connectionSnapshotJson() != third);
+        backend.approveConnection(third, requestId, publicId, "public");
+        QCOMPARE(st.connectionApprovals, 0);
+
+        // The current, unchanged snapshot still approves (core revalidates).
+        const QString current = backend.connectionSnapshotJson();
+        backend.refreshConnections();
+        QCOMPARE(backend.connectionSnapshotJson(), current);
+        backend.approveConnection(current, requestId, publicId, "public");
+        QCOMPARE(st.connectionApprovals, 1);
+        st.connectionListReply.clear();
+        st.connectedAppsReply.clear();
+    }
+
     void connectionDisconnectUsesTheReviewedScopeAndZone() {
         auto& st = account_test::state;
         st.connectedAppsReply = account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
@@ -446,21 +520,65 @@ private slots:
         QCOMPARE(backend.connectionError(), QString("wallet_not_ready"));
     }
 
-    void testimonialSourceCheckIsReadOnlyAndCorrelated() {
+    void programSourceCheckIsReadOnlyAndCorrelated() {
         auto& st = account_test::state;
         FieldWalletBackend backend;
         backend.refreshWallet();
         const QString program = "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779";
-        st.testimonialSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
+        st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
             {"programId", program}, {"zoneId", QString(64, 'c')},
             {"artifactStatus", "artifact_match_immutable"}, {"executionAuthorized", false},
             {"publicationBlocker", "official_core_actor_authorization_unavailable"},
-            {"effect", QJsonObject{{"text", "Great wallet"}, {"username", QJsonValue()}}}});
+            {"effectPreview", QJsonObject{{"kind", "raw_instruction"},
+                {"instructionHex", "0a0b"}, {"instructionBytes", 2},
+                {"adapter", "testimonial_v1_reference"}, {"decodeStatus", "decoded"},
+                {"decoded", QJsonObject{{"kind", "testimonial_publication"},
+                    {"text", "Great wallet"}, {"username", QJsonValue()}}}}}});
         backend.verifyApprovalProgramSource("7", program, QString(64, 'c'));
         auto shown = QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
         QCOMPARE(shown.value("ok").toBool(), true);
         QCOMPARE(shown.value("artifactStatus").toString(), QString("artifact_match_immutable"));
-        QCOMPARE(shown.value("effectPreview").toObject().value("text").toString(), QString("Great wallet"));
+        auto preview = shown.value("effectPreview").toObject();
+        QCOMPARE(preview.value("instructionHex").toString(), QString("0a0b"));
+        QCOMPARE(preview.value("adapter").toString(), QString("testimonial_v1_reference"));
+        QCOMPARE(preview.value("decoded").toObject().value("text").toString(), QString("Great wallet"));
+        // Any program: the raw bytes pass through generically; a decoded effect
+        // only with an adapter, and a malformed preview is dropped, never guessed.
+        const QString other(64, '7');
+        const auto withPreview = [&](QJsonObject p) {
+            st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 9},
+                {"programId", other}, {"zoneId", QString(64, 'c')},
+                {"artifactStatus", "no_pinned_artifact"}, {"executionAuthorized", false},
+                {"effectPreview", p}});
+            backend.verifyApprovalProgramSource("9", other, QString(64, 'c'));
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        };
+        const QJsonObject raw{{"kind", "raw_instruction"}, {"instructionHex", "0122"},
+            {"instructionBytes", 2}, {"adapter", QJsonValue()}, {"decodeStatus", "no_adapter"},
+            {"decoded", QJsonValue()}};
+        shown = withPreview(raw);
+        QCOMPARE(shown.value("ok").toBool(), true);
+        QCOMPARE(shown.value("artifactStatus").toString(), QString("no_pinned_artifact"));
+        QCOMPARE(shown.value("effectPreview").toObject(), raw);
+        auto smuggled = raw;   // a decoded effect without an adapter is dropped
+        smuggled.insert("decoded", QJsonObject{{"kind", "testimonial_publication"}, {"text", "x"}});
+        smuggled.insert("decodeStatus", "decoded");
+        QVERIFY(!withPreview(smuggled).contains("effectPreview"));
+        auto badHex = raw;
+        badHex.insert("instructionHex", "01ZZ");
+        QVERIFY(!withPreview(badHex).contains("effectPreview"));
+        auto wrongLength = raw;
+        wrongLength.insert("instructionBytes", 3);
+        QVERIFY(!withPreview(wrongLength).contains("effectPreview"));
+        auto upper = raw;
+        upper.insert("instructionHex", "01AA");
+        QVERIFY(!withPreview(upper).contains("effectPreview"));
+        auto undecodable = raw;
+        undecodable.insert("adapter", "testimonial_v1_reference");
+        undecodable.insert("decodeStatus", "undecodable");
+        preview = withPreview(undecodable).value("effectPreview").toObject();
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("undecodable"));
+        QVERIFY(preview.value("decoded").isNull());
         QCOMPARE(shown.value("executionAuthorized").toBool(true), false);
         QVERIFY(!shown.contains("registry"));
         // Registry evidence passes through beside artifactStatus only with a known
@@ -468,7 +586,7 @@ private slots:
         const QJsonObject registry{{"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
             {"claim", QJsonObject{{"sourceRepo", "https://github.com/0xterricola/field-wallet"}}}};
         const auto withRegistry = [&](QJsonObject r) {
-            st.testimonialSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
+            st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
                 {"programId", program}, {"zoneId", QString(64, 'c')},
                 {"artifactStatus", "artifact_mismatch"}, {"executionAuthorized", false},
                 {"registry", r}});
@@ -488,7 +606,7 @@ private slots:
         const QJsonObject recorded{{"status", "recorded_match"}, {"localRebuild", false},
             {"userElfSha256", "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a"}};
         const auto withRebuild = [&](QJsonObject r) {
-            st.testimonialSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
+            st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
                 {"programId", program}, {"zoneId", QString(64, 'c')},
                 {"artifactStatus", "artifact_mismatch"}, {"executionAuthorized", false},
                 {"sourceRebuild", r}});
@@ -751,6 +869,54 @@ private slots:
         QCOMPARE(QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object()
                      .value("kind").toString(),
                  QString("public_to_owned_private_native_transfer"));
+    }
+
+    // An app's transfer proposal reviewed in Send: adopted with exactly the
+    // reviewed terms, verified like any prepared Send, then reviewed with the
+    // user's maximum (never the signing preview). Refusals are explained.
+    void appTransferIsAdoptedIntoTheReviewedSend() {
+        auto& st = account_test::state;
+        st.adoptions = 0;
+        st.adoptionReply.clear();
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const int preparesBefore = st.sendPrepares;
+        backend.adoptProviderTransfer("17", publicId, QString(64, 'd'), "1000");
+        QCOMPARE(st.adoptions, 1);
+        QCOMPARE(st.lastAdoptionSource, qulonglong(17));
+        QCOMPARE(st.sendPrepares, preparesBefore);   // never the wallet's own prepare
+        QCOMPARE(st.sendRecipient, QString(64, 'd'));
+        QCOMPARE(st.sendAmount, QString("e8030000000000000000000000000000"));
+        account_test::finishSendStatus();
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(), QString("public_native_transfer"));
+        QCOMPARE(prepared.value("sourceRequestId").toString(), QString("17"));
+        QCOMPARE(prepared.value("requestId").toString(), QString("42"));
+        backend.reviewWalletSend(42);
+        QCOMPARE(st.signingReviews, 0);
+
+        // A refusal from Field Core is named; nothing is prepared.
+        FieldWalletBackend refused;
+        refused.refreshWallet();
+        st.adoptionReply = account_test::encode({{"ok", false}, {"code", "app_authority_revoked"}});
+        refused.adoptProviderTransfer("18", publicId, QString(64, 'd'), "1000");
+        QVERIFY(refused.sendPreparedJson().isEmpty());
+        QVERIFY(refused.sendError().contains("no longer has permission"));
+        // An answer for another proposal is not accepted.
+        FieldWalletBackend other;
+        other.refreshWallet();
+        st.adoptionReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"sourceRequestId", 99}});
+        other.adoptProviderTransfer("18", publicId, QString(64, 'd'), "1000");
+        QVERIFY(other.sendPreparedJson().isEmpty());
+        // Invalid request IDs never reach the core.
+        const int adoptions = st.adoptions;
+        FieldWalletBackend invalid;
+        invalid.refreshWallet();
+        invalid.adoptProviderTransfer("0", publicId, QString(64, 'd'), "1000");
+        invalid.adoptProviderTransfer("x", publicId, QString(64, 'd'), "1000");
+        QCOMPARE(st.adoptions, adoptions);
+        st.adoptionReply.clear();
     }
 
     void publicSendReviewNeverUsesTheSigningPreview() {

@@ -36,14 +36,14 @@ struct Wallet {
     std::string provider_get_connection_status(const std::string&, CallError*) { return reply("status", status); }
     std::string provider_get_accounts(CallError*) { return reply("accounts", accounts); }
     std::string provider_get_balance(const std::string&, CallError*) { return reply("balance", balance); }
-    std::string provider_propose_testimonial(const std::string&, const std::string&, const std::string&,
-                                             const std::string&, CallError*) { return reply("testimonial", "{}"); }
+    std::string provider_propose_program_call(const std::string&, const std::string&, const std::string&,
+                                              const std::string&, CallError*) { return reply("program_call", "{}"); }
     std::string provider_get_transaction_status(const std::string&, CallError*) { return reply("tx", "{}"); }
-    std::string provider_get_my_pending_testimonial(CallError*) { return reply("pending", "{}"); }
-    std::string provider_propose_public_transfer(const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
-    std::string provider_propose_public_to_private_transfer(const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
-    std::string provider_propose_private_to_public_transfer(const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
-    std::string provider_propose_private_to_private_transfer(const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
+    std::string provider_get_my_pending_program_call(const std::string&, CallError*) { return reply("pending", "{}"); }
+    std::string provider_propose_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
+    std::string provider_propose_public_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
+    std::string provider_propose_private_to_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
+    std::string provider_propose_private_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
 };
 struct Modules { Wallet field_wallet; };
 } // namespace
@@ -83,8 +83,8 @@ int main()
 
     bool touchedOther = false;
     for (const auto& m : w.methods)
-        touchedOther = touchedOther || m == "testimonial" || m == "transfer" || m == "capability";
-    check(!touchedOther, "never calls Testimonial, transfer or legacy capability endpoints");
+        touchedOther = touchedOther || m == "program_call" || m == "transfer" || m == "capability";
+    check(!touchedOther, "never calls program call, transfer or legacy capability endpoints");
 
     // A rejected connection returns to Idle.
     BalanceReaderFlow second(client);

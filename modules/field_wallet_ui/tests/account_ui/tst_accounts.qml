@@ -163,6 +163,8 @@ Item {
         }
         property var prepareCalls: []
         function prepareWalletSend(a, r, amount) { prepareCalls = prepareCalls.concat([[a, r, "", amount]]) }
+        property var adoptCalls: []
+        function adoptProviderTransfer(id, a, r, amount) { adoptCalls = adoptCalls.concat([[id, a, r, amount]]) }
         function prepareWalletSendWithInitialKey(a, r, k, amount) { prepareCalls = prepareCalls.concat([[a, r, k, amount]]) }
         property var recipientRequests: []
         function refreshRecipientReadiness(r) { recipientRequests = recipientRequests.concat([r]) }
@@ -604,6 +606,39 @@ Item {
             compare(fakeBackend.lastConnectionArguments[1], reviewed)
             compare(fakeBackend.lastConnectionArguments[2], "ExistingApp")
             compare(fakeBackend.lastConnectionArguments[3], "instance|2")
+        }
+
+        // Background polls that find the same inventory (the backend keeps the
+        // same snapshot text) leave the request review and the chosen account
+        // in place; a changed snapshot (scopes) still clears it.
+        function test_connectionUnchangedPollsKeepRequestReviewAndAccount() {
+            var panel = openConnectionTestPanel()
+            panel.reviewRequest(panel.requests[0])
+            findChild(panel, "chooseConnectionAccountButton").clicked()
+            var account = panel.selectedAccount
+            verify(account !== "")
+            var reviewed = panel.reviewedSnapshot
+            var approve = findChild(panel, "approveConnectionButton")
+            tryCompare(approve, "enabled", true)
+            for (var poll = 0; poll < 2; ++poll) {
+                fakeBackend.connectionBusy = true
+                compare(approve.enabled, false)
+                fakeBackend.connectionSnapshotJson = reviewed   // same text: no change
+                fakeBackend.connectionBusy = false
+                wait(20)
+                compare(panel.reviewAction, "request")
+                compare(panel.reviewedSnapshot, reviewed)
+                compare(panel.selectedAccount, account)
+                tryCompare(approve, "enabled", true)
+            }
+            var changed = JSON.parse(reviewed)
+            changed.requests[0].capabilities = ["account.identity.read"]
+            changed.generation = "2"
+            fakeBackend.connectionSnapshotJson = JSON.stringify(changed)
+            tryCompare(panel, "reviewedSnapshot", "")
+            compare(panel.selectedAccount, "")
+            verify(!approve.enabled)
+            compare(fakeBackend.connectionActionCount, 0)
         }
 
         function test_connectionChangedInventoryClearsReview() {
@@ -2149,8 +2184,10 @@ Item {
             fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true,
                 requestId: "61", programId: program, zoneId: zone,
                 artifactStatus: "artifact_match_immutable", executionAuthorized: false,
-                effectPreview: {kind: "testimonial_publication", text: "From the app, a longer post that wraps over several lines in the request dialog.",
-                                username: "terricola"}})
+                effectPreview: {kind: "raw_instruction", instructionHex: "00".repeat(60), instructionBytes: 60,
+                                adapter: "testimonial_v1_reference", decodeStatus: "decoded",
+                                decoded: {kind: "testimonial_publication", text: "From the app, a longer post that wraps over several lines in the request dialog.",
+                                username: "terricola"}}})
             tryVerify(function() { return source.text.indexOf("Pinned bytecode matches") === 0 })
             compare(findChild(view, "programSourceVerificationLabel").text, "Pinned bytecode matches · Immutable")
             compare(findChild(view, "testimonialEffectText").text,
@@ -2271,7 +2308,9 @@ Item {
         function verifiedPreview(id, zone, text) {
             return JSON.stringify({ok: true, requestId: id, programId: kTestimonialProgram,
                 zoneId: zone, artifactStatus: "artifact_match_immutable", executionAuthorized: false,
-                effectPreview: {kind: "testimonial_publication", text: text, username: null}})
+                effectPreview: {kind: "raw_instruction", instructionHex: "00".repeat(60), instructionBytes: 60,
+                    adapter: "testimonial_v1_reference", decodeStatus: "decoded",
+                    decoded: {kind: "testimonial_publication", text: text, username: null}}})
         }
         function appReview(id, zone, payer, text, cap) {
             return JSON.stringify({ok: true, origin: "app", requestId: id, programId: kTestimonialProgram,
@@ -2628,13 +2667,23 @@ Item {
             // A post preview belongs to the Testimonial program only: a
             // generic program never shows one, whatever the core returns.
             var effectText = findChild(view, "testimonialEffectText")
+            var rawText = findChild(view, "programInstructionPreviewText")
             result.effectPreview = {
-                kind: "testimonial_publication",
-                text: "<b>literal testimonial</b>",
-                username: "<i>alice</i>"
+                kind: "raw_instruction",
+                instructionHex: "0a0b",
+                instructionBytes: 2,
+                adapter: "testimonial_v1_reference",
+                decodeStatus: "decoded",
+                decoded: {kind: "testimonial_publication",
+                    text: "<b>literal testimonial</b>", username: "<i>alice</i>"}
             }
             fakeBackend.approvalProgramVerificationJson = JSON.stringify(result)
             wait(50)
+            // The generic program shows its raw bytes, never the decoded claim.
+            tryCompare(rawText, "visible", true)
+            compare(rawText.text, "Instruction  2 bytes · not decoded\n0a0b")
+            compare(rawText.textFormat, Text.PlainText)
+            verify(rawText.text.indexOf("literal testimonial") < 0)
             verify(!effectText.visible || !findChild(view, "testimonialApprovalSections").visible)
             verify(!findChild(view, "testimonialApprovalSections").visible)
             compare(effectText.textFormat, TextEdit.PlainText)
@@ -2726,6 +2775,77 @@ Item {
             tryVerify(function() {
                 return !view.approvalVisible
             })
+        }
+
+        // An app's transfer proposal: "Review in Send" opens Send with the
+        // proposal's exact recipient and amount, fixed; Continue adopts it
+        // (never the wallet's own prepare). Only from the requested account,
+        // and only when Field marks it adoptable.
+        function test_appTransferIsReviewedInSendFromTheRequestedAccount() {
+            var zone = "ab".repeat(32)
+            var previousAccount = fakeBackend.accountId
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: zone})
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var payer = "11".repeat(32)
+            var a = {requestId: "77", accountId: payer, zoneId: zone, adoptable: true,
+                destinationAccountId: sendRecipientId, amountLe16Hex: "e8030000000000000000000000000000",
+                type: "public_native_transfer", accountKind: "public", moduleName: "shop", moduleInstance: ""}
+            try {
+                fakeBackend.adoptCalls = []
+                fakeBackend.prepareCalls = []
+                fakeBackend.approvalTransactionsJson = JSON.stringify([a])
+                var pending = findChild(view, "pendingProviderApprovalButton")
+                tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                tryVerify(function() { return view.approvalVisible })
+                var button = findChild(view, "approvalReviewInSendButton")
+                var hint = findChild(view, "approvalReviewInSendHint")
+                // Another account is selected: switch first.
+                tryCompare(button, "visible", true)
+                verify(!button.enabled)
+                compare(hint.text, "Switch to the requested account to review and send this request.")
+                fakeBackend.accountId = payer
+                tryCompare(button, "enabled", true)
+                mouseClick(button)
+                var send = findChild(view, "sendDialog")
+                tryCompare(send, "opened", true)
+                verify(!view.approvalVisible)
+                compare(send.adoptedFromRequest, "77")
+                compare(findChild(view, "sendAdoptedFromApp").text,
+                        "Requested by shop. You review and send it; the app cannot.")
+                var recipient = findChild(view, "sendRecipientField")
+                var amount = findChild(view, "sendAmountField")
+                compare(recipient.text, sendRecipientAddress)
+                verify(recipient.readOnly && amount.readOnly)
+                compare(send.amountBaseUnits, "1000")
+                clickSendAction(findChild(view, "sendPrepareButton"))
+                compare(fakeBackend.prepareCalls.length, 0)
+                compare(fakeBackend.adoptCalls.length, 1)
+                compare(fakeBackend.adoptCalls[0], ["77", payer, sendRecipientId, "1000"])
+                compare(fakeBackend.walletExecutes, 0)
+                send.close()
+                tryCompare(send, "opened", false)
+                compare(send.adoptedFromRequest, "")
+                verify(!recipient.readOnly)
+
+                // Not adoptable (another zone or signer): explained, no button.
+                a.adoptable = false
+                a.requestId = "78"
+                fakeBackend.approvalTransactionsJson = JSON.stringify([a])
+                tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                tryVerify(function() { return view.approvalVisible })
+                tryCompare(button, "visible", false)
+                compare(hint.text, "This request cannot be sent: it was made for another network zone or signer.")
+                verify(!view.reviewAppTransferInSend())
+                compare(fakeBackend.adoptCalls.length, 1)
+                findChild(view, "approvalLaterButton").clicked()
+            } finally {
+                fakeBackend.accountId = previousAccount
+                fakeBackend.approvalTransactionsJson = "[]"
+            }
         }
 
         function test_providerReviewIsBoundAndDiscardedWhenDismissed() {
@@ -2867,14 +2987,16 @@ Item {
             tryVerify(inViewport, 3000, "Send action left viewport: " + action.objectName)
             var executes = fakeBackend.walletExecutes
             var reviews = fakeBackend.reviews
-            var prepares = fakeBackend.prepareCalls.length
+            var prepares = fakeBackend.prepareCalls.length + fakeBackend.adoptCalls.length
             mouseClick(action, action.width / 2, action.height / 2)
             if (action.objectName === "sendConfirmButton")
                 tryCompare(fakeBackend, "walletExecutes", executes + 1)
             else if (action.objectName === "sendReviewFeeButton")
                 tryCompare(fakeBackend, "reviews", reviews + 1)
             else if (action.objectName === "sendPrepareButton")
-                tryVerify(function() { return fakeBackend.prepareCalls.length === prepares + 1 })
+                tryVerify(function() {
+                    return fakeBackend.prepareCalls.length + fakeBackend.adoptCalls.length === prepares + 1
+                })
         }
 
         function publicReview(maximum) {
@@ -3091,6 +3213,50 @@ Item {
                 fakeBackend.sendPendingTransactionsJson = originalPending
                 fakeBackend.accountsJson = originalAccounts
                 send.close()
+            }
+        }
+
+        // Base58, Public/<Base58> and hex recipients all reach the backend as
+        // the same canonical hex ID; invalid text never prepares anything.
+        function test_sendPassesCanonicalRecipientForEveryAddressForm() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var send = findChild(view, "sendDialog")
+            var forms = [sendRecipientAddress, "Public/" + sendRecipientAddress,
+                         sendRecipientId, sendRecipientId.toUpperCase(),
+                         "  " + sendRecipientAddress + "  "]
+            for (var i = 0; i < forms.length; ++i) {
+                fakeBackend.prepareCalls = []
+                fakeBackend.sendPreparedJson = ""
+                send.accountId = fakeBackend.accountId
+                send.accountKind = "public"
+                send.open()
+                findChild(view, "sendRecipientField").text = forms[i]
+                findChild(view, "sendAmountField").text = "0.001"
+                compare(send.recipientAccountId, sendRecipientId, forms[i])
+                clickSendAction(findChild(view, "sendPrepareButton"))
+                compare(fakeBackend.prepareCalls.length, 1, forms[i])
+                compare(fakeBackend.prepareCalls[0][1], sendRecipientId, forms[i])
+                compare(fakeBackend.walletExecutes, 0)
+                send.close()
+                tryCompare(send, "opened", false)
+            }
+            var invalid = [sendRecipientAddress.slice(0, -1) + "0", "Public/" + sendRecipientId,
+                           sendRecipientId.slice(1), "zz".repeat(32), ""]
+            for (var j = 0; j < invalid.length; ++j) {
+                fakeBackend.prepareCalls = []
+                send.accountId = fakeBackend.accountId
+                send.accountKind = "public"
+                send.open()
+                findChild(view, "sendRecipientField").text = invalid[j]
+                findChild(view, "sendAmountField").text = "0.001"
+                compare(send.recipientAccountId.length === 64 && send.recipientAccountId === sendRecipientId, false, invalid[j])
+                var next = findChild(view, "sendPrepareButton")
+                if (!send.recipientValid)
+                    verify(!next.enabled, invalid[j])
+                compare(fakeBackend.prepareCalls.length, 0, invalid[j])
+                send.close()
+                tryCompare(send, "opened", false)
             }
         }
 

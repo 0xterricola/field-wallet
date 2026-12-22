@@ -146,8 +146,6 @@ class FieldWalletBackend
     // zone, as compact JSON {"walletScope","zoneId","apps":[{"moduleName",
     // "moduleInstance","grants":[{"accountId","accountKind","capabilities"}]}]}.
     // Cleared on every wallet or account change.
-    PROP(QString testimonialSourceJson READONLY)
-    PROP(bool testimonialSourceBusy READONLY)
 
     SLOT(QString ping())
     SLOT(void refreshWallet())
@@ -209,6 +207,8 @@ class FieldWalletBackend
         QString sender,
         QString recipient,
         QString amountBaseUnits))
+    SLOT(void adoptProviderTransfer(QString requestId, QString sender,
+        QString recipient, QString amountBaseUnits))
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
@@ -232,7 +232,6 @@ class FieldWalletBackend
     SLOT(void rejectConnection(QString reviewedSnapshot, QString requestId))
     // Revokes every grant the app holds in the listed wallet and zone.
     SLOT(void disconnectApp(QString reviewedSnapshot, QString moduleName, QString moduleInstance))
-    SLOT(void verifyTestimonialSource(qulonglong requestId))
     SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(QString requestId))
     SLOT(void executeTransaction(QString requestId, QString confirmationToken))

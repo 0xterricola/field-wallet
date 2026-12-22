@@ -21,7 +21,10 @@ inline std::optional<PermissionGrant> authorizedGrant(
     const std::string& wallet_storage_path = {},
     const std::string& zone_id = {})
 {
-    if (wallet_storage_path.empty() ||
+    // Every provider grant is bound to the wallet's verified zone. A grant
+    // with no zone (legacy state) never authorizes anything, and a caller
+    // that names no verified zone gets nothing.
+    if (wallet_storage_path.empty() || !validPermissionZone(zone_id) ||
         !isDappCallerEligible(caller))
         return std::nullopt;
 
@@ -33,7 +36,7 @@ inline std::optional<PermissionGrant> authorizedGrant(
     const auto grant = store.find(*key, account_id,
                                   wallet_storage_path, zone_id);
 
-    if (!grant.has_value())
+    if (!grant.has_value() || grant->zone_id != zone_id)
         return std::nullopt;
 
     if (!grant->allows(capability))
@@ -51,7 +54,7 @@ inline std::vector<PermissionGrant> authorizedGrants(
 {
     std::vector<PermissionGrant> result;
 
-    if (wallet_storage_path.empty() ||
+    if (wallet_storage_path.empty() || !validPermissionZone(zone_id) ||
         !isDappCallerEligible(caller))
         return result;
 

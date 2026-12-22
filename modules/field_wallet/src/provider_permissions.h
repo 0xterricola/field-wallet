@@ -20,10 +20,11 @@ enum class Capability {
 
 // The scopes an app may request in one connection: least privilege, chosen
 // by the app and approved by the user for one public account. Identity is
-// always included (the other scopes name that account); balance reads and
-// public program proposals are each optional and independent. Native transfer
-// proposals are not connection scopes. Execution of app transfers is not
-// offered in this release, and Testimonial publication stays disabled.
+// always included (the other scopes name that account); balance reads,
+// native transfer proposals and public program proposals are each optional
+// and independent. A transfer proposal never executes by itself: the wallet
+// user adopts it into a reviewed Send (app_transfer_authority.h). Program
+// calls stay review-only on official Core 0.8.1.
 inline bool connectionCapabilitiesAllowed(const std::set<Capability>& capabilities)
 {
     if (!capabilities.contains(Capability::AccountIdentityRead))
@@ -32,6 +33,7 @@ inline bool connectionCapabilitiesAllowed(const std::set<Capability>& capabiliti
         switch (capability) {
         case Capability::AccountIdentityRead:
         case Capability::AccountBalanceRead:
+        case Capability::TransactionPropose:
         case Capability::PublicProgramPropose:
             break;
         default:

@@ -69,7 +69,8 @@ int main()
     for (const auto& [route, method] : routes) {
         const auto result = encodeNativeTransfer({
             route, sender, recipient,
-            "340282366920938463463374607431768211455"
+            "340282366920938463463374607431768211455",
+            std::string(64, 'e')
         });
 
         const auto* wire =
@@ -81,6 +82,7 @@ int main()
         check(wire->recipient == recipient, "recipient preserved");
         check(wire->amountLe16Hex == std::string(32, 'f'),
               "full-width amount preserved");
+        check(wire->zoneId == std::string(64, 'e'), "zone preserved");
     }
 
     for (const auto invalid : {
@@ -88,7 +90,7 @@ int main()
              "340282366920938463463374607431768211456"}) {
         const auto result = encodeNativeTransfer({
             TransferRoute::PublicToPublic,
-            sender, recipient, invalid
+            sender, recipient, invalid, std::string(64, 'e')
         });
 
         const auto* error = std::get_if<Error>(&result);
@@ -100,23 +102,30 @@ int main()
     check(std::holds_alternative<Error>(
               encodeNativeTransfer({
                   static_cast<TransferRoute>(999),
-                  sender, recipient, "1"
+                  sender, recipient, "1", std::string(64, 'e')
               })),
           "unknown transfer route refused");
 
     check(std::holds_alternative<Error>(
               encodeNativeTransfer({
                   TransferRoute::PublicToPublic,
-                  "invalid", recipient, "1"
+                  "invalid", recipient, "1", std::string(64, 'e')
               })),
           "invalid sender refused");
 
     check(std::holds_alternative<Error>(
               encodeNativeTransfer({
                   TransferRoute::PublicToPublic,
-                  sender, "invalid", "1"
+                  sender, "invalid", "1", std::string(64, 'e')
               })),
           "invalid recipient refused");
+
+    for (const auto& zone : {std::string(), std::string(64, 'E'), std::string(63, 'e'),
+                            std::string(64, 'g')})
+        check(std::holds_alternative<Error>(
+                  encodeNativeTransfer({TransferRoute::PublicToPublic,
+                                        sender, recipient, "1", zone})),
+              "missing or noncanonical zone refused");
 
     check(TransactionStatus::Included !=
           TransactionStatus::Succeeded,

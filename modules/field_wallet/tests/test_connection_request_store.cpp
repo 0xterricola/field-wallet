@@ -243,6 +243,8 @@ struct ConnectionPermissionFixture {
     }
 };
 
+const std::string kZ(64, 'a');
+
 } // namespace
 
 LOGOS_TEST(connection_permission_reapproval_drops_revoked_authority)
@@ -277,20 +279,20 @@ LOGOS_TEST(connection_permission_replacement_is_exact)
         "app", "account", AccountKind::Public,
         {Capability::AccountIdentityRead,
          Capability::TransactionPropose},
-        "wallet"));
+        "wallet", kZ));
 
     LOGOS_ASSERT_TRUE(store.replaceCapabilities(
         "app", "account", AccountKind::Public,
         {Capability::AccountIdentityRead},
-        "wallet"));
+        "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.allows(
         "app", "account",
-        Capability::TransactionPropose, "wallet"));
+        Capability::TransactionPropose, "wallet", kZ));
 
     LOGOS_ASSERT_TRUE(store.allows(
         "app", "account",
-        Capability::AccountIdentityRead, "wallet"));
+        Capability::AccountIdentityRead, "wallet", kZ));
 }
 
 LOGOS_TEST(connection_permission_rejects_invalid_replacement)
@@ -299,31 +301,36 @@ LOGOS_TEST(connection_permission_rejects_invalid_replacement)
 
     LOGOS_ASSERT_TRUE(store.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {Capability::AccountIdentityRead}, "wallet"));
+        {Capability::AccountIdentityRead}, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.replaceCapabilities(
         "app", "account", AccountKind::Private,
-        {Capability::TransactionPropose}, "wallet"));
+        {Capability::TransactionPropose}, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {}, "wallet"));
+        {}, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {static_cast<Capability>(999)}, "wallet"));
+        {static_cast<Capability>(999)}, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {Capability::TransactionPropose}, ""));
+        {Capability::TransactionPropose}, "", kZ));
+
+    // A grant with no verified zone is never created.
+    LOGOS_ASSERT_FALSE(store.replaceCapabilities(
+        "app", "other", AccountKind::Public,
+        {Capability::AccountIdentityRead}, "wallet"));
 
     LOGOS_ASSERT_TRUE(store.allows(
         "app", "account",
-        Capability::AccountIdentityRead, "wallet"));
+        Capability::AccountIdentityRead, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(store.allows(
         "app", "account",
-        Capability::TransactionPropose, "wallet"));
+        Capability::TransactionPropose, "wallet", kZ));
 }
 
 LOGOS_TEST(connection_permission_set_survives_restart)
@@ -337,7 +344,7 @@ LOGOS_TEST(connection_permission_set_survives_restart)
         "app", "account", AccountKind::Public,
         {Capability::AccountIdentityRead,
          Capability::AccountBalanceRead},
-        "wallet"));
+        "wallet", kZ));
 
     ProviderState reopened;
     reopened.initialize(fixture.path);
@@ -346,11 +353,11 @@ LOGOS_TEST(connection_permission_set_survives_restart)
 
     LOGOS_ASSERT_TRUE(reopened.permissions().allows(
         "app", "account",
-        Capability::AccountIdentityRead, "wallet"));
+        Capability::AccountIdentityRead, "wallet", kZ));
 
     LOGOS_ASSERT_TRUE(reopened.permissions().allows(
         "app", "account",
-        Capability::AccountBalanceRead, "wallet"));
+        Capability::AccountBalanceRead, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(reopened.permissions().allows(
         "app", "account",
@@ -358,7 +365,7 @@ LOGOS_TEST(connection_permission_set_survives_restart)
 
     LOGOS_ASSERT_FALSE(reopened.permissions().allows(
         "other-app", "account",
-        Capability::AccountBalanceRead, "wallet"));
+        Capability::AccountBalanceRead, "wallet", kZ));
 }
 
 LOGOS_TEST(connection_permission_persistence_failure_closes_provider)
@@ -370,7 +377,7 @@ LOGOS_TEST(connection_permission_persistence_failure_closes_provider)
 
     LOGOS_ASSERT_TRUE(state.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {Capability::AccountIdentityRead}, "wallet"));
+        {Capability::AccountIdentityRead}, "wallet", kZ));
 
     const auto target = fixture.path / "permissions.json";
 
@@ -379,13 +386,13 @@ LOGOS_TEST(connection_permission_persistence_failure_closes_provider)
 
     LOGOS_ASSERT_FALSE(state.replaceCapabilities(
         "app", "account", AccountKind::Public,
-        {Capability::TransactionPropose}, "wallet"));
+        {Capability::TransactionPropose}, "wallet", kZ));
 
     LOGOS_ASSERT_FALSE(state.ready());
 
     LOGOS_ASSERT_FALSE(state.permissions().allows(
         "app", "account",
-        Capability::TransactionPropose, "wallet"));
+        Capability::TransactionPropose, "wallet", kZ));
 }
 
 LOGOS_TEST(connection_request_generation_rejects_stale_creation)
@@ -476,7 +483,7 @@ LOGOS_TEST(connection_permission_legacy_zone_is_not_inferred)
 
     LOGOS_ASSERT_TRUE(store.replaceCapabilities(
         *key, "account", AccountKind::Public,
-        {Capability::AccountIdentityRead}, "wallet"));
+        {Capability::AccountIdentityRead}, "wallet", kZ));
 
     auto legacy = permissionStoreToJson(store);
     legacy["schemaVersion"] = 2;
@@ -495,6 +502,12 @@ LOGOS_TEST(connection_permission_legacy_zone_is_not_inferred)
         caller, *migrated,
         Capability::AccountIdentityRead,
         "wallet", std::string(64, 'a')).empty());
+
+    // Nor by naming no zone: zone-less access is never authorized.
+    LOGOS_ASSERT_FALSE(authorizedGrant(caller, *migrated, "account",
+        Capability::AccountIdentityRead, "wallet").has_value());
+    LOGOS_ASSERT_TRUE(authorizedGrants(caller, *migrated,
+        Capability::AccountIdentityRead, "wallet").empty());
 }
 
 LOGOS_TEST(connection_permission_rejects_invalid_zone)
@@ -593,14 +606,18 @@ LOGOS_TEST(connection_scopes_are_least_privilege_and_identity_based)
              {C::AccountIdentityRead},
              {C::AccountIdentityRead, C::AccountBalanceRead},
              {C::AccountIdentityRead, C::PublicProgramPropose},
-             {C::AccountIdentityRead, C::AccountBalanceRead, C::PublicProgramPropose}})
+             {C::AccountIdentityRead, C::AccountBalanceRead, C::PublicProgramPropose},
+             // Native transfer proposals: an explicit, separate scope. It
+             // lets the app propose; the wallet reviews and executes.
+             {C::AccountIdentityRead, C::TransactionPropose},
+             {C::AccountIdentityRead, C::AccountBalanceRead, C::TransactionPropose}})
         LOGOS_ASSERT_TRUE(connectionCapabilitiesAllowed(ok));
-    // Never without identity, never native transfer proposals, never empty.
+    // Never without identity, never empty, never an unknown scope.
     for (const auto& bad : std::vector<std::set<C>>{
              {}, {C::AccountBalanceRead}, {C::PublicProgramPropose},
              {C::AccountBalanceRead, C::PublicProgramPropose},
-             {C::AccountIdentityRead, C::TransactionPropose},
-             {C::AccountIdentityRead, C::AccountBalanceRead, C::TransactionPropose}})
+             {C::TransactionPropose}, {C::AccountBalanceRead, C::TransactionPropose},
+             {C::AccountIdentityRead, static_cast<C>(999)}})
         LOGOS_ASSERT_FALSE(connectionCapabilitiesAllowed(bad));
 }
 
@@ -646,7 +663,7 @@ LOGOS_TEST(connection_refuses_scopes_outside_the_policy)
     state.initialize(fixture.path);
     LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {Capability::AccountBalanceRead}, "wallet", zone));
     LOGOS_ASSERT_FALSE(state.replaceConnection("app", account,
-        {Capability::AccountIdentityRead, Capability::TransactionPropose}, "wallet", zone));
+        {Capability::TransactionPropose}, "wallet", zone));
     LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {}, "wallet", zone));
     LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {Capability::AccountIdentityRead}, "wallet", "zone"));
     LOGOS_ASSERT_TRUE(state.permissions().all().empty());

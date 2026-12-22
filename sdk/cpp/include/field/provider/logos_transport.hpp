@@ -13,8 +13,8 @@ namespace field::provider {
 // Two checks keep it that way, neither of them a hand-written mock:
 //   - sdk/cpp/tests/test_field_interface.cpp instantiates every member
 //     against a mirror generated from Field's header at configure time;
-//   - the Testimonial example module instantiates every member against the
-//     bindings the Logos module builder generates from Field.
+//   - the example modules instantiate every member against the bindings the
+//     Logos module builder generates from Field.
 template<typename Modules, typename CallError>
 class LogosTransport {
 public:
@@ -65,12 +65,12 @@ public:
         });
     }
 
-    std::optional<std::string> proposeTestimonial(const TestimonialIntent& intent)
+    std::optional<std::string> proposeProgramCall(const ProgramIntent& intent)
     {
         return call([&](auto* error) {
-            return modules_.field_wallet.provider_propose_testimonial(
-                intent.selectedAccount, intent.zoneId, intent.text,
-                intent.username, error);
+            return modules_.field_wallet.provider_propose_program_call(
+                intent.selectedAccount, intent.zoneId, intent.programId,
+                intent.instructionHex, error);
         });
     }
 
@@ -83,10 +83,11 @@ public:
         });
     }
 
-    std::optional<std::string> getPendingTestimonial()
+    std::optional<std::string> getPendingProgramCall(std::string_view programId)
     {
         return call([&](auto* error) {
-            return modules_.field_wallet.provider_get_my_pending_testimonial(error);
+            return modules_.field_wallet.provider_get_my_pending_program_call(
+                std::string(programId), error);
         });
     }
 
@@ -102,19 +103,19 @@ public:
 
             if (transfer.method == "provider_propose_public_transfer")
                 return wallet.provider_propose_public_transfer(
-                    from, to, amount, error);
+                    from, transfer.zoneId, to, amount, error);
 
             if (transfer.method == "provider_propose_public_to_private_transfer")
                 return wallet.provider_propose_public_to_private_transfer(
-                    from, to, amount, error);
+                    from, transfer.zoneId, to, amount, error);
 
             if (transfer.method == "provider_propose_private_to_public_transfer")
                 return wallet.provider_propose_private_to_public_transfer(
-                    from, to, amount, error);
+                    from, transfer.zoneId, to, amount, error);
 
             if (transfer.method == "provider_propose_private_to_private_transfer")
                 return wallet.provider_propose_private_to_private_transfer(
-                    from, to, amount, error);
+                    from, transfer.zoneId, to, amount, error);
 
             return {};
         });

@@ -13,10 +13,9 @@ using NativeTransport = field::provider::LogosTransport<LogosModules, logos::Cal
 using NativeClient = field::provider::Client<NativeTransport>;
 using Flow = field::testimonial::TestimonialFlow<NativeClient>;
 
-// Testnet v1 zone the Testimonial program is deployed in. Field refuses any
-// other zone, and refuses this one unless the open wallet is bound to it.
-constexpr const char* kTestimonialZone =
-    "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+// Testnet v1 zone the Testimonial program is deployed in. Field refuses a
+// program call unless the open wallet is bound to the zone the app names.
+const std::string kTestimonialZone(field::testimonial::kTestnetZoneId);
 
 } // namespace
 

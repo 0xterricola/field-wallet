@@ -23,8 +23,8 @@ inline const char* transactionKindName(
         return "public_to_owned_private_native_transfer";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private_native_transfer";
-    case TransactionRequestKind::TestimonialReview:
-        return "testimonial_review";
+    case TransactionRequestKind::PublicProgramCallReview:
+        return "public_program_call_review";
     }
 
     return "";
@@ -48,8 +48,8 @@ parseTransactionKind(const std::string& value)
         return TransactionRequestKind::
             PrivateToOwnedPrivateNativeTransfer;
 
-    if (value == "testimonial_review")
-        return TransactionRequestKind::TestimonialReview;
+    if (value == "public_program_call_review")
+        return TransactionRequestKind::PublicProgramCallReview;
 
     return std::nullopt;
 }
@@ -157,7 +157,12 @@ inline std::string transactionStoreToJsonString(
     const TransactionRequestStore& store)
 {
     nlohmann::json root;
-    root["version"] = 7;
+    // v8: app-origin program calls are generic ("public_program_call_review",
+    // programZoneId / programId / programInstructionHex). v7 journals, whose
+    // only program call was the Testimonial review, are read losslessly.
+    // v8 also records app transfer bindings: appZoneId, and the mutual
+    // sourceRequestId / adoptedRequestId links (0 when absent).
+    root["version"] = 8;
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : store.all()) {
@@ -181,9 +186,12 @@ inline std::string transactionStoreToJsonString(
              request.destination_account_id},
             {"amountLe16Hex",
              request.amount_le16_hex},
-            {"testimonialZoneId", request.testimonial_zone_id},
-            {"testimonialProgramId", request.testimonial_program_id},
-            {"testimonialInstructionHex", request.testimonial_instruction_hex},
+            {"appZoneId", request.app_zone_id},
+            {"sourceRequestId", request.source_request_id},
+            {"adoptedRequestId", request.adopted_request_id},
+            {"programZoneId", request.program_zone_id},
+            {"programId", request.program_id},
+            {"programInstructionHex", request.program_instruction_hex},
             {"status",
              transactionStatusName(
                  request.status)},
@@ -220,7 +228,8 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 4 &&
          root["version"].get<int>() != 5 &&
          root["version"].get<int>() != 6 &&
-         root["version"].get<int>() != 7) ||
+         root["version"].get<int>() != 7 &&
+         root["version"].get<int>() != 8) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -276,9 +285,17 @@ transactionStoreFromJsonString(
                     signed_id);
         }
 
-        const auto kind =
-            parseTransactionKind(
-                value["kind"].get<std::string>());
+        // "testimonial_review" exists only in v7 journals, where it was the
+        // single app-origin program call; it is read as the generic kind.
+        // The generic name exists only from v8.
+        const std::string kind_name = value["kind"].get<std::string>();
+        const auto kind = kind_name == "testimonial_review"
+            ? (version == 7 ? std::optional<TransactionRequestKind>(
+                                  TransactionRequestKind::PublicProgramCallReview)
+                            : std::nullopt)
+            : (kind_name == "public_program_call_review" && version < 8
+                   ? std::nullopt
+                   : parseTransactionKind(kind_name));
 
         const auto status =
             parseTransactionStatus(
@@ -383,15 +400,38 @@ transactionStoreFromJsonString(
             value["amountLe16Hex"].
                 get<std::string>();
         if (version >= 7) {
-            for (const char* key : {"testimonialZoneId", "testimonialProgramId",
-                                    "testimonialInstructionHex"})
+            const bool legacy = version == 7;
+            const char* zone_key = legacy ? "testimonialZoneId" : "programZoneId";
+            const char* program_key = legacy ? "testimonialProgramId" : "programId";
+            const char* instruction_key =
+                legacy ? "testimonialInstructionHex" : "programInstructionHex";
+            for (const char* key : {zone_key, program_key, instruction_key})
                 if (!value.contains(key) || !value[key].is_string())
                     return std::nullopt;
-            request.testimonial_zone_id = value["testimonialZoneId"].get<std::string>();
-            request.testimonial_program_id = value["testimonialProgramId"].get<std::string>();
-            request.testimonial_instruction_hex =
-                value["testimonialInstructionHex"].get<std::string>();
+            // A v8 record carries only the v8 keys, and a v7 record only v7's.
+            for (const char* key : legacy
+                     ? std::initializer_list<const char*>{"programZoneId", "programId", "programInstructionHex"}
+                     : std::initializer_list<const char*>{"testimonialZoneId", "testimonialProgramId",
+                                                          "testimonialInstructionHex"})
+                if (value.contains(key))
+                    return std::nullopt;
+            request.program_zone_id = value[zone_key].get<std::string>();
+            request.program_id = value[program_key].get<std::string>();
+            request.program_instruction_hex = value[instruction_key].get<std::string>();
         }
+        if (version >= 8) {
+            if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||
+                !value.contains("sourceRequestId") ||
+                !value["sourceRequestId"].is_number_unsigned() ||
+                !value.contains("adoptedRequestId") ||
+                !value["adoptedRequestId"].is_number_unsigned())
+                return std::nullopt;
+            request.app_zone_id = value["appZoneId"].get<std::string>();
+            request.source_request_id = value["sourceRequestId"].get<std::uint64_t>();
+            request.adopted_request_id = value["adoptedRequestId"].get<std::uint64_t>();
+        }
+        // Older journals predate app transfer bindings: they are never read
+        // from them, so every older request stays unbound.
         request.status = *status;
         request.result =
             value["result"].get<std::string>();
@@ -399,6 +439,9 @@ transactionStoreFromJsonString(
         if (!store.restore(request))
             return std::nullopt;
     }
+
+    if (!store.linksConsistent())
+        return std::nullopt;
 
     return store;
 }

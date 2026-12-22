@@ -178,26 +178,51 @@ int main()
         ErrorKind::InvalidResponse), "request ID mismatch rejected");
 
     check(hasError(decodeTransactionOutcome(
-        R"({"ok":true,"requestId":7,"status":"unknown"})", "7"),
-        ErrorKind::InvalidResponse), "unknown status rejected");
+        R"({"ok":true,"requestId":7,"status":"mystery"})", "7"),
+        ErrorKind::InvalidResponse), "unrecognised status rejected");
+
+    // An adopted app transfer reports the wallet Send's outcome: review,
+    // submitted (hash known), included and unknown are kept apart.
+    const std::pair<const char*, TransactionStatus> adopted[] = {
+        {"in_wallet_review", TransactionStatus::InWalletReview},
+        {"submitting", TransactionStatus::Executing},
+        {"submitted", TransactionStatus::Submitted},
+        {"included", TransactionStatus::Included},
+        {"failed", TransactionStatus::ExecutionFailed},
+        {"unknown", TransactionStatus::Indeterminate}};
+    for (const auto& [name, expected] : adopted) {
+        const auto decoded = decodeTransactionOutcome(
+            std::string(R"({"ok":true,"requestId":7,"adopted":true,"status":")") + name + "\"}", "7");
+        check(std::holds_alternative<TransactionOutcome>(decoded) &&
+              std::get<TransactionOutcome>(decoded).status == expected, name);
+    }
+    const auto hashed = decodeTransactionOutcome(
+        std::string(R"({"ok":true,"requestId":7,"status":"submitted","txHash":")") +
+        std::string(64, 'f') + "\"}", "7");
+    check(std::holds_alternative<TransactionOutcome>(hashed) &&
+          std::get<TransactionOutcome>(hashed).txHash == std::string(64, 'f'),
+          "canonical tx hash preserved");
+    check(hasError(decodeTransactionOutcome(
+        R"({"ok":true,"requestId":7,"status":"submitted","txHash":"ABC"})", "7"),
+        ErrorKind::InvalidResponse), "noncanonical tx hash rejected");
 
     check(hasError(decodeAccounts(std::string(262145, ' ')),
           ErrorKind::InvalidResponse), "oversized response rejected");
 
-    const auto recovered = decodePendingTestimonial(R"({"ok":true,"requestId":21})");
+    const auto recovered = decodePendingProgramCall(R"({"ok":true,"requestId":21})");
     check(std::holds_alternative<std::optional<std::string>>(recovered) &&
           std::get<std::optional<std::string>>(recovered) == "21",
-          "pending Testimonial ID decoded exactly");
-    const auto emptyPending = decodePendingTestimonial(R"({"ok":true,"requestId":null})");
+          "pending program call ID decoded exactly");
+    const auto emptyPending = decodePendingProgramCall(R"({"ok":true,"requestId":null})");
     check(std::holds_alternative<std::optional<std::string>>(emptyPending) &&
           !std::get<std::optional<std::string>>(emptyPending),
-          "no pending Testimonial remains distinct");
+          "no pending program call remains distinct");
     for (const auto* invalid : {
              R"({"ok":true,"requestId":0})",
              R"({"ok":true,"requestId":"01"})",
              R"({"ok":true,"requestId":21,"status":"pending"})",
              R"({"ok":true,"requestId":21,"requestId":22})"})
-        check(hasError(decodePendingTestimonial(invalid), ErrorKind::InvalidResponse),
+        check(hasError(decodePendingProgramCall(invalid), ErrorKind::InvalidResponse),
               "malformed pending request ID refused");
 
     std::cout << "PASS: " << passed << '/'

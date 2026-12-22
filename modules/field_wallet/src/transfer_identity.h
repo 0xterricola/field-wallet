@@ -68,7 +68,7 @@ inline const char* transferRouteName(TransactionRequestKind kind)
         return "public_to_owned_private";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private";
-    case TransactionRequestKind::TestimonialReview:
+    case TransactionRequestKind::PublicProgramCallReview:
         return "";
     }
     return "";

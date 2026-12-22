@@ -6,7 +6,7 @@
 
 #include "provider_permissions.h"
 #include "builtin_program_artifacts.h"
-#include "testimonial_review.h"
+#include "program_call_review.h"
 
 #include <cstdint>
 #include <limits>
@@ -35,7 +35,8 @@ enum class TransactionRequestKind {
     PrivateToPublicNativeTransfer,
     PublicToOwnedPrivateNativeTransfer,
     PrivateToOwnedPrivateNativeTransfer,
-    TestimonialReview
+    // App-origin public program call, review only (program_call_review.h).
+    PublicProgramCallReview
 };
 
 enum class TransactionOrigin {
@@ -81,10 +82,19 @@ struct TransactionRequest {
     std::string destination_account_id;
     std::string amount_le16_hex;
 
-    // App-origin, review-only Testimonial. Never an execution route.
-    std::string testimonial_zone_id;
-    std::string testimonial_program_id;
-    std::string testimonial_instruction_hex;
+    // App-origin native transfer (public -> public): the verified zone the
+    // app's grant was bound to when it proposed. A wallet request adopted
+    // from such a proposal carries the same zone and the proposal's ID
+    // (source_request_id); the proposal records the wallet request it was
+    // adopted into (adopted_request_id). Links are mutual and immutable.
+    std::string app_zone_id;
+    std::uint64_t source_request_id = 0;
+    std::uint64_t adopted_request_id = 0;
+
+    // App-origin public program call, review only. Never an execution route.
+    std::string program_zone_id;
+    std::string program_id;
+    std::string program_instruction_hex;
 
     TransactionRequestStatus status =
         TransactionRequestStatus::Pending;
@@ -247,10 +257,10 @@ inline bool isValidWalletExecutionRequest(
 class TransactionRequestStore {
 public:
 
-    std::optional<std::uint64_t> createTestimonialReview(TransactionRequest request)
+    std::optional<std::uint64_t> createProgramCallReview(TransactionRequest request)
     {
         request.id = next_id_;
-        if (request.kind != TransactionRequestKind::TestimonialReview ||
+        if (request.kind != TransactionRequestKind::PublicProgramCallReview ||
             request.status != TransactionRequestStatus::Pending ||
             !restore(request))
             return std::nullopt;
@@ -377,8 +387,11 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         SigningSource signing_source,
-        const std::string& wallet_storage_path = {})
+        const std::string& wallet_storage_path = {},
+        const std::string& app_zone_id = {})
     {
+        if (!app_zone_id.empty() && !isProgramCallId(app_zone_id))
+            return std::nullopt;
         if (caller_key.empty() ||
             module_name.empty() ||
             account_id.empty() ||
@@ -405,6 +418,7 @@ public:
         request.signing_source = signing_source;
         request.destination_account_id = destination_account_id;
         request.amount_le16_hex = amount_le16_hex;
+        request.app_zone_id = app_zone_id;
 
         if (!requests_.emplace(id, std::move(request)).second)
 
@@ -413,6 +427,92 @@ public:
         advanceId(id);
 
         return id;
+    }
+
+    // Adopts one pending app proposal (public -> public, zone-bound) into a
+    // wallet-owned Public Send with exactly its terms. The proposal is linked
+    // to the new request and can never be adopted again; the new request goes
+    // through the ordinary wallet review, approval and execution.
+    std::optional<std::uint64_t> adoptProviderTransfer(
+        std::uint64_t provider_id, const std::string& wallet_storage_path)
+    {
+        const auto it = requests_.find(provider_id);
+        if (it == requests_.end() || next_id_ == 0)
+            return std::nullopt;
+        TransactionRequest& source = it->second;
+        if (source.origin != TransactionOrigin::Provider ||
+            source.kind != TransactionRequestKind::PublicNativeTransfer ||
+            source.status != TransactionRequestStatus::Pending ||
+            source.adopted_request_id != 0 ||
+            !isProgramCallId(source.app_zone_id) ||
+            source.wallet_storage_path.empty() ||
+            source.wallet_storage_path != wallet_storage_path ||
+            source.account_kind != AccountKind::Public ||
+            source.signing_source != SigningSource::Software)
+            return std::nullopt;
+        const auto id = createWalletPublicTransfer(source.account_id,
+            source.destination_account_id, source.amount_le16_hex,
+            source.signing_source, source.wallet_storage_path);
+        if (!id)
+            return std::nullopt;
+        auto& adopted = requests_.at(*id);
+        adopted.app_zone_id = source.app_zone_id;
+        adopted.source_request_id = provider_id;
+        requests_.at(provider_id).adopted_request_id = *id;
+        return id;
+    }
+
+    // An adopted wallet request and its app proposal close together while
+    // neither has started: rejecting one rejects the other if still pending.
+    void rejectLinkedPending(const TransactionRequest& request)
+    {
+        for (const auto linked : {request.adopted_request_id, request.source_request_id}) {
+            if (linked == 0)
+                continue;
+            const auto other = requests_.find(linked);
+            if (other != requests_.end() &&
+                other->second.status == TransactionRequestStatus::Pending)
+                other->second.status = TransactionRequestStatus::Rejected;
+        }
+    }
+
+    // Mutual, exact links between adopted wallet requests and their app
+    // proposals. A journal that breaks them is refused as a whole.
+    bool linksConsistent() const
+    {
+        for (const auto& [id, request] : requests_) {
+            if (request.source_request_id != 0) {
+                const auto source = requests_.find(request.source_request_id);
+                if (source == requests_.end() ||
+                    source->second.origin != TransactionOrigin::Provider ||
+                    source->second.adopted_request_id != id ||
+                    !sameAdoptedTerms(source->second, request))
+                    return false;
+            }
+            if (request.adopted_request_id != 0) {
+                const auto adopted = requests_.find(request.adopted_request_id);
+                if (adopted == requests_.end() ||
+                    adopted->second.origin != TransactionOrigin::Wallet ||
+                    adopted->second.source_request_id != id)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static bool sameAdoptedTerms(const TransactionRequest& source,
+                                 const TransactionRequest& adopted)
+    {
+        return source.kind == TransactionRequestKind::PublicNativeTransfer &&
+               adopted.kind == TransactionRequestKind::PublicNativeTransfer &&
+               source.account_id == adopted.account_id &&
+               source.account_kind == adopted.account_kind &&
+               source.destination_account_id == adopted.destination_account_id &&
+               source.amount_le16_hex == adopted.amount_le16_hex &&
+               source.signing_source == adopted.signing_source &&
+               source.wallet_storage_path == adopted.wallet_storage_path &&
+               !source.app_zone_id.empty() &&
+               source.app_zone_id == adopted.app_zone_id;
     }
 
     std::optional<std::uint64_t> createPrivateToPublicTransfer(
@@ -618,7 +718,7 @@ public:
         const auto it = requests_.find(id);
 
         if (it == requests_.end() ||
-            it->second.kind == TransactionRequestKind::TestimonialReview ||
+            it->second.kind == TransactionRequestKind::PublicProgramCallReview ||
             it->second.status !=
                 TransactionRequestStatus::Pending) {
             return false;
@@ -772,6 +872,7 @@ public:
 
         it->second.status =
             TransactionRequestStatus::Rejected;
+        rejectLinkedPending(it->second);
 
         return true;
     }
@@ -788,8 +889,29 @@ public:
 
         it->second.status =
             TransactionRequestStatus::Rejected;
+        rejectLinkedPending(it->second);
 
         return true;
+    }
+
+    // Rejects every pending app proposal of one app in one wallet (and the
+    // still-pending wallet requests adopted from them). Requests already
+    // executing or finished are never touched: a submission cannot be undone.
+    std::size_t rejectCallerProposals(const std::string& caller_key,
+                                      const std::string& wallet_storage_path)
+    {
+        std::size_t rejected = 0;
+        for (auto& [id, request] : requests_) {
+            if (request.origin != TransactionOrigin::Provider ||
+                request.status != TransactionRequestStatus::Pending ||
+                request.caller_key != caller_key ||
+                request.wallet_storage_path != wallet_storage_path)
+                continue;
+            request.status = TransactionRequestStatus::Rejected;
+            rejectLinkedPending(request);
+            ++rejected;
+        }
+        return rejected;
     }
 
     bool remove(std::uint64_t id)
@@ -816,35 +938,23 @@ public:
     bool restore(
         const TransactionRequest& request)
     {
-        const bool testimonial =
-            request.kind == TransactionRequestKind::TestimonialReview;
-        if (testimonial) {
+        const bool program_call =
+            request.kind == TransactionRequestKind::PublicProgramCallReview;
+        if (program_call) {
             if (request.origin != TransactionOrigin::Provider ||
                 request.account_kind != AccountKind::Public ||
                 request.signing_source != SigningSource::Software ||
                 request.wallet_storage_path.empty() ||
                 request.caller_key.empty() || request.module_name.empty() ||
                 !isAccountIdHex(request.account_id) ||
-                request.testimonial_zone_id.size() != 64 ||
-                request.testimonial_program_id.size() != 64 ||
-                request.testimonial_instruction_hex.empty() ||
-                request.testimonial_instruction_hex.size() > 1244 ||
-                request.testimonial_instruction_hex.size() % 2 != 0 ||
-                request.testimonial_zone_id != kTestimonialTestnetV1.zone ||
-                request.testimonial_program_id != kTestimonialTestnetV1.program ||
-                !testimonialEffectOf(request.testimonial_instruction_hex) ||
+                !isProgramCallId(request.program_zone_id) ||
+                programCallRefusal(request.program_id, request.program_instruction_hex) ||
                 !request.destination_account_id.empty() ||
                 !request.amount_le16_hex.empty() ||
                 (request.status != TransactionRequestStatus::Pending &&
                  request.status != TransactionRequestStatus::Rejected) ||
                 request.fee_review || request.user_maximum_review)
                 return false;
-            for (const auto& value : {request.testimonial_zone_id,
-                    request.testimonial_program_id,
-                    request.testimonial_instruction_hex})
-                for (char c : value)
-                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-                        return false;
             if (request.id == 0)
                 return false;
             const auto [it, inserted] = requests_.emplace(request.id, request);
@@ -853,9 +963,27 @@ public:
             advanceId(request.id);
             return true;
         }
-        if (!request.testimonial_zone_id.empty() ||
-            !request.testimonial_program_id.empty() ||
-            !request.testimonial_instruction_hex.empty())
+        if (!request.program_zone_id.empty() ||
+            !request.program_id.empty() ||
+            !request.program_instruction_hex.empty())
+            return false;
+        // App transfer binding: only public -> public; a source link only on
+        // a wallet request and an adoption link only on an app proposal, each
+        // with the zone. Cross-record links are checked by linksConsistent().
+        if (!request.app_zone_id.empty() &&
+            (request.kind != TransactionRequestKind::PublicNativeTransfer ||
+             !isProgramCallId(request.app_zone_id)))
+            return false;
+        if (request.source_request_id != 0 &&
+            (request.origin != TransactionOrigin::Wallet || request.app_zone_id.empty() ||
+             request.source_request_id == request.id))
+            return false;
+        if (request.adopted_request_id != 0 &&
+            (request.origin != TransactionOrigin::Provider || request.app_zone_id.empty() ||
+             request.adopted_request_id == request.id))
+            return false;
+        if (request.origin == TransactionOrigin::Wallet && !request.app_zone_id.empty() &&
+            request.source_request_id == 0)
             return false;
         if (request.id == 0 ||
             (request.origin == TransactionOrigin::Provider &&

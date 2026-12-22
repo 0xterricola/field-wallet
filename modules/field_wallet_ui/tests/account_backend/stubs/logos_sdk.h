@@ -105,7 +105,10 @@ struct State {
     int disconnects = 0;
     QStringList lastDisconnect;
     QString connectionApprovalReply;
-    QString testimonialSourceReply;
+    QString programSourceReply;
+    int adoptions = 0;
+    qulonglong lastAdoptionSource = 0;
+    QString adoptionReply;
     int connectionApprovals = 0;
     int connectionRejections = 0;
     int sourceVerifications = 0;
@@ -497,6 +500,26 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void approval_adopt_provider_transferAsyncResult(
+        qulonglong sourceId, const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.adoptions;
+        st.lastAdoptionSource = sourceId;
+        st.sendSender = sender;
+        st.sendRecipient = recipient;
+        st.sendAmount = amount;
+        st.sendKind = "public_native_transfer";
+        const QString reply = st.adoptionReply.isEmpty()
+            ? account_test::encode({{"ok", true},
+                {"requestId", static_cast<qint64>(st.sendRequestId)},
+                {"sourceRequestId", static_cast<qint64>(sourceId)}})
+            : st.adoptionReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
     void wallet_prepare_shielding_transferAsyncResult(
         const QString& sender, const QString& recipient,
         const QString& amount, Callback cb, Timeout t)
@@ -877,16 +900,16 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
-    void approval_verify_testimonial_sourceAsyncResult(qulonglong requestId,
+    void approval_verify_program_sourceAsyncResult(qulonglong requestId,
                                                         Callback cb, Timeout)
     {
         ++account_test::state.sourceVerifications;
-        const auto reply = account_test::state.testimonialSourceReply.isEmpty()
+        const auto reply = account_test::state.programSourceReply.isEmpty()
             ? account_test::encode({{"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"artifactStatus", "artifact_match_immutable"},
                 {"executionAuthorized", false}})
-            : account_test::state.testimonialSourceReply;
+            : account_test::state.programSourceReply;
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

@@ -165,17 +165,24 @@ An app asks for a connection with `provider_request_connection` (SDK:
 |---|---|
 | `account.identity.read` | Learn the one public account the user chose (`getAccounts`) |
 | `account.identity.read`, `account.balance.read` | As above, plus read that account's native balance (`getBalance`) |
-| `account.identity.read`, `public_program.propose` | As in the first row, plus queue a Testimonial proposal for review in Field |
-| all three | Both |
+| `account.identity.read`, `transaction.propose` | As in the first row, plus propose native transfers from that account for the user to review and send in Field |
+| `account.identity.read`, `public_program.propose` | As in the first row, plus queue app-encoded public program calls for review in Field (review only) |
+| identity plus any combination of the three | Each of the above |
 
 Rules:
 
 - Identity is always required, because the other scopes name the account it
   identifies.
-- No app is forced to ask for program proposals.
-- A balance read needs its own explicitly requested and approved scope.
-- `transaction.propose` is not a connection scope. Anything else is refused
-  with `invalid_capability`.
+- No app is forced to ask for proposals.
+- A balance read, transfer proposals and program proposals each need their own
+  explicitly requested and approved scope; one never implies another.
+  Anything else is refused with `invalid_capability`.
+- Every grant is bound to the wallet's verified zone. While the zone binding
+  awaits reopen, no grant authorizes anything. Grants without a zone, written
+  by older Field versions through the retired `approval_grant_request`, are
+  revoked durably when Field opens (Field stays closed to apps if that cannot
+  be saved) and never authorize identity, balance or proposals.
+  `provider_request_capability` is retired and answers `connection_required`.
 
 The user reviews the request in **Connected apps**:
 
@@ -199,8 +206,40 @@ What a connection never allows:
 - generic execution;
 - automatic approval.
 
-App transfers and Testimonial publication stay unavailable on official Core
-0.8.1.
+### App transfers (public to public)
+
+An app with `transaction.propose` calls `provider_propose_public_transfer`
+with the zone it built the request for; Field records the app, wallet,
+account, zone, recipient and amount. The proposal does nothing by itself.
+
+1. The user opens it in **Requests** and chooses **Review in Send** (from the
+   requested account). Field calls `approval_adopt_provider_transfer` with the
+   exact terms shown, and Field Core refuses any other terms; the proposal is
+   linked to one new wallet Send and can never be adopted again.
+2. The Send is reviewed like any Send: the user sets the maximum fee and sees
+   the maximum debit, then approves.
+3. Just before submitting, Field checks again, with no network call, that the
+   proposal is still open and unchanged, that the wallet is the same and still
+   bound to the proposal's zone, and that the app still holds the transfer
+   grant for that account. Otherwise nothing is sent and the Send is closed.
+4. Field signs and submits once. A missing answer is recorded as unknown and
+   never resent. The app reads the outcome with `provider_get_transaction_status`:
+   `in_wallet_review`, `submitting`, `submitted` (hash known, not inclusion),
+   `included` (seen on chain, not proof of the effect), `rejected`, `failed`
+   or `unknown`.
+
+Disconnecting the app closes its open proposals and any adopted Send that has
+not started; a submission already made is not undone. Apps never execute,
+sign or submit, and the private transfer routes stay proposal-only.
+
+### Program calls
+
+App program calls are generic: the app encodes the instruction; Field shows
+the raw bytes and, only through an explicit review adapter bound to a verified
+zone and program (Testimonial v1 is the reference adapter), a decoded effect.
+Bytecode, registry and source-rebuild evidence are reported separately.
+Execution of program calls and token writes stays unavailable on official
+Core 0.8.1 (actor authorization is not preserved).
 
 Original design list of capabilities:
 

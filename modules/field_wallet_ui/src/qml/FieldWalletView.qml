@@ -337,6 +337,8 @@ Rectangle {
                 return "No trusted reference · Not executable"
             case "artifact_mismatch":
                 return "Bytecode mismatch · Not executable"
+            case "no_pinned_artifact":
+                return "No pinned bytecode · Not executable"
             default:
                 return "Unable to verify · Not executable"
             }
@@ -372,12 +374,43 @@ Rectangle {
     onProgramVerificationPossibleChanged: Qt.callLater(autoVerifyTestimonialSource)
     onTestimonialProgramRequestChanged: Qt.callLater(autoVerifyTestimonialSource)
 
+    // The raw instruction of a verified program request, for any program:
+    // bytes as the core reports them, bound to this request, program and zone.
+    readonly property var programInstructionPreview: {
+        if (!approvalVisible || !publicProgramApproval || !backend ||
+                !backend.approvalProgramVerificationJson || !zoneBinding ||
+                programVerificationKey !== providerApprovalKey)
+            return null
+        try {
+            var result = JSON.parse(backend.approvalProgramVerificationJson)
+            var preview = result.effectPreview
+            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    result.zoneId !== zoneBinding.zoneId ||
+                    !preview || preview.kind !== "raw_instruction" ||
+                    typeof preview.instructionHex !== "string" ||
+                    !/^([0-9a-f]{2})+$/.test(preview.instructionHex) ||
+                    preview.instructionBytes !== preview.instructionHex.length / 2)
+                return null
+            return preview
+        } catch (error) {
+            return null
+        }
+    }
+
+    // A decoded post comes only from the Testimonial reference adapter, on the
+    // Testimonial program, with an immutable bytecode match. Other programs
+    // show raw bytes only, whatever the core returns.
     readonly property var testimonialEffectPreview: {
-        if (programVerificationLabel !== "Immutable bytecode match · Not executable")
+        if (!testimonialProgramRequest ||
+                programVerificationLabel !== "Immutable bytecode match · Not executable")
             return null
 
+        var raw = programInstructionPreview
+        if (!raw || raw.adapter !== "testimonial_v1_reference" || raw.decodeStatus !== "decoded")
+            return null
         try {
-            var preview = JSON.parse(backend.approvalProgramVerificationJson).effectPreview
+            var preview = raw.decoded
             if (!preview || preview.kind !== "testimonial_publication" ||
                     typeof preview.text !== "string" ||
                     preview.text.length === 0 || preview.text.length > 622 ||
@@ -2642,6 +2675,39 @@ Rectangle {
         && activeApproval.type === "public_native_transfer"
         && activeApproval.accountKind === "public"
         && !approvalIsKeycard
+
+    // An app's transfer proposal is reviewed and sent in Send, by the wallet
+    // user, from the requested account: Field adopts the exact proposal into
+    // a wallet Send. The app never sends it.
+    readonly property bool appTransferAdoptable:
+        providerReviewCandidate && activeApproval.adoptable === true
+    readonly property bool appTransferAccountSelected:
+        appTransferAdoptable && !!liveAccountId &&
+        String(activeApproval.accountId).toLowerCase() === liveAccountId.toLowerCase()
+
+    function reviewAppTransferInSend() {
+        if (!appTransferAccountSelected || approvalBusy || !backend ||
+                !backend.adoptProviderTransfer)
+            return false
+        var a = activeApproval
+        var baseUnits = stripLeadingZeros(le16ToDecimal(a.amountLe16Hex))
+        var text = baseUnitsToTokenText(baseUnits)
+        // The amount shown must be exactly the proposed amount.
+        if (!text || tokensToBaseUnits(text) !== baseUnits ||
+                accountIdFromAddress(publicAddress(a.destinationAccountId)) !==
+                    String(a.destinationAccountId).toLowerCase())
+            return false
+        openedProviderApprovalKey = ""
+        sendDialog.accountId = liveAccountId
+        sendDialog.accountKind = "public"
+        sendDialog.adoptedFromRequest = String(a.requestId)
+        sendDialog.adoptedFromApp = String(a.moduleName) +
+            (a.moduleInstance ? " / " + String(a.moduleInstance) : "")
+        sendDialog.open()
+        sendRecipient.text = publicAddress(a.destinationAccountId)
+        sendAmount.text = text
+        return true
+    }
 
     readonly property var providerFeeReview: {
         if (!approvalVisible || !providerReviewCandidate || !backend ||
@@ -8292,6 +8358,12 @@ Rectangle {
         // Never dismissed while a confirmation is waiting for its outcome.
         closePolicy: executePending ? Popup.NoAutoClose : Popup.CloseOnEscape
 
+        // Set when this Send reviews an app's transfer proposal: the
+        // proposal's request ID and the app's name. Recipient and amount are
+        // then fixed to the proposal's terms.
+        property string adoptedFromRequest: ""
+        property string adoptedFromApp: ""
+
         // Correlates this dialog's confirmation with its asynchronous
         // outcome; outcomes for any other attempt are ignored.
         property string executeAttempt: ""
@@ -8868,6 +8940,8 @@ Rectangle {
             reviewing = false
             preparationRequested = false
             executeAttempt = ""
+            adoptedFromRequest = ""
+            adoptedFromApp = ""
             accountId = ""
             accountKind = ""
             sendRecipient.text = ""
@@ -9087,10 +9161,23 @@ Rectangle {
                         }
                     }
 
+                    Text {
+                        objectName: "sendAdoptedFromApp"
+                        Layout.fillWidth: true
+                        visible: sendDialog.adoptedFromRequest !== ""
+                        textFormat: Text.PlainText
+                        text: "Requested by " + sendDialog.adoptedFromApp +
+                            ". You review and send it; the app cannot."
+                        color: root.cyan
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
                     TextField {
                         id: sendRecipient
                         objectName: "sendRecipientField"
                         Layout.fillWidth: true
+                        readOnly: sendDialog.adoptedFromRequest !== ""
                         placeholderText: "Recipient address (Base58 or 64-character hex)"
                         selectByMouse: true
                         maximumLength: 64
@@ -9145,6 +9232,7 @@ Rectangle {
                         id: sendAmount
                         objectName: "sendAmountField"
                         Layout.fillWidth: true
+                        readOnly: sendDialog.adoptedFromRequest !== ""
                         placeholderText: "Amount in " + root.tokenSymbol + " (up to 9 decimals)"
                         selectByMouse: true
                         color: root.primary
@@ -9234,16 +9322,26 @@ Rectangle {
                             sendDialog.reviewing = true
                             sendDialog.armAutomaticReview("")
 
-                            if (sendDialog.initialKeyText.length)
+                            // The canonical account ID (lowercase hex) the
+                            // dialog validated and shows, whether the
+                            // recipient was typed as Base58, Public/<Base58>
+                            // or hex: never the raw text.
+                            if (sendDialog.adoptedFromRequest !== "")
+                                root.backend.adoptProviderTransfer(
+                                    sendDialog.adoptedFromRequest,
+                                    sendDialog.accountId,
+                                    sendDialog.recipientAccountId,
+                                    sendDialog.amountBaseUnits)
+                            else if (sendDialog.initialKeyText.length)
                                 root.backend.prepareWalletSendWithInitialKey(
                                     sendDialog.accountId,
-                                    sendRecipient.text.trim(),
+                                    sendDialog.recipientAccountId,
                                     sendDialog.initialKeyText,
                                     sendDialog.amountBaseUnits)
                             else
                                 root.backend.prepareWalletSend(
                                     sendDialog.accountId,
-                                    sendRecipient.text.trim(),
+                                    sendDialog.recipientAccountId,
                                     sendDialog.amountBaseUnits)
                             if (sendDialog.preparationError.length)
                                 sendDialog.autoReviewPending = false
@@ -11155,6 +11253,25 @@ Rectangle {
                         }
                     }
 
+                        Text {
+                            objectName: "programInstructionPreviewText"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !root.testimonialProgramRequest &&
+                                !!root.programInstructionPreview
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: visible
+                                ? "Instruction  " + root.programInstructionPreview.instructionBytes
+                                    + " bytes · not decoded\n"
+                                    + (root.programInstructionPreview.instructionHex.length > 256
+                                        ? root.programInstructionPreview.instructionHex.slice(0, 256) + "…"
+                                        : root.programInstructionPreview.instructionHex)
+                                : ""
+                            color: root.primary
+                            font.family: "Monospace"
+                            font.pixelSize: 10
+                        }
+
                         DialogActionButton {
                             id: verifyProgramSourceButton
                             objectName: "verifyProgramSourceButton"
@@ -11618,6 +11735,28 @@ Rectangle {
                         }
                     }
 
+
+                    DialogActionButton {
+                        objectName: "approvalReviewInSendButton"
+                        Layout.fillWidth: true
+                        visible: root.appTransferAdoptable
+                        enabled: root.appTransferAccountSelected && !root.approvalBusy
+                        text: "Review in Send"
+                        onClicked: root.reviewAppTransferInSend()
+                    }
+
+                    Text {
+                        objectName: "approvalReviewInSendHint"
+                        Layout.fillWidth: true
+                        visible: root.providerReviewCandidate &&
+                            (!root.appTransferAdoptable || !root.appTransferAccountSelected)
+                        text: !root.appTransferAdoptable
+                            ? "This request cannot be sent: it was made for another network zone or signer."
+                            : "Switch to the requested account to review and send this request."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
 
                     ColumnLayout {
                         objectName: "providerFeeReviewPanel"
@@ -12180,7 +12319,7 @@ Rectangle {
             case "account.balance.read":
                 return "Read this account's balance"
             case "transaction.propose":
-                return "Propose native transfers (separate approval required)"
+                return "Propose transfers for you to review and send"
             case "program.public.propose":
             case "public_program.propose":
                 return "Propose public program calls (execution unavailable)"
@@ -12300,8 +12439,11 @@ Rectangle {
             return null
         }
 
+        // Program and transfer proposals are granted for public accounts only.
         function programPermissionRequested() {
-            return reviewedRequest && reviewedRequest.capabilities.indexOf("program.public.propose") >= 0
+            return !!reviewedRequest && (reviewedRequest.capabilities.indexOf("public_program.propose") >= 0 ||
+                reviewedRequest.capabilities.indexOf("program.public.propose") >= 0 ||
+                reviewedRequest.capabilities.indexOf("transaction.propose") >= 0)
         }
 
         function accountAvailable() {

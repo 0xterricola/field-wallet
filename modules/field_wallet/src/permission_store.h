@@ -87,6 +87,7 @@ public:
         if (caller_key.empty() ||
             account_id.empty() ||
             wallet_storage_path.empty() ||
+            !validPermissionZone(zone_id) ||
             capabilities.empty())
             return false;
 
@@ -154,6 +155,22 @@ public:
                                 wallet_storage_path, zone_id);
 
         return grant.has_value() && grant->allows(capability);
+    }
+
+    // Legacy zone-less grants: revoked and emptied, never restored. Returns
+    // how many were changed.
+    std::size_t quarantineZonelessGrants()
+    {
+        std::size_t changed = 0;
+        for (auto& [key, grant] : grants_) {
+            if (!grant.zone_id.empty() ||
+                (grant.revoked && grant.capabilities.empty()))
+                continue;
+            grant.revoked = true;
+            grant.capabilities.clear();
+            ++changed;
+        }
+        return changed;
     }
 
     bool revoke(

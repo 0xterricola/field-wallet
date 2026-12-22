@@ -8,11 +8,13 @@
 //   authorized public accounts -> propose text/username -> (user reviews,
 //   sets the cap and approves once in Field) -> poll the status.
 //
-// The app never builds instruction bytes, never sees a fee, never signs and
-// never resends: an unclear proposal reply is an unknown outcome, and a
-// proposal that Field holds (pending, executing, submitted, included or
-// unknown) blocks another one. Only a rejected proposal frees the app to
-// propose again.
+// The app owns its message format: it encodes the Testimonial instruction
+// itself (testimonial_encoding.hpp) and proposes it through the app-neutral
+// SDK call, requestProgramCall. Field reviews the exact bytes; the app never
+// sees a fee, never signs and never resends: an unclear proposal reply is an
+// unknown outcome, and a proposal that Field holds (pending, executing,
+// submitted, included or unknown) blocks another one. Only a rejected
+// proposal frees the app to propose again.
 
 #include <optional>
 #include <string>
@@ -23,6 +25,11 @@
 // adds that directory to the include path; the SDK tests link Field::Provider.
 #include <field/provider/client.hpp>
 
+#include "testimonial_encoding.hpp"
+
+#include <chrono>
+#include <functional>
+
 namespace field::testimonial {
 
 using provider::Account;
@@ -31,7 +38,7 @@ using provider::Capability;
 using provider::ConnectionStatus;
 using provider::Error;
 using provider::ErrorKind;
-using provider::TestimonialIntent;
+using provider::ProgramIntent;
 using provider::TransactionStatus;
 
 enum class Stage {
@@ -66,7 +73,17 @@ inline const char* stageName(Stage stage)
 template<typename Client>
 class TestimonialFlow {
 public:
-    explicit TestimonialFlow(Client& client) : client_(client) {}
+    // `now_ms` supplies the instruction timestamp (milliseconds since the
+    // epoch); tests pass a fixed clock.
+    explicit TestimonialFlow(Client& client,
+                             std::function<std::uint64_t()> now_ms = systemNowMs)
+        : client_(client), now_ms_(std::move(now_ms)) {}
+
+    static std::uint64_t systemNowMs()
+    {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    }
 
     Stage stage() const { return stage_; }
     const std::string& lastError() const { return error_; }
@@ -154,8 +171,13 @@ public:
                                                  : "proposal_in_progress");
         if (selected_.empty() || !isAuthorized(selected_))
             return fail("account_not_authorized");
-        const auto queued = client_.requestTestimonial(
-            TestimonialIntent{selected_, zone_id, text, username});
+        if (const char* refused = inputRefusal(text, username))
+            return fail(refused);
+        const auto instruction = encodeInstruction(text, username, now_ms_());
+        if (!instruction)
+            return fail("testimonial_text_invalid");
+        const auto queued = client_.requestProgramCall(ProgramIntent{
+            selected_, zone_id, std::string(kProgramId), *instruction});
         if (const auto* e = std::get_if<Error>(&queued)) {
             if (e->kind == ErrorKind::UnknownOutcome) {
                 // Field may hold it: lock, and let the user check in Field.
@@ -179,7 +201,8 @@ public:
         if (const auto* e = std::get_if<Error>(&outcome))
             return fail(e->code);   // the stage is kept: nothing is resent
         switch (std::get<1>(outcome).status) {
-        case TransactionStatus::Pending: stage_ = Stage::AwaitingApproval; break;
+        case TransactionStatus::Pending:
+        case TransactionStatus::InWalletReview: stage_ = Stage::AwaitingApproval; break;
         case TransactionStatus::Executing: stage_ = Stage::Publishing; break;
         case TransactionStatus::Submitted:
         case TransactionStatus::Succeeded: stage_ = Stage::Submitted; break;
@@ -196,7 +219,7 @@ private:
     {
         if (!request_id_.empty())
             return true;
-        const auto pending = client_.getPendingTestimonial();
+        const auto pending = client_.getPendingProgramCall(kProgramId);
         if (const auto* error = std::get_if<Error>(&pending)) {
             stage_ = Stage::Unknown;
             return fail(error->code);
@@ -219,6 +242,7 @@ private:
     bool fail(const std::string& code) { error_ = code; return false; }
 
     Client& client_;
+    std::function<std::uint64_t()> now_ms_;
     Stage stage_ = Stage::Idle;
     std::string error_;
     std::string connection_id_;

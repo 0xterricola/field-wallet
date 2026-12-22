@@ -128,13 +128,15 @@ boundary still applies.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Provider execution remains disabled by the eligibility policy. |
+| Provider (dApp) permissions and proposals | Present | Wallet- and zone-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Direct provider execution remains disabled by the eligibility policy. |
 | Wallet Provider SDK package | Unsupported | Not yet packaged or documented for third-party developers. |
-| dApp connection and approval interface | Present | Connection review in **Connected apps**. An app requests identity alone, or with balance reads and/or public program proposals. The user approves all requested scopes for one software public account, or rejects. The grant is bound to the app, wallet, account and verified zone, and disconnect or revocation is durable. Unit, backend and QML tested; not validated with a live third-party app. |
+| dApp connection and approval interface | Present | Connection review in **Connected apps**. An app requests identity alone, or with any of balance reads, native transfer proposals and public program proposals. The user approves all requested scopes for one software public account, or rejects. Every grant is bound to the app, wallet, account and verified zone; zone-less grants from older state are revoked durably on open and never authorize access; disconnect or revocation is durable. Unit, backend and QML tested; not validated with a live third-party app. |
+| App transfer proposals (public to public) | Implemented, not live-validated | Zone-bound proposal; the user adopts the exact proposal into a wallet Send (**Review in Send**), reviews maximum fee and maximum debit and approves; app authority, proposal and zone are rechecked before submission; single execution, unknown outcomes never resent; submitted, included and unknown reported separately to the app. Tested against the nine-case oracle (SDK-T01..T09) with unit, backend and QML tests; no live transaction or Basecamp acceptance yet. |
+| App program-call proposals | Review only | App-neutral: app-encoded instruction, raw bytes shown, decoded only by an explicit review adapter bound to a verified zone and program (Testimonial v1 reference). Execution unavailable on official Core 0.8.1 (actor authorization not preserved). |
 | Fungible tokens | Unsupported | Codec helpers exist but are not connected to balances, transfers or the interface. |
 | Wallet CLI | Unsupported | Not yet implemented. |
 | Basecamp runtime integration and catalog installation | Unsupported | Not verified. |
-| Provider and approval execution | Disabled | Execution eligibility explicitly refuses provider-originated requests. |
+| Provider and approval execution | Disabled | Execution eligibility refuses provider-originated requests; app transfers run only as adopted wallet Sends (above). |
 
 ## Privacy and diagnostics
 

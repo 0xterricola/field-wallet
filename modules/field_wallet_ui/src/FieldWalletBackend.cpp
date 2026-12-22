@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QRegularExpression>
 #include <QProcess>
 #include <QFileInfo>
 #include <QDir>
@@ -324,8 +325,6 @@ FieldWalletBackend::FieldWalletBackend(
     setWalletProviderTransferAvailable(false);
     setConnectionBusy(false);
     setConnectionError(QString());
-    setTestimonialSourceJson(QString());
-    setTestimonialSourceBusy(false);
 
     setWalletFolderSelection(QString());
     setWalletFolderHasConfig(false);
@@ -351,8 +350,6 @@ void FieldWalletBackend::clearAccountData()
     setApprovalError(QString());
     invalidateConnections();
     setConnectionBusy(false);
-    setTestimonialSourceJson(QString());
-    setTestimonialSourceBusy(false);
     clearTokenViews();
     invalidateReceiveInitialKey();
     invalidateAccountReadiness();
@@ -1256,12 +1253,15 @@ void FieldWalletBackend::restoreNamedWallet(
                         return;
                     }
 
+                    const QString restoreCode = resultCode(
+                        result, QStringLiteral("unknown error"));
                     QString message =
-                        QStringLiteral("restore: ") +
-                        resultCode(
-                            result,
-                            QStringLiteral(
-                                "unknown error"));
+                        restoreCode == QStringLiteral("wallet_restore_chain_scan_failed")
+                        ? QStringLiteral(
+                              "Recovery stopped while LEZ Core was scanning the chain for this "
+                              "wallet's accounts. This does not mean the recovery phrase is wrong. "
+                              "Nothing was sent, and no funds are affected.")
+                        : QStringLiteral("restore: ") + restoreCode;
 
                     if (result
                             .value(
@@ -1853,13 +1853,60 @@ QJsonArray candidateApprovalShape(const QJsonArray& requests)
         if (id.isDouble())
             request.insert(QStringLiteral("requestId"),
                 QString::number(static_cast<qulonglong>(id.toDouble())));
-        if (request.value(QStringLiteral("type")).toString() == QStringLiteral("testimonial_review")) {
-            request.insert(QStringLiteral("type"), QStringLiteral("public_program_proposal"));
-            request.insert(QStringLiteral("publicProgramId"), request.value(QStringLiteral("programId")));
-        }
         out.append(request);
     }
     return out;
+}
+
+// The core's effect preview, passed on only in its generic shape: the raw
+// instruction bytes always, and a decoded effect only when an explicit review
+// adapter claims it. Anything else is dropped, never guessed at.
+std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview)
+{
+    static const QRegularExpression hex(QStringLiteral("^(?:[0-9a-f]{2})+$"));
+    const QString bytes = preview.value(QStringLiteral("instructionHex")).toString();
+    if (preview.value(QStringLiteral("kind")).toString() != QStringLiteral("raw_instruction") ||
+        bytes.size() > 4096 || !hex.match(bytes).hasMatch() ||
+        preview.value(QStringLiteral("instructionBytes")).toInteger(-1) != bytes.size() / 2)
+        return std::nullopt;
+    QJsonObject out{
+        {QStringLiteral("kind"), QStringLiteral("raw_instruction")},
+        {QStringLiteral("instructionHex"), bytes},
+        {QStringLiteral("instructionBytes"), bytes.size() / 2},
+        {QStringLiteral("adapter"), QJsonValue::Null},
+        {QStringLiteral("decodeStatus"), QStringLiteral("no_adapter")},
+        {QStringLiteral("decoded"), QJsonValue::Null},
+    };
+    const QJsonValue adapter = preview.value(QStringLiteral("adapter"));
+    const QString status = preview.value(QStringLiteral("decodeStatus")).toString();
+    if (adapter.isNull() && status == QStringLiteral("no_adapter"))
+        return out;
+    if (!adapter.isString() || adapter.toString().isEmpty())
+        return std::nullopt;
+    out.insert(QStringLiteral("adapter"), adapter);
+    out.insert(QStringLiteral("decodeStatus"), QStringLiteral("undecodable"));
+    if (status == QStringLiteral("decoded") && preview.value(QStringLiteral("decoded")).isObject()) {
+        out.insert(QStringLiteral("decodeStatus"), QStringLiteral("decoded"));
+        out.insert(QStringLiteral("decoded"), preview.value(QStringLiteral("decoded")));
+    }
+    return out;
+}
+
+QString adoptionRefusalMessage(const QString& code)
+{
+    if (code == QStringLiteral("app_authority_revoked"))
+        return QStringLiteral("The app no longer has permission to propose transfers from this account.");
+    if (code == QStringLiteral("request_terms_mismatch"))
+        return QStringLiteral("The request changed. Review it again.");
+    if (code == QStringLiteral("request_not_pending") || code == QStringLiteral("request_not_found"))
+        return QStringLiteral("This app request is no longer open.");
+    if (code == QStringLiteral("app_context_changed") || code == QStringLiteral("wallet_not_ready"))
+        return QStringLiteral("The wallet or network changed since the app made this request.");
+    if (code == QStringLiteral("equivalent_transfer_unresolved"))
+        return QStringLiteral("An identical transfer is still unresolved. Check its outcome first.");
+    if (code == QStringLiteral("keycard_execution_unsupported"))
+        return QStringLiteral("App requests can only be sent from a software account.");
+    return QStringLiteral("The app request could not be reviewed.");
 }
 
 std::optional<qulonglong> approvalRequestId(const QString& text)
@@ -1948,31 +1995,6 @@ void FieldWalletBackend::refreshApprovals()
                 setApprovalBusy(false);
             },
             Timeout(30000));
-}
-
-void FieldWalletBackend::verifyTestimonialSource(qulonglong requestId)
-{
-    if (testimonialSourceBusy() || walletState() != QStringLiteral("open"))
-        return;
-    const auto generation = m_requestContextGeneration;
-    const auto wallet = storagePath();
-    setTestimonialSourceJson(QString());
-    setTestimonialSourceBusy(true);
-    m_logos->field_wallet.approval_verify_testimonial_sourceAsyncResult(
-        requestId, [this, generation, wallet, requestId](logos::AsyncResult<QString> outcome) {
-            if (generation != m_requestContextGeneration || wallet != storagePath())
-                return;
-            QJsonObject result;
-            if (outcome.ok() && parseObject(outcome.value, result) &&
-                result.value(QStringLiteral("ok")).isBool() &&
-                result.value(QStringLiteral("ok")).toBool() &&
-                result.value(QStringLiteral("requestId")).toVariant().toULongLong() == requestId) {
-                setTestimonialSourceJson(outcome.value);
-            } else {
-                setTestimonialSourceJson(QStringLiteral("{\"ok\":false,\"artifactStatus\":\"verification_unavailable\"}"));
-            }
-            setTestimonialSourceBusy(false);
-        }, Timeout(30000));
 }
 
 void FieldWalletBackend::rejectTransaction(QString requestText)
@@ -2539,11 +2561,18 @@ void FieldWalletBackend::prepareWalletSend(
         field_wallet_ui::decimalToLe16Hex(
             amountBaseUnits.trimmed());
 
-    if (!validId(senderId) ||
-        !validId(recipientId) ||
-        !amount.has_value()) {
+    if (!validId(senderId)) {
+        setSendError(QStringLiteral("Invalid sending account."));
+        return;
+    }
+    if (!validId(recipientId)) {
         setSendError(QStringLiteral(
-            "Invalid sender, recipient, or amount."));
+            "The recipient is not a valid account address. Enter a Base58 address "
+            "(optionally Public/<address>) or a 64-character hex account ID."));
+        return;
+    }
+    if (!amount.has_value()) {
+        setSendError(QStringLiteral("The amount is not valid."));
         return;
     }
 
@@ -2581,13 +2610,22 @@ void FieldWalletBackend::prepareWalletSend(
 
     const QString expectedStorage = storagePath();
     const quint64 expectedGeneration = m_sendContextGeneration;
+    // Set only while adoptProviderTransfer() runs this preparation: the app
+    // proposal this Send adopts.
+    const qulonglong adoptedFrom = m_adoptingProviderRequest.value_or(0);
+    if (adoptedFrom != 0 &&
+        expectedKind != QStringLiteral("public_native_transfer")) {
+        setSendError(QStringLiteral(
+            "An app can only propose a transfer between public accounts."));
+        return;
+    }
 
     setSendBusy(true);
 
     const std::function<void(logos::AsyncResult<QString>)> onPrepared =
             [this, expectedSender, expectedRecipient,
              expectedAmount, expectedKind, expectedStorage,
-             expectedGeneration](
+             expectedGeneration, adoptedFrom](
                 logos::AsyncResult<QString> outcome) {
 
                 if (m_sendContextGeneration != expectedGeneration)
@@ -2622,12 +2660,28 @@ void FieldWalletBackend::prepareWalletSend(
                     return;
                 }
 
+                if (adoptedFrom != 0 && outcome.ok() &&
+                    parseObject(outcome.value, prepared) &&
+                    !prepared.value(QStringLiteral("ok")).toBool()) {
+                    fail(adoptionRefusalMessage(
+                        prepared.value(QStringLiteral("code")).toString()));
+                    return;
+                }
+
                 if (!outcome.ok() ||
                     !parseObject(outcome.value, prepared) ||
                     !prepared.value(
                         QStringLiteral("ok")).toBool()) {
                     fail(QStringLiteral(
                         "Transaction preparation failed."));
+                    return;
+                }
+
+                // The adopted Send must name the proposal it came from.
+                if (adoptedFrom != 0 &&
+                    prepared.value(QStringLiteral("sourceRequestId")).toDouble(-1) !=
+                        static_cast<double>(adoptedFrom)) {
+                    fail(QStringLiteral("Transaction preparation failed."));
                     return;
                 }
 
@@ -2656,7 +2710,7 @@ void FieldWalletBackend::prepareWalletSend(
                         [this, expectedSender,
                          expectedRecipient, expectedAmount,
                          expectedKind, expectedStorage, requestId,
-                         expectedGeneration](
+                         expectedGeneration, adoptedFrom](
                             logos::AsyncResult<QString> response) {
 
                             if (m_sendContextGeneration != expectedGeneration)
@@ -2740,6 +2794,9 @@ void FieldWalletBackend::prepareWalletSend(
                                 QStringLiteral("pending"));
                             verified.insert(
                                 QStringLiteral("kind"), expectedKind);
+                            if (adoptedFrom != 0)
+                                verified.insert(QStringLiteral("sourceRequestId"),
+                                                QString::number(adoptedFrom));
 
                             m_sendPreparedForContext = true;
 
@@ -2766,10 +2823,30 @@ void FieldWalletBackend::prepareWalletSend(
         m_logos->field_wallet.wallet_prepare_deshielding_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(60000));
+    else if (adoptedFrom != 0)
+        m_logos->field_wallet.approval_adopt_provider_transferAsyncResult(
+            adoptedFrom, expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(30000));
     else
         m_logos->field_wallet.wallet_prepare_public_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(30000));
+}
+
+// An app's transfer proposal, reviewed in Send: Field Core adopts the exact
+// proposal into a wallet Send (refusing any other terms), which is then
+// reviewed, approved and sent like any Send. The app never sends it.
+void FieldWalletBackend::adoptProviderTransfer(
+    QString requestId, QString sender, QString recipient, QString amountBaseUnits)
+{
+    const auto parsed = approvalRequestId(requestId);
+    if (!parsed) {
+        setSendError(QStringLiteral("Invalid app request."));
+        return;
+    }
+    m_adoptingProviderRequest = *parsed;
+    prepareWalletSend(sender, recipient, amountBaseUnits);
+    m_adoptingProviderRequest.reset();
 }
 
 namespace {
@@ -5343,6 +5420,10 @@ void FieldWalletBackend::refreshConnections()
     // separately; the reviewed snapshot carries both, with this session's
     // inventory generation, so any action is bound to what was shown.
     const auto fail = [this](const QJsonObject& result, bool answered) {
+        // A failed refresh never vouches for the snapshot on screen: the next
+        // successful one starts a new generation.
+        m_connectionInventoryContent.clear();
+        m_connectionInventorySnapshot.clear();
         if (!answered) {
             setConnectionError(QStringLiteral("connection_inventory_unavailable"));
         } else {
@@ -5385,20 +5466,36 @@ void FieldWalletBackend::refreshConnections()
                         fail(apps, true);
                         return;
                     }
-                    const QJsonObject snapshot{
+                    QJsonObject snapshot{
                         {QStringLiteral("ok"), true},
                         {QStringLiteral("walletScope"), apps.value(QStringLiteral("walletScope"))},
                         {QStringLiteral("zoneId"), apps.value(QStringLiteral("zoneId"))},
-                        {QStringLiteral("generation"), QString::number(++m_connectionInventory)},
                         {QStringLiteral("sessionId"), m_connectionSession},
                         {QStringLiteral("requests"), requests.value(QStringLiteral("requests"))},
                         {QStringLiteral("apps"), apps.value(QStringLiteral("apps"))},
                     };
+                    // A refresh that finds exactly the same wallet, zone,
+                    // session, requests and grants keeps the snapshot (and its
+                    // generation) the user is reviewing. Any material change,
+                    // or anything that cleared the snapshot in between (a
+                    // failed refresh, a context change), starts a new
+                    // generation, which invalidates the open review. Core
+                    // revalidates every action regardless.
+                    const QString content = connectionCompact(snapshot);
+                    const bool unchanged = !m_connectionInventoryContent.isEmpty() &&
+                        content == m_connectionInventoryContent &&
+                        connectionSnapshotJson() == m_connectionInventorySnapshot;
+                    snapshot.insert(QStringLiteral("generation"), QString::number(
+                        unchanged ? m_connectionInventory : ++m_connectionInventory));
                     if (!connectionSnapshotValid(snapshot)) {
+                        m_connectionInventoryContent.clear();
+                        m_connectionInventorySnapshot.clear();
                         setConnectionSnapshotJson(QStringLiteral("{}"));
                         setConnectionError(QStringLiteral("invalid_connection_inventory"));
-                    } else {
-                        setConnectionSnapshotJson(connectionCompact(snapshot));
+                    } else if (!unchanged) {
+                        m_connectionInventoryContent = content;
+                        m_connectionInventorySnapshot = connectionCompact(snapshot);
+                        setConnectionSnapshotJson(m_connectionInventorySnapshot);
                     }
                     setConnectionBusy(false);
                 }, Timeout(30000));
@@ -5866,8 +5963,10 @@ void FieldWalletBackend::clearProviderReview()
     setApprovalFeeReviewJson(QString());
 }
 
-// Testimonial source check (read-only): Field Core verifies the program
-// bytecode and decodes the post; publication stays closed.
+// Program source check (read-only, any public program): Field Core reports
+// bytecode/registry/rebuild evidence and the raw instruction, decoded only by
+// an explicit review adapter bound to its zone and program. Execution stays
+// closed.
 void FieldWalletBackend::verifyApprovalProgramSource(
     QString requestText, QString programId, QString zoneId)
 {
@@ -5879,7 +5978,7 @@ void FieldWalletBackend::verifyApprovalProgramSource(
     const QString wallet = storagePath();
     setApprovalProgramVerificationJson(QString());
     setApprovalProgramVerificationBusy(true);
-    m_logos->field_wallet.approval_verify_testimonial_sourceAsyncResult(
+    m_logos->field_wallet.approval_verify_program_sourceAsyncResult(
         requestId,
         [this, generation, wallet, requestText, programId, zoneId](logos::AsyncResult<QString> outcome) {
             if (generation != m_programVerificationGeneration || wallet != storagePath())
@@ -5897,7 +5996,6 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 result.value(QStringLiteral("programId")).toString() == programId &&
                 result.value(QStringLiteral("zoneId")).toString() == zoneId &&
                 result.value(QStringLiteral("executionAuthorized")) == QJsonValue(false)) {
-                const QJsonObject effect = result.value(QStringLiteral("effect")).toObject();
                 shown.insert(QStringLiteral("ok"), true);
                 shown.insert(QStringLiteral("artifactStatus"), result.value(QStringLiteral("artifactStatus")));
                 shown.insert(QStringLiteral("publicationBlocker"), result.value(QStringLiteral("publicationBlocker")));
@@ -5915,10 +6013,9 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 if (rebuild.value(QStringLiteral("status")).toString() == QStringLiteral("recorded_match") &&
                     rebuild.value(QStringLiteral("localRebuild")) == QJsonValue(false))
                     shown.insert(QStringLiteral("sourceRebuild"), rebuild);
-                shown.insert(QStringLiteral("effectPreview"), QJsonObject{
-                    {QStringLiteral("kind"), QStringLiteral("testimonial_publication")},
-                    {QStringLiteral("text"), effect.value(QStringLiteral("text"))},
-                    {QStringLiteral("username"), effect.value(QStringLiteral("username"))}});
+                if (const auto preview = reviewedEffectPreview(
+                        result.value(QStringLiteral("effectPreview")).toObject()))
+                    shown.insert(QStringLiteral("effectPreview"), *preview);
             } else {
                 shown.insert(QStringLiteral("ok"), false);
                 shown.insert(QStringLiteral("artifactStatus"), QStringLiteral("verification_unavailable"));

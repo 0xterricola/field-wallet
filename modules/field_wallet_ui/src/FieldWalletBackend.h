@@ -1,6 +1,7 @@
 #ifndef FIELD_WALLET_BACKEND_H
 #define FIELD_WALLET_BACKEND_H
 
+#include <optional>
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
@@ -84,6 +85,8 @@ public slots:
         QString sender,
         QString recipient,
         QString amountBaseUnits) override;
+    void adoptProviderTransfer(QString requestId, QString sender,
+        QString recipient, QString amountBaseUnits) override;
 
     void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
@@ -155,7 +158,6 @@ public slots:
     void rejectConnection(QString reviewedSnapshot, QString requestId) override;
     void disconnectApp(QString reviewedSnapshot, QString moduleName,
                        QString moduleInstance) override;
-    void verifyTestimonialSource(qulonglong requestId) override;
     void refreshExecutionAvailability() override;
     void rejectTransaction(QString requestId) override;
     void executeTransaction(QString requestId, QString confirmationToken) override;
@@ -166,6 +168,12 @@ private:
     void clearRemoteActivity();
     quint64 m_connectionGeneration = 0;
     quint64 m_connectionInventory = 0;
+    // The app proposal being adopted while adoptProviderTransfer() runs.
+    std::optional<qulonglong> m_adoptingProviderRequest;
+    // The last published inventory: its content without the generation, and
+    // the exact snapshot text it was published as.
+    QString m_connectionInventoryContent;
+    QString m_connectionInventorySnapshot;
     QString m_connectionSession;
     void invalidateConnections();
     bool connectionContextAvailable() const;

@@ -55,7 +55,9 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
         return kDeshieldingSubmissionEnabled;
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return kPrivateTransferSubmissionEnabled;
-    case TransactionRequestKind::TestimonialReview:
+    case TransactionRequestKind::PublicProgramCallReview:
+        // Review only: official lez_core 0.8.1 cannot carry the signer's
+        // authorization for a public program call.
         return false;
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return kShieldingSubmissionEnabled;
@@ -166,6 +168,9 @@ inline bool executionRequestUnchanged(
            now.caller_key == checked.caller_key &&
            now.module_name == checked.module_name &&
            now.module_instance == checked.module_instance &&
+           now.app_zone_id == checked.app_zone_id &&
+           now.source_request_id == checked.source_request_id &&
+           now.adopted_request_id == checked.adopted_request_id &&
            review(now) == review(checked);
 }
 

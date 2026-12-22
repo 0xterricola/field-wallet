@@ -54,10 +54,13 @@ logos_test(
         test_access_request_store.cpp
         test_connection_request_store.cpp
         test_connected_apps.cpp
+        test_zone_bound_provider_access.cpp
+        test_app_transfer_lifecycle.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
         test_program_registry.cpp
         test_execution_eligibility.cpp
+        test_program_call_review.cpp
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
         test_private_source_transfers.cpp

@@ -109,7 +109,13 @@ LOGOS_TEST(connected_apps_list_only_this_wallet_and_zone)
     // trusted wallet UI itself.
     LOGOS_ASSERT_TRUE(state.replaceCapabilities(key("app_c"), kAccount1, AccountKind::Public, kRead, kWalletA, kZone1));
     LOGOS_ASSERT_TRUE(state.revokePermission(key("app_c"), kAccount1, kWalletA, kZone1));
-    LOGOS_ASSERT_TRUE(state.replaceCapabilities(key("app_d"), kAccount1, AccountKind::Public, kRead, kWalletA));
+    PermissionGrant legacy;   // older state, written directly: zone-less
+    legacy.caller_key = key("app_d");
+    legacy.account_id = kAccount1;
+    legacy.wallet_storage_path = kWalletA;
+    legacy.capabilities = kRead;
+    LOGOS_ASSERT_TRUE(state.putPermission(legacy));
+    LOGOS_ASSERT_FALSE(state.replaceCapabilities(key("app_e"), kAccount1, AccountKind::Public, kRead, kWalletA));
     LOGOS_ASSERT_TRUE(state.replaceCapabilities(key("field_wallet_ui"), kAccount1, AccountKind::Public, kRead, kWalletA, kZone1));
 
     const auto apps = connectedApps(state.permissions(), context(kWalletA, kZone1));
@@ -258,8 +264,8 @@ LOGOS_TEST(connection_scopes_are_wired_least_privilege_in_the_module)
     const auto request = functionBody("std::string FieldWalletModule::provider_request_connection(");
     const auto approve = functionBody("std::string FieldWalletModule::approval_approve_connection(");
     const auto balance = functionBody("std::string FieldWalletModule::provider_get_balance(");
-    const auto testimonial = functionBody("std::string FieldWalletModule::provider_propose_testimonial(");
-    LOGOS_ASSERT_FALSE(request.empty() || approve.empty() || balance.empty() || testimonial.empty());
+    const auto program_call = functionBody("std::string FieldWalletModule::provider_propose_program_call(");
+    LOGOS_ASSERT_FALSE(request.empty() || approve.empty() || balance.empty() || program_call.empty());
     // Requests are checked against the scope policy, not one fixed set.
     LOGOS_ASSERT_TRUE(request.find("field::connectionCapabilitiesAllowed(capabilities)") != std::string::npos);
     LOGOS_ASSERT_TRUE(request.find("capabilities != std::set<field::Capability>{") == std::string::npos);
@@ -269,12 +275,19 @@ LOGOS_TEST(connection_scopes_are_wired_least_privilege_in_the_module)
     LOGOS_ASSERT_TRUE(approve.find("replaceConnection(request->caller_key, account_id,\n"
                                    "            request->capabilities, context.wallet_scope, context.zone_id)") != std::string::npos);
     LOGOS_ASSERT_TRUE(approve.find("account->account_kind != field::AccountKind::Public") != std::string::npos);
-    // Balance reads need an explicit balance grant: legacy, or bound to the
-    // verified zone of this wallet.
-    LOGOS_ASSERT_TRUE(balance.find("field::Capability::AccountBalanceRead,\n            activeWalletScope(),\n            verified_zone_id_)") != std::string::npos);
+    // Balance reads need an explicit balance grant bound to the verified zone
+    // of this wallet; there is no zone-less (legacy) fallback.
+    LOGOS_ASSERT_TRUE(balance.find("field::Capability::AccountBalanceRead,\n        activeWalletScope(),\n        providerGrantZone())") != std::string::npos);
+    LOGOS_ASSERT_TRUE(balance.find("activeWalletScope());") == std::string::npos);
     LOGOS_ASSERT_TRUE(balance.find("AccountIdentityRead") == std::string::npos);
-    // Testimonial proposals still need the program-proposal scope.
-    LOGOS_ASSERT_TRUE(testimonial.find("field::Capability::PublicProgramPropose, scope, zone") != std::string::npos);
+    // Program call proposals need the program-proposal scope, bound to the
+    // verified zone, and the app's expected zone must match it.
+    LOGOS_ASSERT_TRUE(program_call.find("field::Capability::PublicProgramPropose, scope, zone") != std::string::npos);
+    LOGOS_ASSERT_TRUE(program_call.find("expected_zone != zone") != std::string::npos);
+    // App-neutral: Field Core names no app program in the proposal path, and
+    // never reviews a trusted token deployment as an opaque call.
+    LOGOS_ASSERT_TRUE(program_call.find("kTestimonial") == std::string::npos);
+    LOGOS_ASSERT_TRUE(program_call.find("program_handled_by_wallet") != std::string::npos);
 }
 
 // The Testimonial app is installed as `testimonial`. A grant held by the
