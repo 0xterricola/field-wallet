@@ -485,7 +485,7 @@ Item {
                     moduleInstance: "instance:1",
                     capabilities: [
                         "account.identity.read",
-                        "transaction.propose"
+                        "account.balance.read"
                     ]
                 }],
                 apps: [{
@@ -543,6 +543,31 @@ Item {
             compare(fakeBackend.lastConnectionArguments[3], accountId)
             compare(fakeBackend.lastConnectionArguments[4], accountKind)
             compare(panel.reviewedSnapshot, "")
+        }
+
+        // Least privilege: an app that asks for identity and balance is shown
+        // exactly those two scopes, never program proposals or transfers, and
+        // only public accounts can be chosen.
+        function test_connectionReviewShowsOnlyTheRequestedScopes() {
+            var panel = openConnectionTestPanel()
+            panel.reviewRequest(panel.requests[0])
+            var list = findChild(panel, "connectionRequestedPermissions")
+            verify(list !== null)
+            tryCompare(list, "count", 2)
+            compare(list.itemAt(0).text, "Read this account's address")
+            compare(list.itemAt(1).text, "Read this account's balance")
+            for (var i = 0; i < list.count; ++i) {
+                verify(list.itemAt(i).text.indexOf("Propose") < 0)
+            }
+            var identityOnly = JSON.parse(fakeBackend.connectionSnapshotJson)
+            identityOnly.requests[0].capabilities = ["account.identity.read"]
+            identityOnly.generation = "2"
+            fakeBackend.connectionSnapshotJson = JSON.stringify(identityOnly)
+            tryVerify(function() { return panel.requests.length === 1 && panel.requests[0].capabilities.length === 1 })
+            panel.reviewRequest(panel.requests[0])
+            tryCompare(list, "count", 1)
+            compare(list.itemAt(0).text, "Read this account's address")
+            compare(fakeBackend.connectionActionCount, 0)
         }
 
         function test_connectionDisconnectRequiresConfirmation() {

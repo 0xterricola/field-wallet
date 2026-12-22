@@ -12501,6 +12501,7 @@ Rectangle {
                             }
 
                             Repeater {
+                                objectName: "connectionRequestedPermissions"
                                 model: connectedAppsPanel.reviewedRequest
                                        ? connectedAppsPanel.reviewedRequest.capabilities : []
 
