@@ -3356,9 +3356,9 @@ std::string FieldWalletModule::provider_request_connection(
             return connectionRefusal("invalid_capability");
     }
 
-    if (capabilities != std::set<field::Capability>{
-            field::Capability::AccountIdentityRead,
-            field::Capability::PublicProgramPropose})
+    // Least privilege: identity, plus balance reads and/or public program
+    // proposals only when the app asks for them (provider_permissions.h).
+    if (!field::connectionCapabilitiesAllowed(capabilities))
         return connectionRefusal("invalid_capability");
 
     const auto acknowledge = [](const field::ConnectionRequest& request) {
@@ -3750,12 +3750,24 @@ std::string FieldWalletModule::provider_get_balance(
     const logos::LogosCaller caller =
         logos::currentCaller();
 
-    const auto grant = field::authorizedGrant(
+    // A connection grant is bound to the verified zone; a legacy grant has
+    // none. Neither is inferred from the other.
+    auto grant = field::authorizedGrant(
         caller,
         provider_state_.permissions(),
         account_id,
         field::Capability::AccountBalanceRead,
         activeWalletScope());
+
+    if (!grant.has_value() && !verified_zone_id_.empty() &&
+        !zone_bound_pending_reopen_)
+        grant = field::authorizedGrant(
+            caller,
+            provider_state_.permissions(),
+            account_id,
+            field::Capability::AccountBalanceRead,
+            activeWalletScope(),
+            verified_zone_id_);
 
     if (!grant.has_value()) {
         out["ok"] = false;
@@ -7396,8 +7408,8 @@ std::string FieldWalletModule::approval_approve_connection(
     auto next_requests = connection_requests_;
     if (!next_requests.finish(request_id, context, field::ConnectionStatus::Approved))
         return connectionRefusal("request_not_found");
-    if (!provider_state_.replaceTestimonialConnection(request->caller_key,
-            account_id, context.wallet_scope, context.zone_id))
+    if (!provider_state_.replaceConnection(request->caller_key, account_id,
+            request->capabilities, context.wallet_scope, context.zone_id))
         return connectionRefusal("permission_update_failed");
     connection_requests_ = std::move(next_requests);
     return nlohmann::json{{"ok", true}, {"requestId", request_id},

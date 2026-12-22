@@ -1,4 +1,6 @@
 #include <logos_test.h>
+#include <set>
+#include <vector>
 
 #include "connection_request_store.h"
 
@@ -562,10 +564,12 @@ LOGOS_TEST(testimonial_connection_replaces_prior_accounts_durably)
     const std::string second(64, 'c');
     ProviderState state;
     state.initialize(fixture.path);
-    LOGOS_ASSERT_TRUE(state.replaceTestimonialConnection(
-        "app", first, "wallet", zone));
-    LOGOS_ASSERT_TRUE(state.replaceTestimonialConnection(
-        "app", second, "wallet", zone));
+    const std::set<Capability> testimonial{
+        Capability::AccountIdentityRead, Capability::PublicProgramPropose};
+    LOGOS_ASSERT_TRUE(state.replaceConnection(
+        "app", first, testimonial, "wallet", zone));
+    LOGOS_ASSERT_TRUE(state.replaceConnection(
+        "app", second, testimonial, "wallet", zone));
     ProviderState restarted;
     restarted.initialize(fixture.path);
     LOGOS_ASSERT_TRUE(restarted.ready());
@@ -579,4 +583,71 @@ LOGOS_TEST(testimonial_connection_replaces_prior_accounts_durably)
         "app", second, Capability::PublicProgramPropose, "other-wallet", zone));
     LOGOS_ASSERT_FALSE(restarted.permissions().allows(
         "app", second, Capability::PublicProgramPropose, "wallet", std::string(64, 'd')));
+}
+
+LOGOS_TEST(connection_scopes_are_least_privilege_and_identity_based)
+{
+    using C = Capability;
+    // Identity alone, or with balance and/or public program proposals.
+    for (const auto& ok : std::vector<std::set<C>>{
+             {C::AccountIdentityRead},
+             {C::AccountIdentityRead, C::AccountBalanceRead},
+             {C::AccountIdentityRead, C::PublicProgramPropose},
+             {C::AccountIdentityRead, C::AccountBalanceRead, C::PublicProgramPropose}})
+        LOGOS_ASSERT_TRUE(connectionCapabilitiesAllowed(ok));
+    // Never without identity, never native transfer proposals, never empty.
+    for (const auto& bad : std::vector<std::set<C>>{
+             {}, {C::AccountBalanceRead}, {C::PublicProgramPropose},
+             {C::AccountBalanceRead, C::PublicProgramPropose},
+             {C::AccountIdentityRead, C::TransactionPropose},
+             {C::AccountIdentityRead, C::AccountBalanceRead, C::TransactionPropose}})
+        LOGOS_ASSERT_FALSE(connectionCapabilitiesAllowed(bad));
+}
+
+LOGOS_TEST(connection_grants_exactly_the_approved_scopes_and_survive_restart)
+{
+    ConnectionPermissionFixture fixture;
+    const std::string zone(64, 'a'), other_zone(64, 'd');
+    const std::string account(64, 'b');
+    ProviderState state;
+    state.initialize(fixture.path);
+    // Identity only: no balance, no program proposals.
+    LOGOS_ASSERT_TRUE(state.replaceConnection("app", account,
+        {Capability::AccountIdentityRead}, "wallet", zone));
+    LOGOS_ASSERT_TRUE(state.permissions().allows("app", account, Capability::AccountIdentityRead, "wallet", zone));
+    LOGOS_ASSERT_FALSE(state.permissions().allows("app", account, Capability::AccountBalanceRead, "wallet", zone));
+    LOGOS_ASSERT_FALSE(state.permissions().allows("app", account, Capability::PublicProgramPropose, "wallet", zone));
+    // Re-approval with balance replaces the set; still no program proposals.
+    LOGOS_ASSERT_TRUE(state.replaceConnection("app", account,
+        {Capability::AccountIdentityRead, Capability::AccountBalanceRead}, "wallet", zone));
+    ProviderState restarted;
+    restarted.initialize(fixture.path);
+    LOGOS_ASSERT_TRUE(restarted.ready());
+    const auto& p = restarted.permissions();
+    LOGOS_ASSERT_TRUE(p.allows("app", account, Capability::AccountBalanceRead, "wallet", zone));
+    LOGOS_ASSERT_FALSE(p.allows("app", account, Capability::PublicProgramPropose, "wallet", zone));
+    LOGOS_ASSERT_FALSE(p.allows("app", account, Capability::TransactionPropose, "wallet", zone));
+    // Bound to this app, wallet and zone; never a legacy (zone-less) grant.
+    LOGOS_ASSERT_FALSE(p.allows("other", account, Capability::AccountBalanceRead, "wallet", zone));
+    LOGOS_ASSERT_FALSE(p.allows("app", account, Capability::AccountBalanceRead, "other-wallet", zone));
+    LOGOS_ASSERT_FALSE(p.allows("app", account, Capability::AccountBalanceRead, "wallet", other_zone));
+    LOGOS_ASSERT_FALSE(p.allows("app", account, Capability::AccountBalanceRead, "wallet", ""));
+    // Revocation removes every scope of that grant.
+    LOGOS_ASSERT_TRUE(restarted.revokePermission("app", account, "wallet", zone));
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows("app", account, Capability::AccountIdentityRead, "wallet", zone));
+    LOGOS_ASSERT_FALSE(restarted.permissions().allows("app", account, Capability::AccountBalanceRead, "wallet", zone));
+}
+
+LOGOS_TEST(connection_refuses_scopes_outside_the_policy)
+{
+    ConnectionPermissionFixture fixture;
+    const std::string zone(64, 'a'), account(64, 'b');
+    ProviderState state;
+    state.initialize(fixture.path);
+    LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {Capability::AccountBalanceRead}, "wallet", zone));
+    LOGOS_ASSERT_FALSE(state.replaceConnection("app", account,
+        {Capability::AccountIdentityRead, Capability::TransactionPropose}, "wallet", zone));
+    LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {}, "wallet", zone));
+    LOGOS_ASSERT_FALSE(state.replaceConnection("app", account, {Capability::AccountIdentityRead}, "wallet", "zone"));
+    LOGOS_ASSERT_TRUE(state.permissions().all().empty());
 }

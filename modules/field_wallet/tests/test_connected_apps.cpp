@@ -165,7 +165,7 @@ LOGOS_TEST(connected_apps_disconnect_is_scoped_and_survives_restart)
     LOGOS_ASSERT_EQ(apps[0].identity.module_name, std::string("app_b"));
 
     // Only a new, explicit approval brings the app back.
-    LOGOS_ASSERT_TRUE(restarted.replaceTestimonialConnection(a, kAccount2, kWalletA, kZone1));
+    LOGOS_ASSERT_TRUE(restarted.replaceConnection(a, kAccount2, {Capability::AccountIdentityRead, Capability::PublicProgramPropose}, kWalletA, kZone1));
     LOGOS_ASSERT_TRUE(restarted.permissions().allows(a, kAccount2, Capability::PublicProgramPropose, kWalletA, kZone1));
     LOGOS_ASSERT_FALSE(restarted.permissions().allows(a, kAccount1, Capability::AccountIdentityRead, kWalletA, kZone1));
 }
@@ -239,7 +239,7 @@ LOGOS_TEST(connected_apps_endpoints_are_trusted_scoped_and_never_grant)
         LOGOS_ASSERT_TRUE(body->find("isTrustedApprovalCaller(logos::currentCaller())") != std::string::npos);
         LOGOS_ASSERT_TRUE(body->find("zone_bound_pending_reopen_") != std::string::npos);
         for (const char* grant : {"replaceCapabilities", "grantCapability", "putPermission",
-                                  "replaceTestimonialConnection", "ConnectionStatus::Approved",
+                                  "replaceConnection", "ConnectionStatus::Approved",
                                   "beginExecution", "markSucceeded"})
             LOGOS_ASSERT_TRUE(body->find(grant) == std::string::npos);
     }
@@ -250,4 +250,28 @@ LOGOS_TEST(connected_apps_endpoints_are_trusted_scoped_and_never_grant)
     LOGOS_ASSERT_TRUE(disconnect.find("field::isTrustedApprovalCaller(target)") != std::string::npos);
     // Per-account revocation targets the verified zone's grant.
     LOGOS_ASSERT_TRUE(revoke.find("verified_zone_id_)") != std::string::npos);
+}
+
+LOGOS_TEST(connection_scopes_are_wired_least_privilege_in_the_module)
+{
+    const auto request = functionBody("std::string FieldWalletModule::provider_request_connection(");
+    const auto approve = functionBody("std::string FieldWalletModule::approval_approve_connection(");
+    const auto balance = functionBody("std::string FieldWalletModule::provider_get_balance(");
+    const auto testimonial = functionBody("std::string FieldWalletModule::provider_propose_testimonial(");
+    LOGOS_ASSERT_FALSE(request.empty() || approve.empty() || balance.empty() || testimonial.empty());
+    // Requests are checked against the scope policy, not one fixed set.
+    LOGOS_ASSERT_TRUE(request.find("field::connectionCapabilitiesAllowed(capabilities)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(request.find("capabilities != std::set<field::Capability>{") == std::string::npos);
+    // Approval grants exactly what the reviewed request asked for, to one
+    // wallet-owned software public account, in the reviewed wallet and zone.
+    LOGOS_ASSERT_TRUE(approve.find("isTrustedApprovalCaller(logos::currentCaller())") != std::string::npos);
+    LOGOS_ASSERT_TRUE(approve.find("replaceConnection(request->caller_key, account_id,\n"
+                                   "            request->capabilities, context.wallet_scope, context.zone_id)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(approve.find("account->account_kind != field::AccountKind::Public") != std::string::npos);
+    // Balance reads need an explicit balance grant: legacy, or bound to the
+    // verified zone of this wallet.
+    LOGOS_ASSERT_TRUE(balance.find("field::Capability::AccountBalanceRead,\n            activeWalletScope(),\n            verified_zone_id_)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(balance.find("AccountIdentityRead") == std::string::npos);
+    // Testimonial proposals still need the program-proposal scope.
+    LOGOS_ASSERT_TRUE(testimonial.find("field::Capability::PublicProgramPropose, scope, zone") != std::string::npos);
 }
