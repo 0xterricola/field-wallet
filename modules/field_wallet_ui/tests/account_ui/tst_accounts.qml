@@ -2500,6 +2500,31 @@ Item {
                 tryCompare(status, "text", "Registry · unavailable (registry changed)")
                 verify(!src.visible && !note.visible)
 
+                // Recorded source rebuild: its own line, never merged with the registry claim.
+                var rebuilt = findChild(view, "approvalRecordedRebuild")
+                var recorded = {status: "recorded_match", localRebuild: false,
+                    completed: "2026-12-21T23:11-08:00",
+                    userElfSha256: "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a",
+                    r0bfSha256: "971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb"}
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
+                    programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
+                    executionAuthorized: false, sourceRebuild: recorded,
+                    registry: {status: "not_registered", reason: "", claimVerified: false, claim: null}})
+                tryVerify(function() { return rebuilt.visible })
+                compare(rebuilt.text, "Recorded source rebuild · a no-cache rebuild from source on 2026-12-21 produced these bytes (dde98ef03571…). Recorded evidence, not rebuilt on this device.")
+                compare(status.text, "Registry · not registered")
+                // It does not change the live bytecode verdict or open publication.
+                verify(source.text.indexOf("Could not verify the source (Bytecode mismatch)") === 0)
+                verify(!findChild(view, "appTestimonialPublishButton").enabled)
+                for (var bad of [{status: "recorded_match", localRebuild: true, completed: recorded.completed, userElfSha256: recorded.userElfSha256},
+                                 {status: "verified", localRebuild: false, completed: recorded.completed, userElfSha256: recorded.userElfSha256},
+                                 {status: "recorded_match", localRebuild: false, completed: "soon", userElfSha256: recorded.userElfSha256}]) {
+                    fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
+                        programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
+                        executionAuthorized: false, sourceRebuild: bad})
+                    tryVerify(function() { return !rebuilt.visible })
+                }
+
                 // Anything that claims verification, or an unknown status, is not shown.
                 answer({status: "fresh", reason: "", claimVerified: true, claim: claim})
                 tryVerify(function() { return !box.visible })

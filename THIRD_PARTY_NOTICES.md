@@ -108,16 +108,31 @@ crates and Rust `core`/`alloc`, so it is **excluded from the blanket grant**.
     `git` and `ca-certificates` as `r0.1.97.0-field-git` (image `sha256:73cdefe7…`);
   - rustc `1.97.0-dev (e638c6cfe 2026-07-15)`.
 
-This shows the pinned bytecode matches the record. It does **not** show that the sources rebuild to
-it. The deployment record states `independent_reproduction: false`. Until a reproducible rebuild is
-verified, Field's UI says "Pinned bytecode matches", not "Source verified".
+This shows the pinned bytecode matches the record.
+
+**Recorded source rebuild (2026-12-21):**
+`programs/testimonial/deployments/lez-testnet-v1/reproduction/2026-12-21-nocache/` records a
+Docker `--no-cache` rebuild of the guest sources in a fresh LEZ `3478211` clone, with the recorded
+Cargo.lock and build config. Its outputs equal the deployment's:
+- R0BF `971fb44a…`;
+- user ELF `dde98ef0…`;
+- kernel ELF `7ffd942e…`;
+- image `f33b1a7b…`.
+
+The receipt is pinned in `builtin_program_artifacts.h`, and the provenance test checks it.
+`build.log` is the run's log, with only the home-directory prefix and colour codes removed. The
+rebuild used the same locally extended builder image as the deployment, so it is not a third-party
+reproduction. The deployment manifest, which is pinned by hash, is unchanged and still states
+`independent_reproduction: false`. The UI keeps "Pinned bytecode matches" for the live check, and
+shows this rebuild separately as "Recorded source rebuild". That line is distinct from any program
+registry claim and from a rebuild on the user's device (Field does none).
 
 **Open:**
 - the licenses and required notices of every crate from that `Cargo.lock` that is compiled into the
   ELF (RISC Zero runtime and others);
 - the rights in the locally extended builder image layer (the base image's license, and the
   packages added);
-- an independent, reproducible rebuild of the ELF from `programs/testimonial/`.
+- a third-party reproduction on a builder image that is not locally extended.
 
 ## 4. Images (open provenance)
 

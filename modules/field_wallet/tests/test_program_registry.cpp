@@ -615,3 +615,29 @@ LOGOS_TEST(registry_json_keeps_claims_apart_from_verification)
     LOGOS_ASSERT_TRUE(u["claim"].is_null() && u["liveImage"].is_null());
     LOGOS_ASSERT_EQ(u["reason"].get<std::string>(), std::string("program_unavailable"));
 }
+
+// --- recorded source rebuild --------------------------------------------------
+
+LOGOS_TEST(recorded_source_rebuild_is_pinned_recorded_and_separate)
+{
+    const auto j = field::recordedSourceRebuildJson(kZone, kProgram);
+    LOGOS_ASSERT_EQ(j["status"].get<std::string>(), std::string("recorded_match"));
+    LOGOS_ASSERT_TRUE(j["localRebuild"] == false);
+    LOGOS_ASSERT_EQ(j["userElfSha256"].get<std::string>(),
+        std::string(field::kTestimonialTestnetV1.user_elf_sha256));
+    LOGOS_ASSERT_EQ(j["imageId"].get<std::string>(), std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(j["r0bfSha256"].get<std::string>(),
+        std::string("971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb"));
+    LOGOS_ASSERT_EQ(j["sourceRevision"].get<std::string>(),
+        std::string("347821138182b9daf09b5a8472ef003d959f51b2"));
+    LOGOS_ASSERT_TRUE(field::isProgramIdentityHex(j["receiptSha256"].get<std::string>(), 64));
+    // Only for the pinned program in the pinned zone.
+    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(std::string(64, '5'), kProgram)["status"].get<std::string>(),
+        std::string("none"));
+    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(kZone, std::string(64, '6'))["status"].get<std::string>(),
+        std::string("none"));
+    // Separate from the registry: a registry claim never carries rebuild fields.
+    auto chain = chainWith(targetWith(kFixtureBaseline));
+    const auto registry = field::programRegistryJson(kPin, lookup(chain));
+    LOGOS_ASSERT_TRUE(!registry.contains("localRebuild") && !registry.contains("receiptSha256"));
+}

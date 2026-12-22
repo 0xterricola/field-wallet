@@ -276,4 +276,25 @@ inline nlohmann::json programRegistryJson(
     return out;
 }
 
+// Recorded source-rebuild evidence for the approval endpoint, reported beside
+// (never inside) artifactStatus and the registry result. "recorded_match"
+// means a recorded no-cache rebuild from source produced the pinned bytes; it
+// says nothing about the live chain, which artifactStatus checks, and nothing
+// was rebuilt on this device (localRebuild is always false).
+inline nlohmann::json recordedSourceRebuildJson(std::string_view zone, std::string_view program)
+{
+    const auto record = findRecordedSourceRebuild(zone, program);
+    if (!record)
+        return {{"status", "none"}, {"localRebuild", false}};
+    return {{"status", "recorded_match"}, {"localRebuild", false},
+        {"completed", std::string(record->completed)},
+        {"receiptPath", std::string(record->receipt_path)},
+        {"receiptSha256", std::string(record->receipt_sha256)},
+        {"sourceRevision", std::string(record->source_revision)},
+        {"builderImageId", std::string(record->builder_image_id)},
+        {"r0bfSha256", std::string(record->r0bf_sha256)},
+        {"userElfSha256", std::string(record->user_elf_sha256)},
+        {"imageId", std::string(record->image)}};
+}
+
 } // namespace field

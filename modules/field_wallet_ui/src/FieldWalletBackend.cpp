@@ -5909,6 +5909,12 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 if (registryStatuses.contains(registry.value(QStringLiteral("status")).toString()) &&
                     registry.value(QStringLiteral("claimVerified")) == QJsonValue(false))
                     shown.insert(QStringLiteral("registry"), registry);
+                // Recorded source-rebuild evidence: shipped with the app, never a
+                // rebuild on this device (localRebuild must be false).
+                const QJsonObject rebuild = result.value(QStringLiteral("sourceRebuild")).toObject();
+                if (rebuild.value(QStringLiteral("status")).toString() == QStringLiteral("recorded_match") &&
+                    rebuild.value(QStringLiteral("localRebuild")) == QJsonValue(false))
+                    shown.insert(QStringLiteral("sourceRebuild"), rebuild);
                 shown.insert(QStringLiteral("effectPreview"), QJsonObject{
                     {QStringLiteral("kind"), QStringLiteral("testimonial_publication")},
                     {QStringLiteral("text"), effect.value(QStringLiteral("text"))},

@@ -3933,6 +3933,8 @@ std::string FieldWalletModule::approval_verify_testimonial_source(
         {"zoneId", request->testimonial_zone_id},
         {"programId", request->testimonial_program_id},
         {"artifactStatus", status}, {"registry", std::move(registry)},
+        {"sourceRebuild", field::recordedSourceRebuildJson(
+            request->testimonial_zone_id, request->testimonial_program_id)},
         {"executionAuthorized", false},
         {"publicationAvailable", false},
         {"publicationBlocker", "official_core_actor_authorization_unavailable"},

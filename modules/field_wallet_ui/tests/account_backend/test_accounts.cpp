@@ -484,6 +484,23 @@ private slots:
         auto unknown = registry;
         unknown.insert("status", "verified");
         QVERIFY(!withRegistry(unknown).contains("registry"));
+        // Recorded source-rebuild evidence passes through on its own, only as recorded.
+        const QJsonObject recorded{{"status", "recorded_match"}, {"localRebuild", false},
+            {"userElfSha256", "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a"}};
+        const auto withRebuild = [&](QJsonObject r) {
+            st.testimonialSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
+                {"programId", program}, {"zoneId", QString(64, 'c')},
+                {"artifactStatus", "artifact_mismatch"}, {"executionAuthorized", false},
+                {"sourceRebuild", r}});
+            backend.verifyApprovalProgramSource("7", program, QString(64, 'c'));
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        };
+        shown = withRebuild(recorded);
+        QCOMPARE(shown.value("sourceRebuild").toObject(), recorded);
+        QVERIFY(!shown.contains("registry"));
+        auto local = recorded;
+        local.insert("localRebuild", true);
+        QVERIFY(!withRebuild(local).contains("sourceRebuild"));
         // Another request's answer, or another zone, is never shown as verified.
         backend.verifyApprovalProgramSource("8", program, QString(64, 'c'));
         shown = QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();

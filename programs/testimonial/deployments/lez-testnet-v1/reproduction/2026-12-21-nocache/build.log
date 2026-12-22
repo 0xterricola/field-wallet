@@ -1,0 +1,1196 @@
+Independent build: ~/Developer/field-testimonial-nocache.OaHVTm
+
+running 6 tests
+test tests::authorization_and_write_once ... ok
+test tests::canonical_and_optional_name ... ok
+test tests::all_truncations_and_trailing_bytes ... ok
+test tests::version_id_and_option ... ok
+test tests::timestamps ... ok
+test tests::text_limits_and_utf8 ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo-risczero 3.1.0
+Cloning into '~/Developer/field-testimonial-nocache.OaHVTm/upstream'...
+Note: switching to '347821138182b9daf09b5a8472ef003d959f51b2'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+PASS: Cargo Git CLI and bounded pack processing configured
+Building guest package: example_program_deployment_programs
+Docker context: "~/Developer/field-testimonial-nocache.OaHVTm/upstream"
+Building ELF binaries in example_program_deployment_programs for riscv32im-risc0-zkvm-elf target...
+Docker version 29.10.1, build c48360f51c
+Cargo.lock not found in path ~/Developer/field-testimonial-nocache.OaHVTm/upstream/examples/program_deployment/methods/guest/Cargo.lock
+INFO: forcing Docker --no-cache
+#0 building with "colima" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.01kB done
+#1 WARN: FromAsCasing: 'as' and 'FROM' keywords' casing do not match (line 1)
+#1 WARN: FromAsCasing: 'as' and 'FROM' keywords' casing do not match (line 14)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/risczero/risc0-guest-builder:r0.1.97.0-field-git
+#2 DONE 0.0s
+
+#3 [build 1/5] FROM docker.io/risczero/risc0-guest-builder:r0.1.97.0-field-git@sha256:73cdefe78bb483a0868d54139db31153f89d4483e55b970123740a5127b70256
+#3 resolve docker.io/risczero/risc0-guest-builder:r0.1.97.0-field-git@sha256:73cdefe78bb483a0868d54139db31153f89d4483e55b970123740a5127b70256 done
+#3 DONE 0.0s
+
+#4 [build 2/5] WORKDIR /src
+#4 CACHED
+
+#5 [internal] load build context
+#5 transferring context: 13.16MB 0.1s done
+#5 DONE 0.1s
+
+#6 [build 3/5] COPY . .
+#6 DONE 0.1s
+
+#7 [build 4/5] RUN cargo +risc0 fetch --locked --target riscv32im-risc0-zkvm-elf --manifest-path examples/program_deployment/methods/guest/Cargo.toml
+#7 1.001     Updating git repository `https://github.com/risc0/RustCrypto-crypto-bigint`
+#7 1.802 From https://github.com/risc0/RustCrypto-crypto-bigint
+#7 1.802  * [new ref]         3ab63a6f1048833f7047d5a50532e4a4cc789384 -> refs/commit/3ab63a6f1048833f7047d5a50532e4a4cc789384
+#7 1.934     Updating git repository `https://github.com/risc0/curve25519-dalek`
+#7 3.308 From https://github.com/risc0/curve25519-dalek
+#7 3.308  * [new ref]         385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32 -> refs/commit/385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32
+#7 3.433     Updating git repository `https://github.com/logos-blockchain/sponges`
+#7 4.171 From https://github.com/logos-blockchain/sponges
+#7 4.171  * [new ref]         3a56e99771beedf04946eab21a4a62adc2951377 -> refs/commit/3a56e99771beedf04946eab21a4a62adc2951377
+#7 4.259     Updating crates.io index
+#7 4.277     Updating git repository `https://github.com/logos-blockchain/logos-zone-sdk.git`
+#7 5.236 From https://github.com/logos-blockchain/logos-zone-sdk
+#7 5.236  * [new ref]         eadf3eb16191064b58e8e86e0de932a935ad26ce -> refs/commit/eadf3eb16191064b58e8e86e0de932a935ad26ce
+#7 5.348     Updating git repository `https://github.com/logos-blockchain/logos-blockchain.git`
+#7 14.21 From https://github.com/logos-blockchain/logos-blockchain
+#7 14.21  * [new ref]           445493b010c45601f4f38fb99e4b124f0668aa1c -> refs/commit/445493b010c45601f4f38fb99e4b124f0668aa1c
+#7 15.39     Updating git repository `https://github.com/logos-blockchain/logos-blockchain-testing.git`
+#7 17.17 From https://github.com/logos-blockchain/logos-blockchain-testing
+#7 17.17  * [new ref]         a35ec04869ec06bee2e4bf1af1ffebf8e7a815df -> refs/commit/a35ec04869ec06bee2e4bf1af1ffebf8e7a815df
+#7 17.33     Updating git repository `https://github.com/logos-co/Overwatch.git`
+#7 18.19 From https://github.com/logos-co/Overwatch
+#7 18.19  * [new ref]         f25266fb32b3c0651fdc7c368db8d66a544dcf68 -> refs/commit/f25266fb32b3c0651fdc7c368db8d66a544dcf68
+#7 18.25     Updating git repository `https://github.com/logos-blockchain/logos-blockchain-circuits.git`
+#7 23.93 From https://github.com/logos-blockchain/logos-blockchain-circuits
+#7 23.93  * [new ref]         ebf7ddf5b5b625ef4ea7c803171c670beebd05ef -> refs/commit/ebf7ddf5b5b625ef4ea7c803171c670beebd05ef
+#7 25.81     Updating git submodule `https://github.com/iden3/circomlib.git`
+#7 27.80 From https://github.com/iden3/circomlib
+#7 27.80  * [new ref]         35e54ea21da3e8762557234298dbb553c175ea8d -> refs/commit/35e54ea21da3e8762557234298dbb553c175ea8d
+#7 27.91     Updating git submodule `https://github.com/iden3/rapidsnark.git`
+#7 29.24 From https://github.com/iden3/rapidsnark
+#7 29.24  * [new ref]         998383787ee86bcb6bfb8741e9a638d203c08eae -> refs/commit/998383787ee86bcb6bfb8741e9a638d203c08eae
+#7 29.31     Updating git submodule `https://github.com/iden3/circom_runtime.git`
+#7 30.07 From https://github.com/iden3/circom_runtime
+#7 30.07  * [new ref]         839785075f90a060a5ee5697c6c6e27f85aa35ee -> refs/commit/839785075f90a060a5ee5697c6c6e27f85aa35ee
+#7 30.16     Updating git submodule `https://github.com/iden3/ffiasm`
+#7 32.43 From https://github.com/iden3/ffiasm
+#7 32.43  * [new ref]         fe3772e8e62f2235d308d445d09379a0fca8f5a9 -> refs/commit/fe3772e8e62f2235d308d445d09379a0fca8f5a9
+#7 32.48     Updating git submodule `https://github.com/nlohmann/json.git`
+#7 44.28 From https://github.com/nlohmann/json
+#7 44.28  * [new ref]           350ff4f7ced7c4117eae2fb93df02823c8021fcb -> refs/commit/350ff4f7ced7c4117eae2fb93df02823c8021fcb
+#7 44.69     Updating git submodule `https://github.com/pistacheio/pistache`
+#7 45.67 From https://github.com/pistacheio/pistache
+#7 45.67  * [new ref]         ae0da38cf1c26c3321b19a512e2faffb80ae9867 -> refs/commit/ae0da38cf1c26c3321b19a512e2faffb80ae9867
+#7 45.76     Updating git submodule `https://github.com/google/googletest.git`
+#7 46.88 From https://github.com/google/googletest
+#7 46.88  * [new ref]         c99458533a9b4c743ed51537e25989ea55944908 -> refs/commit/c99458533a9b4c743ed51537e25989ea55944908
+#7 46.99     Updating git submodule `https://github.com/Tencent/rapidjson`
+#7 48.51 From https://github.com/Tencent/rapidjson
+#7 48.51  * [new ref]         f54b0e47a08782a6131cc3d60f94d038fa6e0a51 -> refs/commit/f54b0e47a08782a6131cc3d60f94d038fa6e0a51
+#7 48.65     Updating git submodule `https://github.com/google/googletest.git`
+#7 49.86 From https://github.com/google/googletest
+#7 49.86  * [new ref]         0a439623f75c029912728d80cb7f1b8b48739ca4 -> refs/commit/0a439623f75c029912728d80cb7f1b8b48739ca4
+#7 50.07     Updating git repository `https://github.com/EspressoSystems/jellyfish.git`
+#7 51.28 From https://github.com/EspressoSystems/jellyfish
+#7 51.28  * [new ref]         8d80230358e900f8d63765a937f63f4978ca1daa -> refs/commit/8d80230358e900f8d63765a937f63f4978ca1daa
+#7 51.39     Updating git repository `https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git`
+#7 56.37 From https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark
+#7 56.37  * [new ref]         e91187f8ccb5bbfc7bb00dac88169112428da78f -> refs/commit/e91187f8ccb5bbfc7bb00dac88169112428da78f
+#7 57.69     Updating git repository `https://github.com/arkworks-rs/spongefish.git`
+#7 58.59 From https://github.com/arkworks-rs/spongefish
+#7 58.59  * [new ref]         3ded547f7f56d7f8a1fc4c9a5c0ce965310bba5f -> refs/commit/3ded547f7f56d7f8a1fc4c9a5c0ce965310bba5f
+#7 64.15  Downloading crates ...
+#7 64.32   Downloaded downcast-rs v1.2.1
+#7 64.34   Downloaded critical-section v1.2.0
+#7 64.35   Downloaded pin-project-lite v0.2.17
+#7 64.36   Downloaded stability v0.2.1
+#7 64.37   Downloaded funty v2.0.0
+#7 64.37   Downloaded proc-macro-crate v3.5.0
+#7 64.37   Downloaded toml_datetime v0.6.11
+#7 64.38   Downloaded rand_chacha v0.3.1
+#7 64.38   Downloaded num-iter v0.1.45
+#7 64.38   Downloaded risc0-zkvm-platform v2.2.3
+#7 64.39   Downloaded rustversion v1.0.22
+#7 64.39   Downloaded num_enum_derive v0.7.6
+#7 64.40   Downloaded risc0-core v3.0.2
+#7 64.40   Downloaded hex-literal v0.4.1
+#7 64.40   Downloaded ff v0.13.1
+#7 64.41   Downloaded radium v0.7.0
+#7 64.41   Downloaded cfg_aliases v0.2.1
+#7 64.41   Downloaded strum v0.27.2
+#7 64.41   Downloaded signature v2.2.0
+#7 64.41   Downloaded lazy_static v1.5.0
+#7 64.42   Downloaded rand_xorshift v0.4.0
+#7 64.42   Downloaded tracing-attributes v0.1.31
+#7 64.42   Downloaded paste v1.0.15
+#7 64.43   Downloaded bytemuck_derive v1.10.2
+#7 64.43   Downloaded rand_core v0.9.5
+#7 64.44   Downloaded addchain v0.2.1
+#7 64.44   Downloaded tap v1.0.1
+#7 64.44   Downloaded arraydeque v0.5.1
+#7 64.44   Downloaded toml_write v0.1.2
+#7 64.45   Downloaded serde_spanned v0.6.9
+#7 64.45   Downloaded scopeguard v1.2.0
+#7 64.45   Downloaded unarray v0.1.4
+#7 64.46   Downloaded num_enum v0.7.6
+#7 64.47   Downloaded include_bytes_aligned v0.1.4
+#7 64.47   Downloaded ruint-macro v1.2.1
+#7 64.47   Downloaded semver v1.0.28
+#7 64.48   Downloaded byteorder v1.5.0
+#7 64.48   Downloaded heck v0.5.0
+#7 64.50   Downloaded num-integer v0.1.46
+#7 64.51   Downloaded wyz v0.5.1
+#7 64.51   Downloaded risc0-zkos-v1compat v2.2.3
+#7 64.52   Downloaded fastrand v2.4.1
+#7 64.52   Downloaded hashlink v0.10.0
+#7 64.52   Downloaded strum_macros v0.27.2
+#7 64.53   Downloaded pem-rfc7468 v0.7.0
+#7 64.53   Downloaded base64ct v1.8.3
+#7 64.54   Downloaded pkcs8 v0.10.2
+#7 64.55   Downloaded ppv-lite86 v0.2.21
+#7 64.55   Downloaded valuable v0.1.1
+#7 64.55   Downloaded rand_chacha v0.9.0
+#7 64.56   Downloaded postcard v1.1.3
+#7 64.56   Downloaded base16ct v0.2.0
+#7 64.57   Downloaded hmac-sha512 v1.1.12
+#7 64.57   Downloaded serde_json v1.0.150
+#7 64.59   Downloaded log v0.4.31
+#7 64.59   Downloaded rrs-lib v0.1.0
+#7 64.60   Downloaded getrandom v0.3.4
+#7 64.60   Downloaded bytemuck v1.25.0
+#7 64.61   Downloaded borsh-derive v1.6.1
+#7 64.62   Downloaded toml_parser v1.1.2+spec-1.1.0
+#7 64.62   Downloaded toml_datetime v1.1.1+spec-1.1.0
+#7 64.63   Downloaded blake2 v0.10.6
+#7 64.63   Downloaded anyhow v1.0.103
+#7 64.64   Downloaded risc0-groth16 v3.0.6
+#7 64.64   Downloaded tempfile v3.27.0
+#7 64.65   Downloaded foldhash v0.1.5
+#7 64.65   Downloaded toml v0.8.23
+#7 64.66   Downloaded spki v0.7.3
+#7 64.66   Downloaded pkcs1 v0.7.5
+#7 64.67   Downloaded smallvec v1.15.1
+#7 64.67   Downloaded spin v0.9.9
+#7 64.68   Downloaded lock_api v0.4.14
+#7 64.68   Downloaded bitflags v2.12.1
+#7 64.70   Downloaded triomphe v0.1.15
+#7 64.70   Downloaded ff_derive v0.13.1
+#7 64.70   Downloaded allocator-api2 v0.2.21
+#7 64.71   Downloaded bytes v1.12.1
+#7 64.72   Downloaded toml_edit v0.25.12+spec-1.1.0
+#7 64.73   Downloaded no_std_strings v0.1.3
+#7 64.73   Downloaded rzup v0.5.2
+#7 64.74   Downloaded der v0.7.10
+#7 64.75   Downloaded borsh v1.6.1
+#7 64.77   Downloaded yaml-rust2 v0.10.4
+#7 64.78   Downloaded toml_edit v0.22.27
+#7 64.79   Downloaded rand v0.8.6
+#7 64.80   Downloaded elliptic-curve v0.13.8
+#7 64.81   Downloaded heapless v0.7.17
+#7 64.82   Downloaded url v2.5.8
+#7 64.83   Downloaded portable-atomic v1.13.1
+#7 64.85   Downloaded num-bigint v0.3.3
+#7 64.86   Downloaded hashbrown v0.15.5
+#7 64.87   Downloaded rsa v0.9.10
+#7 64.88   Downloaded num-bigint-dig v0.8.6
+#7 64.89   Downloaded zerocopy-derive v0.8.50
+#7 64.92   Downloaded ruint v1.20.0
+#7 64.93   Downloaded rand v0.9.4
+#7 64.94   Downloaded crc32fast v1.5.0
+#7 64.95   Downloaded serde-big-array v0.5.1
+#7 64.95   Downloaded astro-float v0.9.5
+#7 64.95   Downloaded astro-float-macro v0.4.5
+#7 64.96   Downloaded crunchy v0.2.4
+#7 64.96   Downloaded num-conv v0.2.2
+#7 64.96   Downloaded ref-cast v1.0.25
+#7 64.97   Downloaded ref-cast-impl v1.0.25
+#7 64.97   Downloaded equivalent v1.0.2
+#7 64.97   Downloaded risc0-zkp v3.0.6
+#7 64.98   Downloaded winnow v1.0.3
+#7 65.00   Downloaded winnow v0.7.15
+#7 65.02   Downloaded risc0-binfmt v3.0.6
+#7 65.03   Downloaded rs-merkle-tree v0.1.0
+#7 65.03   Downloaded tiny-keccak v2.0.2
+#7 65.04   Downloaded getrandom v0.2.17
+#7 65.05   Downloaded serde_with_macros v3.20.0
+#7 65.05   Downloaded darling v0.23.0
+#7 65.06   Downloaded schemars_derive v1.2.1
+#7 65.07   Downloaded serde_derive_internals v0.29.1
+#7 65.07   Downloaded dyn-clone v1.0.20
+#7 65.07   Downloaded foldhash v0.2.0
+#7 65.08   Downloaded indexmap v1.9.3
+#7 65.09   Downloaded bitvec v1.0.1
+#7 65.12   Downloaded proptest v1.11.0
+#7 65.14   Downloaded x25519-dalek v2.0.1
+#7 65.14   Downloaded schemars v0.9.0
+#7 65.17   Downloaded syn v1.0.109
+#7 65.20   Downloaded astro-float-num v0.3.6
+#7 65.21   Downloaded itertools v0.10.5
+#7 65.22   Downloaded indexmap v2.14.0
+#7 65.23   Downloaded ureq v3.3.0
+#7 65.25   Downloaded hashbrown v0.17.1
+#7 65.26   Downloaded zerocopy v0.8.50
+#7 65.31   Downloaded idna_adapter v1.2.2
+#7 65.31   Downloaded light-poseidon v0.4.0
+#7 65.33   Downloaded encoding_rs v0.8.35
+#7 65.39   Downloaded percent-encoding v2.3.2
+#7 65.40   Downloaded futures-io v0.3.32
+#7 65.40   Downloaded futures-core v0.3.32
+#7 65.40   Downloaded mime v0.3.17
+#7 65.41   Downloaded openssl-probe v0.2.1
+#7 65.41   Downloaded lru-slab v0.1.2
+#7 65.41   Downloaded hyper-tls v0.6.0
+#7 65.41   Downloaded sha3 v0.10.9
+#7 65.43   Downloaded shlex v1.3.0
+#7 65.43   Downloaded libp2p-core v0.44.0
+#7 65.44   Downloaded rw-stream-sink v0.5.0
+#7 65.44   Downloaded wasm-bindgen-macro v0.2.108
+#7 65.44   Downloaded wasm-bindgen-macro-support v0.2.108
+#7 65.45   Downloaded bumpalo v3.20.3
+#7 65.45   Downloaded errno v0.3.14
+#7 65.46   Downloaded libp2p-quic v0.14.0
+#7 65.46   Downloaded asn1-rs v0.7.2
+#7 65.48   Downloaded stable_deref_trait v1.2.1
+#7 65.48   Downloaded tokio-macros v2.7.0
+#7 65.48   Downloaded zerofrom v0.1.8
+#7 65.48   Downloaded http-body v1.0.1
+#7 65.48   Downloaded want v0.3.1
+#7 65.49   Downloaded atomic-waker v1.1.2
+#7 65.49   Downloaded async-io v2.6.0
+#7 65.50   Downloaded rustix v1.1.4
+#7 65.55   Downloaded polling v3.11.0
+#7 65.55   Downloaded parking v2.2.1
+#7 65.56   Downloaded futures-lite v2.6.1
+#7 65.56   Downloaded concurrent-queue v2.5.0
+#7 65.57   Downloaded libp2p-tls v0.7.0
+#7 65.57   Downloaded yasna v0.6.0
+#7 65.58   Downloaded x509-parser v0.18.1
+#7 65.59   Downloaded rusticata-macros v4.1.0
+#7 65.59   Downloaded oid-registry v0.8.1
+#7 65.60   Downloaded asn1-rs-impl v0.2.0
+#7 65.60   Downloaded asn1-rs-derive v0.6.0
+#7 65.60   Downloaded libp2p-request-response v0.30.0
+#7 65.60   Downloaded backon v1.6.0
+#7 65.61   Downloaded kube v3.1.0
+#7 65.61   Downloaded kube-runtime v3.1.0
+#7 65.62   Downloaded kube-client v3.1.0
+#7 65.63   Downloaded secrecy v0.10.3
+#7 65.64   Downloaded serde-value v0.7.0
+#7 65.64   Downloaded ordered-float v2.10.1
+#7 65.64   Downloaded json-patch v4.2.0
+#7 65.64   Downloaded jsonptr v0.7.1
+#7 65.65   Downloaded jsonpath-rust v1.0.8
+#7 65.66   Downloaded pest_derive v2.9.0
+#7 65.66   Downloaded tower-service v0.3.3
+#7 65.66   Downloaded futures-sink v0.3.32
+#7 65.67   Downloaded dunce v1.0.5
+#7 65.67   Downloaded libp2p-autonat v0.16.0
+#7 65.68   Downloaded libp2p-allow-block-list v0.7.0
+#7 65.68   Downloaded kube-core v3.1.0
+#7 65.69   Downloaded jiff v0.2.28
+#7 65.73   Downloaded pest_generator v2.9.0
+#7 65.74   Downloaded pest_meta v2.9.0
+#7 65.74   Downloaded downcast-rs v2.0.2
+#7 65.74   Downloaded zstd-safe v8.2.0
+#7 65.75   Downloaded json-pretty-compact v0.1.2
+#7 65.75   Downloaded potential_utf v0.1.5
+#7 65.76   Downloaded openssl-macros v0.1.1
+#7 65.76   Downloaded igd-next v0.16.2
+#7 65.76   Downloaded k8s-openapi v0.27.1
+#7 66.25   Downloaded predicates-tree v1.0.13
+#7 66.25   Downloaded termtree v0.5.1
+#7 66.25   Downloaded predicates-core v1.0.10
+#7 66.26   Downloaded predicates v3.1.4
+#7 66.26   Downloaded mockall_derive v0.15.0
+#7 66.27   Downloaded rand_xoshiro v0.7.0
+#7 66.27   Downloaded evmap v11.0.0
+#7 66.28   Downloaded left-right v0.11.8
+#7 66.28   Downloaded hashbag v0.1.13
+#7 66.28   Downloaded password-hash v0.5.0
+#7 66.29   Downloaded etcetera v0.11.0
+#7 66.29   Downloaded docker_credential v1.4.0
+#7 66.30   Downloaded docker-compose-types v0.24.0
+#7 66.32   Downloaded bollard v0.21.1
+#7 66.34   Downloaded num v0.4.3
+#7 66.34   Downloaded num-complex v0.4.6
+#7 66.35   Downloaded home v0.5.12
+#7 66.35   Downloaded num-rational v0.4.2
+#7 66.35   Downloaded criterion v0.8.2
+#7 66.37   Downloaded tinytemplate v1.2.1
+#7 66.37   Downloaded httpdate v1.0.3
+#7 66.37   Downloaded untrusted v0.9.0
+#7 66.38   Downloaded rand_pcg v0.10.2
+#7 66.38   Downloaded serde_urlencoded v0.7.1
+#7 66.39   Downloaded ferroid v2.0.0
+#7 66.40   Downloaded bollard-stubs v1.53.1-rc.29.3.1
+#7 66.41   Downloaded serde_repr v0.1.20
+#7 66.41   Downloaded bollard-buildkit-proto v0.8.1
+#7 66.42   Downloaded bytesize v2.3.1
+#7 66.43   Downloaded leptos v0.8.19
+#7 66.44   Downloaded wasm_split_helpers v0.2.1
+#7 66.44   Downloaded wasm_split_macros v0.2.1
+#7 66.44   Downloaded base16 v0.2.1
+#7 66.44   Downloaded typed-builder-macro v0.23.2
+#7 66.45   Downloaded server_fn_macro_default v0.8.5
+#7 66.45   Downloaded strip-ansi-escapes v0.2.1
+#7 66.45   Downloaded astral-tokio-tar v0.6.2
+#7 66.46   Downloaded arc-swap v1.9.1
+#7 66.47   Downloaded leptos_router_macro v0.8.6
+#7 66.47   Downloaded async-once-cell v0.5.4
+#7 66.47   Downloaded typed-builder v0.23.2
+#7 66.48   Downloaded server_fn v0.8.12
+#7 66.49   Downloaded xxhash-rust v0.8.15
+#7 66.49   Downloaded wasm-streams v0.5.0
+#7 66.50   Downloaded server_fn_macro v0.8.10
+#7 66.50   Downloaded const_format v0.2.36
+#7 66.51   Downloaded vte v0.14.1
+#7 66.52   Downloaded derive-getters v0.3.0
+#7 66.52   Downloaded rustc_version v0.4.1
+#7 66.52   Downloaded arrayvec v0.7.6
+#7 66.53   Downloaded ark-std v0.5.0
+#7 66.53   Downloaded ark-serialize-derive v0.5.0
+#7 66.53   Downloaded form_urlencoded v1.2.2
+#7 66.53   Downloaded sync_wrapper v1.0.2
+#7 66.54   Downloaded foreign-types-shared v0.1.1
+#7 66.54   Downloaded quick-xml v0.31.0
+#7 66.55   Downloaded ark-ff-macros v0.5.0
+#7 66.55   Downloaded ark-ff-asm v0.5.0
+#7 66.55   Downloaded ark-poly v0.5.0
+#7 66.56   Downloaded pastey v0.2.3
+#7 66.56   Downloaded managed v0.8.0
+#7 66.57   Downloaded phf_generator v0.13.1
+#7 66.57   Downloaded liblzma v0.4.6
+#7 66.57   Downloaded num_cpus v1.17.0
+#7 66.58   Downloaded pkg-config v0.3.33
+#7 66.58   Downloaded cc v1.2.63
+#7 66.59   Downloaded shlex v2.0.1
+#7 66.59   Downloaded jobserver v0.1.34
+#7 66.60   Downloaded utf8_iter v1.0.4
+#7 66.60   Downloaded futures-macro v0.3.32
+#7 66.60   Downloaded libc v0.2.186
+#7 66.68   Downloaded zerofrom-derive v0.1.7
+#7 66.68   Downloaded rustc-hash v2.1.2
+#7 66.68   Downloaded yoke-derive v0.8.2
+#7 66.68   Downloaded liblzma-sys v0.4.6
+#7 66.79   Downloaded tower-layer v0.3.3
+#7 66.79   Downloaded futures-task v0.3.32
+#7 66.80   Downloaded http-range-header v0.4.2
+#7 66.80   Downloaded foreign-types v0.3.2
+#7 66.80   Downloaded try-lock v0.2.5
+#7 66.80   Downloaded synstructure v0.13.2
+#7 66.80   Downloaded zerovec-derive v0.11.3
+#7 66.81   Downloaded base256emoji v1.0.2
+#7 66.81   Downloaded crossbeam-deque v0.8.6
+#7 66.81   Downloaded risc0-circuit-keccak v4.1.0
+#7 66.97   Downloaded data-encoding v2.11.0
+#7 66.97   Downloaded match-lookup v0.1.2
+#7 66.97   Downloaded const-str v0.4.3
+#7 66.98   Downloaded base-x v0.2.11
+#7 66.98   Downloaded libp2p-identity v0.3.1
+#7 66.99   Downloaded sha2 v0.11.0
+#7 66.99   Downloaded prost v0.14.3
+#7 67.00   Downloaded prost-derive v0.14.3
+#7 67.00   Downloaded hmac v0.13.0
+#7 67.01   Downloaded ed25519 v3.0.0
+#7 67.01   Downloaded signature v3.0.0
+#7 67.02   Downloaded humantime v2.3.0
+#7 67.02   Downloaded const-hex v1.19.1
+#7 67.02   Downloaded rayon-core v1.13.0
+#7 67.03   Downloaded crossbeam-utils v0.8.21
+#7 67.04   Downloaded crossbeam-epoch v0.9.20
+#7 67.04   Downloaded bincode v1.3.3
+#7 67.05   Downloaded fastbloom v0.17.0
+#7 67.05   Downloaded generic-array v1.4.3
+#7 67.05   Downloaded version_check v0.9.5
+#7 67.06   Downloaded block-buffer v0.10.4
+#7 67.06   Downloaded time-core v0.1.8
+#7 67.06   Downloaded powerfmt v0.2.0
+#7 67.06   Downloaded web-time v1.1.0
+#7 67.07   Downloaded libp2p-swarm-derive v0.36.0
+#7 67.07   Downloaded futures-timer v3.0.3
+#7 67.07   Downloaded send_wrapper v0.4.0
+#7 67.08   Downloaded gloo-timers v0.2.6
+#7 67.08   Downloaded wasm-bindgen-shared v0.2.108
+#7 67.08   Downloaded xmltree v0.10.3
+#7 67.08   Downloaded displaydoc v0.2.6
+#7 67.09   Downloaded fs_extra v1.3.0
+#7 67.09   Downloaded ipnet v2.12.0
+#7 67.09   Downloaded const-oid v0.9.6
+#7 67.10   Downloaded time-macros v0.2.27
+#7 67.10   Downloaded natpmp v0.5.0
+#7 67.11   Downloaded libp2p-stream v0.5.0-alpha
+#7 67.11   Downloaded multistream-select v0.14.0
+#7 67.11   Downloaded wasm-bindgen v0.2.108
+#7 67.12   Downloaded hashlink v0.12.2
+#7 67.12   Downloaded libp2p-upnp v0.7.0
+#7 67.13   Downloaded igd-next v0.17.1
+#7 67.13   Downloaded hkdf v0.13.0
+#7 67.14   Downloaded ed25519-dalek v3.0.0
+#7 67.15   Downloaded libp2p v0.57.1
+#7 67.16   Downloaded utoipa-swagger-ui v10.0.2
+#7 67.16   Downloaded xml-rs v0.8.28
+#7 67.17   Downloaded rayon v1.12.0
+#7 67.19   Downloaded js-sys v0.3.85
+#7 67.20   Downloaded attohttpc v0.30.1
+#7 67.21   Downloaded tracing-subscriber v0.3.23
+#7 67.23   Downloaded libp2p-swarm v0.48.0
+#7 67.24   Downloaded rustls-native-certs v0.8.4
+#7 67.24   Downloaded serde_with v3.20.0
+#7 67.27   Downloaded zip v9.1.2
+#7 67.29   Downloaded clap_derive v4.6.1
+#7 67.29   Downloaded terminal_size v0.4.4
+#7 67.30   Downloaded clap_lex v1.1.0
+#7 67.30   Downloaded anstyle v1.0.14
+#7 67.30   Downloaded anstream v1.0.0
+#7 67.31   Downloaded utf8parse v0.2.2
+#7 67.31   Downloaded is_terminal_polyfill v1.70.2
+#7 67.31   Downloaded colorchoice v1.0.5
+#7 67.32   Downloaded anstyle-query v1.1.5
+#7 67.32   Downloaded anstyle-parse v1.0.0
+#7 67.32   Downloaded route-recognizer v0.3.1
+#7 67.32   Downloaded jsonrpsee-proc-macros v0.26.0
+#7 67.33   Downloaded jsonrpsee-http-client v0.26.0
+#7 67.34   Downloaded rpassword v7.5.4
+#7 67.34   Downloaded rtoolbox v0.0.5
+#7 67.35   Downloaded unit-prefix v0.5.2
+#7 67.35   Downloaded console v0.16.3
+#7 67.35   Downloaded argon2 v0.5.3
+#7 67.36   Downloaded parse-display v0.11.0
+#7 67.36   Downloaded parse-display-derive v0.11.0
+#7 67.37   Downloaded structmeta v0.3.0
+#7 67.37   Downloaded structmeta-derive v0.3.0
+#7 67.37   Downloaded quote-use v0.8.4
+#7 67.37   Downloaded quote-use-macros v0.8.4
+#7 67.37   Downloaded interpolator v0.5.0
+#7 67.38   Downloaded collection_literals v1.0.3
+#7 67.38   Downloaded leptos_dom v0.8.8
+#7 67.38   Downloaded leptos_config v0.8.10
+#7 67.39   Downloaded serde_spanned v1.1.1
+#7 67.39   Downloaded pathdiff v0.2.3
+#7 67.39   Downloaded leptos_meta v0.8.6
+#7 67.39   Downloaded leptos_axum v0.8.9
+#7 67.40   Downloaded leptos_integration_utils v0.8.8
+#7 67.40   Downloaded tinystr v0.8.3
+#7 67.40   Downloaded mime_guess v2.0.5
+#7 67.41   Downloaded native-tls v0.2.18
+#7 67.41   Downloaded time v0.3.47
+#7 67.44   Downloaded sysinfo v0.37.2
+#7 67.46   Downloaded jsonrpsee-server v0.26.0
+#7 67.47   Downloaded optfield v0.4.0
+#7 67.47   Downloaded indicatif v0.18.4
+#7 67.48   Downloaded toml v1.1.2+spec-1.1.0
+#7 67.49   Downloaded curve25519-dalek v5.0.0
+#7 67.52   Downloaded config v0.15.23
+#7 67.53   Downloaded ark-ec v0.5.0
+#7 67.53   Downloaded clap_builder v4.6.0
+#7 67.55   Downloaded aes-gcm v0.10.3
+#7 67.56   Downloaded ark-bn254 v0.5.0
+#7 67.56   Downloaded unicode-width v0.2.2
+#7 67.58   Downloaded enum-as-inner v0.6.1
+#7 67.58   Downloaded libz-sys v1.1.29
+#7 67.64   Downloaded hybrid-array v0.4.12
+#7 67.64   Downloaded cargo-platform v0.1.9
+#7 67.64   Downloaded serdect v0.2.0
+#7 67.65   Downloaded sec1 v0.7.3
+#7 67.65   Downloaded tokio-retry v0.3.2
+#7 67.65   Downloaded manyhow-macros v0.11.4
+#7 67.65   Downloaded itertools v0.14.0
+#7 67.67   Downloaded serde_ignored v0.1.14
+#7 67.67   Downloaded matchit v0.7.3
+#7 67.68   Downloaded axum-core v0.4.5
+#7 67.68   Downloaded manyhow v0.11.4
+#7 67.69   Downloaded proc-macro-utils v0.10.0
+#7 67.69   Downloaded serde_path_to_error v0.1.20
+#7 67.69   Downloaded async-trait v0.1.89
+#7 67.70   Downloaded utoipa v6.0.0
+#7 67.71   Downloaded convert_case v0.8.0
+#7 67.71   Downloaded tokio-stream v0.1.18
+#7 67.72   Downloaded unsigned-varint v0.8.0
+#7 67.72   Downloaded tracing-serde v0.2.0
+#7 67.73   Downloaded utoipa-gen v6.0.1
+#7 67.74   Downloaded multiaddr v0.19.1
+#7 67.74   Downloaded fd-lock v4.0.4
+#7 67.75   Downloaded static_assertions v1.1.0
+#7 67.75   Downloaded filetime v0.2.29
+#7 67.75   Downloaded sharded-slab v0.1.7
+#7 67.76   Downloaded bip39 v2.2.2
+#7 67.77   Downloaded hex-conservative v0.2.2
+#7 67.77   Downloaded validator_derive v0.20.0
+#7 67.78   Downloaded unicode-normalization v0.1.25
+#7 67.79   Downloaded arbitrary-int v2.2.0
+#7 67.79   Downloaded proc-macro-error2 v2.0.1
+#7 67.80   Downloaded bitcoin_hashes v0.14.2
+#7 67.81   Downloaded validator v0.20.0
+#7 67.81   Downloaded deranged v0.5.8
+#7 67.81   Downloaded darling_macro v0.23.0
+#7 67.82   Downloaded libp2p-tcp v0.45.0
+#7 67.82   Downloaded if-watch v3.2.2
+#7 67.82   Downloaded if-addrs v0.15.0
+#7 67.83   Downloaded crypto-common v0.2.2
+#7 67.83   Downloaded der-parser v10.0.0
+#7 67.84   Downloaded rcgen v0.13.2
+#7 67.84   Downloaded yasna v0.5.2
+#7 67.85   Downloaded slug v0.1.6
+#7 67.85   Downloaded hickory-resolver v0.26.3
+#7 67.86   Downloaded same-file v1.0.6
+#7 67.87   Downloaded pem v3.0.6
+#7 67.87   Downloaded async-stream v0.3.6
+#7 67.87   Downloaded walkdir v2.5.0
+#7 67.88   Downloaded libp2p-dns v0.45.0
+#7 67.88   Downloaded resolv-conf v0.7.6
+#7 67.88   Downloaded ignore v0.4.32
+#7 67.89   Downloaded zopfli v0.8.3
+#7 67.90   Downloaded typed-path v0.13.0
+#7 67.91   Downloaded kinded v0.3.0
+#7 67.91   Downloaded ctrlc v3.5.2
+#7 67.92   Downloaded urlencoding v2.1.3
+#7 67.92   Downloaded ghash v0.5.1
+#7 67.92   Downloaded polyval v0.6.2
+#7 67.92   Downloaded universal-hash v0.5.1
+#7 67.92   Downloaded opaque-debug v0.3.1
+#7 67.93   Downloaded ctr v0.9.2
+#7 67.93   Downloaded aead v0.5.2
+#7 67.93   Downloaded async-ctrlc v1.2.0
+#7 67.93   Downloaded cipher v0.4.4
+#7 67.94   Downloaded inout v0.1.4
+#7 67.94   Downloaded aes v0.8.4
+#7 67.95   Downloaded slab v0.4.12
+#7 67.95   Downloaded oorandom v11.1.5
+#7 67.95   Downloaded cast v0.3.0
+#7 67.95   Downloaded ciborium-ll v0.2.2
+#7 67.96   Downloaded ciborium v0.2.2
+#7 67.96   Downloaded plotters v0.3.7
+#7 67.98   Downloaded criterion-plot v0.8.2
+#7 67.99   Downloaded tokio-native-tls v0.3.1
+#7 67.99   Downloaded chkstk_stub v0.1.0
+#7 67.99   Downloaded addr2line v0.25.1
+#7 68.00   Downloaded kameo v0.22.2
+#7 68.01   Downloaded jsonrpsee-client-transport v0.26.0
+#7 68.01   Downloaded plotters-svg v0.3.7
+#7 68.01   Downloaded plotters-backend v0.3.7
+#7 68.02   Downloaded page_size v0.6.0
+#7 68.02   Downloaded half v2.7.1
+#7 68.02   Downloaded ciborium-io v0.2.2
+#7 68.03   Downloaded anes v0.1.6
+#7 68.03   Downloaded jsonrpsee v0.26.0
+#7 68.03   Downloaded jsonrpsee-types v0.26.0
+#7 68.04   Downloaded gimli v0.32.3
+#7 68.06   Downloaded clap v4.6.1
+#7 68.07   Downloaded jsonrpsee-ws-client v0.26.0
+#7 68.08   Downloaded any_spawner v0.3.0
+#7 68.08   Downloaded wasm-bindgen-futures v0.4.58
+#7 68.08   Downloaded oco_ref v0.2.1
+#7 68.09   Downloaded rustls-platform-verifier v0.5.3
+#7 68.09   Downloaded metrics-util v0.20.4
+#7 68.10   Downloaded sketches-ddsketch v0.3.1
+#7 68.10   Downloaded jsonrpsee-core v0.26.0
+#7 68.11   Downloaded soketto v0.8.1
+#7 68.12   Downloaded cbindgen v0.29.3
+#7 68.25   Downloaded darling v0.20.11
+#7 68.27   Downloaded darling_core v0.20.11
+#7 68.28   Downloaded fnv v1.0.7
+#7 68.28   Downloaded rfc6979 v0.4.0
+#7 68.28   Downloaded hmac v0.12.1
+#7 68.28   Downloaded opentelemetry v0.32.0
+#7 68.29   Downloaded tracing-futures v0.2.5
+#7 68.30   Downloaded pin-project v1.1.13
+#7 68.32   Downloaded pin-project-internal v1.1.13
+#7 68.32   Downloaded thiserror v1.0.69
+#7 68.33   Downloaded thiserror-impl v1.0.69
+#7 68.34   Downloaded hostname v0.3.1
+#7 68.34   Downloaded tonic-prost v0.14.6
+#7 68.34   Downloaded opentelemetry-http v0.32.0
+#7 68.35   Downloaded ureq-proto v0.6.0
+#7 68.36   Downloaded jsonrpsee-wasm-client v0.26.0
+#7 68.36   Downloaded utf8-zero v0.8.1
+#7 68.36   Downloaded tar v0.4.46
+#7 68.37   Downloaded itoa v1.0.18
+#7 68.37   Downloaded sha2 v0.10.9
+#7 68.38   Downloaded digest v0.10.7
+#7 68.38   Downloaded subtle v2.6.1
+#7 68.38   Downloaded crypto-common v0.1.7
+#7 68.38   Downloaded clang-sys v1.8.1
+#7 68.39   Downloaded tracing-gelf v0.7.1
+#7 68.39   Downloaded bs58 v0.5.1
+#7 68.40   Downloaded tinyvec v1.11.0
+#7 68.40   Downloaded regex v1.13.1
+#7 68.41   Downloaded writeable v0.6.3
+#7 68.42   Downloaded libloading v0.8.9
+#7 68.42   Downloaded prometheus-client v0.25.2
+#7 68.43   Downloaded prometheus-client-derive-encode v0.5.1
+#7 68.44   Downloaded base64 v0.23.1
+#7 68.44   Downloaded asynchronous-codec v0.7.0
+#7 68.45   Downloaded libp2p-mdns v0.49.0
+#7 68.45   Downloaded hostname v0.4.2
+#7 68.46   Downloaded uuid v1.23.2
+#7 68.47   Downloaded ucd-trie v0.1.7
+#7 68.47   Downloaded cmake v0.1.58
+#7 68.47   Downloaded pest v2.9.0
+#7 68.48   Downloaded phf v0.11.3
+#7 68.49   Downloaded phf_shared v0.11.3
+#7 68.49   Downloaded chrono-tz-build v0.3.0
+#7 68.49   Downloaded phf_codegen v0.11.3
+#7 68.49   Downloaded phf_generator v0.11.3
+#7 68.50   Downloaded parse-zoneinfo v0.3.1
+#7 68.50   Downloaded proc-macro2-diagnostics v0.10.1
+#7 68.51   Downloaded syn_derive v0.2.0
+#7 68.51   Downloaded parking_lot_core v0.9.12
+#7 68.51   Downloaded tokio-rustls v0.26.4
+#7 68.52   Downloaded unicase v2.9.0
+#7 68.52   Downloaded utoipa-swagger-ui-vendored v0.2.0
+#7 68.54   Downloaded zstd v0.14.3
+#7 68.55   Downloaded strum v0.28.0
+#7 68.55   Downloaded litemap v0.8.2
+#7 68.56   Downloaded json-subscriber v0.3.1
+#7 68.57   Downloaded const_format_proc_macros v0.2.34
+#7 68.57   Downloaded async-lock v3.4.2
+#7 68.58   Downloaded parking_lot v0.12.5
+#7 68.58   Downloaded serde_qs v0.15.0
+#7 68.59   Downloaded erased v0.1.2
+#7 68.59   Downloaded konst_macro_rules v0.2.19
+#7 68.59   Downloaded derive-where v1.6.1
+#7 68.60   Downloaded http-body-util v0.1.3
+#7 68.61   Downloaded zstd-sys v2.1.2+zstd.1.5.7
+#7 68.65   Downloaded prettyplease v0.2.37
+#7 68.66   Downloaded leptos_hot_reload v0.8.6
+#7 68.66   Downloaded peg v0.6.3
+#7 68.67   Downloaded textwrap v0.16.2
+#7 68.67   Downloaded peg-runtime v0.6.3
+#7 68.68   Downloaded rustls-pki-types v1.14.1
+#7 68.68   Downloaded futures-channel v0.3.32
+#7 68.69   Downloaded synthez-codegen v0.4.0
+#7 68.69   Downloaded embedded-io v0.4.0
+#7 68.69   Downloaded elf v0.7.4
+#7 68.70   Downloaded cobs v0.3.0
+#7 68.70   Downloaded derive_more v2.1.1
+#7 68.73   Downloaded inflections v1.1.1
+#7 68.73   Downloaded gdbstub_arch v0.3.3
+#7 68.74   Downloaded kem v0.3.0
+#7 68.74   Downloaded embedded-io v0.6.1
+#7 68.74   Downloaded gdbstub v0.7.10
+#7 68.77   Downloaded docker-generate v0.1.3
+#7 68.77   Downloaded dirs v6.0.0
+#7 68.77   Downloaded darling_macro v0.20.11
+#7 68.77   Downloaded hex-literal v1.1.0
+#7 68.77   Downloaded futures-executor v0.3.32
+#7 68.78   Downloaded rand_core v0.10.1
+#7 68.78   Downloaded dirs-sys v0.5.0
+#7 68.78   Downloaded tracing-log v0.2.0
+#7 68.79   Downloaded thread_local v1.1.9
+#7 68.79   Downloaded regex-automata v0.4.18
+#7 68.83   Downloaded symlink v0.1.0
+#7 68.83   Downloaded tokio-tungstenite v0.29.0
+#7 68.83   Downloaded axum v0.8.9
+#7 68.85   Downloaded sha1 v0.10.6
+#7 68.85   Downloaded digest v0.11.3
+#7 68.86   Downloaded prometheus-http-query v0.8.3
+#7 68.86   Downloaded tracing-appender v0.2.5
+#7 68.87   Downloaded tungstenite v0.29.0
+#7 68.88   Downloaded regex-syntax v0.8.11
+#7 68.90   Downloaded crossbeam-channel v0.5.15
+#7 68.91   Downloaded tonic v0.14.6
+#7 68.92   Downloaded hyper-timeout v0.5.2
+#7 68.92   Downloaded multer v3.1.0
+#7 68.93   Downloaded risc0-circuit-recursion v4.1.0
+#7 68.94   Downloaded darling_core v0.23.0
+#7 68.95   Downloaded strsim v0.11.1
+#7 68.95   Downloaded num-traits v0.2.19
+#7 68.96   Downloaded base64 v0.22.1
+#7 68.97   Downloaded kinded_macros v0.3.0
+#7 68.97   Downloaded next_tuple v0.1.0
+#7 68.97   Downloaded utf8-width v0.1.8
+#7 68.97   Downloaded tinyvec_macros v0.1.1
+#7 68.98   Downloaded libm v0.2.16
+#7 69.00   Downloaded phf_shared v0.13.1
+#7 69.00   Downloaded tracing v0.1.44
+#7 69.05   Downloaded hyper-rustls v0.27.9
+#7 69.05   Downloaded tracing-core v0.1.36
+#7 69.06   Downloaded futures-bounded v0.3.1
+#7 69.06   Downloaded async-channel v2.5.0
+#7 69.07   Downloaded event-listener v5.4.1
+#7 69.07   Downloaded convert_case v0.6.0
+#7 69.07   Downloaded yoke v0.8.2
+#7 69.08   Downloaded event-listener-strategy v0.5.4
+#7 69.08   Downloaded hickory-proto v0.26.3
+#7 69.10   Downloaded quinn-udp v0.5.14
+#7 69.11   Downloaded prefix-trie v0.8.4
+#7 69.12   Downloaded fork_stream v0.1.0
+#7 69.12   Downloaded moka v0.12.15
+#7 69.14   Downloaded console_log v1.0.0
+#7 69.14   Downloaded option-ext v0.2.0
+#7 69.14   Downloaded color-eyre v0.6.5
+#7 69.17   Downloaded serde_yaml v0.9.34+deprecated
+#7 69.17   Downloaded owo-colors v4.3.0
+#7 69.18   Downloaded httparse v1.10.1
+#7 69.18   Downloaded throw_error v0.3.1
+#7 69.18   Downloaded send_wrapper v0.6.0
+#7 69.19   Downloaded indenter v0.3.4
+#7 69.19   Downloaded quanta v0.12.6
+#7 69.19   Downloaded slotmap v1.1.1
+#7 69.20   Downloaded reactive_stores v0.4.3
+#7 69.20   Downloaded smart-default v0.7.1
+#7 69.20   Downloaded linked-hash-map v0.5.6
+#7 69.21   Downloaded unicode-linebreak v0.1.5
+#7 69.21   Downloaded metrics-exporter-prometheus v0.18.3
+#7 69.22   Downloaded reactive_stores_macro v0.4.2
+#7 69.22   Downloaded leptos_router v0.8.13
+#7 69.23   Downloaded sealed v0.6.0
+#7 69.23   Downloaded junit-report v0.8.3
+#7 69.24   Downloaded block-buffer v0.12.0
+#7 69.24   Downloaded base58 v0.2.0
+#7 69.24   Downloaded convert_case v0.11.0
+#7 69.24   Downloaded gherkin v0.15.0
+#7 69.25   Downloaded smawk v0.3.3
+#7 69.25   Downloaded test-case v3.3.1
+#7 69.25   Downloaded group v0.13.0
+#7 69.26   Downloaded multibase v0.9.2
+#7 69.26   Downloaded archery v1.2.2
+#7 69.27   Downloaded hex_fmt v0.3.0
+#7 69.27   Downloaded ml-kem v0.3.2
+#7 69.27   Downloaded ctutils v0.4.8
+#7 69.28   Downloaded ed25519-dalek v2.2.0
+#7 69.28   Downloaded ecdsa v0.16.9
+#7 69.29   Downloaded opentelemetry-prometheus v0.32.0
+#7 69.30   Downloaded generic-array v0.14.7
+#7 69.30   Downloaded zeroize_derive v1.4.3
+#7 69.30   Downloaded ident_case v1.0.1
+#7 69.30   Downloaded k256 v0.13.4
+#7 69.31   Downloaded zeroize v1.8.2
+#7 69.31   Downloaded spki v0.8.0
+#7 69.32   Downloaded autocfg v1.5.1
+#7 69.32   Downloaded find-msvc-tools v0.1.9
+#7 69.33   Downloaded cmov v0.5.4
+#7 69.33   Downloaded serde_derive v1.0.228
+#7 69.34   Downloaded cucumber v0.22.0
+#7 69.35   Downloaded serde v1.0.228
+#7 69.36   Downloaded schemars v1.2.1
+#7 69.39   Downloaded hashbrown v0.12.3
+#7 69.40   Downloaded module-lattice v0.2.3
+#7 69.40   Downloaded reqwest v0.13.4
+#7 69.42   Downloaded opentelemetry-proto v0.32.0
+#7 69.43   Downloaded multihash v0.19.5
+#7 69.44   Downloaded zmij v1.0.21
+#7 69.44   Downloaded mockall v0.15.0
+#7 69.45   Downloaded kameo_actors v0.8.1
+#7 69.45   Downloaded html-escape v0.2.13
+#7 69.45   Downloaded fragile v2.1.0
+#7 69.46   Downloaded humansize v2.1.3
+#7 69.46   Downloaded test-case-macros v3.3.1
+#7 69.46   Downloaded kameo_macros v0.21.1
+#7 69.46   Downloaded web-sys v0.3.85
+#7 69.66   Downloaded tachys v0.2.15
+#7 69.68   Downloaded gloo-net v0.6.0
+#7 69.68   Downloaded codee v0.3.5
+#7 69.68   Downloaded attribute-derive-macro v0.10.5
+#7 69.69   Downloaded globwalk v0.9.1
+#7 69.69   Downloaded object v0.37.3
+#7 69.71   Downloaded attribute-derive v0.10.5
+#7 69.72   Downloaded nom_locate v5.0.0
+#7 69.72   Downloaded nom v8.0.0
+#7 69.74   Downloaded bytecount v0.6.9
+#7 69.74   Downloaded serde_arrays v0.2.0
+#7 69.74   Downloaded chacha20 v0.10.2
+#7 69.75   Downloaded cipher v0.5.2
+#7 69.75   Downloaded tracing-loki v0.2.7
+#7 69.76   Downloaded tracing-opentelemetry v0.33.0
+#7 69.76   Downloaded ark-relations v0.5.1
+#7 69.77   Downloaded ark-ff v0.5.0
+#7 69.77   Downloaded snap v1.1.1
+#7 69.78   Downloaded tonic-types v0.14.6
+#7 69.79   Downloaded quote v1.0.45
+#7 69.79   Downloaded prost-types v0.14.3
+#7 69.80   Downloaded unicode-ident v1.0.24
+#7 69.80   Downloaded peg-macros v0.6.3
+#7 69.81   Downloaded proc-macro-error-attr2 v2.0.0
+#7 69.81   Downloaded sntpc v0.5.2
+#7 69.81   Downloaded once_cell v1.21.4
+#7 69.82   Downloaded tracing-subscriber v0.2.25
+#7 69.83   Downloaded itertools v0.13.0
+#7 69.85   Downloaded educe v0.7.6
+#7 69.86   Downloaded nutype v0.6.2
+#7 69.87   Downloaded lru v0.18.2
+#7 69.87   Downloaded eyre v0.6.14
+#7 69.87   Downloaded toml_datetime v0.7.5+spec-1.1.0
+#7 69.88   Downloaded cucumber-expressions v0.5.0
+#7 69.88   Downloaded nutype_macros v0.6.2
+#7 69.89   Downloaded keccak v0.1.6
+#7 69.89   Downloaded ark-groth16 v0.5.0
+#7 69.90   Downloaded siphasher v1.0.3
+#7 69.90   Downloaded phf_macros v0.13.1
+#7 69.90   Downloaded getrandom v0.4.2
+#7 69.91   Downloaded unsafe-libyaml v0.2.11
+#7 69.92   Downloaded data-encoding-macro v0.1.20
+#7 69.92   Downloaded loki-api v0.1.3
+#7 69.92   Downloaded prost-derive v0.13.5
+#7 69.92   Downloaded icu_provider v2.2.0
+#7 69.93   Downloaded icu_properties v2.2.0
+#7 69.94   Downloaded opentelemetry-otlp v0.32.0
+#7 69.94   Downloaded opentelemetry-appender-tracing v0.32.0
+#7 69.95   Downloaded thiserror-impl v2.0.18
+#7 69.95   Downloaded enum-ordinalize-derive v4.4.2
+#7 69.95   Downloaded hex v0.4.3
+#7 69.96   Downloaded risc0-zkvm v3.1.0
+#7 70.06   Downloaded async-broadcast v0.7.2
+#7 70.06   Downloaded humantime-serde v1.1.1
+#7 70.06   Downloaded hydration_context v0.3.0
+#7 70.07   Downloaded guardian v1.3.0
+#7 70.07   Downloaded either_of v0.1.9
+#7 70.07   Downloaded drain_filter_polyfill v0.1.3
+#7 70.07   Downloaded const-oid v0.10.2
+#7 70.08   Downloaded data-encoding-macro-internal v0.1.18
+#7 70.08   Downloaded derivative v2.2.0
+#7 70.10   Downloaded phf v0.13.1
+#7 70.10   Downloaded opentelemetry_sdk v0.32.1
+#7 70.12   Downloaded rpds v1.2.1
+#7 70.13   Downloaded strum_macros v0.28.0
+#7 70.14   Downloaded prost v0.13.5
+#7 70.14   Downloaded tagptr v0.2.0
+#7 70.14   Downloaded icu_normalizer v2.2.0
+#7 70.15   Downloaded socket2 v0.6.4
+#7 70.16   Downloaded ryu v1.0.23
+#7 70.17   Downloaded openssl-sys v0.9.117
+#7 70.18   Downloaded prost-codec v0.4.0
+#7 70.18   Downloaded pkcs8 v0.11.0
+#7 70.19   Downloaded icu_collections v2.2.0
+#7 70.20   Downloaded camino v1.2.2
+#7 70.20   Downloaded rustc-demangle v0.1.27
+#7 70.21   Downloaded downcast v0.11.0
+#7 70.21   Downloaded const-str v1.1.0
+#7 70.22   Downloaded cargo_metadata v0.19.2
+#7 70.22   Downloaded convert_case_extras v0.2.0
+#7 70.22   Downloaded toml_writer v1.1.1+spec-1.1.0
+#7 70.24   Downloaded derive_builder_macro v0.20.2
+#7 70.24   Downloaded test-case-core v3.3.1
+#7 70.24   Downloaded adler2 v2.0.1
+#7 70.24   Downloaded inventory v0.3.24
+#7 70.25   Downloaded synthez v0.4.0
+#7 70.25   Downloaded simd-adler32 v0.3.9
+#7 70.26   Downloaded or_poisoned v0.1.0
+#7 70.26   Downloaded thiserror v2.0.18
+#7 70.27   Downloaded leptos_server v0.8.7
+#7 70.27   Downloaded synthez-core v0.4.0
+#7 70.28   Downloaded unicode-xid v0.2.6
+#7 70.28   Downloaded matchers v0.2.0
+#7 70.28   Downloaded gloo-utils v0.2.0
+#7 70.28   Downloaded toml v0.9.12+spec-1.1.0
+#7 70.29   Downloaded nu-ansi-term v0.50.3
+#7 70.30   Downloaded leptos_macro v0.8.16
+#7 70.30   Downloaded match_cfg v0.1.0
+#7 70.31   Downloaded risc0-build v3.0.7
+#7 70.31   Downloaded icu_normalizer_data v2.2.0
+#7 70.32   Downloaded flate2 v1.1.9
+#7 70.33   Downloaded cfg-if v1.0.4
+#7 70.33   Downloaded rand_core v0.6.4
+#7 70.33   Downloaded cucumber-codegen v0.22.0
+#7 70.34   Downloaded ed25519 v2.2.3
+#7 70.34   Downloaded glob v0.3.4
+#7 70.34   Downloaded cexpr v0.6.0
+#7 70.35   Downloaded inout v0.2.2
+#7 70.35   Downloaded prost-types v0.13.5
+#7 70.35   Downloaded tera v1.20.1
+#7 70.36   Downloaded merlin v3.0.0
+#7 70.37   Downloaded icu_locale_core v2.2.0
+#7 70.38   Downloaded axum-core v0.5.6
+#7 70.38   Downloaded zlib-rs v0.6.8
+#7 70.40   Downloaded bstr v1.13.1
+#7 70.42   Downloaded enum-iterator-derive v1.5.0
+#7 70.42   Downloaded hash32 v0.2.1
+#7 70.42   Downloaded derive_builder_core v0.20.2
+#7 70.43   Downloaded nom v7.1.3
+#7 70.44   Downloaded prometheus v0.14.0
+#7 70.45   Downloaded opentelemetry-semantic-conventions v0.32.1
+#7 70.46   Downloaded libp2p-kad v0.49.0
+#7 70.47   Downloaded derive_more-impl v2.1.1
+#7 70.49   Downloaded enum-iterator v2.3.0
+#7 70.49   Downloaded unicode-segmentation v1.13.3
+#7 70.50   Downloaded num-bigint v0.4.6
+#7 70.51   Downloaded enum-ordinalize v4.4.2
+#7 70.51   Downloaded ark-snark v0.5.1
+#7 70.51   Downloaded ahash v0.8.12
+#7 70.52   Downloaded ark-crypto-primitives-macros v0.5.0
+#7 70.52   Downloaded futures-rustls v0.26.0
+#7 70.52   Downloaded ark-crypto-primitives v0.5.0
+#7 70.53   Downloaded rustls-webpki v0.103.16
+#7 70.54   Downloaded matchit v0.8.4
+#7 70.55   Downloaded async-stream-impl v0.3.6
+#7 70.55   Downloaded libp2p-identify v0.48.0
+#7 70.55   Downloaded hickory-net v0.26.3
+#7 70.56   Downloaded const_str_slice_concat v0.1.0
+#7 70.57   Downloaded netdev v0.31.0
+#7 70.57   Downloaded futures v0.3.32
+#7 70.58   Downloaded serde_core v1.0.228
+#7 70.59   Downloaded librocksdb-sys v0.17.3+10.4.2
+#7 71.04   Downloaded convert_case v0.10.0
+#7 71.04   Downloaded either v1.16.0
+#7 71.04   Downloaded libp2p-connection-limits v0.7.0
+#7 71.05   Downloaded uint v0.10.0
+#7 71.05   Downloaded ark-serialize v0.5.0
+#7 71.05   Downloaded dtoa v1.0.11
+#7 71.06   Downloaded quinn v0.11.9
+#7 71.06   Downloaded globset v0.4.19
+#7 71.07   Downloaded zerotrie v0.2.4
+#7 71.08   Downloaded yansi v1.0.1
+#7 71.08   Downloaded mio v1.2.1
+#7 71.09   Downloaded libp2p-metrics v0.18.0
+#7 71.10   Downloaded rand v0.10.1
+#7 71.11   Downloaded hyper-util v0.1.20
+#7 71.12   Downloaded derive_builder v0.20.2
+#7 71.13   Downloaded proc-macro2 v1.0.106
+#7 71.13   Downloaded educe v0.6.0
+#7 71.15   Downloaded rapidhash v4.5.1
+#7 71.15   Downloaded http v1.4.1
+#7 71.16   Downloaded metrics v0.24.6
+#7 71.17   Downloaded rstml v0.12.1
+#7 71.17   Downloaded backtrace v0.3.76
+#7 71.18   Downloaded testcontainers v0.28.0
+#7 71.20   Downloaded tower v0.5.3
+#7 71.21   Downloaded miniz_oxide v0.8.9
+#7 71.22   Downloaded memchr v2.8.1
+#7 71.23   Downloaded konst v0.2.20
+#7 71.24   Downloaded tokio-util v0.7.18
+#7 71.25   Downloaded idna v1.1.0
+#7 71.26   Downloaded zerovec v0.11.6
+#7 71.28   Downloaded minimal-lexical v0.2.1
+#7 71.29   Downloaded reactive_graph v0.2.14
+#7 71.30   Downloaded tower v0.4.13
+#7 71.32   Downloaded tower-http v0.6.11
+#7 71.34   Downloaded hyper v1.10.1
+#7 71.35   Downloaded typenum v1.20.1
+#7 71.36   Downloaded axum v0.7.9
+#7 71.38   Downloaded der v0.8.2
+#7 71.39   Downloaded reqwest v0.12.28
+#7 71.41   Downloaded icu_properties_data v2.2.0
+#7 71.43   Downloaded futures-util v0.3.32
+#7 71.45   Downloaded ark-r1cs-std v0.5.0
+#7 71.47   Downloaded hashbrown v0.16.1
+#7 71.48   Downloaded h2 v0.4.18
+#7 71.49   Downloaded rocksdb v0.24.0
+#7 71.51   Downloaded deunicode v1.6.2
+#7 71.52   Downloaded webpki-roots v1.0.10
+#7 71.52   Downloaded aho-corasick v1.1.4
+#7 71.54   Downloaded libp2p-gossipsub v0.50.1
+#7 71.55   Downloaded vcpkg v0.2.15
+#7 71.63   Downloaded bindgen v0.72.1
+#7 71.65   Downloaded aws-lc-rs v1.18.1
+#7 71.67   Downloaded quinn-proto v0.11.19
+#7 71.69   Downloaded chrono v0.4.44
+#7 71.71   Downloaded openssl v0.10.81
+#7 71.73   Downloaded syn v2.0.117
+#7 71.75   Downloaded syn v3.0.5
+#7 71.78   Downloaded rustls v0.23.46
+#7 71.81   Downloaded chrono-tz v0.9.0
+#7 71.83   Downloaded console_error_panic_hook v0.1.7
+#7 71.84   Downloaded sha3 v0.11.0
+#7 71.85   Downloaded bzip2-sys v0.1.13+1.0.8
+#7 71.88   Downloaded tokio v1.53.3
+#7 71.97   Downloaded ring v0.17.14
+#7 72.07   Downloaded risc0-circuit-rv32im v4.1.0
+#7 72.17   Downloaded aws-lc-sys v0.45.0
+#7 DONE 73.9s
+
+#8 [build 5/5] RUN cargo +risc0 build --release --locked --target riscv32im-risc0-zkvm-elf --manifest-path examples/program_deployment/methods/guest/Cargo.toml
+#8 2.724  Downloading crates ...
+#8 2.939   Downloaded cpufeatures v0.2.17
+#8 2.956   Downloaded bit-vec v0.8.0
+#8 2.961   Downloaded cpufeatures v0.3.0
+#8 2.966   Downloaded iana-time-zone v0.1.65
+#8 3.342    Compiling proc-macro2 v1.0.106
+#8 3.343    Compiling quote v1.0.45
+#8 5.420    Compiling unicode-ident v1.0.24
+#8 6.366    Compiling typenum v1.20.1
+#8 11.35    Compiling version_check v0.9.5
+#8 12.52    Compiling syn v2.0.117
+#8 13.42    Compiling autocfg v1.5.1
+#8 16.09    Compiling generic-array v0.14.7
+#8 22.51    Compiling paste v1.0.15
+#8 24.18    Compiling crypto-common v0.1.7
+#8 25.29    Compiling block-buffer v0.10.4
+#8 26.63    Compiling const-oid v0.9.6
+#8 28.78    Compiling cfg-if v1.0.4
+#8 29.19    Compiling subtle v2.6.1
+#8 30.43    Compiling digest v0.10.7
+#8 35.14    Compiling once_cell v1.21.4
+#8 37.29    Compiling zerocopy v0.8.50
+#8 39.56    Compiling num-traits v0.2.19
+#8 47.62    Compiling rand_core v0.6.4
+#8 50.14    Compiling serde_core v1.0.228
+#8 55.95    Compiling tracing-core v0.1.36
+#8 60.91    Compiling ppv-lite86 v0.2.21
+#8 61.84    Compiling syn v3.0.5
+#8 62.80    Compiling rand_chacha v0.3.1
+#8 67.73    Compiling hashbrown v0.17.1
+#8 72.26    Compiling winnow v1.0.3
+#8 74.89    Compiling equivalent v1.0.2
+#8 75.49    Compiling indexmap v2.14.0
+#8 80.32    Compiling toml_parser v1.1.2+spec-1.1.0
+#8 80.69    Compiling enum-ordinalize-derive v4.4.2
+#8 83.65    Compiling rand v0.8.6
+#8 84.46    Compiling num-integer v0.1.46
+#8 90.67    Compiling tracing-attributes v0.1.31
+#8 97.14    Compiling zeroize_derive v1.4.3
+#8 100.1    Compiling rustversion v1.0.22
+#8 101.5    Compiling pin-project-lite v0.2.17
+#8 101.9    Compiling log v0.4.31
+#8 102.2    Compiling toml_datetime v1.1.1+spec-1.1.0
+#8 103.8    Compiling toml_edit v0.25.12+spec-1.1.0
+#8 104.0    Compiling tracing v0.1.44
+#8 106.9    Compiling zeroize v1.8.2
+#8 108.3    Compiling num-bigint v0.4.6
+#8 110.3    Compiling ark-std v0.5.0
+#8 119.7    Compiling enum-ordinalize v4.4.2
+#8 120.1    Compiling ark-serialize-derive v0.5.0
+#8 122.3    Compiling bytemuck_derive v1.10.2
+#8 123.4    Compiling cfg_aliases v0.2.1
+#8 123.8    Compiling either v1.16.0
+#8 125.6    Compiling getrandom v0.3.4
+#8 127.3    Compiling arrayvec v0.7.6
+#8 128.3    Compiling libm v0.2.16
+#8 129.3    Compiling ark-serialize v0.5.0
+#8 130.1    Compiling bytemuck v1.25.0
+#8 131.8    Compiling itertools v0.13.0
+#8 132.3    Compiling borsh v1.6.1
+#8 133.6    Compiling educe v0.6.0
+#8 143.5    Compiling ark-ff-macros v0.5.0
+#8 145.6    Compiling proc-macro-crate v3.5.0
+#8 148.6    Compiling num_enum_derive v0.7.6
+#8 150.7    Compiling ark-ff-asm v0.5.0
+#8 153.5    Compiling serde v1.0.228
+#8 155.3    Compiling ark-ff v0.5.0
+#8 155.4    Compiling borsh-derive v1.6.1
+#8 161.3    Compiling num_enum v0.7.6
+#8 172.0    Compiling serde_derive v1.0.228
+#8 178.6    Compiling stability v0.2.1
+#8 180.8    Compiling sha2 v0.10.9
+#8 184.3    Compiling blake2 v0.10.6
+#8 186.7    Compiling getrandom v0.2.17
+#8 187.1    Compiling ahash v0.8.12
+#8 188.0    Compiling cmov v0.5.4
+#8 188.2    Compiling thiserror v2.0.18
+#8 189.7    Compiling anyhow v1.0.103
+#8 190.7    Compiling ctutils v0.4.8
+#8 192.3    Compiling risc0-zkvm-platform v2.2.3
+#8 197.2    Compiling thiserror-impl v2.0.18
+#8 198.8    Compiling rand_core v0.9.5
+#8 200.7    Compiling unicode-segmentation v1.13.3
+#8 203.5    Compiling risc0-zkp v3.0.6
+#8 203.6    Compiling allocator-api2 v0.2.21
+#8 205.4    Compiling convert_case v0.10.0
+#8 206.7    Compiling hashbrown v0.15.5
+#8 207.4    Compiling risc0-core v3.0.2
+#8 210.2    Compiling hybrid-array v0.4.12
+#8 215.6    Compiling hex v0.4.3
+#8 217.6    Compiling hex-literal v0.4.1
+#8 217.9    Compiling syn v1.0.109
+#8 218.6    Compiling unicode-xid v0.2.6
+#8 219.5    Compiling derive_more-impl v2.1.1
+#8 229.6    Compiling ark-poly v0.5.0
+#8 237.8    Compiling cobs v0.3.0
+#8 238.6    Compiling tracing-subscriber v0.2.25
+#8 239.7    Compiling ruint-macro v1.2.1
+#8 241.8    Compiling spin v0.9.9
+#8 243.0    Compiling lazy_static v1.5.0
+#8 243.7    Compiling ark-relations v0.5.1
+#8 244.7    Compiling ruint v1.20.0
+#8 248.1    Compiling postcard v1.1.3
+#8 249.8    Compiling derive_more v2.1.1
+#8 251.0    Compiling ark-ec v0.5.0
+#8 263.5    Compiling semver v1.0.28
+#8 266.5    Compiling byteorder v1.5.0
+#8 267.6    Compiling elf v0.7.4
+#8 268.1    Compiling keccak v0.1.6
+#8 269.9    Compiling merlin v3.0.0
+#8 271.6    Compiling risc0-binfmt v3.0.6
+#8 271.9    Compiling derivative v2.2.0
+#8 280.3    Compiling ark-snark v0.5.1
+#8 281.1    Compiling ark-crypto-primitives-macros v0.5.0
+#8 282.9    Compiling rand_core v0.10.1
+#8 284.3    Compiling crypto-common v0.2.2
+#8 285.7    Compiling ark-crypto-primitives v0.5.0
+#8 290.2    Compiling risc0-circuit-keccak v4.1.0
+#8 291.1    Compiling ark-groth16 v0.5.0
+#8 292.7    Compiling ark-bn254 v0.5.0
+#8 294.5    Compiling block-buffer v0.12.0
+#8 296.0    Compiling no_std_strings v0.1.3
+#8 297.8    Compiling strsim v0.11.1
+#8 297.8    Compiling include_bytes_aligned v0.1.4
+#8 298.2    Compiling downcast-rs v1.2.1
+#8 298.9    Compiling ident_case v1.0.1
+#8 299.8    Compiling darling_core v0.23.0
+#8 300.0    Compiling rrs-lib v0.1.0
+#8 302.5    Compiling risc0-zkos-v1compat v2.2.3
+#8 303.0    Compiling risc0-groth16 v3.0.6
+#8 316.1    Compiling risc0-circuit-rv32im v4.1.0
+#8 327.3    Compiling risc0-circuit-recursion v4.1.0
+#8 333.6    Compiling risc0-zkvm v3.1.0
+#8 339.6    Compiling darling_macro v0.23.0
+#8 341.3    Compiling darling v0.23.0
+#8 341.8    Compiling digest v0.11.3
+#8 343.2    Compiling inout v0.2.2
+#8 344.4    Compiling cipher v0.5.2
+#8 346.7    Compiling keccak v0.2.0 (https://github.com/logos-blockchain/sponges?rev=3a56e99771beedf04946eab21a4a62adc2951377#3a56e997)
+#8 348.1    Compiling sha3 v0.11.0
+#8 351.7    Compiling serde_with_macros v3.20.0
+#8 357.1    Compiling kem v0.3.0
+#8 358.0    Compiling module-lattice v0.2.3
+#8 359.7    Compiling serde_with v3.20.0
+#8 360.1    Compiling ml-kem v0.3.2
+#8 367.2    Compiling chacha20 v0.10.2
+#8 368.4    Compiling base58 v0.2.0
+#8 372.1    Compiling lee_core v0.1.0 (/src/lee/state_machine/core)
+#8 409.8    Compiling example_program_deployment_programs v0.1.0 (/src/examples/program_deployment/methods/guest)
+#8 461.7     Finished `release` profile [optimized] target(s) in 7m 41s
+#8 DONE 461.9s
+
+#9 [export 1/1] COPY --from=build /src/target/riscv32im-risc0-zkvm-elf/release /
+#9 DONE 0.2s
+
+#10 exporting to client directory
+#10 copying files 12.45MB 0.1s
+#10 copying files 185.36MB 0.6s done
+#10 DONE 0.6s
+
+ 2 warnings found (use docker --debug to expand):
+ - FromAsCasing: 'as' and 'FROM' keywords' casing do not match (line 1)
+ - FromAsCasing: 'as' and 'FROM' keywords' casing do not match (line 14)
+ELFs ready at:
+ImageID: f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9 - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/field_testimonial.bin
+ImageID: 010c8f345514240ce5a9a7262c38f4c7690b6eb9d114cdc8714ada1394f47ced - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/hello_world.bin
+ImageID: 2e00bb64d479469b76c94aad44d79979f37c11876c7fef35c7ff287a941f9bb3 - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/hello_world_with_authorization.bin
+ImageID: 6c7864f0c8d76597942b326a8f805b2e1732d6c0dc4cbb9a02ab901237b3f778 - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/hello_world_with_move_function.bin
+ImageID: 0f8fc793e6fd201bf0108b7a965c540ceceaab2d70e0d75f8555de322ff67071 - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/simple_tail_call.bin
+ImageID: bc3fcd5a97099780b1f477c1d9e6f5c441207eac7a1ba00e1591fd1fbd1581c4 - ~/Developer/field-testimonial-nocache.OaHVTm/upstream/target/riscv32im-risc0-zkvm-elf/docker/tail_call_with_pda.bin
+971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb  field_testimonial.bin
+8de4b97bf9ed7031758d8896ed814988a0eff8032fc77f5823c0f1bcdab7cdad  field_testimonial.rs
+fceaed81a1f05ee1e3b3d0eea6867962eebf1d4c3971053fa7d8110b0dc51668  protocol.rs
+9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986  upstream-Cargo.lock
+caadb4fdaca79c9ed8fd821dde272f0f4dbabd2b430f71fd24483153d8b99214  upstream-revision.txt
+817c1139f5f06e98f65527321100fe89b3815a7296470a2891ecc0f8af66d47f  cargo-build-config.toml
+PASS: testimonial guest built; artifacts: ~/Developer/field-testimonial-nocache.OaHVTm/artifacts
+PASS: no-cache R0BF bundle matches 971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb
+PASS: extracted user ELF matches deployed bytecode dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a
+PASS: independent no-cache guest reproduction
+FINISH rc=0

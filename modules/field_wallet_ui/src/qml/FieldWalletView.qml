@@ -416,6 +416,31 @@ Rectangle {
             return null
         }
     }
+    // Recorded source rebuild for the request under review: evidence shipped with
+    // the app that a no-cache rebuild from source produced the pinned bytes. Not a
+    // rebuild on this device, not a registry claim, and not the live check.
+    readonly property var approvalRecordedRebuild: {
+        if (!approvalVisible || !testimonialProgramRequest || !backend ||
+                !backend.approvalProgramVerificationJson || !zoneBinding ||
+                programVerificationKey !== providerApprovalKey)
+            return null
+        try {
+            var result = JSON.parse(backend.approvalProgramVerificationJson)
+            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    result.zoneId !== zoneBinding.zoneId)
+                return null
+            var r = result.sourceRebuild
+            if (!r || r.status !== "recorded_match" || r.localRebuild !== false ||
+                    typeof r.userElfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(r.userElfSha256) ||
+                    typeof r.completed !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(r.completed))
+                return null
+            return r
+        } catch (error) {
+            return null
+        }
+    }
+
     function registryStatusText(r) {
         if (!r) return ""
         switch (r.status) {
@@ -11274,6 +11299,23 @@ Rectangle {
                                         enabled: visible && root.programVerificationPossible
                                         onClicked: root.requestProgramVerification()
                                     }
+                                }
+                                // Recorded source rebuild: separate from the live bytecode
+                                // match above and from the registry claim below.
+                                Text {
+                                    objectName: "approvalRecordedRebuild"
+                                    Layout.fillWidth: true
+                                    visible: !!root.approvalRecordedRebuild
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    text: root.approvalRecordedRebuild
+                                        ? "Recorded source rebuild · a no-cache rebuild from source on "
+                                          + root.approvalRecordedRebuild.completed.slice(0, 10)
+                                          + " produced these bytes (" + root.approvalRecordedRebuild.userElfSha256.slice(0, 12)
+                                          + "…). Recorded evidence, not rebuilt on this device."
+                                        : ""
                                 }
                                 // Registry claim: separate from the bytecode match above.
                                 ColumnLayout {
