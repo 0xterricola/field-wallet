@@ -1,0 +1,13 @@
+Base image: risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468
+Selected image: risczero/risc0-guest-builder:r0.1.97.0-field-git
+Image ID: sha256:73cdefe78bb483a0868d54139db31153f89d4483e55b970123740a5127b70256
+rustc 1.97.0-dev (e638c6cfe 2026-07-15)
+binary: rustc
+commit-hash: e638c6cfea1eff5fbbb24a27e60538e3760d21b8
+commit-date: 2026-07-15
+host: x86_64-unknown-linux-gnu
+release: 1.97.0-dev
+LLVM version: 22.1.6
+git version 2.34.1
+ca-certificates	20261130ubuntu0.22.04.1
+git	1:2.34.1-1ubuntu1.20

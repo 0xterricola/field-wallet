@@ -1,0 +1,10 @@
+{
+  "fee": {
+    "fee_base": 158016,
+    "gas_exec": 0,
+    "gas_stor": 19752,
+    "refund": 0,
+    "tip": 0
+  },
+  "success": true
+}

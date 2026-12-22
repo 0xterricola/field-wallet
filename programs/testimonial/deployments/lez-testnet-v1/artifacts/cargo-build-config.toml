@@ -1,0 +1,16 @@
+
+
+[net]
+git-fetch-with-cli = true
+
+[build]
+jobs = 2
+
+[env]
+GIT_CONFIG_COUNT = "3"
+GIT_CONFIG_KEY_0 = "pack.threads"
+GIT_CONFIG_VALUE_0 = "1"
+GIT_CONFIG_KEY_1 = "core.deltaBaseCacheLimit"
+GIT_CONFIG_VALUE_1 = "64m"
+GIT_CONFIG_KEY_2 = "gc.auto"
+GIT_CONFIG_VALUE_2 = "0"

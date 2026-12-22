@@ -351,3 +351,25 @@ Testers and developers are very welcome.
   Never include recovery phrases, passwords or `storage.json` files.
 - **Build on Field**: the provider design is in [docs/PROVIDER.md](docs/PROVIDER.md);
   reach out through an issue if you want to integrate an application.
+
+## License
+
+Field Wallet's original code is licensed under either of
+
+- the [MIT license](LICENSE-MIT), or
+- the [Apache License, Version 2.0](LICENSE-APACHE),
+
+at your option (SPDX: `MIT OR Apache-2.0`). Copyright 2026 0xterricola.
+
+Some files are not covered by that grant, including:
+
+- the patches applied to upstream LEZ code;
+- the compiled Testimonial program bytes;
+- the images.
+
+They are listed, with their known notices and the questions still open, in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dependencies fetched at build
+time keep their own licenses.
+
+Unless you state otherwise, any contribution you intentionally submit for
+inclusion is dual-licensed as above, without additional terms or conditions.
