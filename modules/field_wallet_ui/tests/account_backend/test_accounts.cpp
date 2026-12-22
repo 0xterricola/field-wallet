@@ -379,7 +379,7 @@ private slots:
         auto& st = account_test::state;
         const QString requestId(32, '1');
         st.connectionListReply = account_test::encode({{"ok", true}, {"requests", QJsonArray{
-            QJsonObject{{"requestId", requestId}, {"moduleName", "testimonial_demo"},
+            QJsonObject{{"requestId", requestId}, {"moduleName", "testimonial"},
                         {"moduleInstance", ""},
                         {"capabilities", QJsonArray{"account.identity.read", "public_program.propose"}}}}}});
         st.connectedAppsReply = account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
@@ -421,7 +421,7 @@ private slots:
         auto& st = account_test::state;
         st.connectedAppsReply = account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
             {"zoneId", QString(64, 'c')}, {"apps", QJsonArray{QJsonObject{
-                {"moduleName", "testimonial_demo"}, {"moduleInstance", ""},
+                {"moduleName", "testimonial"}, {"moduleInstance", ""},
                 {"grants", QJsonArray{QJsonObject{{"accountId", publicId}, {"accountKind", "public"},
                     {"capabilities", QJsonArray{"account.identity.read"}}}}}}}}});
         st.disconnectReply = account_test::encode({{"ok", true}, {"status", "disconnected"},
@@ -433,9 +433,9 @@ private slots:
         backend.disconnectApp(reviewed, "unknown_app", "");
         QCOMPARE(st.disconnects, 0);
         QCOMPARE(backend.connectionError(), QString("connection_target_missing"));
-        backend.disconnectApp(reviewed, "testimonial_demo", "");
+        backend.disconnectApp(reviewed, "testimonial", "");
         QCOMPARE(st.disconnects, 1);
-        QCOMPARE(st.lastDisconnect, (QStringList{"testimonial_demo", "", "/test/storage.json", QString(64, 'c')}));
+        QCOMPARE(st.lastDisconnect, (QStringList{"testimonial", "", "/test/storage.json", QString(64, 'c')}));
         const auto outcome = connectionOutcome(backend);
         QCOMPARE(outcome.value("state").toString(), QString("applied"));
         QCOMPARE(outcome.value("rejectedProposals").toInt(), 2);
@@ -2464,6 +2464,25 @@ private slots:
         QCOMPARE(receiveKey(backend).value("code").toString(), QString("account_not_public"));
         QVERIFY(!receiveKey(backend).contains("initialKey"));
         QVERIFY(account_test::state.initialKeyRequests.isEmpty());
+    }
+
+    // Official Core 0.8.1 exposes no private receive-keys endpoint: the
+    // export is closed with a stated reason and makes no Core call (the stub
+    // no longer has the endpoint, so a call would not compile).
+    void privateReceiveKeysStayUnavailableOnOfficialCore() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountKind(), QString("private"));
+        backend.refreshReceivePrivateKeys(privateId);
+        const auto keys = QJsonDocument::fromJson(backend.receivePrivateKeysJson().toUtf8()).object();
+        QCOMPARE(keys.value("accountId").toString(), privateId);
+        QCOMPARE(keys.value("state").toString(), QString("unavailable"));
+        QCOMPARE(keys.value("code").toString(), QString("route_disabled_in_release"));
+        QVERIFY(!keys.contains("shareText"));
+        // Public Receive is unchanged (receiveKey* tests).
     }
 
     void readinessReportsReadyOnlyForVerifiedExistingAccounts() {

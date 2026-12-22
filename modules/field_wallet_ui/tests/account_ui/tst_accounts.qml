@@ -485,7 +485,7 @@ Item {
                     moduleInstance: "instance:1",
                     capabilities: [
                         "account.identity.read",
-                        "transaction.propose"
+                        "account.balance.read"
                     ]
                 }],
                 apps: [{
@@ -543,6 +543,31 @@ Item {
             compare(fakeBackend.lastConnectionArguments[3], accountId)
             compare(fakeBackend.lastConnectionArguments[4], accountKind)
             compare(panel.reviewedSnapshot, "")
+        }
+
+        // Least privilege: an app that asks for identity and balance is shown
+        // exactly those two scopes, never program proposals or transfers, and
+        // only public accounts can be chosen.
+        function test_connectionReviewShowsOnlyTheRequestedScopes() {
+            var panel = openConnectionTestPanel()
+            panel.reviewRequest(panel.requests[0])
+            var list = findChild(panel, "connectionRequestedPermissions")
+            verify(list !== null)
+            tryCompare(list, "count", 2)
+            compare(list.itemAt(0).text, "Read this account's address")
+            compare(list.itemAt(1).text, "Read this account's balance")
+            for (var i = 0; i < list.count; ++i) {
+                verify(list.itemAt(i).text.indexOf("Propose") < 0)
+            }
+            var identityOnly = JSON.parse(fakeBackend.connectionSnapshotJson)
+            identityOnly.requests[0].capabilities = ["account.identity.read"]
+            identityOnly.generation = "2"
+            fakeBackend.connectionSnapshotJson = JSON.stringify(identityOnly)
+            tryVerify(function() { return panel.requests.length === 1 && panel.requests[0].capabilities.length === 1 })
+            panel.reviewRequest(panel.requests[0])
+            tryCompare(list, "count", 1)
+            compare(list.itemAt(0).text, "Read this account's address")
+            compare(fakeBackend.connectionActionCount, 0)
         }
 
         function test_connectionDisconnectRequiresConfirmation() {
@@ -2067,7 +2092,7 @@ Item {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "61", type: "public_program_proposal", accountKind: "public",
                 accountId: payer, publicProgramId: program, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                publicProgramInstructionBytes: 60, moduleName: "testimonial",
                 moduleInstance: "instance"}])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -2103,7 +2128,7 @@ Item {
             var source = findChild(view, "testimonialSourceStatus")
             var footer = findChild(view, "providerApprovalFooter")
             var viewport = findChild(view, "providerApprovalViewport")
-            compare(findChild(view, "providerApprovalHeader").subtitle, "Requested by testimonial_demo / instance")
+            compare(findChild(view, "providerApprovalHeader").subtitle, "Requested by testimonial / instance")
             compare(findChild(view, "approvalPayerAddress").text, view.accountAddress(payer, "public"))
             // Opening the request starts the read-only source check by itself, once.
             tryCompare(fakeBackend, "programVerificationCalls", 1)
@@ -2149,7 +2174,7 @@ Item {
 
             var review = {ok: true, origin: "app", requestId: "61", programId: program,
                 zoneId: zone, executionAuthorized: false,
-                app: {module: "testimonial_demo", instance: "instance"},
+                app: {module: "testimonial", instance: "instance"},
                 effect: {kind: "testimonial_publication",
                          text: "From the app, a longer post that wraps over several lines in the request dialog.",
                          username: "terricola"},
@@ -2224,7 +2249,7 @@ Item {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: id, type: "public_program_proposal", accountKind: "public",
                 accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                publicProgramInstructionBytes: 60, moduleName: "testimonial",
                 moduleInstance: "instance"}])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -2248,7 +2273,7 @@ Item {
         }
         function appReview(id, zone, payer, text, cap) {
             return JSON.stringify({ok: true, origin: "app", requestId: id, programId: kTestimonialProgram,
-                zoneId: zone, executionAuthorized: false, app: {module: "testimonial_demo", instance: "instance"},
+                zoneId: zone, executionAuthorized: false, app: {module: "testimonial", instance: "instance"},
                 effect: {kind: "testimonial_publication", text: text, username: null},
                 fee: {kind: "public", payer: payer, tip: "0", maxCharge: cap, maxChargeEnforceable: true}})
         }
@@ -2272,7 +2297,7 @@ Item {
                 fakeBackend.approvalTransactionsJson = JSON.stringify([{
                     requestId: "72", type: "public_program_proposal", accountKind: "public",
                     accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                    publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                    publicProgramInstructionBytes: 60, moduleName: "testimonial",
                     moduleInstance: "instance"}])
                 tryVerify(function() { return !view.approvalVisible })
                 verify(fakeBackend.testimonialClears > clears)

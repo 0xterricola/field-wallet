@@ -1,4 +1,4 @@
-# Testimonial demo (reference mini-app, sandbox only)
+# Testimonial (reference mini-app, sandbox only)
 
 A separate Basecamp module that proposes a Testimonial through Field Wallet's
 provider SDK. It is not part of Field's release package. This integration
@@ -31,33 +31,40 @@ Flow:
 
 Files:
 
-- `src/testimonial_demo_flow.hpp`: the flow, unit tested in
-  `sdk/cpp/tests/test_testimonial_demo_flow.cpp`.
-- `src/testimonial_demo.h/.cpp`: the Logos module wrapper (JSON results).
+- `src/testimonial_flow.hpp`: the flow, unit tested in
+  `sdk/cpp/tests/test_testimonial_flow.cpp`.
+- `src/testimonial.h/.cpp`: the Logos module wrapper (JSON results).
   The isolated fixture built this module and exercised its SDK proposal path
   with generated Logos bindings. This branch provides Field's read-only path;
   Basecamp acceptance remains outstanding.
-- `metadata.json`, `CMakeLists.txt`, `flake.nix`, `build.sh`: copied from the
-  SDK probe packaging; same pins (the flake lock comes from field_wallet_ui).
+- `metadata.json`, `CMakeLists.txt`, `flake.nix`, `flake.lock`, `build.sh`:
+  the module packaging; the lock is field_wallet_ui's with local paths.
 
-View (`ui/`, a separate `ui_qml` module, `testimonial_demo_ui`):
+View (`ui/`, a separate `ui_qml` module, `testimonial_ui`):
 
-- `ui/src/qml/TestimonialDemoView.qml`: connect, check connection, account
+- `ui/src/qml/TestimonialView.qml`: connect, check connection, account
   picker (only accounts Field authorized), text (512-byte limit), optional
   username (64-byte limit), Propose, Refresh status. No fee, cap, approval or
   signing controls: Field Wallet owns review and approval.
-- `ui/src/TestimonialDemoBackend.*` + `.rep`: one module call per button,
+- `ui/src/TestimonialBackend.*` + `.rep`: one module call per button,
   one call at a time, never retried. A lost proposal reply locks Propose
   until a read-only Refresh shows what the module holds.
-- Tests: `ui/tests/qml/tst_testimonial_demo.qml` (qmltestrunner) and
+- Tests: `ui/tests/qml/tst_testimonial.qml` (qmltestrunner) and
   `ui/tests/backend` (CTest, stubbed module).
 
 Still needs fixed Core and Basecamp acceptance:
 
-- Build both modules: `build.sh --package <dir>` for `testimonial_demo` and
-  `ui/build.sh --package <dir>` for `testimonial_demo_ui`. The UI script pins
-  GitHub inputs to `modules/field_wallet_ui/flake.lock` and passes local
-  inputs as repository paths; no lockfile is written. See
+- Build both modules from a checkout: `nix build .#lgx-portable` in this
+  directory and in `ui/` (what the catalog action runs), or `build.sh --package
+  <dir>` / `ui/build.sh --package <dir>`, which run the same build and verify
+  the `.lgx`. Inputs resolve inside the committed source:
+  - Field Core from `modules/field_wallet`;
+  - the SDK headers from `sdk/cpp/include`;
+  - the Testimonial core module as the UI's sibling.
+
+  The committed `flake.lock` files carry the reviewed pins of
+  `modules/field_wallet_ui/flake.lock`
+  (`scripts/release/tests/test_testimonial_flake_locks.py` keeps them equal). See
   `docs/TESTIMONIAL_APP_ORIGIN_INTEGRATION.md` for the acceptance boundary.
 - Ship a fixed official Core package before implementing or enabling Publish.
   Then validate both modules with Field in a disposable Basecamp profile.

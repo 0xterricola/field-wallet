@@ -1,27 +1,27 @@
-#ifndef TESTIMONIAL_DEMO_BACKEND_H
-#define TESTIMONIAL_DEMO_BACKEND_H
+#ifndef TESTIMONIAL_BACKEND_H
+#define TESTIMONIAL_BACKEND_H
 
 #include <QObject>
 #include <QString>
 
 #include <functional>
 
-#include "rep_TestimonialDemoBackend_source.h"
+#include "rep_TestimonialBackend_source.h"
 
 class LogosAPI;
 struct LogosModules;
 
-// Thin bridge from the view to the testimonial_demo module. It holds no
+// Thin bridge from the view to the testimonial module. It holds no
 // wallet state and never retries: each button is one module call, and the
 // view shows what the module answers. Review, the cap and approval happen
 // in Field Wallet, not here.
-class TestimonialDemoBackend : public TestimonialDemoBackendSimpleSource
+class TestimonialBackend : public TestimonialBackendSimpleSource
 {
     Q_OBJECT
 
 public:
-    explicit TestimonialDemoBackend(LogosAPI* logosAPI = nullptr, QObject* parent = nullptr);
-    ~TestimonialDemoBackend() override;
+    explicit TestimonialBackend(LogosAPI* logosAPI = nullptr, QObject* parent = nullptr);
+    ~TestimonialBackend() override;
 
 public slots:
     void connectApp() override;
@@ -43,6 +43,6 @@ private:
 
 // A module reply the view may show: {ok, stage, accounts, selectedAccount,
 // requestId[, error]} with a known stage and canonical account ids.
-bool isValidTestimonialDemoState(const QString& reply);
+bool isValidTestimonialState(const QString& reply);
 
 #endif

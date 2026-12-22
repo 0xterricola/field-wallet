@@ -17,6 +17,8 @@
   ·
   <a href="docs/SECURITY_ADVISORY_2026-12-QML_INSPECTOR.md">Security advisory</a>
   ·
+  <a href="docs/GETTING_STARTED.md">Getting started</a>
+  ·
   <a href="docs/TESTER_GUIDE.md">Tester guide</a>
   ·
   <a href="docs/RELEASE_NOTES_TESTNET_PREVIEW.md">Release notes</a>

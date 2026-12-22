@@ -1,17 +1,17 @@
 {
-  "name": "testimonial_demo",
-  "display_name": "Testimonial Demo",
+  "name": "testimonial",
+  "display_name": "Testimonial",
   "version": "0.1.0-sandbox",
-  "description": "Reference mini-app: proposes a Testimonial through Field Wallet's provider SDK for separate review.",
+  "description": "Proposes a Testimonial through Field Wallet's provider SDK for review in Field. Publishing is unavailable on official LEZ Core 0.8.1.",
   "author": "Terricola",
   "type": "core",
   "category": "example",
   "interface": "universal",
   "codegen": {
-    "impl_header": "src/testimonial_demo.h",
-    "impl_class": "TestimonialDemo"
+    "impl_header": "src/testimonial.h",
+    "impl_class": "Testimonial"
   },
-  "main": "testimonial_demo_plugin",
+  "main": "testimonial_plugin",
   "dependencies": [
     "field_wallet"
   ],

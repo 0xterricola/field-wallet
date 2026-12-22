@@ -1,0 +1,160 @@
+# Field Wallet: Getting Started and Quests
+
+**Release draft: do not distribute yet.** These steps match the LP-0021 landing build: official
+`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). Four details stay blank until the release
+is published and checked on a fresh install:
+
+- the Field catalog URL;
+- the release signer's DID;
+- testnet funding instructions for a new account;
+- the feedback link.
+
+A missing detail is shown as `[pending: …]`. Treat it as missing, not as a link.
+
+Prefer step-by-step help from your own AI? [Copy the AI setup prompt](AI_GUIDE.md).
+
+**Field Wallet** is where you manage accounts and approve requests. **Testimonial** is a separate
+example app that asks Field to review a post.
+
+## What you need
+
+- **A Mac with Apple silicon.** Packages are built and checked for `darwin-arm64`. Linux is not
+  validated yet.
+- **Logos Basecamp.**
+- **A new, disposable testnet wallet.** Use only testnet funds.
+
+Never share your wallet password, recovery words or private keys, including with support or an AI.
+Anything published on chain is public.
+
+## Quest 1 · Get Basecamp running
+
+1. Install Basecamp by following the
+   [official Logos Basecamp installation guide](https://docs.logos.co/basecamp/install-logos-basecamp).
+   Verify the download as that guide describes.
+2. Open Basecamp. **Done when** you can open the **Package Manager**.
+
+## Quest 2 · Install Field Wallet
+
+1. In the Package Manager, keep the **official Logos catalog** enabled. Field depends on `lez_core`
+   0.8.1 from it.
+2. Add Field's catalog: `[pending: raw URL of the Field logos-repo.json]`.
+3. When Basecamp asks, trust **Field Wallet Release** only if its DID matches
+   `[pending: published did:jwk]`. Stop if the signer or the DID differs.
+4. Install **Field Wallet**. It brings `field_wallet` (core) and `field_wallet_ui` (view). If
+   Basecamp does not load them, load **Field Wallet Core** under **Settings > Module Inspector**
+   and **Field Wallet** under **Settings > Apps Inspector**.
+5. **Done when** **Field Wallet** opens from the sidebar.
+
+## Quest 3 · Create a wallet and a public account
+
+1. In Field Wallet, choose **Create wallet**. Pick **Separate Field wallet**, enter a **Wallet name**,
+   a **Wallet password** and **Confirm password**.
+2. Write the recovery phrase down offline, then use **Confirm backup**. Leave any existing wallet
+   untouched.
+3. If Field asks, use **Review zone**, then **Bind wallet to verified zone**. Field signs and sends
+   only on the reviewed testnet zone.
+4. Use **Add public account**. Field labels an account **Ready** only after LEZ Core shows it on
+   the verified zone. A new account shows **Unable to verify** until its first credit arrives.
+   This is expected, not an error.
+5. Open **Receive**. **Copy address** copies the public address. Field also shows a verified
+   **Initial public key** (**Copy initial public key**). This key is not your address and not a
+   private key. Share it only if the funding instructions ask for it.
+6. Fund the account by following `[pending: verified first-funding instructions]`. Field cannot
+   make the first credit to a new external account itself (see
+   [Not available on official Core](#not-available-on-official-core-081)).
+7. **Done when** Field shows the testnet balance and the account is **Ready**.
+
+## Quest 4 · Send a small testnet amount
+
+The recipient must be an account that already exists on chain, or another account in your own
+wallet.
+
+1. Open **Send** and enter the recipient and a small amount, then choose **Continue**.
+2. Enter the **Maximum fee you approve (TestToken)** and choose **Review fee**. Field reviews the
+   transfer without signing. The maximum you enter is the only fee limit; Field adds no cap of
+   its own. Official Core cannot produce an estimate without signing, so the review shows:
+   - Estimated network fee: **Not available**
+   - Tip: **none**
+   - **Fee limit (enforced)**: your maximum
+   - **Maximum debit**
+   - **Available balance**
+3. Check the recipient, amount and fee terms, then choose **Confirm and send**. If the network
+   needs more than your maximum, nothing is sent and Field asks you to review again. Changing the
+   maximum cancels the review.
+4. Check that the recipient's balance actually changes. If the outcome is unknown, use
+   **Check status** on the request in Activity. Do not send again.
+
+Optional: shielding (public to your own private account), transfers between your own private
+accounts, and deshielding (private to your own public account) use the same review-then-confirm
+flow.
+
+## Quest 5 · Connect the Testimonial app and review a post
+
+The Testimonial app is an SDK example (`0.1.0-sandbox`). It is not in the catalog. **Publishing a
+post is not available on official Core 0.8.1.** You can connect, propose and review, but not
+publish.
+
+1. Install it from files, in this order, in the Package Manager:
+   1. `testimonial.lgx`
+   2. `testimonial_ui.lgx`
+
+   The files are `[pending: release download location and SHA256SUMS]`. Check each file against
+   SHA256SUMS before installing.
+2. In **Testimonial**, choose **Connect**.
+3. In Field Wallet, open the wallet menu, choose **Connected apps**, then **Review request** for the app, and check
+   **Requested permissions**:
+   - `account.identity.read`
+   - `public_program.propose`
+
+   Then **Choose an account**. Only public accounts can be connected. Choose **Approve**, or
+   **Reject**.
+4. Back in Testimonial, choose **Check connection**, then pick the **Account** that Field
+   authorized.
+5. Write a short, honest note that names Field Wallet. **Username (optional)** is public if you set
+   it. Choose **Propose to Field Wallet**. The app attaches the submission identifier itself; do
+   not type it in. "Proposed" means the request is waiting for review, not that it was published.
+6. In Field Wallet, open **Requests** and review:
+   - the app;
+   - the account;
+   - the exact post;
+   - the program source check.
+
+   Field explains that publishing is not available on official LEZ Core 0.8.1. **Reject** the
+   request, or leave it pending.
+7. In Testimonial, **Refresh status** reads the request's state. If a reply was lost, Testimonial
+   locks **Propose** until a refresh shows what Field holds. It never resends.
+
+To remove the app's access, open the wallet menu, choose **Connected apps**, then
+**Disconnect application** and **Confirm disconnect**.
+
+## Quest 6 · Report what happened (optional)
+
+Send `[pending: feedback link]`:
+- your macOS, Basecamp and Field versions;
+- the quest you reached;
+- what worked or got stuck.
+
+Don't post wallet files, screenshots that show secrets, or canned endorsements.
+
+## Not available on official Core 0.8.1
+
+Each of these is closed in Field, which says why. Details:
+[OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
+
+| Feature | Why it is unavailable |
+|---|---|
+| Publishing a Testimonial | Core 0.8.1 drops the signer's authorization on generic public transactions. Needs an official backport of `c4a403de`. |
+| Sending a transfer an app proposed | Core has no way to review an app transfer at your maximum without signing. You can review and reject these requests. |
+| Token initialization and transfers | Needs a live read-only check of the token program's loader, plus the same authorization fix. Token balances and tracking are read-only. |
+| A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
+| Sending to or receiving from another wallet's private account | Core has no call to list or receive pending messages. Receive keys stay closed. |
+| Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
+| Connecting a private account to an app | Core approves connections for public accounts only. |
+
+## Builder quest · Make something of your own
+
+Read the [Field Provider SDK](../sdk/cpp/README.md) and the
+[Testimonial example](../sdk/cpp/examples/testimonial-demo/README.md). Build a useful Basecamp UI
+module of your own in a public repository, using only the SDK calls listed there, and publish it
+through a Basecamp catalog. See the
+[LP-0021 adoption rules](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md#adoption).

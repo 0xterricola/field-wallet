@@ -156,7 +156,53 @@ A connection should create a permission grant scoped to:
       -> account(s)
       -> capabilities
 
-Initial capabilities:
+### Connection scopes (implemented)
+
+An app asks for a connection with `provider_request_connection` (SDK:
+`Client::requestConnection`). It chooses its scopes, which must be one of:
+
+| Scopes requested | What the app can do after approval |
+|---|---|
+| `account.identity.read` | Learn the one public account the user chose (`getAccounts`) |
+| `account.identity.read`, `account.balance.read` | As above, plus read that account's native balance (`getBalance`) |
+| `account.identity.read`, `public_program.propose` | As in the first row, plus queue a Testimonial proposal for review in Field |
+| all three | Both |
+
+Rules:
+
+- Identity is always required, because the other scopes name the account it
+  identifies.
+- No app is forced to ask for program proposals.
+- A balance read needs its own explicitly requested and approved scope.
+- `transaction.propose` is not a connection scope. Anything else is refused
+  with `invalid_capability`.
+
+The user reviews the request in **Connected apps**:
+
+- Field lists each requested scope.
+- The user chooses one wallet-owned, software-signed public account, then
+  approves the whole request or rejects it.
+- Private and Keycard accounts can't be chosen.
+
+What a grant is bound to:
+
+- The grant is exactly the approved scopes, bound to the app's caller
+  identity, the wallet, the account and the verified zone.
+- A re-approval replaces the app's earlier grants in that wallet.
+- **Disconnect** or a per-account revocation removes every scope at once,
+  durably.
+
+What a connection never allows:
+
+- reading private accounts;
+- signing;
+- generic execution;
+- automatic approval.
+
+App transfers and Testimonial publication stay unavailable on official Core
+0.8.1.
+
+Original design list of capabilities:
 
     account.identity.read
     account.balance.read
@@ -208,5 +254,6 @@ policy, the operator and module paths, and the JSON-RPC Bridge rule.
 - Persistent permission storage format
 - Transaction instruction decoding strategy
 - Program registry integration
-- Whether public balance reads require approval after initial connection
+- ~~Whether public balance reads require approval after initial connection~~:
+  yes. They need the explicitly approved `account.balance.read` scope.
 - Provider SDK language/package format

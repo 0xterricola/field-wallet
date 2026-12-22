@@ -2,7 +2,7 @@
 
 // Testimonial reference mini-app: the app-side flow, independent of Qt and
 // of the Logos runtime so it can be unit tested. The Basecamp module
-// (testimonial_demo_module.*) drives it from its QML view.
+// (testimonial_module.*) drives it from its QML view.
 //
 //   connect -> (user approves the connection in Field) -> pick one of the
 //   authorized public accounts -> propose text/username -> (user reviews,
@@ -19,15 +19,11 @@
 #include <variant>
 #include <vector>
 
-// Packaged module: build.sh copies the SDK headers next to src/. Source tree
-// and SDK tests: the installed include path.
-#if __has_include("../include/field/provider/client.hpp")
-#include "../include/field/provider/client.hpp"
-#else
+// The SDK headers come from the committed sdk/cpp/include: the module flake
+// adds that directory to the include path; the SDK tests link Field::Provider.
 #include <field/provider/client.hpp>
-#endif
 
-namespace field::testimonial_demo {
+namespace field::testimonial {
 
 using provider::Account;
 using provider::AccountKind;
@@ -68,9 +64,9 @@ inline const char* stageName(Stage stage)
 
 // Client: field::provider::Client<Transport> or anything with the same calls.
 template<typename Client>
-class TestimonialDemoFlow {
+class TestimonialFlow {
 public:
-    explicit TestimonialDemoFlow(Client& client) : client_(client) {}
+    explicit TestimonialFlow(Client& client) : client_(client) {}
 
     Stage stage() const { return stage_; }
     const std::string& lastError() const { return error_; }
@@ -231,4 +227,4 @@ private:
     std::string request_id_;
 };
 
-} // namespace field::testimonial_demo
+} // namespace field::testimonial

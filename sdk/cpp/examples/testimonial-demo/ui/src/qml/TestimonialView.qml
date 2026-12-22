@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Testimonial demo (sandbox reference mini-app). The app connects to Field
+// Testimonial (sandbox reference mini-app). The app connects to Field
 // Wallet, picks one of the public accounts Field authorized, and proposes a
 // text and optional username. Field Wallet owns everything after that: the
 // source check, the maximum fee, the review and the single approval. This
@@ -68,16 +68,16 @@ Rectangle {
     readonly property color line: fieldTheme.border
 
     readonly property var backend: typeof logos !== "undefined" && logos
-        ? logos.module("testimonial_demo_ui") : null
+        ? logos.module("testimonial_ui") : null
 
-    readonly property var demoState: {
+    readonly property var appState: {
         try {
             return backend && backend.stateJson ? JSON.parse(backend.stateJson) : null
         } catch (error) { return null }
     }
-    readonly property string stage: demoState && demoState.stage ? demoState.stage : "idle"
-    readonly property var accounts: demoState && demoState.accounts ? demoState.accounts : []
-    readonly property string selectedAccount: demoState ? demoState.selectedAccount || "" : ""
+    readonly property string stage: appState && appState.stage ? appState.stage : "idle"
+    readonly property var accounts: appState && appState.accounts ? appState.accounts : []
+    readonly property string selectedAccount: appState ? appState.selectedAccount || "" : ""
     readonly property bool busy: !!backend && backend.busy
     readonly property bool canChooseAccount: stage === "connected" || stage === "rejected"
     readonly property bool proposalLocked: !!backend && backend.proposalLocked
@@ -118,7 +118,7 @@ Rectangle {
     }
 
 
-    component DemoButton: Button {
+    component ActionButton: Button {
         id: control
         property bool primaryAction: false
         hoverEnabled: true
@@ -165,7 +165,7 @@ Rectangle {
         case "idle": return "Write your testimonial, then open and unlock Field Wallet before connecting."
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
-        case "awaiting_approval": return "Proposed (request " + demoState.requestId + "). "
+        case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
             + "Open Field Wallet and choose Requests beside Receive."
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
@@ -178,9 +178,9 @@ Rectangle {
     }
 
     readonly property string errorText: {
-        if (!demoState || demoState.ok !== false || !demoState.error)
+        if (!appState || appState.ok !== false || !appState.error)
             return ""
-        switch (demoState.error) {
+        switch (appState.error) {
         case "proposal_outcome_unknown":
             return "The proposal's reply was lost. Refresh to see what the app holds before doing anything else."
         case "permission_denied": return "Field Wallet has not granted this account to the app."
@@ -195,7 +195,7 @@ Rectangle {
         case "wallet_not_open": return "Open and unlock Field Wallet to continue. Your draft stays here while you switch apps."
         case "operation_in_progress": return "Field Wallet is finishing an operation. This request is still held; refresh its status without proposing again."
         }
-        return "Field Wallet or the app refused: " + demoState.error
+        return "Field Wallet or the app refused: " + appState.error
     }
 
     Flickable {
@@ -210,7 +210,7 @@ Rectangle {
             spacing: 12
 
             Text {
-                text: "Testimonial demo"
+                text: "Testimonial"
                 color: root.primary
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
@@ -242,8 +242,8 @@ Rectangle {
                 textFormat: Text.PlainText
                 // Amber when waiting on the user (lost reply, wallet closed),
                 // pink for refusals.
-                color: root.demoState && ["proposal_outcome_unknown", "provider_not_ready",
-                        "wallet_not_open"].indexOf(root.demoState.error) >= 0
+                color: root.appState && ["proposal_outcome_unknown", "provider_not_ready",
+                        "wallet_not_open"].indexOf(root.appState.error) >= 0
                     ? fieldTheme.warning : fieldTheme.error
                 font.pixelSize: 12
                 text: root.errorText
@@ -252,7 +252,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                DemoButton {
+                ActionButton {
                     objectName: "connectButton"
                     primaryAction: true
                     text: "Connect"
@@ -260,29 +260,29 @@ Rectangle {
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.connectApp()
                 }
-                DemoButton {
+                ActionButton {
                     objectName: "checkConnectionButton"
                     text: "Check connection"
                     visible: root.stage === "awaiting_connection"
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshConnection()
                 }
-                DemoButton {
+                ActionButton {
                     objectName: "refreshAccountsButton"
                     text: "Refresh accounts"
                     visible: root.canChooseAccount
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.loadAccounts()
                 }
-                DemoButton {
+                ActionButton {
                     objectName: "refreshStatusButton"
                     text: "Refresh status"
-                    visible: root.demoState && root.demoState.requestId !== "" &&
+                    visible: root.appState && root.appState.requestId !== "" &&
                         root.stage !== "idle" && root.stage !== "awaiting_connection"
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshStatus()
                 }
-                DemoButton {
+                ActionButton {
                     objectName: "refreshStateButton"
                     text: "Refresh"
                     visible: root.proposalLocked
@@ -393,7 +393,7 @@ Rectangle {
                 }
             }
 
-            DemoButton {
+            ActionButton {
                 primaryAction: true
                 objectName: "proposeButton"
                 Layout.fillWidth: true

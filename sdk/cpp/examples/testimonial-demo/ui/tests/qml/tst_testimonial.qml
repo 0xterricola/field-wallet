@@ -7,7 +7,7 @@ Item {
     width: 600
     height: 700
     property QtObject logos: QtObject {
-        function module(name) { return name === "testimonial_demo_ui" ? fakeBackend : null }
+        function module(name) { return name === "testimonial_ui" ? fakeBackend : null }
     }
 
     QtObject {
@@ -27,10 +27,10 @@ Item {
         function refreshState() { calls = calls.concat(["state"]) }
     }
 
-    Demo.TestimonialDemoView { id: view; anchors.fill: parent }
+    Demo.TestimonialView { id: view; anchors.fill: parent }
 
     TestCase {
-        name: "TestimonialDemo"
+        name: "Testimonial"
         when: windowShown
 
         readonly property string a: "aa".repeat(32)

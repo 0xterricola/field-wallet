@@ -48,22 +48,24 @@ pkgs.stdenv.mkDerivation {
     cp build/bin/field-wallet-cli $out/bin/field-wallet-cli
     cp -L "${logosLiblogos}/bin/logos_host" $out/bin/
     cp "${logosViewModuleRuntime}/bin/ui-host" $out/bin/
+    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
     # Child module hosts resolve the official Core plugins' Qt Remote Objects
     # dependency relative to this host's ../lib, not the CLI wrapper's env.
     ln -s "${pkgs.qt6.qtremoteobjects}/lib/QtRemoteObjects.framework" $out/lib/
     ln -s "${pkgs.gettext}/lib/libintl.8.dylib" $out/lib/
+    ''}
     for f in "${logosLiblogos}"/lib/* "${logosSdk}"/lib/liblogos_sdk.*; do
       if [ -f "$f" ]; then cp -L "$f" $out/lib/; fi
     done
     test -x $out/bin/field-wallet-cli
     test -x $out/bin/ui-host
     test -x $out/bin/logos_host
-    test -f $out/lib/liblogos_core.dylib
+    test -f $out/lib/liblogos_core${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}
     runHook postInstall
   '';
 
   meta = {
     description = "Field Wallet command line (headless host for the field_wallet_ui backend)";
-    platforms = [ "aarch64-darwin" ];
+    platforms = [ "aarch64-darwin" "x86_64-linux" ];
   };
 }

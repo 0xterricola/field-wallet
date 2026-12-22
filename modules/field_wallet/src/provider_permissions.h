@@ -18,6 +18,29 @@ enum class Capability {
     PublicProgramPropose,
 };
 
+// The scopes an app may request in one connection: least privilege, chosen
+// by the app and approved by the user for one public account. Identity is
+// always included (the other scopes name that account); balance reads and
+// public program proposals are each optional and independent. Native transfer
+// proposals are not connection scopes. Execution of app transfers is not
+// offered in this release, and Testimonial publication stays disabled.
+inline bool connectionCapabilitiesAllowed(const std::set<Capability>& capabilities)
+{
+    if (!capabilities.contains(Capability::AccountIdentityRead))
+        return false;
+    for (const auto capability : capabilities) {
+        switch (capability) {
+        case Capability::AccountIdentityRead:
+        case Capability::AccountBalanceRead:
+        case Capability::PublicProgramPropose:
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
 inline bool validPermissionZone(const std::string& zone)
 {
     if (zone.size() != 64)

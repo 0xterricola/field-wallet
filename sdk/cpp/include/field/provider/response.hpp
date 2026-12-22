@@ -224,6 +224,12 @@ encodeConnectionCapabilities(
             "invalid_capabilities"
         };
 
+    if (!connectionScopesSupported(*normalized))
+        return Error{
+            ErrorKind::InvalidInput,
+            "unsupported_connection_scopes"
+        };
+
     auto wire = detail::Json::array();
 
     for (const auto cap : *normalized)

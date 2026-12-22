@@ -148,11 +148,14 @@ public:
 
     // One app connection grants exactly one public account in this wallet.
     // Persist narrowing and the new grant as one permission-store write.
-    bool replaceTestimonialConnection(const std::string& caller_key,
-        const std::string& account_id, const std::string& wallet_scope,
-        const std::string& zone_id)
+    // Approves one connection: this app's grants in this wallet are replaced
+    // by exactly the approved scopes for one public account in one zone.
+    bool replaceConnection(const std::string& caller_key,
+        const std::string& account_id, const std::set<Capability>& capabilities,
+        const std::string& wallet_scope, const std::string& zone_id)
     {
-        if (!ready() || !repository_ || !validPermissionZone(zone_id))
+        if (!ready() || !repository_ || !validPermissionZone(zone_id) ||
+            !connectionCapabilitiesAllowed(capabilities))
             return false;
         PermissionStore candidate = store_;
         for (const auto& grant : candidate.all())
@@ -161,10 +164,7 @@ public:
                 candidate.revoke(caller_key, grant.account_id,
                                  wallet_scope, grant.zone_id);
         if (!candidate.replaceCapabilities(caller_key, account_id,
-                AccountKind::Public,
-                {Capability::AccountIdentityRead,
-                 Capability::PublicProgramPropose},
-                wallet_scope, zone_id))
+                AccountKind::Public, capabilities, wallet_scope, zone_id))
             return false;
         if (!repository_->save(candidate)) {
             status_ = ProviderStateStatus::IoError;

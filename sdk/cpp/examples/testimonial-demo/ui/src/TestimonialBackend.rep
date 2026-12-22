@@ -1,6 +1,6 @@
-class TestimonialDemoBackend
+class TestimonialBackend
 {
-    // Latest state from the testimonial_demo module, as compact JSON:
+    // Latest state from the testimonial module, as compact JSON:
     // {ok, stage, accounts[], selectedAccount, requestId, error?}.
     PROP(QString stateJson READONLY)
     PROP(bool busy READONLY)

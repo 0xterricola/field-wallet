@@ -1,17 +1,17 @@
-#include "testimonial_demo.h"
+#include "testimonial.h"
 #include "logos_sdk.h"
 
 #include <nlohmann/json.hpp>
 
-#include "../include/field/provider/client.hpp"
-#include "../include/field/provider/logos_transport.hpp"
-#include "testimonial_demo_flow.hpp"
+#include <field/provider/client.hpp>
+#include <field/provider/logos_transport.hpp>
+#include "testimonial_flow.hpp"
 
 namespace {
 
 using NativeTransport = field::provider::LogosTransport<LogosModules, logos::CallError>;
 using NativeClient = field::provider::Client<NativeTransport>;
-using Flow = field::testimonial_demo::TestimonialDemoFlow<NativeClient>;
+using Flow = field::testimonial::TestimonialFlow<NativeClient>;
 
 // Testnet v1 zone the Testimonial program is deployed in. Field refuses any
 // other zone, and refuses this one unless the open wallet is bound to it.
@@ -25,28 +25,28 @@ constexpr const char* kTestimonialZone =
 // call to a method Field does not implement fails this module's build.
 template class field::provider::LogosTransport<LogosModules, logos::CallError>;
 
-struct TestimonialDemo::Impl {
+struct Testimonial::Impl {
     explicit Impl(LogosModules& modules) : transport(modules), client(transport), flow(client) {}
     NativeTransport transport;
     NativeClient client;
     Flow flow;
 };
 
-TestimonialDemo::TestimonialDemo() = default;
-TestimonialDemo::~TestimonialDemo() = default;
+Testimonial::Testimonial() = default;
+Testimonial::~Testimonial() = default;
 
-std::string TestimonialDemo::name() const { return "testimonial_demo"; }
-std::string TestimonialDemo::version() const { return "0.1.0-sandbox"; }
+std::string Testimonial::name() const { return "testimonial"; }
+std::string Testimonial::version() const { return "0.1.0-sandbox"; }
 
 template<typename Step>
-std::string TestimonialDemo::run(Step step)
+std::string Testimonial::run(Step step)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!impl_)
         impl_ = std::make_unique<Impl>(modules());
     const bool ok = step(impl_->flow);
     nlohmann::json out{{"ok", ok},
-        {"stage", field::testimonial_demo::stageName(impl_->flow.stage())},
+        {"stage", field::testimonial::stageName(impl_->flow.stage())},
         {"accounts", impl_->flow.accounts()},
         {"selectedAccount", impl_->flow.selectedAccount()},
         {"requestId", impl_->flow.requestId()}};
@@ -55,19 +55,19 @@ std::string TestimonialDemo::run(Step step)
     return out.dump();
 }
 
-std::string TestimonialDemo::connect()
+std::string Testimonial::connect()
 { return run([](Flow& f) { return f.connect(); }); }
-std::string TestimonialDemo::refresh_connection()
+std::string Testimonial::refresh_connection()
 { return run([](Flow& f) { return f.refreshConnection(); }); }
-std::string TestimonialDemo::load_accounts()
+std::string Testimonial::load_accounts()
 { return run([](Flow& f) { return f.loadAccounts(); }); }
-std::string TestimonialDemo::select_account(const std::string& account_id)
+std::string Testimonial::select_account(const std::string& account_id)
 { return run([&](Flow& f) { return f.selectAccount(account_id); }); }
-std::string TestimonialDemo::propose(const std::string& text, const std::string& username)
+std::string Testimonial::propose(const std::string& text, const std::string& username)
 {
     return run([&](Flow& f) { return f.propose(kTestimonialZone, text, username); });
 }
-std::string TestimonialDemo::refresh_status()
+std::string Testimonial::refresh_status()
 { return run([](Flow& f) { return f.refreshStatus(); }); }
-std::string TestimonialDemo::state()
+std::string Testimonial::state()
 { return run([](Flow&) { return true; }); }

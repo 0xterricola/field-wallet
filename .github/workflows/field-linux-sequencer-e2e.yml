@@ -1,0 +1,85 @@
+name: Field Linux sequencer end-to-end
+
+# Manual only. ci/linux-sequencer-e2e.sh builds the loopback demo Field CLI for
+# x86_64-linux on official lez_core 6f12c25 / LEZ 3478211 and LEZ's standalone
+# sequencer and wallet CLI from the same LEZ commit, then runs one
+# reviewed Public Send on a fresh sequencer, in a network namespace with only
+# a loopback interface. No testnet transaction, no secrets, nothing published.
+on:
+  workflow_dispatch:
+    inputs:
+      amount:
+        description: Public Send amount in base units
+        required: true
+        default: "1000"
+      max_fee:
+        description: Maximum fee you approve, in base units (the only fee limit)
+        required: true
+        default: "100000000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: field-linux-sequencer-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CORE_PIN: 6f12c2528ac9c113fbc40853dcde10f4eb12dbb2
+  LEZ_PIN: 347821138182b9daf09b5a8472ef003d959f51b2
+
+jobs:
+  e2e:
+    name: Public Send on a standalone sequencer (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        env:
+          AMOUNT: ${{ inputs.amount }}
+          MAX_FEE: ${{ inputs.max_fee }}
+        run: |
+          set -euo pipefail
+          [[ "$AMOUNT" =~ ^[1-9][0-9]{0,30}$ && "$MAX_FEE" =~ ^[1-9][0-9]{0,30}$ ]]
+          printf 'E2E_AMOUNT=%s\nE2E_MAX_FEE=%s\n' "$AMOUNT" "$MAX_FEE" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd # v31.8.4
+
+      - name: Offline checks (no build)
+        run: |
+          set -euo pipefail
+          bash -n ci/linux-sequencer-e2e.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/demo/tests -v
+          command -v unshare setpriv setsid ip timeout
+
+      - name: Build test inputs (Field CLI for x86_64-linux, LEZ standalone sequencer and wallet)
+        run: bash ci/linux-sequencer-e2e.sh build "$RUNNER_TEMP/e2e-build"
+
+      - name: Public Send end to end (loopback-only namespace)
+        run: |
+          bash ci/linux-sequencer-e2e.sh --inputs "$RUNNER_TEMP/e2e-build/inputs.env" \
+            --out "$RUNNER_TEMP/e2e-out" --amount "$E2E_AMOUNT" --max-fee "$E2E_MAX_FEE"
+
+      - name: Upload evidence (no wallet, password or key material)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: field-linux-sequencer-e2e
+          path: ${{ runner.temp }}/e2e-out
+          if-no-files-found: warn
+          retention-days: 14

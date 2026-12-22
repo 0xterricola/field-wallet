@@ -1,4 +1,4 @@
-#include "TestimonialDemoBackend.h"
+#include "TestimonialBackend.h"
 
 #include "logos_api.h"
 #include "logos_sdk.h"
@@ -28,7 +28,7 @@ bool canonicalAccount(const QString& id)
 
 } // namespace
 
-bool isValidTestimonialDemoState(const QString& reply)
+bool isValidTestimonialState(const QString& reply)
 {
     static const QSet<QString> stages{
         "idle", "awaiting_connection", "connected", "awaiting_approval", "publishing",
@@ -50,9 +50,9 @@ bool isValidTestimonialDemoState(const QString& reply)
     return selected.isEmpty() || canonicalAccount(selected);
 }
 
-TestimonialDemoBackend::TestimonialDemoBackend(LogosAPI* logosAPI, QObject* parent)
-    : TestimonialDemoBackendSimpleSource(parent),
-      m_logosAPI(logosAPI ? logosAPI : new LogosAPI("testimonial_demo_ui", this)),
+TestimonialBackend::TestimonialBackend(LogosAPI* logosAPI, QObject* parent)
+    : TestimonialBackendSimpleSource(parent),
+      m_logosAPI(logosAPI ? logosAPI : new LogosAPI("testimonial_ui", this)),
       m_logos(new LogosModules(m_logosAPI))
 {
     setStateJson(compact(QJsonObject{{"ok", true}, {"stage", "idle"},
@@ -61,12 +61,12 @@ TestimonialDemoBackend::TestimonialDemoBackend(LogosAPI* logosAPI, QObject* pare
     setProposalLocked(false);
 }
 
-TestimonialDemoBackend::~TestimonialDemoBackend()
+TestimonialBackend::~TestimonialBackend()
 {
     delete m_logos;
 }
 
-void TestimonialDemoBackend::run(const char* action, Call call, bool proposal)
+void TestimonialBackend::run(const char* action, Call call, bool proposal)
 {
     if (busy())
         return;
@@ -76,11 +76,11 @@ void TestimonialDemoBackend::run(const char* action, Call call, bool proposal)
     });
 }
 
-void TestimonialDemoBackend::apply(const char* action, bool transportOk,
+void TestimonialBackend::apply(const char* action, bool transportOk,
                                    const QString& reply, bool proposal)
 {
     setBusy(false);
-    if (transportOk && isValidTestimonialDemoState(reply)) {
+    if (transportOk && isValidTestimonialState(reply)) {
         setStateJson(reply);
         // Only the module's own answer releases a lost-proposal lock.
         setProposalLocked(false);
@@ -99,63 +99,63 @@ void TestimonialDemoBackend::apply(const char* action, bool transportOk,
     setStateJson(compact(previous));
 }
 
-void TestimonialDemoBackend::connectApp()
+void TestimonialBackend::connectApp()
 {
     run("connect", [this](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.connectAsyncResult(
+        m_logos->testimonial.connectAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
 
-void TestimonialDemoBackend::refreshConnection()
+void TestimonialBackend::refreshConnection()
 {
     run("refresh_connection", [this](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.refresh_connectionAsyncResult(
+        m_logos->testimonial.refresh_connectionAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
 
-void TestimonialDemoBackend::loadAccounts()
+void TestimonialBackend::loadAccounts()
 {
     run("load_accounts", [this](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.load_accountsAsyncResult(
+        m_logos->testimonial.load_accountsAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
 
-void TestimonialDemoBackend::selectAccount(QString accountId)
+void TestimonialBackend::selectAccount(QString accountId)
 {
     if (!canonicalAccount(accountId))
         return;
     run("select_account", [this, accountId](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.select_accountAsyncResult(accountId,
+        m_logos->testimonial.select_accountAsyncResult(accountId,
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
 
-void TestimonialDemoBackend::propose(QString text, QString username)
+void TestimonialBackend::propose(QString text, QString username)
 {
     if (proposalLocked() || text.trimmed().isEmpty() || text.toUtf8().size() > 512 ||
         username.toUtf8().size() > 64)
         return;
     run("propose", [this, text, username](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.proposeAsyncResult(text, username,
+        m_logos->testimonial.proposeAsyncResult(text, username,
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(60000));
     }, true);
 }
 
-void TestimonialDemoBackend::refreshStatus()
+void TestimonialBackend::refreshStatus()
 {
     run("refresh_status", [this](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.refresh_statusAsyncResult(
+        m_logos->testimonial.refresh_statusAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
 
-void TestimonialDemoBackend::refreshState()
+void TestimonialBackend::refreshState()
 {
     run("state", [this](std::function<void(bool, QString)> done) {
-        m_logos->testimonial_demo.stateAsyncResult(
+        m_logos->testimonial.stateAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
     });
 }
