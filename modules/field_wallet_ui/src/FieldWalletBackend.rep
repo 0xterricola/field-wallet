@@ -148,6 +148,7 @@ class FieldWalletBackend
     SLOT(void trackDiscoveredToken())
     SLOT(void removeTrackedAsset(QString accountId, QString zoneId, QString programId, QString definitionId))
     SLOT(void refreshTrackedAssets())
+    SLOT(void refreshAssets())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

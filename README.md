@@ -79,10 +79,11 @@ detail: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
 | Network Activity (read-only history) | Yes | Yes | Refresh needs block discovery, which official Core 0.8.1 does not expose |
 | Provider SDK and scoped app permissions | Yes | Yes, incl. the SDK against Field's generated bindings | An app in Basecamp |
 | Testimonial app: connect, account choice, review | Yes (publication disabled) | Yes | Publication needs a Core release that can submit it |
-| Connected Apps: list and disconnect app grants | This branch | Yes | Basecamp |
+| Connected Apps: list and disconnect app grants (wallet menu) | This branch | Yes | Basecamp |
 | CLI and loopback devnet demo | Yes (macOS packages) | Offline | A run against a real disposable sequencer |
 | Release packages and catalog preparation | Yes | Packages built and checked on macOS | Signing, catalog publication, a fresh Basecamp install |
-| Fungible tokens | No | | Discovery and sends: not in `main` |
+| Fungible tokens: discovery and balances in Assets | This branch (read-only) | Yes | A verified token program on the zone; sends stay disabled ([docs/TOKENS.md](docs/TOKENS.md)) |
+| Dec 20 candidate interface: onboarding, unified dashboard, wallet menu, startup reveal, original icon | This branch | Yes | Basecamp review |
 
 ## Current capabilities
 
@@ -92,7 +93,7 @@ detail: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
 | **Recovery** | The recovery phrase is shown once as numbered words and confirmed with three random words before it is cleared. Restore from a phrase with a full chain sync; a restore that fails or is interrupted is kept unchanged and never opened. Until a restored wallet's chain sync is proven, fee review and transaction preparation are refused. |
 | **Public and private accounts** | Create, name and select multiple public and private (shielded) accounts per wallet; public and private account creation is validated live. New accounts are saved to disk before their IDs are shown. Private balances and private transfer routes are implemented but not yet validated live. |
 | **Verified zone binding** | New wallets are bound to an independently verified testnet zone. Existing wallets are bound only after you review and confirm the zone, and an existing zone is never overwritten. |
-| **Balances and receive** | Public balances in exact base units with digit grouping (validated live). Show and copy an account address to receive. |
+| **Balances and receive** | Public balances shown as TestToken (10^9 base units, as the official LEZ Wallet shows them); exact base units remain selectable (`nativeAmountStyle`). Show and copy an account address to receive. |
 | **Fee review** | Prepare a transfer and review its fee with a dry run that broadcasts nothing. |
 | **Activity** | Requests persist across restarts. Uncertain outcomes are marked "do not resend" and are never retried. |
 | **Privacy screen** | Hide the interface with the privacy toggle or **Cmd+L / Ctrl+L**. This is a visual screen; it does not lock or encrypt the wallet. |

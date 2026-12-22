@@ -111,6 +111,7 @@ public slots:
     void removeTrackedAsset(QString accountId, QString zoneId,
                             QString programId, QString definitionId) override;
     void refreshTrackedAssets() override;
+    void refreshAssets() override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(

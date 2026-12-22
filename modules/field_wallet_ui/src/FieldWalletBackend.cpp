@@ -2283,6 +2283,30 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
             Timeout(30000));
 }
 
+// Refresh assets (candidate behavior): a public account reloads its balance
+// and re-resolves tracked tokens; a private account synchronizes first.
+void FieldWalletBackend::refreshAssets()
+{
+    if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
+        walletBusy() || walletSwitchBusy() || accountBusy() ||
+        sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
+        sendExecuteBusy() || accountId().isEmpty() || storagePath().isEmpty())
+        return;
+    if (accountKind() == QStringLiteral("private")) {
+        syncPrivateBalance();
+        return;
+    }
+    if (accountKind() != QStringLiteral("public"))
+        return;
+    invalidateSendPreparation();
+    setWalletError(QString());
+    setAccountBusy(true);
+    loadAccountsAndBalance(accountId());
+    setAccountBusy(false);
+    if (walletError().isEmpty())
+        refreshTrackedAssets();
+}
+
 void FieldWalletBackend::syncPrivateBalance()
 {
     if (walletState() != QStringLiteral("open") || !accountsLoaded() ||

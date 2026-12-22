@@ -13,18 +13,53 @@ Rectangle {
     // Self-contained Field palette; it does not change Basecamp's theme.
     QtObject {
         id: fieldTheme
+        // Surfaces (navy)
         readonly property color background: "#060B15"
         readonly property color dialog: "#0A1525"
         readonly property color surface: "#101D2E"
-        readonly property color raised: "#13243B"
+        readonly property color surfaceTranslucent: "#D9101D2E"
+        readonly property color surfaceRaised: "#13243B"
         readonly property color inset: "#080F1B"
+        readonly property color muted: "#172C43"
         readonly property color hover: "#203850"
+        readonly property color pressed: "#172C43"
         readonly property color selection: "#304965"
+        readonly property color scrim: "#CC020606"
+        // Lines
         readonly property color border: "#243C56"
-        readonly property color interactive: "#426887"
+        readonly property color borderStrong: "#304965"
+        readonly property color borderInteractive: "#426887"
+        readonly property color focus: "#52D2F1"
+        // Text
         readonly property color text: "#E6F3FA"
-        readonly property color secondary: "#B7CDDE"
+        readonly property color textSecondary: "#B7CDDE"
+        readonly property color textTertiary: "#93ABC3"
+        readonly property color textMuted: "#879CB6"
+        readonly property color disabled: "#52677D"
+        // Primary action: cyan with dark text
         readonly property color accent: "#52D2F1"
+        readonly property color accentHover: "#83E4FA"
+        readonly property color accentPressed: "#2AA6C9"
+        readonly property color textOnAccent: "#060B15"
+        readonly property color accentSoft: "#2652D2F1"
+        readonly property color accentBorder: "#6652D2F1"
+        // Status
+        readonly property color success: "#4FE3C8"
+        readonly property color successSoft: "#1A4FE3C8"
+        readonly property color warning: "#F2CB85"
+        readonly property color warningBorder: "#66F2CB85"
+        readonly property color warningSoft: "#1AF2CB85"
+        readonly property color error: "#F281A0"
+        readonly property color errorHover: "#FFA5BA"
+        readonly property color errorPressed: "#D96185"
+        readonly property color errorBorder: "#66F281A0"
+        readonly property color errorSoft: "#1AF281A0"
+        readonly property color notification: "#9A80F0"
+        readonly property color notificationSoft: "#269A80F0"
+        // Names used by earlier main code.
+        readonly property color raised: surfaceRaised
+        readonly property color interactive: borderInteractive
+        readonly property color secondary: textSecondary
         readonly property color violet: "#9c7cff"
     }
 
@@ -33,7 +68,6 @@ Rectangle {
     component FieldMenu: Menu {
         padding: 5
         background: Rectangle {
-            implicitWidth: 200
             radius: 10
             color: root.panel
             border.width: 1
@@ -48,11 +82,15 @@ Rectangle {
         rightPadding: 12
         topPadding: 10
         bottomPadding: 10
+        // Long labels (account names) wrap instead of eliding in menus, so
+        // the full name is always readable there.
+        property bool wrapLabel: false
+        Accessible.name: text
         background: Rectangle {
             implicitHeight: 36
             radius: 6
             color: !entry.enabled ? "transparent"
-                : entry.down ? fieldTheme.selection
+                : entry.down ? fieldTheme.pressed
                 : entry.highlighted || entry.hovered || entry.activeFocus
                     ? fieldTheme.hover : "transparent"
             // Menus focus items by keyboard with varying reasons; activeFocus
@@ -65,7 +103,8 @@ Rectangle {
             color: entry.enabled ? root.primary : root.secondary
             font: entry.font
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            elide: entry.wrapLabel ? Text.ElideNone : Text.ElideRight
+            wrapMode: entry.wrapLabel ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
             verticalAlignment: Text.AlignVCenter
         }
         indicator: Text {
@@ -85,8 +124,440 @@ Rectangle {
         }
     }
 
+    // Shared presentation roles for onboarding actions.
+    component OnboardingButton: Button {
+        id: control
+
+        property string visualRole: "secondary"
+
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        implicitHeight: 44
+        leftPadding: 16
+        rightPadding: 16
+        topPadding: 8
+        bottomPadding: 8
+
+        background: Rectangle {
+            radius: 11
+            color: !control.enabled ? fieldTheme.inset
+                : control.visualRole === "primary"
+                    ? (control.down ? fieldTheme.accentPressed
+                        : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : control.down ? fieldTheme.hover
+                        : control.hovered ? fieldTheme.hover : fieldTheme.dialog
+
+            border.width: control.activeFocus ? 2 : 1
+            border.color: !control.enabled ? fieldTheme.border
+                : control.activeFocus ? fieldTheme.focus
+                    : control.visualRole === "primary" ? fieldTheme.accent
+                        : control.hovered ? fieldTheme.accent : fieldTheme.borderInteractive
+        }
+
+        contentItem: Text {
+            text: control.text
+            textFormat: Text.PlainText
+            color: !control.enabled ? fieldTheme.textMuted
+                : control.visualRole === "primary"
+                    ? fieldTheme.textOnAccent : fieldTheme.accent
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.WordWrap
+        }
+
+        HoverHandler {
+            enabled: control.enabled
+            cursorShape: Qt.PointingHandCursor
+        }
+    }
+
+    // Dark dialog action, so no button falls back to the platform's light
+    // default style. Buttons use DialogActionButton
+    // (roles: "primary", "secondary", "danger").
+    component DialogActionButton: Button {
+        id: action
+
+        property string visualRole: "secondary"
+
+        hoverEnabled: true
+        implicitHeight: 38
+        leftPadding: 14
+        rightPadding: 14
+        Accessible.name: text
+
+        background: Rectangle {
+            radius: 10
+            color: !action.enabled ? fieldTheme.muted
+                : action.visualRole === "primary"
+                    ? (action.down ? fieldTheme.accentPressed : action.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : action.visualRole === "danger"
+                        ? (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.errorSoft)
+                        : (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.surfaceRaised)
+            border.width: action.activeFocus ? 2 : 1
+            border.color: !action.enabled ? fieldTheme.border
+                : action.activeFocus ? fieldTheme.focus
+                    : action.visualRole === "primary" ? fieldTheme.accent
+                    : action.visualRole === "danger" ? fieldTheme.errorBorder
+                    : action.hovered ? fieldTheme.borderInteractive : fieldTheme.borderStrong
+        }
+
+        HoverHandler {
+            enabled: action.enabled
+            cursorShape: Qt.PointingHandCursor
+        }
+
+        contentItem: Text {
+            text: action.text
+            textFormat: Text.PlainText
+            color: !action.enabled ? fieldTheme.textMuted
+                : action.visualRole === "primary" ? fieldTheme.textOnAccent
+                : action.visualRole === "danger" ? fieldTheme.error
+                : fieldTheme.text
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+
+    component OnboardingBackButton: OnboardingButton {
+        visualRole: "navigation"
+        text: "← Back"
+        Layout.fillWidth: false
+        Layout.alignment: Qt.AlignLeft
+        Layout.preferredHeight: 36
+    }
+
+    // Shared dark controls for every dialog: Send, Receive, Requests, token
+    // management, recovery. Buttons use DialogActionButton
+    // (roles: "primary", "secondary", "danger").
+    component FieldTextField: TextField {
+        id: field
+        hoverEnabled: true
+        color: enabled ? root.primary : root.secondary
+        placeholderTextColor: root.secondary
+        selectionColor: fieldTheme.selection
+        selectedTextColor: root.primary
+        selectByMouse: true
+        leftPadding: 10
+        rightPadding: 10
+        background: Rectangle {
+            implicitHeight: 38
+            radius: 8
+            color: !field.enabled ? fieldTheme.inset : field.readOnly ? fieldTheme.inset : fieldTheme.inset
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.activeFocus ? root.cyan
+                : field.hovered && field.enabled ? fieldTheme.borderInteractive : root.line
+        }
+    }
+
+    // One header for all dialogs: title, optional subtitle, same spacing.
+    component DialogHeader: ColumnLayout {
+        id: header
+        property string title: ""
+        property string subtitle: ""
+        spacing: 4
+        Text {
+            objectName: "dialogHeaderTitle"
+            Layout.fillWidth: true
+            text: header.title
+            textFormat: Text.PlainText
+            color: root.primary
+            font.pixelSize: 19
+            font.weight: Font.DemiBold
+            wrapMode: Text.WordWrap
+            Accessible.role: Accessible.Heading
+        }
+        Text {
+            objectName: "dialogHeaderSubtitle"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: header.subtitle
+            textFormat: Text.PlainText
+            color: root.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    component FieldActionButton: Button {
+        id: action
+        hoverEnabled: true
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 8
+        bottomPadding: 8
+        background: Rectangle {
+            implicitWidth: 76
+            implicitHeight: 32
+            radius: 10
+            color: action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.dialog
+            border.width: 1
+            border.color: action.activeFocus ? root.cyan : root.line
+        }
+        contentItem: Text {
+            text: action.text
+            color: action.enabled ? root.cyan : root.secondary
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            opacity: action.enabled ? 1.0 : 0.5
+        }
+    }
+
+    component DashboardRefreshButton: Button {
+        id: refreshAction
+        property string actionLabel: "Refresh"
+        property bool refreshing: false
+        property string busyLabel: "Operation in progress"
+        text: "↻"
+        Accessible.name: actionLabel
+        Accessible.description: refreshing ? busyLabel : actionLabel
+        hoverEnabled: true
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        padding: 5
+        ToolTip.visible: hovered
+        ToolTip.delay: 500
+        ToolTip.text: refreshing ? busyLabel : actionLabel
+        background: Rectangle {
+            radius: 10
+            color: refreshAction.down ? fieldTheme.pressed
+                : refreshAction.hovered ? fieldTheme.hover : fieldTheme.dialog
+            border.width: 1
+            border.color: refreshAction.activeFocus ? root.cyan : root.line
+        }
+        contentItem: Item {
+            Canvas {
+                id: refreshGlyph
+                anchors.centerIn: parent
+                width: 18
+                height: 18
+                visible: !refreshAction.refreshing
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.strokeStyle = refreshAction.enabled ? root.cyan : root.secondary
+                    ctx.lineWidth = 1.5
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.arc(9, 9, 6, -Math.PI / 4, 3 * Math.PI / 2, false)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.moveTo(6.5, 0.5)
+                    ctx.lineTo(9, 3)
+                    ctx.lineTo(6.5, 5.5)
+                    ctx.stroke()
+                }
+                // Repaint when the button's enabled state changes. (A
+                // Connections handler named onEnabledChanged would collide
+                // with Connections' own "enabled" property on Qt 6.4.)
+                property bool active: refreshAction.enabled
+                onActiveChanged: requestPaint()
+            }
+            BusyIndicator {
+                anchors.centerIn: parent
+                width: 22
+                height: 22
+                padding: 0
+                running: refreshAction.refreshing
+                visible: running
+            }
+        }
+    }
+
     // Dashboard action: Field's dark fill, hover and press states, and a cyan
     // ring for keyboard focus. Space and Return activate it.
+    // One cinematic reveal per view instance.
+    property real startupBackgroundOpacity: 0
+    property real startupContentOpacity: 0
+    property bool startupComplete: false
+    property bool startupStarted: false
+    property bool startupViewReady: false
+
+    readonly property bool startupPresentationReady:
+        visible && width > 0 && height > 0
+
+    onStartupPresentationReadyChanged: beginStartupReveal()
+
+    function beginStartupReveal() {
+        if (!startupViewReady || startupStarted ||
+            !startupPresentationReady)
+            return
+
+        if (onboardingHero.status !== Image.Ready &&
+            onboardingHero.status !== Image.Error)
+            return
+
+        if (!startupPresentationTimer.running)
+            startupPresentationTimer.start()
+    }
+
+    Timer {
+        id: startupPresentationTimer
+        interval: 250
+        repeat: false
+
+        onTriggered: {
+            if (!root.startupPresentationReady ||
+                root.startupStarted)
+                return
+
+            root.startupStarted = true
+            startupReveal.start()
+        }
+    }
+
+    Timer {
+        interval: 8000
+        running: root.startupViewReady && !root.startupComplete
+        repeat: false
+
+        onTriggered: {
+            startupPresentationTimer.stop()
+            startupReveal.stop()
+            root.startupStarted = true
+            root.startupBackgroundOpacity = 1
+            root.startupContentOpacity = 1
+            root.startupComplete = true
+        }
+    }
+
+    SequentialAnimation {
+        id: startupReveal
+
+        NumberAnimation {
+            target: root
+            property: "startupBackgroundOpacity"
+            to: 1
+            duration: 1000
+            easing.type: Easing.OutCubic
+        }
+
+        NumberAnimation {
+            target: root
+            property: "startupContentOpacity"
+            to: 1
+            duration: 1000
+            easing.type: Easing.InOutCubic
+        }
+
+        ScriptAction {
+            script: root.startupComplete = true
+        }
+    }
+
+    Connections {
+        target: root
+
+        function onWalletStateChanged() {
+            if (root.walletState !== "open")
+                root.openedProviderApprovalKey = ""
+        }
+    }
+
+    component TestimonialAction: Button {
+        id: control
+        property bool primaryAction: false
+        hoverEnabled: true
+        padding: 12
+        background: Rectangle {
+            implicitHeight: 42
+            radius: 13
+            color: !control.enabled ? fieldTheme.inset
+                : control.primaryAction
+                    ? (control.down ? fieldTheme.accentPressed : control.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    : (control.down || control.hovered ? fieldTheme.hover : fieldTheme.inset)
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? fieldTheme.focus
+                : control.enabled && control.primaryAction ? fieldTheme.accent
+                : control.hovered && control.enabled ? fieldTheme.borderInteractive : fieldTheme.border
+        }
+        contentItem: Text {
+            text: control.text
+            color: !control.enabled ? fieldTheme.textMuted
+                : control.primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    component DashboardAction: TestimonialAction {
+        id: action
+        property string glyph: ""
+        property string labelName: ""
+        property bool inbox: false
+        property bool pending: false
+        readonly property color fg: !enabled ? fieldTheme.textMuted
+            : primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
+        padding: 4
+        opacity: enabled ? 1 : 0.68
+        contentItem: Item {
+            Row {
+                id: actionLabel
+                anchors.centerIn: parent
+                spacing: 6
+                Text {
+                    visible: !action.inbox
+                    text: action.glyph
+                    color: action.fg
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Item {
+                    visible: action.inbox
+                    width: 14
+                    height: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle {
+                        width: 13; height: 9; radius: 2
+                        anchors.centerIn: parent
+                        color: "transparent"
+                        border.color: action.fg
+                    }
+                    Rectangle {
+                        width: 5; height: 1
+                        x: 4.5; y: 7
+                        color: action.fg
+                    }
+                }
+                Text {
+                    objectName: action.labelName
+                    text: action.text
+                    width: Math.max(0, Math.min(implicitWidth, action.availableWidth - 20))
+                    color: action.fg
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+            Rectangle {
+                objectName: "pendingRequestDot"
+                visible: action.pending
+                width: 8; height: 8; radius: 4
+                // Violet pending dot with a dark ring so it reads on cyan.
+                color: fieldTheme.notification
+                border.width: 1
+                border.color: fieldTheme.textOnAccent
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 5
+            }
+        }
+    }
+
     component DashboardActionTile: Button {
         id: tile
         property bool primaryAction: false
@@ -109,7 +580,7 @@ Rectangle {
                 : (tile.down ? fieldTheme.selection : tile.hovered ? fieldTheme.hover : "#C9171C22")
             border.width: tile.visualFocus ? 2 : 1
             border.color: tile.visualFocus ? root.cyan
-                : tile.primaryAction ? "#329A88" : root.line
+                : tile.primaryAction ? fieldTheme.focus : root.line
         }
         contentItem: Text {
             objectName: tile.labelObjectName
@@ -145,6 +616,7 @@ Rectangle {
     // createKind: "" (nothing chosen), "choose" (show both types),
     // "shared" (the profile's LEZ wallet) or "named" (separate Field storage).
     property string createKind: ""
+    property bool creationFromChoice: false
     property bool advancedCreateOptions: false
     readonly property bool setupState:
         walletState === "uninitialized" || walletState === "incomplete"
@@ -154,25 +626,141 @@ Rectangle {
     readonly property var namedWallets:
         savedWallets.filter(function(w) { return !!w && w.shared !== true })
     readonly property bool sharedWalletExists: sharedWallets.length > 0
+    property bool existingWalletOptionsVisible: false
 
-    // Discovery as the backend verified it (PR #7): wallets are created only
-    // from a "ready" inventory, and a shared wallet only where none exists,
-    // not even an incomplete one.
     readonly property string walletDiscoveryState:
         backend && backend.walletDiscoveryState
             ? backend.walletDiscoveryState : "loading"
+
     readonly property string sharedWalletState:
         backend && backend.sharedWalletState
             ? backend.sharedWalletState : "error"
+
     readonly property string preferredWalletKey:
         backend && backend.preferredWalletKey
             ? backend.preferredWalletKey : ""
-    readonly property bool discoveryReady: walletDiscoveryState === "ready"
+
+    readonly property bool discoveryReady:
+        walletDiscoveryState === "ready"
+
+    readonly property bool walletMutationAllowed:
+        discoveryReady && !walletLifecycleLocked
+
     readonly property bool sharedCreationAllowed:
         discoveryReady
         && sharedWalletState === "absent"
         && !sharedWalletExists
         && !walletLifecycleLocked
+
+    function isRecommendableWallet(wallet) {
+        return !!wallet
+            && !!wallet.configPath
+            && !!wallet.storagePath
+            && wallet.recoveryPending === false
+            && !wallet.restoreState
+    }
+
+    readonly property var preferredWallet: {
+        if (!discoveryReady || preferredWalletKey.length === 0)
+            return null
+
+        for (var i = 0; i < savedWallets.length; ++i) {
+            var wallet = savedWallets[i]
+            if (wallet.walletKey === preferredWalletKey
+                    && isRecommendableWallet(wallet))
+                return wallet
+        }
+        return null
+    }
+
+    readonly property bool preferredWalletMissing:
+        discoveryReady
+        && preferredWalletKey.length > 0
+        && preferredWallet === null
+
+    readonly property var recommendedWallet: {
+        if (!discoveryReady)
+            return null
+
+        if (preferredWalletKey.length > 0)
+            return preferredWallet
+
+        if (sharedWalletState === "available"
+                && sharedWallets.length === 1
+                && isRecommendableWallet(sharedWallets[0]))
+            return sharedWallets[0]
+
+        return null
+    }
+
+    readonly property bool recommendSharedCreation:
+        sharedCreationAllowed
+        && preferredWalletKey.length === 0
+
+    readonly property bool onboardingLanding:
+        chooserMode
+        && !walletLifecycleLocked
+        && !existingWalletOptionsVisible
+        && !showCreateAnother
+        && !showKeycardConnect
+        && importMode.length === 0
+        && createKind.length === 0
+
+    readonly property bool showCreateChoice:
+        discoveryReady
+        && !walletLifecycleLocked
+        && chooserMode
+        && !showCreateAnother
+        && !showKeycardConnect
+        && importMode.length === 0
+        && createKind === "choose"
+
+    readonly property string walletSwitchExplanation:
+        "Only one wallet can be open per session. Restart Field Wallet "
+        + "(in Basecamp, restart Basecamp) to switch, create, open or recover another wallet."
+
+    // Keycard connection is not supported by this build in any host: the
+    // field_wallet core's keycard_available() always reports no card until its
+    // hardware integration is ported. The connection entry stays hidden; the
+    // Keycard screens and backend calls are kept for that integration.
+    property bool keycardActionsEnabled: false
+    // A created, restored or opened wallet ends any creation flow.
+    onWalletStateChanged: {
+        walletMenu.close()
+        if (!setupState && walletState !== "configured")
+            resetCreateFlow()
+    }
+
+    // Creation and restore need the password twice, matching.
+    function passwordsMatch(password, confirmation) {
+        return password.length > 0 && password === confirmation
+    }
+
+    function returnToWalletSetup() {
+        walletMenu.close()
+        resetCreateFlow()
+        importMode = ""
+        showKeycardConnect = false
+        walletHomeNotice = ""
+        existingWalletOptionsVisible = false
+        walletHomeVisible = true
+    }
+
+    function resetCreateFlow() {
+        creationFromChoice = false
+        createKind = ""
+        advancedCreateOptions = false
+        showCreateAnother = false
+    }
+
+    function returnFromCreateForm() {
+        var fromChoice = creationFromChoice
+        resetCreateFlow()
+        if (fromChoice && walletMutationAllowed)
+            createKind = "choose"
+    }
+
+    // Main's discovery notice, still used outside onboarding.
     readonly property string walletDiscoveryNotice:
         walletDiscoveryState === "error"
             ? "Field could not check this profile's wallets safely, so it will not "
@@ -184,55 +772,9 @@ Rectangle {
                       + "did not finish). Field leaves its files as they are and will not "
                       + "create another shared wallet over them."
                     : ""
-    // The wallet last opened in this profile (a hash of its storage path).
     function isPreferredWallet(wallet) {
         return discoveryReady && preferredWalletKey.length > 0
             && !!wallet && wallet.walletKey === preferredWalletKey
-    }
-
-    readonly property bool showCreateChoice:
-        discoveryReady
-        && chooserMode
-        && !showCreateAnother
-        && !showKeycardConnect
-        && importMode.length === 0
-        && (createKind === "choose"
-            || (setupState && createKind.length === 0 && !hasSavedWallets))
-    readonly property string walletSwitchExplanation:
-        "Only one wallet can be open per session, because LEZ cannot close a wallet "
-        + "once it is open. To switch, restart Field Wallet (in Basecamp, restart "
-        + "Basecamp), then choose the wallet here."
-
-    // Keycard connection is not supported by this build in any host: the
-    // field_wallet core's keycard_available() always reports no card until its
-    // hardware integration is ported. The connection entry stays hidden; the
-    // Keycard screens and backend calls are kept for that integration.
-    property bool keycardActionsEnabled: false
-    // A created, restored or opened wallet ends any creation flow.
-    onWalletStateChanged: {
-        if (!setupState && walletState !== "configured")
-            resetCreateFlow()
-    }
-
-    // Creation and restore need the password twice, matching.
-    function passwordsMatch(password, confirmation) {
-        return password.length > 0 && password === confirmation
-    }
-
-    function resetCreateFlow() {
-        createKind = ""
-        advancedCreateOptions = false
-        showCreateAnother = false
-    }
-
-    // Back to the wallet chooser from an import, a creation form or the
-    // unlock dialog, with nothing of the abandoned flow kept.
-    function returnToWalletSetup() {
-        resetCreateFlow()
-        importMode = ""
-        showKeycardConnect = false
-        walletHomeNotice = ""
-        walletHomeVisible = true
     }
 
     function activeWalletShared() {
@@ -303,7 +845,13 @@ Rectangle {
         }
     }
 
+    // Pending app connection requests, shown on the wallet menu (candidate).
+    readonly property string connectionPendingSuffix:
+        !privacyMode && connectionRequests.length > 0
+            ? " (" + connectionRequests.length + ")" : ""
+
     function openConnectedApps() {
+        walletMenu.close()
         confirmDisconnectKey = ""
         connectedAppsOpen = true
         if (backend && backend.refreshConnectedApps)
@@ -346,8 +894,16 @@ Rectangle {
     onActiveApprovalChanged: Qt.callLater(root.verifyVisibleTestimonial)
     onApprovalIsTestimonialChanged: Qt.callLater(root.verifyVisibleTestimonial)
 
+    // As in the candidate, an app request opens only from Requests, and the
+    // review closes if the request changes in any way while it is open.
+    property string openedProviderApprovalKey: ""
+    readonly property string providerApprovalKey:
+        activeApproval ? JSON.stringify(activeApproval) : ""
     readonly property bool approvalVisible:
-        activeApproval !== null
+        walletState === "open"
+        && !privacyMode
+        && providerApprovalKey.length > 0
+        && openedProviderApprovalKey === providerApprovalKey
 
     readonly property bool approvalIsKeycard:
         !!(activeApproval
@@ -678,6 +1234,101 @@ Rectangle {
     readonly property string base58Alphabet:
         "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
+    // Canonical Base58 address of a public account identifier.
+    function publicAddress(accountId) {
+        return base58FromAccountHex(accountId) || (accountId || "")
+    }
+
+
+    // Account identifiers show and copy as canonical Base58 (display only).
+    function accountAddress(accountId, accountKind) {
+        return publicAddress(accountId)
+    }
+
+    // Public account readiness from the backend, used only when it belongs
+    // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
+    // not that it does not, so the states are checking, ready and
+    // unable_to_verify; nothing is ever shown as absent.
+    readonly property var accountReadiness: {
+        if (!backend || !backend.accountReadinessJson)
+            return null
+        try {
+            var value = JSON.parse(backend.accountReadinessJson)
+            return value && value.storagePath === backend.storagePath
+                && value.accounts && typeof value.accounts === "object"
+                ? value : null
+        } catch (error) {
+            return null
+        }
+    }
+
+    // {state, code} for a public account of the open wallet, else null.
+    function readinessFor(accountId, accountKind) {
+        if (accountKind !== "public" || !accountReadiness || !accountId)
+            return null
+        var entry = accountReadiness.accounts[String(accountId).toLowerCase()]
+        if (!entry || ["checking", "ready", "unable_to_verify"].indexOf(entry.state) < 0)
+            return null
+        return entry
+    }
+
+    function readinessLabel(entry) {
+        if (!entry)
+            return ""
+        if (entry.state === "ready")
+            return "Ready"
+        if (entry.state === "checking")
+            return "Checking…"
+        return "Unable to verify"
+    }
+
+    function activityDetail(entry) {
+        var detail = "#" + entry.requestId + " · "
+        if (entry.kind === "public_program_proposal")
+            detail += "Testimonial publication"
+        else if (entry.kind === "token_initialize_holding")
+            detail += "Initialize token holding · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+        else if (entry.kind === "token_transfer")
+            detail += "Send token · " + root.le16ToDecimal(entry.amountLe16Hex)
+                + " raw units · definition "
+                + entry.tokenDefinitionId.substring(0, 10) + "…"
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        else
+            detail += root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
+                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+        if (entry.txHash.length)
+            detail += " · tx " + entry.txHash.substring(0, 10) + "…"
+        return detail
+    }
+
+    // Native amounts. The candidate follows the official LEZ Wallet
+    // (logos-execution-zone-wallet-ui src/qml/Units.js): one token is 10^9
+    // base units under the placeholder symbol "TestToken". Main showed exact
+    // base units labelled "LEZ". Both are kept: nativeAmountStyle selects
+    // ("tokens" = candidate, the default; "base_units" = main).
+    property string nativeAmountStyle: "tokens"
+    readonly property int tokenDecimals: 9
+    readonly property string tokenSymbol: nativeAmountStyle === "tokens" ? "TestToken" : "base units"
+    function formatTokenPlain(value) {
+        if (!isDecimalString(value))
+            return "—"
+        if (nativeAmountStyle === "base_units")
+            return groupDigits(value)
+        var digits = stripLeadingZeros(value)
+        while (digits.length <= tokenDecimals)
+            digits = "0" + digits
+        var whole = digits.substring(0, digits.length - tokenDecimals)
+        var fraction = digits.substring(digits.length - tokenDecimals).replace(/0+$/, "")
+        return groupDigits(whole) + (fraction.length ? "." + fraction : "")
+    }
+
+    // Base units -> "1234.5": ungrouped, for putting back into the amount field.
+    function baseUnitsToTokenText(value) {
+        var plain = formatTokenPlain(value)
+        return plain === "—" ? "" : plain.replace(/,/g, "")
+    }
+
     function base58FromAccountHex(hex) {
         if (typeof hex !== "string" || !/^[0-9a-fA-F]{64}$/.test(hex))
             return ""
@@ -749,7 +1400,8 @@ Rectangle {
     // when it is not a valid address. "Private/..." is refused.
     // Fungible tokens (read-only). A balance is shown only for a verified
     // token program and an initialized holding, so "0" is a verified zero;
-    // every other state shows a reason and never a number.
+    // every other state shows a reason and never a number. Tokens tracked in
+    // another zone are dropped here.
     readonly property var trackedTokens: {
         if (!root.backend || !root.backend.trackedAssetsJson)
             return []
@@ -761,32 +1413,6 @@ Rectangle {
         } catch (error) {
             return []
         }
-    }
-
-    function tokenBalanceLabel(token) {
-        if (!token || token.state !== "ready" || token.holdingStatus !== "initialized" ||
-            typeof token.balanceRaw !== "string")
-            return ""
-        return root.groupDigits(token.balanceRaw)
-    }
-
-    function tokenStatusLabel(token) {
-        if (!token)
-            return ""
-        if (token.state === "checking")
-            return "Checking..."
-        if (token.state === "ready") {
-            if (token.holdingStatus === "initialized")
-                return token.balanceRaw === "0" ? "Verified zero balance (raw units)" : "Raw units"
-            if (token.holdingStatus === "not_initialized")
-                return "No holding for this account"
-            if (token.holdingStatus === "conflicting_token")
-                return "Account holds a different token"
-            return "Holding could not be verified"
-        }
-        if (token.state === "unverified_program")
-            return "Token program not verified; balance not shown"
-        return "Balance unavailable"
     }
 
     function refreshTokens() {
@@ -851,7 +1477,7 @@ Rectangle {
         if (privacyMode) {
             connectedAppsOpen = false
             accountMenu.close()
-            addAccountMenu.close()
+            walletMenu.close()
             accountManager.close()
             // Keyboard focus leaves the hidden controls for the toggle.
             privacyButton.forceActiveFocus(Qt.OtherFocusReason)
@@ -860,7 +1486,7 @@ Rectangle {
 
     onStoragePathChanged: {
         accountMenu.close()
-        addAccountMenu.close()
+        walletMenu.close()
         accountManager.close()
     }
 
@@ -986,9 +1612,9 @@ Rectangle {
 
     function activityColor(outcome) {
         if (outcome === "indeterminate")
-            return "#e0a458"
+            return fieldTheme.warning
         if (outcome === "rejected" || outcome === "failed")
-            return "#e07a7a"
+            return fieldTheme.error
         if (outcome === "included")
             return root.cyan
         return root.primary
@@ -1070,8 +1696,27 @@ Rectangle {
         return x === y ? 0 : (x < y ? -1 : 1)
     }
 
+    // Amount with its unit, in the selected native amount style.
     function formatBaseUnits(value) {
-        return isDecimalString(value) ? groupDigits(value) + " base units" : "—"
+        return isDecimalString(value) ? formatTokenPlain(value) + " " + tokenSymbol : "—"
+    }
+
+    // Amount text typed by the user -> base-unit digits, exact; "" for
+    // malformed input. "tokens": up to tokenDecimals fractional digits
+    // (refused, never truncated). "base_units": whole base units only.
+    function tokensToBaseUnits(text) {
+        var t = typeof text === "string" ? text.trim() : ""
+        if (nativeAmountStyle === "base_units")
+            return /^[0-9]+$/.test(t) ? t : ""
+        var m = /^([0-9]*)(?:\.([0-9]*))?$/.exec(t)
+        if (!m || (m[1].length === 0 && (m[2] || "").length === 0))
+            return ""
+        var fraction = m[2] || ""
+        if (fraction.length > tokenDecimals)
+            return ""
+        while (fraction.length < tokenDecimals)
+            fraction += "0"
+        return stripLeadingZeros((m[1].length ? m[1] : "0") + fraction)
     }
 
     readonly property var remoteActivity: {
@@ -1244,7 +1889,9 @@ Rectangle {
         case "public_review_requires_user_maximum":
             text = "Public sends are reviewed with a maximum fee you choose; nothing is simulated or signed before you confirm."; break
         case "fee_maximum_invalid":
-            text = "Enter the maximum fee you approve as a whole number of base units greater than zero."; break
+            text = root.nativeAmountStyle === "tokens"
+                ? "Enter the maximum fee you approve in " + root.tokenSymbol + ", greater than zero, with at most " + root.tokenDecimals + " decimal places."
+                : "Enter the maximum fee you approve as a whole number of base units greater than zero."; break
         case "approved_maximum_required":
         case "approved_maximum_mismatch":
             text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
@@ -1404,6 +2051,8 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        startupViewReady = true
+        beginStartupReveal()
         Qt.callLater(function() {
             root.refreshWallet()
             root.refreshApprovals()
@@ -1442,6 +2091,7 @@ Rectangle {
 
 
     readonly property color panel: fieldTheme.surface
+    readonly property color dashboardPanel: fieldTheme.surfaceTranslucent
 
     readonly property color line: fieldTheme.border
 
@@ -1505,25 +2155,34 @@ Rectangle {
                   && root.backend.keycardAccountId.length === 64
                 : root.walletState === "open" && root.hasAccount)
 
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: experimentalBadge.top
+        anchors.bottomMargin: 12
         clip: true
 
-        contentWidth: availableWidth
-        contentHeight: openWalletContent.implicitHeight + 48
-
+        // Supply the viewport explicitly. The control observes the
+        // Flickable's content size rather than deriving it from a child
+        // whose height in turn depends on ScrollView.contentHeight.
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
-        Item {
-            width: walletScroll.availableWidth
-            implicitHeight: openWalletContent.implicitHeight + 48
+        Flickable {
+            id: walletFlick
+            contentWidth: width
+            contentHeight: Math.max(height, openWalletContent.implicitHeight + 48)
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
 
             ColumnLayout {
                 id: openWalletContent
+                objectName: "openWalletContent"
 
                 x: 24
                 y: 24
-                width: parent.width - 48
+                width: Math.max(0, walletFlick.width - 48)
+                height: Math.max(0, walletFlick.contentHeight - 48)
                 spacing: 16
 
         RowLayout {
@@ -1533,10 +2192,10 @@ Rectangle {
                 Layout.preferredWidth: 174
                 Layout.preferredHeight: 42
                 radius: 21
-                color: "#BF10151C"
+                color: fieldTheme.surfaceTranslucent
 
                 border.width: 1
-                border.color: "#405CE7E7"
+                border.color: fieldTheme.accentBorder
 
                 Text {
                     anchors.centerIn: parent
@@ -1549,51 +2208,79 @@ Rectangle {
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
+            Button {
                 id: walletSelector
                 objectName: "activeWalletSelector"
-
                 Layout.preferredWidth: 210
                 Layout.preferredHeight: 40
-
-                radius: 20
-                color: root.panel
-
-                border.width: 1
-                border.color: root.line
-
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 20
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideMiddle
-
-                    text: "Wallet · " + root.currentWalletLabel + "  ▾"
+                hoverEnabled: true
+                text: "Wallet · " + root.currentWalletLabel + root.connectionPendingSuffix + "  ▾"
+                Accessible.name: text + (root.connectionPendingSuffix.length
+                    ? " · Pending app connections" + root.connectionPendingSuffix : "")
+                enabled: !root.privacyMode && !root.walletHomeVisible
+                onClicked: walletMenu.open()
+                background: Rectangle {
+                    radius: 20
+                    color: walletSelector.hovered ? fieldTheme.hover : root.panel
+                    border.width: 1
+                    border.color: walletSelector.activeFocus ? root.cyan : root.line
+                }
+                contentItem: Text {
+                    text: walletSelector.text
                     color: root.primary
-
                     font.pixelSize: 12
                     font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
                 }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-
-                    onClicked: {
-                        root.returnToWalletSetup()
+                FieldMenu {
+                    id: walletMenu
+                    objectName: "walletMenu"
+                    popupType: Popup.Item
+                    y: walletSelector.height
+                    width: 230
+                    palette.window: root.panel
+                    palette.text: root.primary
+                    palette.windowText: root.primary
+                    palette.buttonText: root.primary
+                    palette.highlight: fieldTheme.selection
+                    palette.highlightedText: root.primary
+                    // Said before the user picks another wallet, not after.
+                    FieldMenuItem {
+                        objectName: "walletSwitchRestartNote"
+                        enabled: false
+                        wrapLabel: true
+                        text: "One wallet per session: opening another wallet needs a restart"
+                    }
+                    FieldMenuItem {
+                        objectName: "manageWalletsMenuItem"
+                        text: "Switch or manage wallets…"
+                        onTriggered: root.returnToWalletSetup()
+                    }
+                    FieldMenuItem {
+                        objectName: "connectedAppsButton"
+                        text: "Connected apps" + root.connectionPendingSuffix
+                        enabled: !root.privacyMode && root.walletState === "open"
+                        onTriggered: root.openConnectedApps()
+                    }
+                    FieldMenuSeparator {}
+                    FieldMenuItem {
+                        objectName: "developerResourcesMenuItem"
+                        text: "Developer resources ↗"
+                        // Fixed project documentation only. Never include wallet context.
+                        onTriggered: Qt.openUrlExternally("https://github.com/0xterricola/field-wallet#readme")
                     }
                 }
             }
-
-
 
             Rectangle {
                 id: lezBadge
                 Layout.preferredWidth: 72
                 Layout.preferredHeight: 34
                 radius: 17
-                color: "#A812171C"
+                color: fieldTheme.surfaceTranslucent
                 border.width: 1
                 border.color: root.line
 
@@ -1616,89 +2303,33 @@ Rectangle {
                 }
             }
 
-            Rectangle {
-                Layout.preferredWidth: 190
-                Layout.preferredHeight: 40
-                radius: 20
-                color: root.panel
-                border.width: 1
-                border.color: root.line
 
-                Rectangle {
-                    id: modeHighlight
-                    x: root.advancedMode
-                        ? parent.width / 2
-                        : 0
-                    width: parent.width / 2
-                    height: parent.height
-                    radius: 20
-                    color: "#202830"
-                    border.width: 1
-                    border.color: "#34424D"
-
-                    Behavior on x {
-                        NumberAnimation {
-                            duration: 140
-                        }
-                    }
-                }
-
-                Text {
-                    width: parent.width / 2
-                    height: parent.height
-                    text: "Simple"
-                    color: root.advancedMode ? root.secondary : root.primary
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
-                }
-
-                Text {
-                    x: parent.width / 2
-                    width: parent.width / 2
-                    height: parent.height
-                    text: "Advanced"
-                    color: root.advancedMode ? root.primary : root.secondary
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
-                }
-
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor
-                    x: 0
-                    width: parent.width / 2
-                    height: parent.height
-                    onClicked: root.advancedMode = false
-                }
-
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor
-                    x: parent.width / 2
-                    width: parent.width / 2
-                    height: parent.height
-                    onClicked: root.advancedMode = true
-                }
-            }
         }
 
         Rectangle {
             id: accountSummaryPanel
             objectName: "accountSummaryPanel"
             Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.max(0, openWalletContent.width)
-            Layout.alignment: Qt.AlignLeft
-            Layout.preferredHeight: Math.max(168, accountSummaryLayout.implicitHeight + 36)
+            // Grows with its content (readiness note, stacked balance).
+            Layout.preferredHeight: Math.max(96, accountCardRow.implicitHeight + 36)
             radius: 22
-            color: fieldTheme.surface
-
-            readonly property bool stacked: width < 560
+            color: root.dashboardPanel
             border.width: 1
             border.color: root.line
 
+            // Narrow cards stack the balance under the account identity.
+            readonly property bool stacked: width < 560
+            // Widths for the card's children come from the card itself, never
+            // from the layout they sit in (self-referencing layout sizes
+            // re-enter the layout while it arranges).
+            readonly property real innerWidth: Math.max(0, width - 36)
+            readonly property real balanceMaxWidth: stacked ? innerWidth : innerWidth * 0.6
+            readonly property real nameMaxWidth: stacked ? innerWidth
+                : Math.max(0, innerWidth - 16 - Math.min(balanceMaxWidth, balanceMetrics.advanceWidth))
+
             GridLayout {
-                id: accountSummaryLayout
+                id: accountCardRow
+                objectName: "accountCardLayout"
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
@@ -1706,254 +2337,218 @@ Rectangle {
                 anchors.rightMargin: 18
                 columns: accountSummaryPanel.stacked ? 1 : 2
                 columnSpacing: 16
-                rowSpacing: 12
+                rowSpacing: 10
 
                 ColumnLayout {
-                    id: accountSummaryIdentity
-                    objectName: "accountSummaryIdentity"
+                    id: accountIdentity
+                    objectName: "accountIdentity"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                    spacing: 3
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        Button {
-                            id: accountSelector
-                            visible: !root.showKeycardDetails
-                            objectName: "accountSelector"
-                            readonly property string accountName: root.selectedAccountName()
-                            text: accountName
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Layout.preferredWidth: implicitWidth
-                            Accessible.name: "Active account: " + accountName + ". Choose an account."
-                            hoverEnabled: true
-                            enabled: root.accountControlsEnabled
-                            onClicked: accountMenu.open()
-                            contentItem: RowLayout {
-                                spacing: 8
-                                Text {
-                                    objectName: "accountSelectorName"
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: accountSelector.accountName
-                                    textFormat: Text.PlainText
-                                    color: root.primary
-                                    elide: Text.ElideRight
-                                    font.pixelSize: 19
-                                    font.weight: Font.DemiBold
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                                Text {
-                                    objectName: "accountSelectorChevron"
-                                    Layout.preferredWidth: 16
-                                    text: "▾"
-                                    color: root.secondary
-                                    horizontalAlignment: Text.AlignHCenter
-                                }
-                            }
-                            background: Rectangle {
-                                color: accountSelector.down || accountSelector.hovered
-                                    ? fieldTheme.hover : "transparent"
-                                border.width: accountSelector.activeFocus ? 1 : 0
-                                border.color: root.cyan
-                                radius: 8
-                            }
-
-                            FieldMenu {
-                                id: accountMenu
-                                popupType: Popup.Item
-                                objectName: "accountMenu"
-                                y: accountSelector.height
-                                width: Math.min(360, Math.max(200, root.width - 48))
-                                palette.window: root.panel
-                                palette.text: root.primary
-                                palette.windowText: root.primary
-                                palette.buttonText: root.primary
-                                palette.highlight: fieldTheme.selection
-                                palette.highlightedText: root.primary
-
-                                Instantiator {
-                                    model: root.accounts
-                                    delegate: FieldMenuItem {
-                                        required property var modelData
-                                        text: (modelData.name || "Account")
-                                            + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
-                                            + " · " + root.shortAccount(modelData.accountId)
-                                        checkable: true
-                                        checked: modelData.accountId === root.liveAccountId
-                                        onTriggered: {
-                                            var selectedId = modelData.accountId
-                                            root.runOperation("Selecting account…", function() {
-                                                root.backend.selectAccount(selectedId)
-                                            })
-                                        }
-                                    }
-                                    onObjectAdded: function(index, object) { accountMenu.insertItem(index, object) }
-                                    onObjectRemoved: function(index, object) { accountMenu.removeItem(object) }
-                                }
-
-                                FieldMenuSeparator {}
-                                FieldMenuItem {
-                                    text: "Manage accounts…"
-                                    onTriggered: accountManager.open()
-                                }
-                                FieldMenuItem {
-                                    text: "Refresh accounts"
-                                    onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
-                                }
-                                FieldMenuItem {
-                                    objectName: "syncPrivateBalanceItem"
-                                    text: "Sync private balance"
-                                    visible: root.liveAccountKind === "private"
-                                    height: visible ? implicitHeight : 0
-                                    enabled: root.accountControlsEnabled
-                                        && !!root.backend && !!root.backend.syncPrivateBalance
-                                    onTriggered: root.backend.syncPrivateBalance()
-                                }
-                                FieldMenuItem {
-                                    objectName: "connectedAppsMenuItem"
-                                    text: "Connected apps…"
-                                    enabled: root.walletState === "open" && !root.privacyMode
-                                        && !!root.backend && !!root.backend.refreshConnectedApps
-                                    onTriggered: root.openConnectedApps()
-                                }
-                            }
+                    Button {
+                        id: accountSelector
+                        visible: !root.showKeycardDetails
+                        objectName: "accountSelector"
+                        readonly property string accountName: root.selectedAccountName()
+                        text: accountName
+                        Layout.alignment: Qt.AlignLeft
+                        Layout.minimumWidth: 0
+                        // The full name when it fits; only a genuinely long
+                        // name is elided (the chevron never is).
+                        Layout.preferredWidth: Math.min(accountSummaryPanel.nameMaxWidth,
+                            accountNameMetrics.advanceWidth + 32 + leftPadding + rightPadding)
+                        Layout.maximumWidth: accountSummaryPanel.nameMaxWidth
+                        leftPadding: 8
+                        rightPadding: 8
+                        hoverEnabled: true
+                        TextMetrics {
+                            id: accountNameMetrics
+                            text: accountSelector.accountName
+                            font: accountSelectorName.font
                         }
-
-                        Button {
-                            id: addAccountButton
-                            visible: !root.showKeycardDetails
-                            objectName: "addAccountButton"
-                            text: "+ Add account"
-                            enabled: root.accountControlsEnabled && root.accountsLoaded
-                            opacity: enabled ? 1 : 0.45
-                            onClicked: addAccountMenu.open()
-                            contentItem: Text {
-                                text: parent.text
-                                color: root.cyan
-                                font.pixelSize: 12
+                        Accessible.name: "Active account: " + accountName + ". Open account picker."
+                        enabled: root.accountControlsEnabled
+                        onClicked: accountMenu.open()
+                        contentItem: RowLayout {
+                            spacing: 8
+                            Text {
+                                id: accountSelectorName
+                                objectName: "accountSelectorName"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: accountSelector.accountName
+                                textFormat: Text.PlainText
+                                color: root.primary
+                                elide: Text.ElideRight
+                                font.pixelSize: 19
+                                font.weight: Font.DemiBold
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                objectName: "accountSelectorChevron"
+                                Layout.preferredWidth: 16
+                                text: "▾"
+                                color: accountSelector.enabled ? root.secondary : root.line
+                                font.pixelSize: 14
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
-                            hoverEnabled: true
-                            background: Rectangle {
-                                radius: 10
-                                color: addAccountButton.down ? fieldTheme.selection
-                                    : addAccountButton.hovered ? fieldTheme.hover : fieldTheme.raised
-                                border.width: addAccountButton.visualFocus ? 2 : 1
-                                border.color: addAccountButton.visualFocus ? root.cyan : fieldTheme.interactive
+                        }
+                        background: Rectangle {
+                            color: accountSelector.down ? fieldTheme.pressed
+                                : accountSelector.hovered ? fieldTheme.hover : "transparent"
+                            radius: 8
+                            border.width: accountSelector.activeFocus ? 1 : 0
+                            border.color: root.cyan
+                        }
+
+                        FieldMenu {
+                            id: accountMenu
+                            popupType: Popup.Item
+                            objectName: "accountMenu"
+                            y: accountSelector.height
+                            width: Math.min(380, Math.max(310, accountSummaryPanel.width - 36))
+                            palette.window: root.panel
+                            palette.text: root.primary
+                            palette.windowText: root.primary
+                            palette.buttonText: root.primary
+                            palette.highlight: fieldTheme.selection
+                            palette.highlightedText: root.primary
+
+                            Instantiator {
+                                model: root.accounts
+                                delegate: FieldMenuItem {
+                                    id: accountMenuEntry
+                                    required property var modelData
+                                    wrapLabel: true
+                                    text: (modelData.name || "Account")
+                                        + " · " + (modelData.accountKind === "private" ? "Private" : "Public")
+                                        + " · " + root.shortAccount(root.accountAddress(modelData.accountId, modelData.accountKind))
+                                    checkable: true
+                                    checked: modelData.accountId === root.liveAccountId
+                                    onTriggered: {
+                                        var selectedId = modelData.accountId
+                                        root.runOperation("Selecting account…", function() {
+                                            root.backend.selectAccount(selectedId)
+                                        })
+                                    }
+                                }
+                                onObjectAdded: function(index, object) { accountMenu.insertItem(index, object) }
+                                onObjectRemoved: function(index, object) { accountMenu.removeItem(object) }
                             }
 
-                            FieldMenu {
-                                id: addAccountMenu
-                                popupType: Popup.Item
-                                objectName: "addAccountMenu"
-                                y: addAccountButton.height
-                                width: 220
-                                palette.window: root.panel
-                                palette.text: root.primary
-                                palette.windowText: root.primary
-                                palette.buttonText: root.primary
-                                palette.highlight: fieldTheme.selection
-                                palette.highlightedText: root.primary
-
-                                FieldMenuItem {
-                                    objectName: "createPrivateAccountAction"
-                                    text: "Create private account"
-                                    onTriggered: root.runOperation("Creating private account…", function() {
-                                        root.backend.createPrivateAccount()
-                                    })
-                                }
-                                FieldMenuItem {
-                                    objectName: "createPublicAccountAction"
-                                    text: "Create public account"
-                                    onTriggered: root.runOperation("Creating public account…", function() {
-                                        root.backend.createPublicAccount()
-                                    })
-                                }
+                            FieldMenuSeparator {}
+                            FieldMenuItem {
+                                objectName: "createPublicAccountAction"
+                                text: "Add public account"
+                                enabled: root.accountControlsEnabled && root.accountsLoaded
+                                onTriggered: root.runOperation("Creating public account…", function() {
+                                    root.backend.createPublicAccount()
+                                })
+                            }
+                            FieldMenuItem {
+                                objectName: "createPrivateAccountAction"
+                                text: "Add private account"
+                                enabled: root.accountControlsEnabled && root.accountsLoaded
+                                onTriggered: root.runOperation("Creating private account…", function() {
+                                    root.backend.createPrivateAccount()
+                                })
+                            }
+                            FieldMenuSeparator {}
+                            FieldMenuItem {
+                                id: manageAccountsEntry
+                                text: "Manage accounts…"
+                                onTriggered: accountManager.open()
+                            }
+                            FieldMenuItem {
+                                id: refreshAccountsEntry
+                                text: "Refresh accounts"
+                                onTriggered: root.runOperation("Refreshing accounts…", root.refreshWallet)
                             }
                         }
-                    }
+                }
                     Text {
-                        objectName: "activeWalletLabel"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        visible: !root.showKeycardDetails
-                        text: "Active wallet · " + root.currentWalletLabel
-                            + (root.activeWalletShared()
-                                ? " · shared LEZ wallet"
-                                : " · separate Field storage")
-                        color: root.secondary
-                        font.pixelSize: 12
-                    }
-                    Text {
-                        objectName: "activeAccountLabel"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: root.showKeycardDetails
-                            ? "Keycard · Hardware-backed account"
-                            : "Active account · " + root.accountSummary()
+                        visible: root.showKeycardDetails
+                        text: "Keycard · Hardware-backed account"
                         color: root.primary
-                        font.pixelSize: 12
+                        font.pixelSize: 14
                     }
                     Text {
-                        text: root.shortAccount(root.displayedAccountId)
+                        objectName: "accountAddressText"
+                        Layout.leftMargin: root.showKeycardDetails ? 0 : 8
+                        text: root.shortAccount(root.showKeycardDetails
+                            ? root.publicAddress(root.displayedAccountId)
+                            : root.accountAddress(root.displayedAccountId, root.liveAccountKind))
                         color: root.secondary
                         font.family: "Monospace"
                         font.pixelSize: 13
                     }
-                    Rectangle {
-                        Layout.preferredWidth:
-                            accountKindText.implicitWidth + 18
-                        Layout.preferredHeight: 25
-                        radius: 12
-                        color: "#18332F"
-                        border.width: 1
-                        border.color: fieldTheme.interactive
-
-                        Text {
-                            id: accountKindText
-                            anchors.centerIn: parent
-                            text: root.showKeycardDetails
-                                ? "Hardware · Keycard"
-                                : root.accountKindLabel()
-                            color: root.cyan
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                        }
+                    // Readiness of the selected software public account only.
+                    Text {
+                        objectName: "accountReadinessLabel"
+                        readonly property var entry: root.showKeycardDetails ? null
+                            : root.readinessFor(root.liveAccountId, root.liveAccountKind)
+                        visible: !!entry && entry.state !== "ready"
+                        text: entry && entry.state === "checking" ? "Checking account…" : "Account not verified"
+                        color: root.secondary
+                        font.pixelSize: 12
                     }
-                }
+                    Text {
+                        objectName: "accountReadinessNote"
+                        readonly property var entry: root.showKeycardDetails ? null
+                            : root.readinessFor(root.liveAccountId, root.liveAccountKind)
+                        visible: !!entry && entry.state === "unable_to_verify"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 420
+                        text: "A new account that has not received funds can also show this status."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+            }
 
                 ColumnLayout {
-                    id: accountSummaryBalance
-                    objectName: "accountSummaryBalance"
+                    id: accountBalance
+                    objectName: "accountBalance"
                     Layout.fillWidth: accountSummaryPanel.stacked
                     Layout.minimumWidth: 0
-                    Layout.maximumWidth: Math.max(0, (accountSummaryPanel.width - 36)
-                        * (accountSummaryPanel.stacked ? 1 : 0.48))
-                    Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
+                    // Desktop: pinned to the card's right inset, never wider
+                    // than 60% of the card so the name keeps its room.
+                    Layout.maximumWidth: accountSummaryPanel.balanceMaxWidth
+                    Layout.alignment: accountSummaryPanel.stacked
+                        ? Qt.AlignLeft | Qt.AlignTop
+                        : Qt.AlignRight | Qt.AlignVCenter
+                    spacing: 2
                     Text {
                         objectName: "balanceText"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: accountSummaryPanel.stacked ? Text.AlignLeft : Text.AlignRight
-                        text: root.groupDigits(root.displayedBalanceRaw)
+                        Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
+                        Layout.maximumWidth: accountSummaryPanel.balanceMaxWidth
+                        text: root.formatTokenPlain(root.displayedBalanceRaw)
+                        textFormat: Text.PlainText
                         color: root.primary
-                        fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 14
-                        font.pixelSize: accountSummaryPanel.stacked ? 30 : 36
-                        elide: Text.ElideRight
+                        // Exact balances are never rounded: long ones shrink,
+                        // then wrap, instead of being cut.
+                        font.pixelSize: accountSummaryPanel.balanceMaxWidth > 0
+                                && balanceMetrics.advanceWidth > accountSummaryPanel.balanceMaxWidth
+                            ? Math.max(18, Math.floor(36 * accountSummaryPanel.balanceMaxWidth / balanceMetrics.advanceWidth))
+                            : 36
+                        wrapMode: Text.WrapAnywhere
+                        horizontalAlignment: accountSummaryPanel.stacked ? Text.AlignLeft : Text.AlignRight
                         font.weight: Font.DemiBold
+                        Accessible.name: "Balance " + text + " " + root.tokenSymbol
+                        TextMetrics {
+                            id: balanceMetrics
+                            text: root.formatTokenPlain(root.displayedBalanceRaw)
+                            font.pixelSize: 36
+                            font.weight: Font.DemiBold
+                        }
                     }
                     Text {
+                        objectName: "balanceUnitText"
                         Layout.alignment: accountSummaryPanel.stacked ? Qt.AlignLeft : Qt.AlignRight
-                        text: "LEZ native balance · base units"
+                        text: "LEZ balance · " + root.tokenSymbol
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -1961,69 +2556,81 @@ Rectangle {
             }
         }
 
-        // Send, Receive and Requests: equal thirds above Assets. Requests are
-        // the wallet's own saved pending requests for this account; they
-        // open in the Send dialog, which already reviews or cancels them.
-        RowLayout {
-            id: primaryActions
-            objectName: "primaryActions"
+        Item {
+            id: actionGrid
             Layout.fillWidth: true
             Layout.preferredHeight: 52
-            Layout.minimumHeight: 52
-            Layout.maximumHeight: 52
-            spacing: 12
 
-            DashboardActionTile {
-                objectName: "sendButton"
-                primaryAction: true
-                labelObjectName: "sendButtonLabel"
-                text: root.submissionEnabled ? "↗  Send" : "↗  Preview transfer"
-                // Visibly disabled while the chain sync is not proven.
-                enabled: root.accountControlsEnabled && !root.syncIncomplete
-                onClicked: root.openSendDialog()
-            }
+            RowLayout {
+                id: primaryActions
+                objectName: "primaryActions"
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: walletPanels.columns === 2
+                    ? Math.max(0, (actionGrid.width - walletPanels.columnSpacing) / 2)
+                    : actionGrid.width
+                spacing: 12
 
-            DashboardActionTile {
-                objectName: "receiveButton"
-                text: "↓  Receive"
-                enabled: root.liveAccountId.length > 0
-                onClicked: {
-                    receiveDialog.accountId = root.liveAccountId
-                    receiveDialog.accountKind = root.liveAccountKind
-                    receiveDialog.open()
+                DashboardAction {
+                    objectName: "sendButton"
+                    labelName: "sendButtonLabel"
+                    glyph: "↗"
+                    text: root.submissionEnabled ? "Send" : "Preview transfer"
+                    primaryAction: true
+                    enabled: root.accountControlsEnabled && !root.syncIncomplete
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.open()
+                        if (root.backend)
+                            root.backend.refreshPendingWalletTransactions()
+                    }
                 }
-            }
 
-            DashboardActionTile {
-                objectName: "requestsButton"
-                labelObjectName: "requestsButtonLabel"
-                text: root.pendingRequestCount > 0
-                    ? "≡  Requests · " + root.pendingRequestCount
-                    : "≡  Requests"
-                Accessible.description: root.pendingRequestCount > 0
-                    ? root.pendingRequestCount + " pending wallet request"
-                      + (root.pendingRequestCount === 1 ? "" : "s")
-                    : "No pending wallet requests"
-                // Visible but disabled with nothing to show; same gate as Send.
-                enabled: root.pendingRequestCount > 0
-                    && root.accountControlsEnabled && !root.syncIncomplete
-                onClicked: root.openSendDialog()
+                DashboardAction {
+                    objectName: "receiveButton"
+                    glyph: "↓"
+                    text: "Receive"
+                    enabled: root.liveAccountId.length > 0
+                    onClicked: {
+                        receiveDialog.accountId = root.liveAccountId
+                        receiveDialog.addressKind = root.liveAccountKind
+                        receiveDialog.accountKind = root.accountKindLabel()
+                        receiveDialog.open()
+                    }
+                }
+
+                DashboardAction {
+                    objectName: "pendingProviderApprovalButton"
+                    inbox: true
+                    pending: enabled
+                    visible: root.walletState === "open" && !root.privacyMode
+                    enabled: !!root.activeApproval && !root.approvalVisible
+                    // Teal with a dot only while a request waits; gray otherwise.
+                    primaryAction: enabled
+                    text: "Requests"
+                    Accessible.name: enabled ? "Requests: pending app request" : "Requests: none pending"
+                    onClicked: {
+                        if (root.backend && root.backend.clearProviderReview)
+                            root.backend.clearProviderReview()
+                        root.openedProviderApprovalKey = root.providerApprovalKey
+                    }
+                }
+
             }
         }
 
         Text {
-            objectName: "coreConnectionStatus"
+            objectName: "dashboardWalletError"
+            visible: root.liveError.length > 0
             Layout.fillWidth: true
-            Layout.topMargin: -8
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideRight
-            text: root.liveError.length
-                ? root.liveError
-                : "●  Field core connected"
-            color: root.liveError.length
-                ? root.secondary
-                : root.cyan
-            opacity: 0.8
+            text: root.liveError
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: root.secondary
             font.pixelSize: 11
         }
 
@@ -2036,9 +2643,9 @@ Rectangle {
             Layout.preferredHeight: safetyText.implicitHeight + 24
             visible: root.safetyBannerText.length > 0
             radius: 12
-            color: "#2A1416"
+            color: fieldTheme.errorSoft
             border.width: 1
-            border.color: "#e07a7a"
+            border.color: fieldTheme.error
 
             Text {
                 id: safetyText
@@ -2062,9 +2669,9 @@ Rectangle {
             Layout.preferredHeight: 44
             visible: root.syncIncomplete
             radius: 12
-            color: "#1F1A17"
+            color: fieldTheme.warningSoft
             border.width: 1
-            border.color: "#8a6a3a"
+            border.color: fieldTheme.warningBorder
 
             Text {
                 anchors.fill: parent
@@ -2088,9 +2695,9 @@ Rectangle {
             Layout.preferredHeight: 44
             visible: root.zoneBannerText.length > 0
             radius: 12
-            color: "#1A1F17"
+            color: fieldTheme.warningSoft
             border.width: 1
-            border.color: root.zoneBinding.code === "wallet_zone_conflict" ? "#e07a7a" : "#5a5230"
+            border.color: root.zoneBinding.code === "wallet_zone_conflict" ? fieldTheme.error : fieldTheme.warningBorder
 
             RowLayout {
                 anchors.fill: parent
@@ -2129,46 +2736,66 @@ Rectangle {
             }
         }
 
-        RowLayout {
+        GridLayout {
+            id: walletPanels
+            objectName: "walletPanels"
             Layout.fillWidth: true
-            Layout.preferredHeight: 220
-            Layout.minimumHeight: 200
-            Layout.maximumHeight: 240
-            spacing: 14
+            Layout.alignment: Qt.AlignTop
+            columns: width >= 740 ? 2 : 1
+            columnSpacing: 14
+            rowSpacing: 14
 
             Rectangle {
+                id: assetsPanel
                 objectName: "assetsPanel"
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignTop
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                // Sized by its rows: no stretched empty card.
+                Layout.preferredHeight: assetsColumn.implicitHeight + 32
                 radius: 18
-                color: root.panel
+                color: root.dashboardPanel
                 border.width: 1
                 border.color: root.line
 
                 Column {
-                    anchors.fill: parent
+                    id: assetsColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
                     anchors.margins: 16
                     spacing: 12
 
                     RowLayout {
                         width: parent.width
+
                         Text {
                             text: "Assets"
                             color: root.primary
                             font.pixelSize: 16
                             font.weight: Font.DemiBold
                         }
-                        Item { Layout.fillWidth: true }
-                        Button {
-                            objectName: "addTokenButton"
+                        FieldActionButton {
+                            id: addTokenAction
+                            objectName: "inspectTokenButton"
                             text: "+ Add token"
-                            flat: true
                             visible: root.liveAccountKind === "public"
-                            enabled: visible && root.accountControlsEnabled
+                                && root.accountControlsEnabled
+                            enabled: visible
                             onClicked: {
-                                tokenDiscoveryDialog.accountId = root.liveAccountId
-                                tokenDiscoveryDialog.open()
+                                tokenDialog.accountId = root.liveAccountId
+                                tokenDialog.open()
                             }
+                        }
+                        Item { Layout.fillWidth: true }
+                        DashboardRefreshButton {
+                            objectName: "refreshTrackedAssetsButton"
+                            actionLabel: "Refresh assets"
+                            busyLabel: "Account operation in progress"
+                            refreshing: !!root.backend && root.backend.accountBusy
+                            enabled: root.accountControlsEnabled
+                            onClicked: root.backend.refreshAssets()
                         }
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
@@ -2177,8 +2804,8 @@ Rectangle {
                         model: [
                             {
                                 symbol: "LEZ",
-                                name: "Native token",
-                                amount: root.groupDigits(root.displayedBalanceRaw)
+                                name: root.tokenSymbol,
+                                amount: root.formatTokenPlain(root.displayedBalanceRaw)
                             }
                         ]
 
@@ -2191,13 +2818,12 @@ Rectangle {
                                 Layout.preferredWidth: 34
                                 Layout.preferredHeight: 34
                                 radius: 17
-                                color: "#17322F"
+                                color: fieldTheme.accentSoft
                                 border.width: 1
-                                border.color: "#2C625A"
+                                border.color: fieldTheme.accentBorder
 
                                 Text {
                                     anchors.centerIn: parent
-                                    objectName: "nativeAssetBadgeText"
                                     text: modelData.symbol
                                     color: root.cyan
                                     font.pixelSize: 9
@@ -2205,21 +2831,13 @@ Rectangle {
                                 }
                             }
                             Text {
-                                Layout.minimumWidth: 0
-                                elide: Text.ElideRight
                                 text: modelData.name
                                 color: root.primary
                                 font.pixelSize: 13
                                 font.weight: Font.Medium
                             }
+                            Item { Layout.fillWidth: true }
                             Text {
-                                objectName: "nativeAssetBalanceText"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                horizontalAlignment: Text.AlignRight
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 10
-                                elide: Text.ElideRight
                                 text: modelData.amount
                                 color: root.primary
                                 font.pixelSize: 13
@@ -2227,12 +2845,12 @@ Rectangle {
                             }
                         }
                     }
-
                     Text {
-                        objectName: "trackedAssetsErrorText"
                         width: parent.width
                         visible: text.length > 0
-                        text: root.backend ? root.backend.trackedAssetsError || "" : ""
+                        text: root.backend
+                            ? root.backend.trackedAssetsError || ""
+                            : ""
                         color: root.secondary
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
@@ -2242,74 +2860,131 @@ Rectangle {
                     ListView {
                         objectName: "trackedAssetsList"
                         width: parent.width
-                        // Two rows before it scrolls; the panel height is fixed.
-                        height: Math.min(count, 2) * 46
+                        // At most five tracked tokens before it scrolls.
+                        // Rows are 48 high with 4 spacing.
+                        height: Math.min(count, 5) * 52
                         clip: true
                         spacing: 4
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
+
+                        // Tokens tracked in another zone are not listed.
                         model: root.liveAccountKind === "public" ? root.trackedTokens : []
 
                         delegate: RowLayout {
                             required property var modelData
                             width: Math.max(0, ListView.view.width - 12)
-                            height: 42
+                            height: 48
 
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 2
+
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.name || root.shortAccount(modelData.definitionId)
+                                    text: modelData.name
+                                        || modelData.definitionId
                                     textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
                                     color: root.primary
                                     font.pixelSize: 13
                                 }
+
                                 Text {
-                                    objectName: "trackedAssetStatusText"
                                     Layout.fillWidth: true
-                                    text: root.tokenStatusLabel(modelData)
+                                    text: {
+                                        if (modelData.state === "ready") {
+                                            if (modelData.holdingStatus === "initialized")
+                                                return modelData.balanceRaw + " raw units"
+                                            if (modelData.holdingStatus === "not_initialized")
+                                                return "Holding not initialized"
+                                            return "Holding unavailable"
+                                        }
+                                        if (modelData.state === "unverified_program")
+                                            return "Unverified program"
+                                        return modelData.state === "unverified"
+                                                || modelData.state === "checking"
+                                            ? "Awaiting verification"
+                                            : "Balance unavailable"
+                                    }
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     color: root.secondary
                                     font.pixelSize: 11
                                 }
                             }
-                            Text {
-                                objectName: "trackedAssetBalanceText"
-                                visible: text.length > 0
-                                text: root.tokenBalanceLabel(modelData)
-                                color: root.primary
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                            }
+
                             Button {
-                                objectName: "hideTrackedAssetButton"
                                 text: "Hide"
-                                flat: true
+                                id: hideAssetAction
+                                hoverEnabled: true
+
+                                background: Rectangle {
+                                    implicitWidth: 76
+                                    implicitHeight: 32
+                                    radius: 10
+                                    color: hideAssetAction.down
+                                        ? fieldTheme.pressed
+                                        : hideAssetAction.hovered
+                                            ? fieldTheme.hover
+                                            : fieldTheme.dialog
+                                    border.width: 1
+                                    border.color: hideAssetAction.activeFocus
+                                        ? root.cyan : root.line
+                                }
+
+                                contentItem: Text {
+                                    text: hideAssetAction.text
+                                    color: hideAssetAction.enabled
+                                        ? root.secondary : root.secondary
+                                    font.pixelSize: 13
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    opacity: hideAssetAction.enabled ? 1.0 : 0.5
+                                }
                                 enabled: root.accountControlsEnabled
                                 onClicked: root.backend.removeTrackedAsset(
-                                    modelData.accountId, modelData.zoneId,
-                                    modelData.programId, modelData.definitionId)
+                                    modelData.accountId,
+                                    modelData.zoneId,
+                                    modelData.programId,
+                                    modelData.definitionId)
                             }
                         }
                     }
+
                 }
             }
 
             Rectangle {
+                id: activityPanel
+                objectName: "activityPanel"
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignTop
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: activityColumn.implicitHeight + 32
                 radius: 18
-                color: root.panel
+                color: root.dashboardPanel
                 border.width: 1
                 border.color: root.line
 
+                readonly property int unknownOutcomeCount: {
+                    var n = 0
+                    for (var i = 0; i < root.activityEntries.length; ++i)
+                        if (root.activityEntries[i].outcome === "indeterminate")
+                            ++n
+                    return n
+                }
+                property bool scanDetailsOpen: false
+
                 ColumnLayout {
-                    anchors.fill: parent
+                    id: activityColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
                     anchors.margins: 16
-                    spacing: 12
+                    spacing: 10
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -2321,24 +2996,53 @@ Rectangle {
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
-                        Text {
-                            id: activityRefreshButton
+                        DashboardRefreshButton {
                             objectName: "activityRefreshButton"
-                            text: "Refresh"
-                            color: activityRefreshMouse.enabled ? root.cyan : root.secondary
-                            font.pixelSize: 11
-
-                            MouseArea {
-                                id: activityRefreshMouse
-                                anchors.fill: parent
-                                anchors.margins: -6
-                                enabled: root.walletState === "open" && !!root.backend
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.refreshActivity()
-                            }
+                            actionLabel: "Refresh activity"
+                            busyLabel: "Network activity operation in progress"
+                            refreshing: root.remoteActivityBusy
+                            enabled: root.walletState === "open" && !!root.backend
+                            onClicked: root.refreshActivity()
                         }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
+
+                    // Warnings stay at the top, never inside details.
+                    Rectangle {
+                        objectName: "activityUnknownOutcomeBanner"
+                        Layout.fillWidth: true
+                        visible: activityPanel.unknownOutcomeCount > 0
+                        Layout.preferredHeight: unknownBannerText.implicitHeight + 16
+                        radius: 10
+                        color: fieldTheme.warningSoft
+                        border.width: 1
+                        border.color: fieldTheme.warning
+                        Text {
+                            id: unknownBannerText
+                            objectName: "activityUnknownOutcomeText"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 10
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            color: root.primary
+                            font.pixelSize: 12
+                            text: (activityPanel.unknownOutcomeCount === 1
+                                    ? "1 request has an unknown outcome"
+                                    : activityPanel.unknownOutcomeCount + " requests have an unknown outcome")
+                                + ". It may have been sent: do not send it again."
+                        }
+                    }
+                    Text {
+                        objectName: "activitySyncIncompleteText"
+                        Layout.fillWidth: true
+                        visible: root.syncIncomplete
+                        wrapMode: Text.WordWrap
+                        color: fieldTheme.warning
+                        font.pixelSize: 12
+                        text: "Sync incomplete: this list and balances may be out of date."
+                    }
 
                     Text {
                         objectName: "activityError"
@@ -2347,152 +3051,13 @@ Rectangle {
                         wrapMode: Text.WordWrap
                         text: root.backend && root.backend.walletTransactionsError
                             ? root.backend.walletTransactionsError : ""
-                        color: "#e0a458"
+                        color: fieldTheme.warning
                         font.pixelSize: 11
                     }
 
                     Text {
-                        text: "Network Activity"
-                        color: root.primary
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                    }
-
-                    Text {
-                        objectName: "remoteActivityCoverage"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: root.secondary
-                        font.pixelSize: 11
-                        text: {
-                            var view = root.remoteActivity
-                            if (!view)
-                                return root.remoteActivityBusy ? "Loading network history…"
-                                    : "Network history unavailable. Local transaction history is shown separately."
-                            if (!view.coverage)
-                                return "No blocks scanned yet."
-                            var coverage = view.coverage
-                            return "Scanned blocks " + coverage.firstBlock +
-                                "–" + coverage.lastBlock +
-                                (coverage.inventoryMatches
-                                    ? "" : " · Rescan required") +
-                                "\nPartial history · Finality unproven"
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: !!root.remoteActivity &&
-                            root.remoteActivity.discoverySdkAvailable
-
-                        TextField {
-                            id: remoteStartBlock
-                            objectName: "remoteActivityStartBlock"
-                            Layout.fillWidth: true
-                            placeholderText: "Starting block"
-                            text: root.remoteActivity &&
-                                  root.remoteActivity.coverage
-                                ? root.remoteActivity.coverage.firstBlock
-                                : "1"
-                            readOnly: !!(root.remoteActivity &&
-                                         root.remoteActivity.coverage)
-                            enabled: !root.remoteActivityBusy
-                        }
-
-                        Button {
-                            objectName: "remoteActivitySyncButton"
-                            text: root.remoteActivityBusy
-                                ? "Working…" : "Sync history"
-                            enabled: root.walletState === "open" &&
-                                !!root.remoteActivity &&
-                                root.remoteActivity.discoverySdkAvailable &&
-                                !root.remoteActivityBusy &&
-                                (!root.remoteActivity.coverage ||
-                                 root.remoteActivity.coverage.inventoryMatches)
-                            onClicked: root.backend.syncRemoteActivity(
-                                remoteStartBlock.text)
-                        }
-                    }
-
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        visible: !!root.remoteActivity &&
-                            !!root.remoteActivity.coverage &&
-                            root.remoteActivity.discoverySdkAvailable
-
-                        Button {
-                            objectName: "remoteActivityRescanButton"
-                            text: "Rescan history"
-                            enabled: root.walletState === "open" &&
-                                !!root.remoteActivity &&
-                                !!root.remoteActivity.coverage &&
-                                !root.remoteActivityBusy
-
-                            onClicked: root.backend.rescanRemoteActivity(
-                                root.remoteActivity.coverage.firstBlock)
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            color: root.secondary
-                            font.pixelSize: 10
-                            text: "Rebuild saved coverage without deleting existing history."
-                        }
-                    }
-
-                    Text {
-                        objectName: "remoteActivityError"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        visible: text.length > 0
-                        color: "#e0a458"
-                        font.pixelSize: 11
-                        text: root.backend &&
-                              root.backend.remoteActivityError
-                            ? root.backend.remoteActivityError : ""
-                    }
-
-                    Text {
-                        objectName: "remoteActivitySyncStatus"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        visible: text.length > 0
-                        color: root.secondary
-                        font.pixelSize: 11
-                        text: root.backend &&
-                              root.backend.remoteActivitySyncStatus
-                            ? root.backend.remoteActivitySyncStatus : ""
-                    }
-
-                    ListView {
-                        objectName: "remoteActivityList"
-                        id: remoteActivityList
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(168, count * 68)
-                        visible: count > 0
-                        clip: true
-                        spacing: 8
-                        ScrollBar.vertical: ScrollBar {
-                            policy: ScrollBar.AsNeeded
-                        }
-                        model: root.remoteActivity
-                            ? root.remoteActivity.transactions : []
-
-                        delegate: Text {
-                            required property var modelData
-                            width: Math.max(0, remoteActivityList.width - 12)
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 11
-                            color: root.primary
-                            text: root.remoteActivityDescription(modelData)
-                        }
-                    }
-
-                    Text {
-                        text: "Local transaction requests"
+                        objectName: "recentWalletRequestsTitle"
+                        text: "Recent wallet requests"
                         color: root.primary
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -2511,16 +3076,23 @@ Rectangle {
                         id: activityList
                         objectName: "activityList"
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
                         clip: true
                         spacing: 8
-                        Layout.minimumHeight: 48
+                        // Always laid out (zero high when empty), so new rows
+                        // never wait for a relayout to get their width.
+                        // Bounded: about four requests, then it scrolls.
+                        // A floor while rows exist lets the view create them
+                        // before contentHeight is known.
+                        Layout.preferredHeight: count > 0 ? Math.min(232, Math.max(64, contentHeight)) : 0
                         model: root.activityEntries
                         boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
 
                         delegate: RowLayout {
                             required property var modelData
-                            width: activityList.width
+                            width: Math.max(0, activityList.width - 12)
                             spacing: 8
 
                             ColumnLayout {
@@ -2532,23 +3104,35 @@ Rectangle {
                                 Text {
                                     objectName: "activityStatus"
                                     Layout.fillWidth: true
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
                                     text: root.activityLabel(modelData.outcome)
                                         + (modelData.outcome === "pending" && modelData.feeReviewed
                                             ? " · fee reviewed" : "")
+                                        + (modelData.feeDiscrepancy
+                                            ? " · fee differs from review" : "")
                                     color: root.activityColor(modelData.outcome)
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
                                 }
                                 Text {
+                                    objectName: "activityDetail"
                                     Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: "#" + modelData.requestId + " · "
-                                        + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
-                                        + " → " + root.shortAccount(modelData.destinationAccountId)
-                                        + (modelData.txHash.length
-                                            ? " · tx " + modelData.txHash.substring(0, 10) + "…"
-                                            : "")
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                    text: root.activityDetail(modelData)
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                }
+                                TextEdit {
+                                    objectName: "activityUnverifiedHash"
+                                    Layout.fillWidth: true
+                                    visible: !!modelData.unverifiedTxHash
+                                    wrapMode: TextEdit.WrapAnywhere
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: "Unverified hash · " + (modelData.unverifiedTxHash || "")
+                                        + " · outcome unknown"
                                     color: root.secondary
                                     font.pixelSize: 10
                                 }
@@ -2576,34 +3160,207 @@ Rectangle {
                             }
                         }
                     }
+
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
+
+                    // Network scan: separate from this wallet's own requests.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            objectName: "networkScanTitle"
+                            text: "Network scan"
+                            color: root.primary
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            objectName: "remoteActivitySummary"
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            color: root.secondary
+                            font.pixelSize: 11
+                            text: {
+                                var view = root.remoteActivity
+                                if (!view)
+                                    return root.remoteActivityBusy ? "Loading…" : "Unavailable"
+                                if (!view.coverage)
+                                    return "Not scanned yet"
+                                return "Blocks " + view.coverage.firstBlock + "–" + view.coverage.lastBlock
+                            }
+                        }
+                        Text {
+                            objectName: "scanDetailsToggle"
+                            text: activityPanel.scanDetailsOpen ? "Hide details" : "Details"
+                            color: root.cyan
+                            font.pixelSize: 11
+                            Accessible.role: Accessible.Button
+                            Accessible.name: text + " for network scan"
+                            MouseArea {
+                                objectName: "scanDetailsToggleMouse"
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: activityPanel.scanDetailsOpen = !activityPanel.scanDetailsOpen
+                            }
+                        }
+                    }
+
+                    // A rescan requirement or scan error is not routine: shown
+                    // without opening details.
+                    Text {
+                        objectName: "remoteActivityWarning"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.WordWrap
+                        color: fieldTheme.warning
+                        font.pixelSize: 11
+                        text: {
+                            var parts = []
+                            var view = root.remoteActivity
+                            if (view && view.coverage && !view.coverage.inventoryMatches)
+                                parts.push("Rescan required: saved coverage no longer matches this wallet's accounts.")
+                            if (root.backend && root.backend.remoteActivityError)
+                                parts.push(root.backend.remoteActivityError)
+                            return parts.join(" ")
+                        }
+                    }
+
+                    ListView {
+                        objectName: "remoteActivityList"
+                        id: remoteActivityList
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: count > 0 ? Math.min(140, Math.max(40, contentHeight)) : 0
+                        clip: true
+                        spacing: 8
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
+                        model: root.remoteActivity
+                            ? root.remoteActivity.transactions : []
+
+                        delegate: Text {
+                            required property var modelData
+                            width: Math.max(0, remoteActivityList.width - 12)
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
+                            color: root.primary
+                            text: root.remoteActivityDescription(modelData)
+                        }
+                    }
+
+                    ColumnLayout {
+                        objectName: "scanDetails"
+                        Layout.fillWidth: true
+                        visible: activityPanel.scanDetailsOpen
+                        spacing: 8
+
+                        Text {
+                            objectName: "remoteActivityCoverage"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: root.secondary
+                            font.pixelSize: 11
+                            text: {
+                                var view = root.remoteActivity
+                                if (!view)
+                                    return root.remoteActivityBusy ? "Loading network history…"
+                                        : "Network history unavailable. This wallet's requests are listed above."
+                                if (!view.coverage)
+                                    return "No blocks scanned yet."
+                                var coverage = view.coverage
+                                return "Scanned blocks " + coverage.firstBlock +
+                                    "–" + coverage.lastBlock +
+                                    " · Partial history · Finality unproven"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            visible: !!root.remoteActivity &&
+                                root.remoteActivity.discoverySdkAvailable
+
+                            FieldTextField {
+                                id: remoteStartBlock
+                                objectName: "remoteActivityStartBlock"
+                                Layout.fillWidth: true
+                                placeholderText: "Starting block"
+                                text: root.remoteActivity &&
+                                      root.remoteActivity.coverage
+                                    ? root.remoteActivity.coverage.firstBlock
+                                    : "1"
+                                readOnly: !!(root.remoteActivity &&
+                                             root.remoteActivity.coverage)
+                                enabled: !root.remoteActivityBusy
+                            }
+
+                            DialogActionButton {
+                                objectName: "remoteActivitySyncButton"
+                                text: root.remoteActivityBusy
+                                    ? "Working…" : "Sync history"
+                                enabled: root.walletState === "open" &&
+                                    !!root.remoteActivity &&
+                                    root.remoteActivity.discoverySdkAvailable &&
+                                    !root.remoteActivityBusy &&
+                                    (!root.remoteActivity.coverage ||
+                                     root.remoteActivity.coverage.inventoryMatches)
+                                onClicked: root.backend.syncRemoteActivity(
+                                    remoteStartBlock.text)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            visible: !!root.remoteActivity &&
+                                !!root.remoteActivity.coverage &&
+                                root.remoteActivity.discoverySdkAvailable
+
+                            DialogActionButton {
+                                objectName: "remoteActivityRescanButton"
+                                text: "Rescan history"
+                                enabled: root.walletState === "open" &&
+                                    !!root.remoteActivity &&
+                                    !!root.remoteActivity.coverage &&
+                                    !root.remoteActivityBusy
+                                onClicked: root.backend.rescanRemoteActivity(
+                                    root.remoteActivity.coverage.firstBlock)
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: root.secondary
+                                font.pixelSize: 10
+                                text: "Rebuild saved coverage without deleting existing history."
+                            }
+                        }
+
+                        Text {
+                            objectName: "remoteActivitySyncStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            visible: text.length > 0
+                            color: root.secondary
+                            font.pixelSize: 11
+                            text: root.backend &&
+                                  root.backend.remoteActivitySyncStatus
+                                ? root.backend.remoteActivitySyncStatus : ""
+                        }
+                    }
                 }
             }
+
         }
 
+        // Keeps the dashboard top-aligned when the window is taller than it.
         Item {
-            id: openContentSpacer
+            objectName: "dashboardBottomSpacer"
+            Layout.fillWidth: true
             Layout.fillHeight: true
         }
-
-        Rectangle {
-            visible: root.advancedMode
-            Layout.fillWidth: true
-            Layout.preferredHeight: 62
-            radius: 14
-            color: "#11131a"
-            border.width: 1
-            border.color: "#40365e"
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 14
-                Text { text: "Advanced"; color: root.violet; font.pixelSize: 12 }
-                Text { text: "core: field_wallet"; color: root.primary; font.family: "Monospace"; font.pixelSize: 11 }
-                Item { Layout.fillWidth: true }
-                Text { text: "account: " + root.shortAccount(root.liveAccountId); color: root.secondary; font.family: "Monospace"; font.pixelSize: 11 }
-            }
-        }
-
     }
         }
     }
@@ -2621,6 +3378,9 @@ Rectangle {
         z: 20
 
         Image {
+            id: onboardingHero
+            onStatusChanged: root.beginStartupReveal()
+            opacity: root.startupBackgroundOpacity
             anchors.fill: parent
             source: Qt.resolvedUrl(
                 "assets/branding/field-hero.png")
@@ -2635,10 +3395,12 @@ Rectangle {
         // Field landscape and ring to remain visible.
         Rectangle {
             anchors.fill: parent
-            color: "#a30b0d10"
+            color: fieldTheme.scrim
+            opacity: root.startupContentOpacity
         }
 
         Text {
+            id: onboardingFooter
             Layout.fillWidth: true
             Layout.preferredHeight: root.onboardingFooterHeight
             Layout.minimumHeight: root.onboardingFooterHeight
@@ -2650,718 +3412,902 @@ Rectangle {
 
             text: "LOGOS EXECUTION ZONES"
             color: root.primary
-            opacity: 0.42
+            opacity: 0.42 * root.startupContentOpacity
             font.pixelSize: 10
             font.weight: Font.Medium
             font.letterSpacing: 4.2
             z: 2
         }
 
-        ColumnLayout {
-            width: Math.min(root.onboardingWidth, parent.width - 48)
+        Flickable {
+            id: onboardingScroll
+            objectName: "onboardingScroll"
             anchors.top: parent.top
-            anchors.topMargin: Math.max(72, parent.height * 0.11)
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: root.onboardingPageGap
+            anchors.topMargin: 16
+            anchors.bottom: onboardingFooter.top
+            anchors.bottomMargin: 12
+            anchors.left: parent.left
+            anchors.right: parent.right
+            clip: true
 
-            Rectangle {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: fieldWalletTitle.implicitWidth + 44
-                Layout.preferredHeight: 54
+            contentWidth: width
+            contentHeight: Math.max(height,
+                                    onboardingContent.implicitHeight + 32)
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
 
-                radius: 27
-                color: fieldTheme.raised
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
 
-                border.width: 1
-                border.color: fieldTheme.interactive
+            Connections {
+                target: root
+                function onCreateKindChanged() {
+                    onboardingScroll.contentY = 0
+                }
+                function onImportModeChanged() {
+                    onboardingScroll.contentY = 0
+                }
+                function onExistingWalletOptionsVisibleChanged() {
+                    onboardingScroll.contentY = 0
+                }
+            }
+
+            ColumnLayout {
+                id: onboardingContent
+                objectName: "onboardingContent"
+                opacity: root.startupContentOpacity
+                enabled: root.startupComplete
+                width: Math.min(root.onboardingWidth,
+                                Math.max(0, onboardingScroll.width - 48))
+                height: implicitHeight
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(16, (onboardingScroll.height - height) / 2)
+                spacing: root.onboardingPageGap
+
+                OnboardingBackButton {
+                    objectName: "backToRecommendedSetup"
+
+                    visible: root.chooserMode
+                        && !root.walletLifecycleLocked
+                        && root.existingWalletOptionsVisible
+                        && !root.showCreateAnother
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+                        && root.createKind.length === 0
+                    onClicked: {
+                        root.resetCreateFlow()
+                        root.existingWalletOptionsVisible = false
+                    }
+                }
 
                 Text {
                     id: fieldWalletTitle
-                    objectName: "onboardingTitle"
-                    anchors.centerIn: parent
-
+                    Layout.fillWidth: true
                     text: "Field Wallet"
                     color: root.primary
                     font.pixelSize: 32
                     font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
                 }
-            }
 
-            ColumnLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 3
-
-                Text {
+                ColumnLayout {
+                    visible: root.onboardingLanding
                     Layout.alignment: Qt.AlignHCenter
-                    text: "PRIVATE BY DESIGN."
-                    color: root.primary
-                    opacity: 0.72
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                    font.letterSpacing: 3.2
+                    spacing: 3
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "PRIVATE BY DESIGN."
+                        color: root.primary
+                        opacity: 0.72
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        font.letterSpacing: 3.2
+                    }
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "BUILT FOR WHAT'S NEXT."
+                        color: root.primary
+                        opacity: 0.72
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        font.letterSpacing: 3.2
+                    }
                 }
 
                 Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "BUILT FOR WHAT'S NEXT."
-                    color: root.primary
-                    opacity: 0.72
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                    font.letterSpacing: 3.2
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text:
-                    root.showKeycardConnect
-                        ? "Connect Keycard Card"
-                        : root.importMode === "seed"
-                            ? "Restore from recovery phrase"
-                            : root.importMode === "files"
-                                ? "Open existing wallet files"
-                                : root.walletState === "loading"
-                                    ? "Connecting to Field"
-                                    : root.walletState === "error"
-                                        ? "Field could not start"
-                                        : root.walletHomeMode
-                                            ? ""
-                                            : root.hasSavedWallets
-                                                ? "Choose a wallet"
-                                                : "Set up your wallet"
-
-                color: root.primary
-                font.pixelSize: 26
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Text {
-                Layout.fillWidth: true
-                objectName: "setupSubtitle"
-                visible: root.setupState
-                         && root.importMode.length === 0
-                         && !root.showCreateAnother
-                         && root.createKind !== "shared"
-
-                text:
-                    root.hasSavedWallets && root.createKind !== "choose"
-                        ? "Open a wallet found in this profile, or choose another setup option."
-                        : "Choose where to keep your new wallet. Field creates it only "
-                          + "after you set a password and confirm."
-
-                color: root.secondary
-                font.pixelSize: 14
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            ColumnLayout {
-                objectName: "walletChooser"
-                visible:
-                    root.chooserMode
-                    && root.hasSavedWallets
-                    && root.importMode.length === 0
-                    && !root.showKeycardConnect
-                    && !root.showCreateAnother
-                    && root.createKind.length === 0
-
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Text {
-                    visible:
-                        root.importMode.length === 0
                     Layout.fillWidth: true
-                    text: "Your wallets"
+                    visible: text.length > 0
+                    text:
+                        root.showKeycardConnect
+                            ? "Connect Keycard Card"
+                            : root.importMode === "seed"
+                                ? "Recover from recovery phrase"
+                                : root.importMode === "files"
+                                    ? "Open existing wallet files"
+                                    : root.walletState === "loading"
+                                        ? "Connecting to Field"
+                                        : root.walletState === "error"
+                                            ? "Field could not start"
+                                            : root.showCreateChoice
+                                                ? "Choose your wallet type"
+                                                : root.existingWalletOptionsVisible
+                                                    && root.createKind.length === 0
+                                                    && !root.showCreateAnother
+                                                    ? "Use an existing wallet"
+                                                    : ""
+
                     color: root.primary
-                    font.pixelSize: 16
+                    font.pixelSize: 26
                     font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
                 }
+
                 Text {
-                    objectName: "walletSwitchExplanation"
-                    visible: root.walletLifecycleLocked
                     Layout.fillWidth: true
-                    text: root.walletSwitchExplanation
-                    color: "#d9b36c"
-                    font.pixelSize: 12
+                    objectName: "setupSubtitle"
+                    visible: root.showCreateChoice
+                        || (root.existingWalletOptionsVisible
+                            && root.discoveryReady
+                            && root.createKind.length === 0
+                            && root.importMode.length === 0
+                            && !root.showCreateAnother
+                            && !root.showKeycardConnect
+                            && !root.walletLifecycleLocked)
+
+                    text: root.showCreateChoice
+                        ? "Choose where your wallet is kept."
+                        : "Open an existing wallet with its password, or recover "
+                          + "from a recovery phrase and set a new password."
+
+                    color: fieldTheme.textSecondary
+                    font.pixelSize: 14
                     wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
                 }
-                ScrollView {
-                    id: walletChooserListScroll
 
+                ColumnLayout {
+                    objectName: "onboardingRecommendation"
+                    visible: root.onboardingLanding
                     Layout.fillWidth: true
+                    spacing: root.onboardingSectionGap
 
-                    Layout.preferredHeight: Math.min(
-                        walletChooserListColumn.implicitHeight,
-                        Math.max(
-                            180,
-                            root.height
-                                - 430
-                                - root.onboardingFooterHeight))
+                    Text {
+                        Layout.fillWidth: true
+                        text: !root.discoveryReady
+                            ? (root.walletDiscoveryState === "error"
+                                ? "Wallet discovery failed"
+                                : "Checking for existing wallets…")
+                            : root.preferredWalletMissing
+                                ? "Your previous wallet is unavailable"
+                                : root.recommendedWallet
+                                    ? (root.preferredWalletKey.length > 0
+                                        ? "Welcome back"
+                                        : "Use your existing Logos wallet")
+                                    : root.recommendSharedCreation
+                                        ? "Set up your wallet"
+                                        : "Choose an existing wallet"
+                        color: root.primary
+                        font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
 
-                    Layout.maximumHeight:
-                        Math.max(
-                            180,
-                            root.height
-                                - 430
-                                - root.onboardingFooterHeight)
+                    Text {
+                        objectName: "recommendedWalletName"
+                        Layout.fillWidth: true
+                        visible: root.discoveryReady
+                            && !root.preferredWalletMissing
+                            && !!root.recommendedWallet
 
-                    clip: true
-                    contentWidth: availableWidth
+                        text: root.recommendedWallet
+                            ? root.recommendedWallet.name : ""
 
-                    ScrollBar.horizontal.policy:
-                        ScrollBar.AlwaysOff
+                        textFormat: Text.PlainText
+                        color: root.cyan
+                        font.pixelSize: 24
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
 
-                    ScrollBar.vertical.policy:
-                        ScrollBar.AsNeeded
+                    Text {
+                        Layout.fillWidth: true
+                        text: !root.discoveryReady
+                            ? "Wallet setup is unavailable until discovery succeeds."
+                            : root.preferredWalletMissing
+                                ? "Choose a wallet manually. Field will not create or select a replacement automatically."
+                                : root.recommendedWallet
+                                    ? "Enter your wallet password to unlock."
+                                    : root.recommendSharedCreation
+                                        ? "Use the same wallet across compatible Logos applications."
+                                        : "Review available wallets and recovery options."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 14
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
 
-                    ColumnLayout {
-                        id: walletChooserListColumn
-
-                        width:
-                            walletChooserListScroll.availableWidth
-
-                        spacing:
-                            root.onboardingSectionGap
-
-Text {
-                    objectName: "sharedWalletsHeading"
-                    visible: root.sharedWallets.length > 0
-                    Layout.fillWidth: true
-                    text: "Shared LEZ wallet"
-                    color: root.primary
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    visible: root.sharedWallets.length > 0
-                    Layout.fillWidth: true
-                    text: "The standard LEZ wallet of this profile. Other LEZ apps, such as the "
-                        + "official LEZ Wallet, can open it too."
-                    color: root.secondary
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-                Repeater {
-                    model: root.importMode.length > 0 ? [] : root.sharedWallets
-                    delegate: walletCardDelegate
-                }
-                Text {
-                    objectName: "namedWalletsHeading"
-                    visible: root.namedWallets.length > 0
-                    Layout.fillWidth: true
-                    Layout.topMargin: root.sharedWallets.length > 0 ? 6 : 0
-                    text: "Field wallets · separate storage"
-                    color: root.primary
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    visible: root.namedWallets.length > 0
-                    Layout.fillWidth: true
-                    text: "Each is kept in its own folder managed by Field. Other apps do not "
-                        + "open it unless they are pointed at its files."
-                    color: root.secondary
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-                Repeater {
-                    model: root.importMode.length > 0 ? [] : root.namedWallets
-                    delegate: walletCardDelegate
-                }
-                Component {
-                    id: walletCardDelegate
-
-                    Rectangle {
-                        id: walletCard
-                        required property var modelData
-                        readonly property bool isCurrent:
-                            root.walletState === "open"
-                            && root.walletMatches(modelData)
-
-                        readonly property bool requiresRestart:
-                            root.walletState === "open"
-                            && !isCurrent
-
-                        property bool renaming: false
+                    OnboardingButton {
+                        visualRole: "primary"
+                        objectName: "recommendedWalletAction"
 
                         Layout.fillWidth: true
-                        Layout.preferredHeight: root.onboardingWalletCardHeight
+                        visible: root.discoveryReady
+                        enabled: !root.operationPending
+                        text: root.recommendedWallet
+                            ? "Unlock wallet"
+                            : root.recommendSharedCreation
+                                ? "Create a wallet"
+                                : "Choose wallet"
 
-                        radius: 14
-                        color: "#252B32"
-                        border.width: 1
-                        border.color: "#39434D"
+                        onClicked: {
+                            if (!root.discoveryReady || root.walletLifecycleLocked)
+                                return
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 12
+                            if (root.recommendedWallet)
+                                root.requestWalletOpen(root.recommendedWallet)
+                            else if (root.recommendSharedCreation)
+                                root.createKind = "choose"
+                            else
+                                root.existingWalletOptionsVisible = true
+                        }
+                    }
 
-                            Item {
-                                id: walletInfoArea
-                                // Labels only: no account address is shown or
-                                // copied here, for a locked wallet or any other.
-                                objectName: "walletInfo_" + (modelData.walletId || "")
+                    OnboardingButton {
+                        objectName: "landingSecondaryAction"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        visible: root.discoveryReady
+                        enabled: root.walletMutationAllowed
+                            && !root.operationPending
 
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
+                        text: root.recommendedWallet
+                            ? "Other wallets"
+                            : root.recommendSharedCreation
+                                ? "I already have a wallet"
+                                : "Create a wallet"
 
-                                HoverHandler {
-                                    id: walletInfoHover
-                                }
+                        onClicked: {
+                            if (!root.walletMutationAllowed
+                                    || root.operationPending)
+                                return
 
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    spacing: 4
+                            root.advancedCreateOptions = false
 
-                                    Item {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 22
+                            if (root.recommendedWallet
+                                    || root.recommendSharedCreation)
+                                root.existingWalletOptionsVisible = true
+                            else
+                                root.createKind = "choose"
+                        }
+                    }
 
-                                        Text {
-                                            id: walletNameText
-                                            objectName: "walletName_" + (modelData.walletId || "")
+                }
 
-                                            anchors.left: parent.left
-                                            anchors.verticalCenter:
-                                                parent.verticalCenter
 
-                                            text:
-                                                (modelData.name === "Default"
-                                                    ? "Default"
-                                                    : modelData.name)
-                                                + root.walletKindLabel(modelData)
-                                                + (modelData.recoveryPending === true
-                                                    ? "  ·  backup not confirmed" : "")
-                                                + root.restoreStateLabel(modelData.restoreState)
-                                                + (root.isPreferredWallet(modelData)
-                                                    ? "  ·  last opened here" : "")
+                ColumnLayout {
+                    objectName: "walletChooser"
+                    visible:
+                        root.discoveryReady
+                        && !root.onboardingLanding
+                        && root.chooserMode
+                        && root.hasSavedWallets
+                        && root.importMode.length === 0
+                        && !root.showKeycardConnect
+                        && !root.showCreateAnother
+                        && root.createKind.length === 0
 
-                                            visible: !walletCard.renaming
-                                            color: root.primary
-                                            font.pixelSize: 15
-                                            font.weight: Font.DemiBold
-                                        }
+                    Layout.fillWidth: true
+                    spacing: root.onboardingSectionGap
 
-                                        TextField {
-                                            id: renameField
+                    Text {
+                        visible:
+                            root.importMode.length === 0
+                        Layout.fillWidth: true
+                        text: "Your wallets"
+                        color: root.primary
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                    }
+                    ScrollView {
+                        id: walletChooserListScroll
 
-                                            visible: walletCard.renaming
+                        Layout.fillWidth: true
 
-                                            anchors.left: parent.left
-                                            anchors.verticalCenter:
-                                                parent.verticalCenter
+                        Layout.preferredHeight: Math.min(
+                            walletChooserListColumn.implicitHeight,
+                            Math.max(
+                                180,
+                                root.height
+                                    - 430
+                                    - root.onboardingFooterHeight))
 
-                                            width: Math.min(
-                                                260,
-                                                parent.width - 8)
+                        Layout.maximumHeight:
+                            Math.max(
+                                180,
+                                root.height
+                                    - 430
+                                    - root.onboardingFooterHeight)
 
-                                            height: 26
+                        clip: true
+                        contentWidth: availableWidth
 
-                                            color: root.primary
-                                            font.pixelSize: 14
+                        ScrollBar.horizontal.policy:
+                            ScrollBar.AlwaysOff
 
-                                            leftPadding: 8
-                                            rightPadding: 8
+                        ScrollBar.vertical.policy:
+                            ScrollBar.AsNeeded
 
-                                            placeholderText: "Display name"
-                                            placeholderTextColor:
-                                                root.secondary
+                        ColumnLayout {
+                            id: walletChooserListColumn
 
-                                            background: Rectangle {
-                                                radius: 7
-                                                color: "#171C22"
-                                                border.width: 1
-                                                border.color:
-                                                    renameField.activeFocus
-                                                        ? root.cyan
-                                                        : "#52616D"
-                                            }
+                            width:
+                                walletChooserListScroll.availableWidth
 
-                                            function commitRename() {
-                                                var value =
-                                                    text.trim()
+                            spacing:
+                                root.onboardingSectionGap
 
-                                                if (!value.length
-                                                        || !root.backend)
-                                                    return
+    Text {
+                        objectName: "sharedWalletsHeading"
+                        visible: root.sharedWallets.length > 0
+                        Layout.fillWidth: true
+                        text: "Shared LEZ wallet"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        visible: root.sharedWallets.length > 0
+                        Layout.fillWidth: true
+                        text: "The standard LEZ wallet of this profile. Other LEZ apps, such as the "
+                            + "official LEZ Wallet, can open it too."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: root.importMode.length > 0 ? [] : root.sharedWallets
+                        delegate: walletCardDelegate
+                    }
+                    Text {
+                        objectName: "namedWalletsHeading"
+                        visible: root.namedWallets.length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: root.sharedWallets.length > 0 ? 6 : 0
+                        text: "Field wallets · separate storage"
+                        color: root.primary
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        visible: root.namedWallets.length > 0
+                        Layout.fillWidth: true
+                        text: "Each is kept in its own folder managed by Field. Other apps do not "
+                            + "open it unless they are pointed at its files."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: root.importMode.length > 0 ? [] : root.namedWallets
+                        delegate: walletCardDelegate
+                    }
+                    Component {
+                        id: walletCardDelegate
 
-                                                root.backend.renameWallet(
-                                                    modelData.storagePath,
-                                                    value)
+                        Rectangle {
+                            id: walletCard
+                            required property var modelData
+                            readonly property bool isCurrent:
+                                root.walletState === "open"
+                                && root.walletMatches(modelData)
 
-                                                walletCard.renaming = false
-                                            }
+                            readonly property bool requiresRestart:
+                                root.walletState === "open"
+                                && !isCurrent
 
-                                            Keys.onPressed:
-                                                function(event) {
-                                                    if (event.key
-                                                            === Qt.Key_Return
-                                                            || event.key
-                                                            === Qt.Key_Enter) {
-                                                        commitRename()
-                                                        event.accepted = true
-                                                        return
-                                                    }
+                            property bool renaming: false
 
-                                                    if (event.key
-                                                            === Qt.Key_Escape) {
-                                                        walletCard.renaming =
-                                                            false
-                                                        event.accepted = true
-                                                    }
-                                                }
-                                        }
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.onboardingWalletCardHeight
 
-                                        Rectangle {
-                                            id: renameButton
+                            radius: 14
+                            color: fieldTheme.muted
+                            border.width: 1
+                            border.color: fieldTheme.borderStrong
 
-                                            anchors.left: walletNameText.right
-                                            anchors.leftMargin: 8
-                                            anchors.verticalCenter:
-                                                parent.verticalCenter
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 12
 
-                                            width: 80
-                                            height: 22
-                                            radius: 7
+                                Item {
+                                    id: walletInfoArea
+                                    objectName: "walletInfo_" + (modelData.walletId || "")
 
-                                            opacity:
-                                                walletInfoHover.hovered
-                                                && !walletCard.renaming
-                                                    ? 1
-                                                    : 0
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
 
-                                            enabled:
-                                                walletInfoHover.hovered
-                                                && !walletCard.renaming
+                                    HoverHandler {
+                                        id: walletInfoHover
+                                    }
 
-                                            color: renameMouse.containsMouse
-                                                ? "#303B44"
-                                                : "#29323A"
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: 4
 
-                                            border.width: 1
-                                            border.color:
-                                                renameMouse.containsMouse
-                                                    ? "#52616D"
-                                                    : "#3C4852"
-
-                                            Behavior on opacity {
-                                                NumberAnimation {
-                                                    duration: 100
-                                                }
-                                            }
+                                        Item {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 22
 
                                             Text {
-                                                anchors.centerIn: parent
-                                                text: "Edit name  ✎"
-                                                color: root.secondary
-                                                font.pixelSize: 11
-                                                font.weight: Font.Medium
+                                                id: walletNameText
+                                                objectName: "walletName_" + (modelData.walletId || "")
+
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter:
+                                                    parent.verticalCenter
+
+                                                text:
+                                                    (modelData.name === "Default"
+                                                        ? "Default"
+                                                        : modelData.name)
+                                                    + root.walletKindLabel(modelData)
+                                                    + (modelData.recoveryPending === true
+                                                        ? "  ·  backup not confirmed" : "")
+                                                    + root.restoreStateLabel(modelData.restoreState)
+
+                                                visible: !walletCard.renaming
+                                                color: root.primary
+                                                font.pixelSize: 15
+                                                font.weight: Font.DemiBold
                                             }
 
-                                            MouseArea {
-                                                id: renameMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape:
-                                                    Qt.PointingHandCursor
+                                            TextField {
+                                                id: renameField
 
-                                                onClicked: {
-                                                    renameField.text =
-                                                        modelData.name
-                                                        || modelData.walletId
-                                                        || ""
+                                                visible: walletCard.renaming
 
-                                                    walletCard.renaming = true
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter:
+                                                    parent.verticalCenter
 
-                                                    Qt.callLater(
-                                                        function() {
-                                                            renameField
-                                                                .forceActiveFocus()
-                                                            renameField
-                                                                .selectAll()
-                                                        })
+                                                width: Math.min(
+                                                    260,
+                                                    parent.width - 8)
+
+                                                height: 26
+
+                                                color: root.primary
+                                                font.pixelSize: 14
+
+                                                leftPadding: 8
+                                                rightPadding: 8
+
+                                                placeholderText: "Display name"
+                                                placeholderTextColor:
+                                                    root.secondary
+
+                                                background: Rectangle {
+                                                    radius: 7
+                                                    color: fieldTheme.inset
+                                                    border.width: 1
+                                                    border.color:
+                                                        renameField.activeFocus
+                                                            ? root.cyan
+                                                            : fieldTheme.disabled
+                                                }
+
+                                                function commitRename() {
+                                                    var value =
+                                                        text.trim()
+
+                                                    if (!value.length
+                                                            || !root.backend)
+                                                        return
+
+                                                    root.backend.renameWallet(
+                                                        modelData.storagePath,
+                                                        value)
+
+                                                    walletCard.renaming = false
+                                                }
+
+                                                Keys.onPressed:
+                                                    function(event) {
+                                                        if (event.key
+                                                                === Qt.Key_Return
+                                                                || event.key
+                                                                === Qt.Key_Enter) {
+                                                            commitRename()
+                                                            event.accepted = true
+                                                            return
+                                                        }
+
+                                                        if (event.key
+                                                                === Qt.Key_Escape) {
+                                                            walletCard.renaming =
+                                                                false
+                                                            event.accepted = true
+                                                        }
+                                                    }
+                                            }
+
+                                            Rectangle {
+                                                id: renameButton
+
+                                                anchors.left: walletNameText.right
+                                                anchors.leftMargin: 8
+                                                anchors.verticalCenter:
+                                                    parent.verticalCenter
+
+                                                width: 80
+                                                height: 22
+                                                radius: 7
+
+                                                opacity:
+                                                    walletInfoHover.hovered
+                                                    && !walletCard.renaming
+                                                        ? 1
+                                                        : 0
+
+                                                enabled:
+                                                    walletInfoHover.hovered
+                                                    && !walletCard.renaming
+
+                                                color: renameMouse.containsMouse
+                                                    ? fieldTheme.borderStrong
+                                                    : fieldTheme.hover
+
+                                                border.width: 1
+                                                border.color:
+                                                    renameMouse.containsMouse
+                                                        ? fieldTheme.disabled
+                                                        : fieldTheme.borderStrong
+
+                                                Behavior on opacity {
+                                                    NumberAnimation {
+                                                        duration: 100
+                                                    }
+                                                }
+
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "Edit name  ✎"
+                                                    color: fieldTheme.textSecondary
+                                                    font.pixelSize: 11
+                                                    font.weight: Font.Medium
+                                                }
+
+                                                MouseArea {
+                                                    id: renameMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape:
+                                                        Qt.PointingHandCursor
+
+                                                    onClicked: {
+                                                        renameField.text =
+                                                            modelData.name
+                                                            || modelData.walletId
+                                                            || ""
+
+                                                        walletCard.renaming = true
+
+                                                        Qt.callLater(
+                                                            function() {
+                                                                renameField
+                                                                    .forceActiveFocus()
+                                                                renameField
+                                                                    .selectAll()
+                                                            })
+                                                    }
                                                 }
                                             }
                                         }
+
+                                    }
+
+                                }
+
+                                Rectangle {
+                                    objectName: "walletOpen_" + (walletCard.modelData.walletId || "")
+                                    Layout.preferredWidth: 132
+                                    Layout.preferredHeight: 34
+
+                                    radius: 11
+                                    color:
+                                        walletCard.requiresRestart
+                                            ? fieldTheme.warningSoft
+                                            : fieldTheme.accentSoft
+                                    border.width: 1
+                                    border.color:
+                                        walletCard.requiresRestart
+                                            ? fieldTheme.warningBorder
+                                            : fieldTheme.accentBorder
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text:
+                                            walletCard.isCurrent
+                                                ? "Current"
+                                                : walletCard.requiresRestart
+                                                    ? "Restart required"
+                                                    : "Open"
+                                        color: root.primary
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    MouseArea {
+                                        cursorShape: Qt.PointingHandCursor
+                                        anchors.fill: parent
+
+                                        onClicked:
+                                            root.requestWalletOpen(
+                                                walletCard.modelData)
                                     }
                                 }
                             }
+                        }
+                    }
+                        }
+                    }
 
-                            Rectangle {
-                                objectName: "walletOpen_" + (walletCard.modelData.walletId || "")
-                                Layout.preferredWidth: 132
-                                Layout.preferredHeight: 34
 
-                                radius: 11
-                                color:
-                                    walletCard.requiresRestart
-                                        ? "#2b2418"
-                                        : "#16302b"
-                                border.width: 1
-                                border.color:
-                                    walletCard.requiresRestart
-                                        ? "#8a6a32"
-                                        : "#2d786b"
+
+
+                }
+
+                // ------------------------------------------------------
+                // First launch: the two creation types, explained before
+                // any password is asked for.
+                // ------------------------------------------------------
+
+                ColumnLayout {
+                    objectName: "createChoice"
+                    visible: root.showCreateChoice
+                    Layout.fillWidth: true
+                    spacing: root.onboardingSectionGap
+
+                    OnboardingBackButton {
+                        objectName: "createChoiceBack"
+                        visible: true
+                        onClicked: {
+                            root.resetCreateFlow()
+                        }
+                    }
+
+                    OnboardingButton {
+                        id: chooseSharedWalletControl
+                        objectName: "chooseSharedWallet"
+                        visualRole: "secondary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.max(82,
+                            contentItem.implicitHeight + 24)
+                        text: "Shared LEZ wallet"
+                        Accessible.name: text
+                        Accessible.description: "Recommended. One wallet per profile, shared across compatible Logos applications."
+                        visible: root.sharedCreationAllowed
+
+                        contentItem: RowLayout {
+                            spacing: 14
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
 
                                 Text {
-                                    anchors.centerIn: parent
-                                    text:
-                                        walletCard.isCurrent
-                                            ? "Current"
-                                            : walletCard.requiresRestart
-                                                ? "Restart required"
-                                                : "Open"
+                                    Layout.fillWidth: true
+                                    text: chooseSharedWalletControl.text
                                     color: root.primary
-                                    font.pixelSize: 13
+                                    font.pixelSize: 15
                                     font.weight: Font.DemiBold
+                                    wrapMode: Text.WordWrap
                                 }
 
-                                MouseArea {
-                                    cursorShape: Qt.PointingHandCursor
-                                    anchors.fill: parent
-
-                                    onClicked:
-                                        root.requestWalletOpen(
-                                            walletCard.modelData)
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: chooseSharedWalletControl.Accessible.description
+                                    color: fieldTheme.textSecondary
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
                                 }
                             }
+
+                            Text {
+                                text: "›"
+                                color: root.cyan
+                                font.pixelSize: 26
+                            }
                         }
-                    }
-                }
-                    }
-                }
 
-
-
-
-            }
-
-            // ------------------------------------------------------
-            // First launch: the two creation types, explained before
-            // any password is asked for.
-            // ------------------------------------------------------
-
-            ColumnLayout {
-                objectName: "createChoice"
-                visible: root.showCreateChoice
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Rectangle {
-                    objectName: "chooseSharedWallet"
-                    // Never offered over an incomplete or existing shared wallet.
-                    visible: root.sharedCreationAllowed
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: chooseSharedWalletColumn.implicitHeight + 28
-                    radius: 14
-                    color: "#252B32"
-                    border.width: 1
-                    border.color: "#39434D"
-
-                    ColumnLayout {
-                        id: chooseSharedWalletColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.margins: 14
-                        spacing: 4
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Shared LEZ wallet"
-                            color: root.primary
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Created in the standard LEZ wallet location of this profile. Other LEZ apps, including the official LEZ Wallet, can open the same wallet and accounts. A profile has one."
-                            color: root.secondary
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             root.advancedCreateOptions = false
+                            root.creationFromChoice = true
                             root.createKind = "shared"
                         }
                     }
-                }
 
-                Rectangle {
-                    objectName: "chooseNamedWallet"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: chooseNamedWalletColumn.implicitHeight + 28
-                    radius: 14
-                    color: "#252B32"
-                    border.width: 1
-                    border.color: "#39434D"
+                    OnboardingButton {
+                        id: chooseNamedWalletControl
+                        objectName: "chooseNamedWallet"
+                        visualRole: "secondary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.max(82,
+                            contentItem.implicitHeight + 24)
+                        text: "Separate Field wallet"
+                        Accessible.name: text
+                        Accessible.description: "Keep multiple named wallets in separate folders. Other apps need their file locations."
 
-                    ColumnLayout {
-                        id: chooseNamedWalletColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.margins: 14
-                        spacing: 4
+                        contentItem: RowLayout {
+                            spacing: 14
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Separate Field wallet"
-                            color: root.primary
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: chooseNamedWalletControl.text
+                                    color: root.primary
+                                    font.pixelSize: 15
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: chooseNamedWalletControl.Accessible.description
+                                    color: fieldTheme.textSecondary
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            Text {
+                                text: "›"
+                                color: root.cyan
+                                font.pixelSize: 26
+                            }
                         }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Created in its own named folder managed by Field. Other apps do not open it unless they are pointed at its files. You can keep several."
-                            color: root.secondary
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                        }
-                    }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             newWalletNameField.text = ""
                             newWalletPasswordField.text = ""
                             newWalletPasswordConfirmField.text = ""
                             newWalletSequencerField.text = ""
                             root.advancedCreateOptions = false
+                            root.creationFromChoice = true
                             root.createKind = "named"
                             root.showCreateAnother = true
                         }
                     }
+
                 }
 
-                Rectangle {
-                    objectName: "createChoiceBack"
-                    visible: root.hasSavedWallets
+                ColumnLayout {
+                    objectName: "sharedCreateForm"
+                    visible:
+                        root.sharedCreationAllowed
+                        && root.chooserMode
+                        && root.createKind === "shared"
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-                    radius: root.onboardingControlRadius
-                    color: "transparent"
-                    border.width: 1
-                    border.color: root.line
+                    spacing: root.onboardingSectionGap
+
+                    OnboardingBackButton {
+                        objectName: "sharedCreateBack"
+                        onClicked: {
+                            passwordField.text = ""
+                            sharedPasswordConfirmField.text = ""
+                            sequencerField.text = ""
+                            root.returnFromCreateForm()
+                        }
+                    }
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Back"
-                        color: root.secondary
-                        font.pixelSize: 14
+                        Layout.fillWidth: true
+                        text: "Create the shared LEZ wallet"
+                        color: root.primary
+                        font.pixelSize: 16
                         font.weight: Font.DemiBold
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.resetCreateFlow()
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Other LEZ apps in this profile, such as the official LEZ Wallet, "
+                            + "can open this wallet with the same password. Choose a strong one."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        objectName: "label_sharedWalletPassword"
+                        Layout.fillWidth: true
+                        visible: passwordField.visible
+                        text: "Wallet password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextField {
+                        id: passwordField
+                        objectName: "sharedWalletPassword"
+                        Accessible.name: "Wallet password"
+                        Layout.fillWidth: true
+                        placeholderText: "Wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 12
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
                         }
                     }
-                }
-            }
 
-            ColumnLayout {
-                objectName: "sharedCreateForm"
-                visible:
-                    root.setupState
-                    && root.createKind === "shared"
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "Create the shared LEZ wallet"
-                    color: root.primary
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "Other LEZ apps in this profile, such as the official LEZ Wallet, "
-                        + "can open this wallet with the same password. Choose a strong one."
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                TextField {
-                    id: passwordField
-                    objectName: "sharedWalletPassword"
-                    Layout.fillWidth: true
-                    placeholderText: "Wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 12
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
+                    Text {
+                        objectName: "label_sharedWalletPasswordConfirm"
+                        Layout.fillWidth: true
+                        visible: sharedPasswordConfirmField.visible
+                        text: "Confirm password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
                     }
-                }
 
-                TextField {
-                    id: sharedPasswordConfirmField
-                    objectName: "sharedWalletPasswordConfirm"
+                    TextField {
+                        id: sharedPasswordConfirmField
+                        objectName: "sharedWalletPasswordConfirm"
+                        Accessible.name: "Confirm password"
 
-                    Layout.fillWidth: true
-                    placeholderText: "Confirm wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
+                        Layout.fillWidth: true
+                        placeholderText: "Confirm wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
 
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color:
-                            sharedPasswordConfirmField.text.length > 0
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color:
+                                sharedPasswordConfirmField.text.length > 0
+                                && sharedPasswordConfirmField.text !== passwordField.text
+                                    ? fieldTheme.errorBorder
+                                    : root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "sharedWalletPasswordConfirmMismatch"
+                        visible: sharedPasswordConfirmField.text.length > 0
                             && sharedPasswordConfirmField.text !== passwordField.text
-                                ? "#7e4949"
-                                : root.line
+                        Layout.fillWidth: true
+                        text: "The passwords do not match."
+                        color: fieldTheme.error
+                        font.pixelSize: 12
                     }
-                }
 
-                Text {
-                    objectName: "sharedWalletPasswordConfirmMismatch"
-                    visible: sharedPasswordConfirmField.text.length > 0
-                        && sharedPasswordConfirmField.text !== passwordField.text
-                    Layout.fillWidth: true
-                    text: "The passwords do not match."
-                    color: "#e07a7a"
-                    font.pixelSize: 12
-                }
-
-                Text {
-                    objectName: "sharedAdvancedToggle"
-                    Layout.fillWidth: true
-                    text: root.advancedCreateOptions
-                        ? "Advanced options ▾"
-                        : "Advanced options ▸"
-                    color: root.secondary
-                    font.pixelSize: 12
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                    OnboardingButton {
+                        objectName: "sharedAdvancedToggle"
+                        Layout.fillWidth: true
+                        text: root.advancedCreateOptions
+                            ? "Advanced options ▾"
+                            : "Advanced options ▸"
                         onClicked: {
                             // Collapsing discards a custom sequencer so no
                             // hidden value is used.
@@ -3370,60 +4316,44 @@ Text {
                             root.advancedCreateOptions = !root.advancedCreateOptions
                         }
                     }
-                }
-
-                TextField {
-                    id: sequencerField
-                    objectName: "sharedWalletSequencer"
-                    visible: root.advancedCreateOptions
-
-                    Layout.fillWidth: true
-                    placeholderText:
-                        "Sequencer URL (blank = Logos testnet)"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 12
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
-                    }
-                }
-
-                Rectangle {
-                    objectName: "createSharedWalletButton"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-                    radius: 13
-
-                    color:
-                        root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
-                            ? "#16302b"
-                            : "#171c22"
-
-                    border.width: 1
-
-                    border.color:
-                        root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
-                            ? "#2d786b"
-                            : root.line
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Create wallet"
-                        color:
-                            root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
-                                ? root.primary
-                                : root.secondary
-                        font.pixelSize: 15
-                        font.weight: Font.DemiBold
+                        objectName: "label_sharedWalletSequencer"
+                        Layout.fillWidth: true
+                        visible: sequencerField.visible
+                        text: "Sequencer URL (optional)"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
                     }
 
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-                        enabled: root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
+                    TextField {
+                        id: sequencerField
+                        objectName: "sharedWalletSequencer"
+                        Accessible.name: "Sequencer URL (optional)"
+                        visible: root.advancedCreateOptions
 
+                        Layout.fillWidth: true
+                        placeholderText:
+                            "Sequencer URL (blank = Logos testnet)"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 12
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
+
+                    OnboardingButton {
+                        visualRole: "primary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        objectName: "createSharedWalletButton"
+                        text: "Create wallet"
+                        enabled: root.sharedCreationAllowed && root.passwordsMatch(passwordField.text, sharedPasswordConfirmField.text)
                         onClicked: {
                             if (!root.backend)
                                 return
@@ -3438,6 +4368,10 @@ Text {
                             root.runOperation(
                                 "Creating the shared LEZ wallet…",
                                 function() {
+                                    if (!root.backend || !root.sharedCreationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.createWallet(
                                         password,
                                         sequencer)
@@ -3446,122 +4380,82 @@ Text {
                                 + "Your recovery phrase is shown next.")
                         }
                     }
+
                 }
 
-                Rectangle {
-                    objectName: "sharedCreateBack"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-                    radius: root.onboardingControlRadius
-                    color: "transparent"
-                    border.width: 1
-                    border.color: root.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Back"
-                        color: root.secondary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            passwordField.text = ""
-                            sharedPasswordConfirmField.text = ""
-                            sequencerField.text = ""
-                            root.resetCreateFlow()
-                            if (root.hasSavedWallets && root.sharedCreationAllowed)
-                                root.createKind = "choose"
-                        }
-                    }
-                }
-            }
-
-            // ------------------------------------------------------
-            // Create another named wallet
-            // ------------------------------------------------------
-
-            Text {
-                // Why a wallet cannot be created right now: discovery failed
-                // or is pending, or the shared wallet is incomplete. Shown
-                // with or without wallets in the list.
-                objectName: "walletDiscoveryNotice"
-                visible:
-                    root.chooserMode
-                    && root.walletDiscoveryNotice.length > 0
-                    && !root.showCreateAnother
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-                Layout.fillWidth: true
-                text: root.walletDiscoveryNotice
-                color: root.secondary
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Text {
-                objectName: "walletHomeNotice"
-                visible:
-                    root.chooserMode
-                    && root.walletHomeNotice.length > 0
-                    && !root.showCreateAnother
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-
-                Layout.fillWidth: true
-
-                text: root.walletHomeNotice
-                color: "#d9b36c"
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Rectangle {
-                id: namedWalletCreateButton
-                objectName: "homeCreateWalletButton"
-                opacity: root.walletLifecycleLocked ? 0.4 : 1
-
-                visible:
-                    root.chooserMode
-                    && root.hasSavedWallets
-                    && !root.showCreateAnother
-                    && root.createKind.length === 0
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-
-                Layout.fillWidth: true
-                Layout.preferredHeight:
-                    root.onboardingControlHeight
-
-                radius: root.onboardingControlRadius
-                color: root.panel
-                border.width: 1
-                border.color: root.line
+                // ------------------------------------------------------
+                // Create another named wallet
+                // ------------------------------------------------------
 
                 Text {
-                    anchors.centerIn: parent
-                    text: "+ Create wallet"
-                    color: root.primary
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
+                    objectName: "walletSwitchExplanation"
+                    visible: root.walletLifecycleLocked
+                        && root.walletHomeVisible
+                    Layout.fillWidth: true
+                    text: root.walletHomeNotice.length > 0
+                        ? root.walletHomeNotice
+                        : root.walletSwitchExplanation
+                    color: fieldTheme.warning
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
                 }
 
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
+                OnboardingButton {
+                    objectName: "returnToActiveWalletButton"
+                    Layout.fillWidth: true
+                    visible: root.walletLifecycleLocked
+                        && root.walletHomeVisible
+                    enabled: visible && !root.operationPending
+                    text: "Return to wallet"
+                    onClicked: {
+                        root.walletHomeNotice = ""
+                        root.walletHomeVisible = false
+                    }
+                }
 
+                Text {
+                    objectName: "walletHomeNotice"
+                    visible:
+                        root.chooserMode
+                        && !root.walletLifecycleLocked
+                        && root.walletHomeNotice.length > 0
+                        && !root.showCreateAnother
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+
+                    Layout.fillWidth: true
+
+                    text: root.walletHomeNotice
+                    color: fieldTheme.warning
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                OnboardingButton {
+                    visualRole: "secondary"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.onboardingControlHeight
+                    id: namedWalletCreateButton
+                    objectName: "homeCreateWalletButton"
+                    enabled: root.walletMutationAllowed
+                             && !root.onboardingLanding
+
+                    visible:
+                        root.chooserMode
+                        && !root.walletLifecycleLocked
+                        && !root.onboardingLanding
+                        && root.discoveryReady
+                        && root.hasSavedWallets
+                        && !root.showCreateAnother
+                        && root.createKind.length === 0
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+                    text: "+ Create wallet"
                     onClicked: {
                         if (root.walletLifecycleLocked) {
                             root.walletHomeNotice = root.walletRestartNotice
-                            return
-                        }
-                        if (!root.discoveryReady) {
-                            root.walletHomeNotice = root.walletDiscoveryNotice
                             return
                         }
                         newWalletNameField.text = ""
@@ -3569,8 +4463,7 @@ Text {
                         newWalletPasswordConfirmField.text = ""
                         newWalletSequencerField.text = ""
                         root.advancedCreateOptions = false
-                        // Without a shared LEZ wallet yet (also in a profile
-                        // that so far has only named wallets), offer both types.
+                        // Without a shared LEZ wallet yet, offer both types.
                         if (root.sharedCreationAllowed) {
                             root.createKind = "choose"
                             return
@@ -3579,121 +4472,157 @@ Text {
                         root.showCreateAnother = true
                     }
                 }
-            }
 
-            ColumnLayout {
-                objectName: "namedCreateForm"
-                visible:
-                    root.chooserMode
-                    && root.showCreateAnother
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "Create a separate Field wallet"
-                    color: root.primary
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "Kept in its own named folder managed by Field. Use letters, digits, "
-                        + "- or _ for the name."
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                TextField {
-                    id: newWalletNameField
-                    objectName: "newWalletName"
+                ColumnLayout {
+                    objectName: "namedCreateForm"
+                    visible:
+                        root.chooserMode
+                        && root.showCreateAnother
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
 
                     Layout.fillWidth: true
-                    placeholderText: "Wallet name, e.g. switchtest"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
+                    spacing: root.onboardingSectionGap
 
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-
-                        border.color:
-                            newWalletNameField.text.length === 0
-                            || root.validWalletName(
-                                newWalletNameField.text.trim())
-                                ? root.line
-                                : "#7e4949"
+                    OnboardingBackButton {
+                        onClicked: {
+                            newWalletNameField.text = ""
+                            newWalletPasswordField.text = ""
+                            newWalletPasswordConfirmField.text = ""
+                            newWalletSequencerField.text = ""
+                            root.returnFromCreateForm()
+                        }
                     }
-                }
 
-                TextField {
-                    id: newWalletPasswordField
-                    objectName: "newWalletPassword"
-
-                    Layout.fillWidth: true
-                    placeholderText: "Wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Create a separate Field wallet"
+                        color: root.primary
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
                     }
-                }
 
-                TextField {
-                    id: newWalletPasswordConfirmField
-                    objectName: "newWalletPasswordConfirm"
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Kept in its own named folder managed by Field. Use letters, digits, "
+                            + "- or _ for the name."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
 
-                    Layout.fillWidth: true
-                    placeholderText: "Confirm wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
+                    Text {
+                        objectName: "label_newWalletName"
+                        Layout.fillWidth: true
+                        visible: newWalletNameField.visible
+                        text: "Wallet name"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
 
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color:
-                            newWalletPasswordConfirmField.text.length > 0
+                    TextField {
+                        id: newWalletNameField
+                        objectName: "newWalletName"
+                        Accessible.name: "Wallet name"
+
+                        Layout.fillWidth: true
+                        placeholderText: "Wallet name, e.g. switchtest"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+
+                            border.color:
+                                newWalletNameField.text.length === 0
+                                || root.validWalletName(
+                                    newWalletNameField.text.trim())
+                                    ? root.line
+                                    : fieldTheme.errorBorder
+                        }
+                    }
+
+                    Text {
+                        objectName: "label_newWalletPassword"
+                        Layout.fillWidth: true
+                        visible: newWalletPasswordField.visible
+                        text: "Wallet password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextField {
+                        id: newWalletPasswordField
+                        objectName: "newWalletPassword"
+                        Accessible.name: "Wallet password"
+
+                        Layout.fillWidth: true
+                        placeholderText: "Wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "label_newWalletPasswordConfirm"
+                        Layout.fillWidth: true
+                        visible: newWalletPasswordConfirmField.visible
+                        text: "Confirm password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextField {
+                        id: newWalletPasswordConfirmField
+                        objectName: "newWalletPasswordConfirm"
+                        Accessible.name: "Confirm password"
+
+                        Layout.fillWidth: true
+                        placeholderText: "Confirm wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color:
+                                newWalletPasswordConfirmField.text.length > 0
+                                && newWalletPasswordConfirmField.text !== newWalletPasswordField.text
+                                    ? fieldTheme.errorBorder
+                                    : root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "newWalletPasswordConfirmMismatch"
+                        visible: newWalletPasswordConfirmField.text.length > 0
                             && newWalletPasswordConfirmField.text !== newWalletPasswordField.text
-                                ? "#7e4949"
-                                : root.line
+                        Layout.fillWidth: true
+                        text: "The passwords do not match."
+                        color: fieldTheme.error
+                        font.pixelSize: 12
                     }
-                }
 
-                Text {
-                    objectName: "newWalletPasswordConfirmMismatch"
-                    visible: newWalletPasswordConfirmField.text.length > 0
-                        && newWalletPasswordConfirmField.text !== newWalletPasswordField.text
-                    Layout.fillWidth: true
-                    text: "The passwords do not match."
-                    color: "#e07a7a"
-                    font.pixelSize: 12
-                }
-
-                Text {
-                    objectName: "namedAdvancedToggle"
-                    Layout.fillWidth: true
-                    text: root.advancedCreateOptions
-                        ? "Advanced options ▾"
-                        : "Advanced options ▸"
-                    color: root.secondary
-                    font.pixelSize: 12
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                    OnboardingButton {
+                        objectName: "namedAdvancedToggle"
+                        Layout.fillWidth: true
+                        text: root.advancedCreateOptions
+                            ? "Advanced options ▾"
+                            : "Advanced options ▸"
                         onClicked: {
                             // Collapsing discards a custom sequencer so no
                             // hidden value is used.
@@ -3702,81 +4631,55 @@ Text {
                             root.advancedCreateOptions = !root.advancedCreateOptions
                         }
                     }
-                }
-
-                TextField {
-                    id: newWalletSequencerField
-                    objectName: "newWalletSequencer"
-                    visible: root.advancedCreateOptions
-
-                    Layout.fillWidth: true
-                    placeholderText:
-                        "Sequencer URL (blank = Logos testnet)"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
-                    }
-                }
-
-                Rectangle {
-                    id: createNamedWalletButton
-                    objectName: "createNamedWalletButton"
-
-                    property bool canCreate:
-                        root.backend
-                        && root.validWalletName(
-                            newWalletNameField.text.trim())
-                        && root.passwordsMatch(newWalletPasswordField.text,
-                                               newWalletPasswordConfirmField.text)
-                        && !root.backend.walletBusy
-                        && !root.backend.walletSwitchBusy
-
-                    Layout.fillWidth: true
-                    Layout.preferredHeight:
-                        root.onboardingControlHeight
-
-                    radius: root.onboardingControlRadius
-
-                    color:
-                        canCreate
-                            ? "#16302b"
-                            : "#171c22"
-
-                    border.width: 1
-
-                    border.color:
-                        canCreate
-                            ? "#2d786b"
-                            : root.line
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Create wallet"
-
-                        color:
-                            createNamedWalletButton.canCreate
-                                ? root.primary
-                                : root.secondary
-
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                        objectName: "label_newWalletSequencer"
+                        Layout.fillWidth: true
+                        visible: newWalletSequencerField.visible
+                        text: "Sequencer URL (optional)"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled:
-                            createNamedWalletButton.canCreate
+                    TextField {
+                        id: newWalletSequencerField
+                        objectName: "newWalletSequencer"
+                        Accessible.name: "Sequencer URL (optional)"
+                        visible: root.advancedCreateOptions
 
-                        cursorShape:
-                            createNamedWalletButton.canCreate
-                                ? Qt.PointingHandCursor
-                                : Qt.ArrowCursor
+                        Layout.fillWidth: true
+                        placeholderText:
+                            "Sequencer URL (blank = Logos testnet)"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
 
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
+
+                    OnboardingButton {
+                        visualRole: "primary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        id: createNamedWalletButton
+                        objectName: "createNamedWalletButton"
+
+                        property bool canCreate:
+                            root.backend
+                            && root.validWalletName(
+                                newWalletNameField.text.trim())
+                            && root.passwordsMatch(newWalletPasswordField.text,
+                                                   newWalletPasswordConfirmField.text)
+                            && !root.backend.walletBusy
+                            && !root.backend.walletSwitchBusy
+
+                        text: "Create wallet"
+                        enabled: root.walletMutationAllowed && canCreate
                         onClicked: {
                             // Copy, then clear the password before the
                             // translucent overlay draws and while creation runs.
@@ -3789,6 +4692,10 @@ Text {
                             root.runOperation(
                                 "Creating separate wallet " + walletName + "…",
                                 function() {
+                                    if (!root.backend || !root.walletMutationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.createNamedWallet(
                                         walletName,
                                         password,
@@ -3798,194 +4705,24 @@ Text {
                                 + "Your recovery phrase is shown next.")
                         }
                     }
+
                 }
 
+                // Connected Keycard hardware account.
+                // Kept separate from saved software wallets.
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight:
-                        root.onboardingControlHeight
+                    visible: root.walletHomeMode
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+                        && !!root.backend
+                        && root.backend.keycardAccountId.length === 64
 
-                    radius: root.onboardingControlRadius
-                    color: "transparent"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.onboardingWalletCardHeight
+                    radius: 14
+                    color: fieldTheme.notificationSoft
                     border.width: 1
-                    border.color: root.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        color: root.secondary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-
-                        onClicked: {
-                            newWalletNameField.text = ""
-                            newWalletPasswordField.text = ""
-                            newWalletPasswordConfirmField.text = ""
-                            newWalletSequencerField.text = ""
-                            root.resetCreateFlow()
-                        }
-                    }
-                }
-            }
-
-            // Connected Keycard hardware account.
-            // Kept separate from saved software wallets.
-            Rectangle {
-                visible: root.walletHomeMode
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-                    && !!root.backend
-                    && root.backend.keycardAccountId.length === 64
-
-                Layout.fillWidth: true
-                Layout.preferredHeight: root.onboardingWalletCardHeight
-                radius: 14
-                color: "#30231D"
-                border.width: 1
-                border.color: "#ED6E2D"
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 12
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        Text {
-                            text: "KEYCARD 4.0"
-                            color: "#FF995C"
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
-                        }
-
-                        Text {
-                            text: "Hardware account · "
-                                + root.shortAccount(
-                                    root.backend
-                                        ? root.backend.keycardAccountId
-                                        : "")
-                            color: root.secondary
-                            font.family: "Monospace"
-                            font.pixelSize: 12
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.preferredWidth: 100
-                        Layout.preferredHeight: 36
-                        radius: 10
-                        color: "#ED6E2D"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Open"
-                            color: "#fff8f4"
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.showKeycardDetails = true
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ------------------------------------------------------
-            // Keycard hardware wallet
-            // ------------------------------------------------------
-
-            Rectangle {
-                objectName: "keycardConnectButton"
-                visible:
-                    root.keycardActionsEnabled
-                    && !root.showKeycardConnect
-                    && root.importMode.length === 0
-                    && !root.showCreateAnother
-                    && root.createKind.length === 0
-                    && root.walletState !== "loading"
-                    && root.walletState !== "error"
-
-                Layout.fillWidth: true
-                Layout.preferredHeight:
-                    root.onboardingControlHeight
-
-                radius: root.onboardingControlRadius
-                color: "#ED6E2D"
-                border.width: 0
-
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 8
-
-                    Text {
-                        text: "Connect Keycard Card"
-                        color: "#fff8f4"
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    Text {
-                        text: "USB reader"
-                        color: "#fff8f4"
-                        opacity: 0.82
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                    }
-                }
-
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-
-                    onClicked: {
-                        keycardPinField.text = ""
-                        root.showKeycardConnect = true
-
-                        if (root.backend)
-                            root.backend.refreshKeycard()
-                    }
-                }
-            }
-
-            ColumnLayout {
-                visible: root.showKeycardConnect
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Text {
-                    Layout.fillWidth: true
-                    text:
-                        "Insert your Keycard Card 4.0 into a compatible "
-                        + "USB smart-card reader. Keep the card inserted "
-                        + "while Field communicates with it."
-                    color: root.secondary
-                    font.pixelSize: 13
-                    wrapMode: Text.WordWrap
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight:
-                        root.onboardingChoiceCardHeight
-
-                    radius: root.onboardingCardRadius
-                    color: root.panel
-                    border.width: 1
-                    border.color:
-                        backend && backend.keycardAvailable
-                            ? root.cyan
-                            : root.line
+                    border.color: fieldTheme.notification
 
                     RowLayout {
                         anchors.fill: parent
@@ -3994,272 +4731,400 @@ Text {
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 4
+                            spacing: 5
 
                             Text {
-                                text: "Keycard Card 4.0"
-                                color: root.primary
-                                font.pixelSize: 14
+                                text: "KEYCARD 4.0"
+                                color: fieldTheme.notification
+                                font.pixelSize: 15
                                 font.weight: Font.DemiBold
                             }
 
                             Text {
-                                text:
-                                    backend && backend.keycardBusy
-                                        ? "Checking USB smart-card reader…"
-                                        : backend && backend.keycardAvailable
-                                            ? "Compatible card detected"
-                                            : "No compatible card detected"
-                                color:
-                                    backend && backend.keycardAvailable
-                                        ? root.cyan
-                                        : root.secondary
+                                text: "Hardware account · "
+                                    + root.shortAccount(
+                                        root.backend
+                                            ? root.publicAddress(root.backend.keycardAccountId)
+                                            : "")
+                                color: fieldTheme.textSecondary
+                                font.family: "Monospace"
                                 font.pixelSize: 12
                             }
                         }
 
-                        Text {
-                            text:
-                                backend && backend.keycardAvailable
-                                    ? "Ready"
-                                    : "Refresh"
-                            color: root.cyan
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
+                        Rectangle {
+                            Layout.preferredWidth: 100
+                            Layout.preferredHeight: 36
+                            radius: 10
+                            color: fieldTheme.notification
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Open"
+                                color: fieldTheme.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.showKeycardDetails = true
+                                }
+                            }
                         }
-
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled:
-                            root.backend
-                            && !root.backend.keycardBusy
-                        cursorShape:
-                            enabled
-                                ? Qt.PointingHandCursor
-                                : Qt.ArrowCursor
-
-                        onClicked:
-                            root.backend.refreshKeycard()
                     }
                 }
 
-                TextField {
-                    id: keycardPinField
-
-                    Layout.fillWidth: true
-                    placeholderText: "Keycard PIN"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    enabled:
-                        backend
-                        && backend.keycardAvailable
-                        && !backend.keycardBusy
-
-                    background: Rectangle {
-                        radius: root.onboardingControlRadius
-                        color: root.panel
-                        border.width: 1
-                        border.color:
-                            keycardPinField.activeFocus
-                                ? root.cyan
-                                : root.line
-                    }
-
-                    Keys.onReturnPressed: {
-                        if (!root.backend
-                                || !root.backend.keycardAvailable
-                                || root.backend.keycardBusy
-                                || keycardPinField.text.length === 0) {
-                            return
-                        }
-
-                        var pin = keycardPinField.text
-                        keycardPinField.text = ""
-                        root.backend.connectKeycard(pin)
-                        pin = ""
-                    }
-                }
+                // ------------------------------------------------------
+                // Keycard hardware wallet
+                // ------------------------------------------------------
 
                 Rectangle {
+                    objectName: "keycardConnectButton"
+                    visible:
+                        root.keycardActionsEnabled
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+                        && !root.showCreateAnother
+                        && root.createKind.length === 0
+                        && root.walletState !== "loading"
+                        && root.walletState !== "error"
+
                     Layout.fillWidth: true
                     Layout.preferredHeight:
                         root.onboardingControlHeight
 
                     radius: root.onboardingControlRadius
+                    color: fieldTheme.notification
+                    border.width: 0
 
-                    readonly property bool canConnect:
-                        backend
-                        && backend.keycardAvailable
-                        && !backend.keycardBusy
-                        && keycardPinField.text.length > 0
-
-                    color:
-                        canConnect
-                            ? "#ED6E2D"
-                            : "#171c22"
-
-                    border.width:
-                        canConnect ? 0 : 1
-
-                    border.color: root.line
-
-                    Text {
+                    Row {
                         anchors.centerIn: parent
+                        spacing: 8
 
-                        text:
-                            backend && backend.keycardBusy
-                                ? "Connecting…"
-                                : "Connect Keycard Card"
+                        Text {
+                            text: "Connect Keycard Card"
+                            color: fieldTheme.text
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
 
-                        color:
-                            parent.canConnect
-                                ? "#fff8f4"
-                                : root.secondary
-
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                        Text {
+                            text: "USB reader"
+                            color: fieldTheme.text
+                            opacity: 0.82
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
                     }
 
                     MouseArea {
-                        anchors.fill: parent
-                        enabled: parent.canConnect
-
-                        cursorShape:
-                            enabled
-                                ? Qt.PointingHandCursor
-                                : Qt.ArrowCursor
+                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
 
                         onClicked: {
+                            keycardPinField.text = ""
+                            root.showKeycardConnect = true
+
+                            if (root.backend)
+                                root.backend.refreshKeycard()
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: root.showKeycardConnect
+                    Layout.fillWidth: true
+                    spacing: root.onboardingSectionGap
+
+                    Text {
+                        Layout.fillWidth: true
+                        text:
+                            "Insert your Keycard Card 4.0 into a compatible "
+                            + "USB smart-card reader. Keep the card inserted "
+                            + "while Field communicates with it."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 13
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight:
+                            root.onboardingChoiceCardHeight
+
+                        radius: root.onboardingCardRadius
+                        color: root.panel
+                        border.width: 1
+                        border.color:
+                            backend && backend.keycardAvailable
+                                ? root.cyan
+                                : root.line
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 12
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Text {
+                                    text: "Keycard Card 4.0"
+                                    color: root.primary
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Text {
+                                    text:
+                                        backend && backend.keycardBusy
+                                            ? "Checking USB smart-card reader…"
+                                            : backend && backend.keycardAvailable
+                                                ? "Compatible card detected"
+                                                : "No compatible card detected"
+                                    color:
+                                        backend && backend.keycardAvailable
+                                            ? root.cyan
+                                            : root.secondary
+                                    font.pixelSize: 12
+                                }
+                            }
+
+                            Text {
+                                text:
+                                    backend && backend.keycardAvailable
+                                        ? "Ready"
+                                        : "Refresh"
+                                color: root.cyan
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled:
+                                root.backend
+                                && !root.backend.keycardBusy
+                            cursorShape:
+                                enabled
+                                    ? Qt.PointingHandCursor
+                                    : Qt.ArrowCursor
+
+                            onClicked:
+                                root.backend.refreshKeycard()
+                        }
+                    }
+
+                    TextField {
+                        id: keycardPinField
+
+                        Layout.fillWidth: true
+                        placeholderText: "Keycard PIN"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        enabled:
+                            backend
+                            && backend.keycardAvailable
+                            && !backend.keycardBusy
+
+                        background: Rectangle {
+                            radius: root.onboardingControlRadius
+                            color: root.panel
+                            border.width: 1
+                            border.color:
+                                keycardPinField.activeFocus
+                                    ? root.cyan
+                                    : root.line
+                        }
+
+                        Keys.onReturnPressed: {
+                            if (!root.backend
+                                    || !root.backend.keycardAvailable
+                                    || root.backend.keycardBusy
+                                    || keycardPinField.text.length === 0) {
+                                return
+                            }
+
                             var pin = keycardPinField.text
                             keycardPinField.text = ""
                             root.backend.connectKeycard(pin)
                             pin = ""
                         }
                     }
-                }
 
-                Text {
-                    Layout.fillWidth: true
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight:
+                            root.onboardingControlHeight
 
-                    visible:
-                        backend
-                        && backend.keycardAccountId.length > 0
+                        radius: root.onboardingControlRadius
 
-                    // backend is null while the replica attaches or detaches.
-                    text:
-                        backend
-                            ? "Connected hardware account · "
-                              + root.shortAccount(backend.keycardAccountId)
-                            : ""
+                        readonly property bool canConnect:
+                            backend
+                            && backend.keycardAvailable
+                            && !backend.keycardBusy
+                            && keycardPinField.text.length > 0
 
-                    color: root.cyan
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                }
+                        color:
+                            canConnect
+                                ? fieldTheme.notification
+                                : fieldTheme.inset
 
-                Text {
-                    Layout.fillWidth: true
+                        border.width:
+                            canConnect ? 0 : 1
 
-                    visible:
-                        backend
-                        && backend.keycardError.length > 0
+                        border.color: root.line
 
-                    text:
-                        backend
-                            ? backend.keycardError
-                            : ""
+                        Text {
+                            anchors.centerIn: parent
 
-                    color: "#d9b36c"
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
+                            text:
+                                backend && backend.keycardBusy
+                                    ? "Connecting…"
+                                    : "Connect Keycard Card"
 
-                Text {
-                    Layout.fillWidth: true
+                            color:
+                                parent.canConnect
+                                    ? fieldTheme.text
+                                    : root.secondary
 
-                    text:
-                        "The Keycard stays the signing device. "
-                        + "Field only derives the public LEE account; "
-                        + "no Keycard secret key is imported."
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
 
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: parent.canConnect
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight:
-                        root.onboardingControlHeight
+                            cursorShape:
+                                enabled
+                                    ? Qt.PointingHandCursor
+                                    : Qt.ArrowCursor
 
-                    radius: root.onboardingControlRadius
-                    color: "transparent"
-                    border.width: 1
-                    border.color: root.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        color: root.secondary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                            onClicked: {
+                                var pin = keycardPinField.text
+                                keycardPinField.text = ""
+                                root.backend.connectKeycard(pin)
+                                pin = ""
+                            }
+                        }
                     }
 
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor
-                        anchors.fill: parent
+                    Text {
+                        Layout.fillWidth: true
 
-                        onClicked: {
-                            keycardPinField.text = ""
-                            root.showKeycardConnect = false
+                        visible:
+                            backend
+                            && backend.keycardAccountId.length > 0
+
+                        // backend is null while the replica attaches or detaches.
+                        text:
+                            backend
+                                ? "Connected hardware account · "
+                                  + root.shortAccount(root.publicAddress(backend.keycardAccountId))
+                                : ""
+
+                        color: root.cyan
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+
+                        visible:
+                            backend
+                            && backend.keycardError.length > 0
+
+                        text:
+                            backend
+                                ? backend.keycardError
+                                : ""
+
+                        color: fieldTheme.warning
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+
+                        text:
+                            "The Keycard stays the signing device. "
+                            + "Field only derives the public LEE account; "
+                            + "no Keycard secret key is imported."
+
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight:
+                            root.onboardingControlHeight
+
+                        radius: root.onboardingControlRadius
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.line
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Cancel"
+                            color: fieldTheme.textSecondary
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            cursorShape: Qt.PointingHandCursor
+                            anchors.fill: parent
+
+                            onClicked: {
+                                keycardPinField.text = ""
+                                root.showKeycardConnect = false
+                            }
                         }
                     }
                 }
-            }
 
-            // ------------------------------------------------------
-            // Existing wallets: opening files and restoring from a
-            // recovery phrase are separate actions.
-            // ------------------------------------------------------
+                // ------------------------------------------------------
+                // Existing wallets: opening files and restoring from a
+                // recovery phrase are separate actions.
+                // ------------------------------------------------------
 
-            RowLayout {
-                objectName: "homeImportActions"
-                visible:
-                    !root.showKeycardConnect
-                    && root.importMode.length === 0
-                    && !root.showCreateAnother
-                    && (root.createKind.length === 0 || root.createKind === "choose")
-                    && root.walletState !== "loading"
-                    && root.walletState !== "error"
-                Layout.fillWidth: true
-                spacing: 10
+                ColumnLayout {
+                    objectName: "homeImportActions"
+                    visible: root.chooserMode
+                        && root.existingWalletOptionsVisible
+                        && root.walletMutationAllowed
+                        && !root.showKeycardConnect
+                        && root.importMode.length === 0
+                        && !root.showCreateAnother
+                        && root.createKind.length === 0
+                        && root.walletState !== "loading"
+                        && root.walletState !== "error"
 
-                Rectangle {
-                    objectName: "homeOpenFilesButton"
-                    opacity: root.walletLifecycleLocked ? 0.4 : 1
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-                    radius: 13
-                    color: root.panel
-                    border.width: 1
-                    border.color: root.line
+                    spacing: 10
 
-                    Text {
-                        anchors.centerIn: parent
+                    OnboardingButton {
+                        visualRole: "secondary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        objectName: "homeOpenFilesButton"
+                        enabled: root.walletMutationAllowed
                         text: "Open wallet files"
-                        color: root.primary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
                         onClicked: {
                             if (root.walletLifecycleLocked) {
                                 root.walletHomeNotice = root.walletRestartNotice
@@ -4269,28 +5134,14 @@ Text {
                             root.importMode = "files"
                         }
                     }
-                }
 
-                Rectangle {
-                    objectName: "homeRestorePhraseButton"
-                    opacity: root.walletLifecycleLocked ? 0.4 : 1
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-                    radius: 13
-                    color: root.panel
-                    border.width: 1
-                    border.color: root.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Restore from recovery phrase"
-                        color: root.primary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
+                    OnboardingButton {
+                        visualRole: "secondary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        objectName: "homeRestorePhraseButton"
+                        enabled: root.walletMutationAllowed
+                        text: "Recover from recovery phrase"
                         onClicked: {
                             if (root.walletLifecycleLocked) {
                                 root.walletHomeNotice = root.walletRestartNotice
@@ -4301,201 +5152,226 @@ Text {
                         }
                     }
                 }
-            }
 
-            // ------------------------------------------------------
-            // Seed phrase import
-            // ------------------------------------------------------
+                // ------------------------------------------------------
+                // Seed phrase import
+                // ------------------------------------------------------
 
-            ColumnLayout {
-                visible: root.importMode === "seed"
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Text {
+                ColumnLayout {
+                    visible: root.importMode === "seed"
                     Layout.fillWidth: true
-                    text: "Restoring creates a new separate Field wallet from your recovery "
-                        + "phrase and scans the chain for its accounts. To use wallet files "
-                        + "that already exist, choose Open wallet files instead."
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-                TextField {
-                    id: seedWalletNameField
-                    objectName: "seedWalletName"
-                    Layout.fillWidth: true
-                    placeholderText: "Wallet name"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
+                    spacing: root.onboardingSectionGap
 
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
+                    OnboardingBackButton {
+                        objectName: "seedImportBack"
+                        onClicked: {
+                            seedWalletNameField.text = ""
+                            seedPhraseField.text = ""
+                            seedPasswordField.text = ""
+                            seedPasswordConfirmField.text = ""
+                            seedSequencerField.text = ""
+                            root.importMode = ""
+                        }
                     }
-                }
 
-                TextArea {
-                    id: seedPhraseField
-                    objectName: "seedPhrase"
-
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 90
-
-                    placeholderText: "Recovery phrase"
-                    wrapMode: TextEdit.Wrap
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Restoring creates a new separate Field wallet from your recovery "
+                            + "phrase and scans the chain for its accounts. To use wallet files "
+                            + "that already exist, choose Open wallet files instead."
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
                     }
-                }
-
-                TextField {
-                    id: seedPasswordField
-                    objectName: "seedPassword"
-
-                    Layout.fillWidth: true
-                    placeholderText: "Wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
+                    Text {
+                        objectName: "label_seedWalletName"
+                        Layout.fillWidth: true
+                        visible: seedWalletNameField.visible
+                        text: "Wallet name"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
                     }
-                }
 
-                TextField {
-                    id: seedPasswordConfirmField
-                    objectName: "seedPasswordConfirm"
+                    TextField {
+                        id: seedWalletNameField
+                        objectName: "seedWalletName"
+                        Accessible.name: "Wallet name"
+                        Layout.fillWidth: true
+                        placeholderText: "Wallet name"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
 
-                    Layout.fillWidth: true
-                    placeholderText: "Confirm wallet password"
-                    echoMode: TextInput.Password
-                    color: root.primary
-                    placeholderTextColor: root.secondary
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
 
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color:
-                            seedPasswordConfirmField.text.length > 0
+                    Text {
+                        objectName: "label_seedPhrase"
+                        Layout.fillWidth: true
+                        visible: seedPhraseField.visible
+                        text: "Recovery phrase"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextArea {
+                        id: seedPhraseField
+                        objectName: "seedPhrase"
+                        Accessible.name: "Recovery phrase"
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 90
+
+                        placeholderText: "Recovery phrase"
+                        wrapMode: TextEdit.Wrap
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "label_seedPassword"
+                        Layout.fillWidth: true
+                        visible: seedPasswordField.visible
+                        text: "Wallet password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextField {
+                        id: seedPasswordField
+                        objectName: "seedPassword"
+                        Accessible.name: "Wallet password"
+
+                        Layout.fillWidth: true
+                        placeholderText: "Wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "label_seedPasswordConfirm"
+                        Layout.fillWidth: true
+                        visible: seedPasswordConfirmField.visible
+                        text: "Confirm password"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    TextField {
+                        id: seedPasswordConfirmField
+                        objectName: "seedPasswordConfirm"
+                        Accessible.name: "Confirm password"
+
+                        Layout.fillWidth: true
+                        placeholderText: "Confirm wallet password"
+                        echoMode: TextInput.Password
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color:
+                                seedPasswordConfirmField.text.length > 0
+                                && seedPasswordConfirmField.text !== seedPasswordField.text
+                                    ? fieldTheme.errorBorder
+                                    : root.line
+                        }
+                    }
+
+                    Text {
+                        objectName: "seedPasswordConfirmMismatch"
+                        visible: seedPasswordConfirmField.text.length > 0
                             && seedPasswordConfirmField.text !== seedPasswordField.text
-                                ? "#7e4949"
-                                : root.line
+                        Layout.fillWidth: true
+                        text: "The passwords do not match."
+                        color: fieldTheme.error
+                        font.pixelSize: 12
                     }
-                }
 
-                Text {
-                    objectName: "seedPasswordConfirmMismatch"
-                    visible: seedPasswordConfirmField.text.length > 0
-                        && seedPasswordConfirmField.text !== seedPasswordField.text
-                    Layout.fillWidth: true
-                    text: "The passwords do not match."
-                    color: "#e07a7a"
-                    font.pixelSize: 12
-                }
-
-                Text {
-                    objectName: "seedAdvancedToggle"
-                    Layout.fillWidth: true
-                    text: root.advancedCreateOptions
-                        ? "Advanced options ▾"
-                        : "Advanced options ▸"
-                    color: root.secondary
-                    font.pixelSize: 12
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                    OnboardingButton {
+                        objectName: "seedAdvancedToggle"
+                        Layout.fillWidth: true
+                        text: root.advancedCreateOptions
+                            ? "Advanced options ▾"
+                            : "Advanced options ▸"
                         onClicked: {
                             if (root.advancedCreateOptions)
                                 seedSequencerField.text = ""
                             root.advancedCreateOptions = !root.advancedCreateOptions
                         }
                     }
-                }
-
-                TextField {
-                    id: seedSequencerField
-                    objectName: "seedSequencer"
-                    visible: root.advancedCreateOptions
-                    Layout.fillWidth: true
-                    placeholderText: "Sequencer URL (blank = Logos testnet)"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-
-                    background: Rectangle {
-                        radius: 11
-                        color: root.panel
-                        border.width: 1
-                        border.color: root.line
-                    }
-                }
-
-                Rectangle {
-                    id: seedImportButton
-                    objectName: "seedImportButton"
-
-                    property bool canImport:
-                        seedWalletNameField.text.trim().length > 0
-                        && seedPhraseField.text.trim().length > 0
-                        && root.passwordsMatch(seedPasswordField.text,
-                                               seedPasswordConfirmField.text)
-                        && root.backend
-                        && !root.backend.walletBusy
-                        && !root.backend.walletSwitchBusy
-
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-
-                    radius: 12
-
-                    color:
-                        canImport
-                            ? "#16302b"
-                            : "#171c22"
-
-                    border.width: 1
-
-                    border.color:
-                        canImport
-                            ? "#2d786b"
-                            : root.line
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Restore wallet"
-
-                        color:
-                            seedImportButton.canImport
-                                ? root.primary
-                                : root.secondary
-
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                        objectName: "label_seedSequencer"
+                        Layout.fillWidth: true
+                        visible: seedSequencerField.visible
+                        text: "Sequencer URL (optional)"
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape:
-                            seedImportButton.canImport
-                                ? Qt.PointingHandCursor
-                                : Qt.ArrowCursor
+                    TextField {
+                        id: seedSequencerField
+                        objectName: "seedSequencer"
+                        Accessible.name: "Sequencer URL (optional)"
+                        visible: root.advancedCreateOptions
+                        Layout.fillWidth: true
+                        placeholderText: "Sequencer URL (blank = Logos testnet)"
+                        color: root.primary
+                        placeholderTextColor: root.secondary
 
-                        enabled: seedImportButton.canImport
+                        background: Rectangle {
+                            radius: 11
+                            color: root.panel
+                            border.width: 1
+                            border.color: root.line
+                        }
+                    }
 
+                    OnboardingButton {
+                        visualRole: "primary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        id: seedImportButton
+                        objectName: "seedImportButton"
+
+                        property bool canImport:
+                            seedWalletNameField.text.trim().length > 0
+                            && seedPhraseField.text.trim().length > 0
+                            && root.passwordsMatch(seedPasswordField.text,
+                                                   seedPasswordConfirmField.text)
+                            && root.backend
+                            && !root.backend.walletBusy
+                            && !root.backend.walletSwitchBusy
+
+                        text: "Restore wallet"
+                        enabled: root.walletMutationAllowed && canImport
                         onClicked: {
                             // Copy, then clear the secret fields before the
                             // overlay draws: the overlay is translucent and a
@@ -4511,230 +5387,166 @@ Text {
                             root.runOperation(
                                 "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.",
                                 function() {
+                                    if (!root.backend || !root.walletMutationAllowed) {
+                                        root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
+                                        return
+                                    }
                                     root.backend.restoreNamedWallet(
                                         walletName, phrase, password, sequencer)
                                 },
                                 "Restoring " + walletName + " from its recovery phrase.")
                         }
                     }
+
                 }
 
-                Rectangle {
+                // ------------------------------------------------------
+                // Existing wallet folder
+                // ------------------------------------------------------
+
+                ColumnLayout {
+                    visible: root.importMode === "files"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
+                    spacing: root.onboardingSectionGap
 
-                    radius: 12
-                    color: "transparent"
-                    border.width: 1
-                    border.color: root.line
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        color: root.secondary
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-
+                    OnboardingBackButton {
+                        objectName: "fileImportBack"
                         onClicked: {
-                            seedWalletNameField.text = ""
-                            seedPhraseField.text = ""
-                            seedPasswordField.text = ""
-                            seedPasswordConfirmField.text = ""
-                            seedSequencerField.text = ""
+                            root.walletFolderUrl = ""
                             root.importMode = ""
                         }
                     }
-                }
-            }
 
-            // ------------------------------------------------------
-            // Existing wallet folder
-            // ------------------------------------------------------
+                    Connections {
+                        target: root.backend
 
-            ColumnLayout {
-                visible: root.importMode === "files"
-                Layout.fillWidth: true
-                spacing: root.onboardingSectionGap
-
-                Connections {
-                    target: root.backend
-
-                    function onWalletFolderSelectionChanged() {
-                        if (root.backend
-                                && root.backend.walletFolderSelection.length > 0) {
-                            root.walletFolderUrl =
-                                root.backend.walletFolderSelection
+                        function onWalletFolderSelectionChanged() {
+                            if (root.backend
+                                    && root.backend.walletFolderSelection.length > 0) {
+                                root.walletFolderUrl =
+                                    root.backend.walletFolderSelection
+                            }
                         }
                     }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-
-                    text:
-                        "Open a wallet that already exists on disk, such as one made by "
-                        + "the official LEZ Wallet. Choose the folder containing config.json "
-                        + "and storage.json; Field checks only this folder, not subfolders. "
-                        + "The wallet is opened where it is, not copied, and no recovery "
-                        + "phrase is needed."
-
-                    color: root.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-
-                    radius: 12
-                    color: root.panel
-                    border.width: 1
-                    border.color: root.line
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Choose wallet folder…"
-                        color: root.cyan
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+
+                        text:
+                            "Open a wallet that already exists on disk, such as one made by "
+                            + "the official LEZ Wallet. Choose the folder containing config.json "
+                            + "and storage.json; Field checks only this folder, not subfolders. "
+                            + "The wallet is opened where it is, not copied, and no recovery "
+                            + "phrase is needed."
+
+                        color: fieldTheme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
                     }
 
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
+                    OnboardingButton {
+                        visualRole: "secondary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        text: "Choose wallet folder…"
                         onClicked: {
                             if (root.backend)
                                 root.backend.chooseWalletFolder()
                         }
                     }
-                }
 
-                Rectangle {
-                    visible: root.walletFolderUrl.length > 0
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 82
+                    Rectangle {
+                        visible: root.walletFolderUrl.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 82
 
-                    radius: 12
-                    color: "#0f1317"
-                    border.width: 1
-                    border.color: root.line
+                        radius: 12
+                        color: fieldTheme.inset
+                        border.width: 1
+                        border.color: root.line
 
-                    Column {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 5
-
-                        Text {
-                            width: parent.width
-                            text: root.walletFolderDisplay()
-                            color: root.secondary
-                            font.pixelSize: 12
-                            elide: Text.ElideMiddle
-                        }
-
-                        Row {
-                            spacing: 7
+                        Column {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 5
 
                             Text {
-                                text:
-                                    root.backend
-                                    && root.backend.walletFolderHasConfig
-                                        ? "✓"
-                                        : "✕"
-
-                                color:
-                                    root.backend
-                                    && root.backend.walletFolderHasConfig
-                                        ? "#45d39a"
-                                        : "#ef6b73"
-
-                                font.pixelSize: 14
-                                font.weight: Font.Bold
+                                width: parent.width
+                                text: root.walletFolderDisplay()
+                                color: fieldTheme.textSecondary
+                                font.pixelSize: 12
+                                elide: Text.ElideMiddle
                             }
 
-                            Text {
-                                text: "config.json"
-                                color: root.primary
-                                font.pixelSize: 13
-                                font.family: "Monospace"
+                            Row {
+                                spacing: 7
+
+                                Text {
+                                    text:
+                                        root.backend
+                                        && root.backend.walletFolderHasConfig
+                                            ? "✓"
+                                            : "✕"
+
+                                    color:
+                                        root.backend
+                                        && root.backend.walletFolderHasConfig
+                                            ? fieldTheme.success
+                                            : fieldTheme.error
+
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    text: "config.json"
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                    font.family: "Monospace"
+                                }
                             }
-                        }
 
-                        Row {
-                            spacing: 7
+                            Row {
+                                spacing: 7
 
-                            Text {
-                                text:
-                                    root.backend
-                                    && root.backend.walletFolderHasStorage
-                                        ? "✓"
-                                        : "✕"
+                                Text {
+                                    text:
+                                        root.backend
+                                        && root.backend.walletFolderHasStorage
+                                            ? "✓"
+                                            : "✕"
 
-                                color:
-                                    root.backend
-                                    && root.backend.walletFolderHasStorage
-                                        ? "#45d39a"
-                                        : "#ef6b73"
+                                    color:
+                                        root.backend
+                                        && root.backend.walletFolderHasStorage
+                                            ? fieldTheme.success
+                                            : fieldTheme.error
 
-                                font.pixelSize: 14
-                                font.weight: Font.Bold
-                            }
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                }
 
-                            Text {
-                                text: "storage.json"
-                                color: root.primary
-                                font.pixelSize: 13
-                                font.family: "Monospace"
+                                Text {
+                                    text: "storage.json"
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                    font.family: "Monospace"
+                                }
                             }
                         }
                     }
-                }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
-
-                    readonly property bool canOpen:
-                        root.walletFolderUrl.length > 0
-                        && root.backend
-                        && root.backend.walletFolderHasConfig
-                        && root.backend.walletFolderHasStorage
-
-                    radius: 12
-
-                    color:
-                        canOpen
-                            ? "#16302b"
-                            : "#171c22"
-
-                    border.width: 1
-
-                    border.color:
-                        canOpen
-                            ? "#2d786b"
-                            : root.line
-
-                    Text {
-                        anchors.centerIn: parent
+                    OnboardingButton {
+                        visualRole: "primary"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.onboardingControlHeight
+                        readonly property bool canOpen:
+                            root.walletFolderUrl.length > 0
+                            && root.backend
+                            && root.backend.walletFolderHasConfig
+                            && root.backend.walletFolderHasStorage
                         text: "Open wallet"
-
-                        color:
-                            parent.canOpen
-                                ? root.primary
-                                : root.secondary
-
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-                        enabled: parent.canOpen
-
+                        enabled: canOpen
                         onClicked: {
                             if (!root.backend)
                                 return
@@ -4745,71 +5557,45 @@ Text {
                                 "selected wallet")
                         }
                     }
+
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible:
+                        root.liveError.length > 0
+                        && root.liveError
+                            !== "switch: wallet_switch_requires_restart"
+                    text: root.liveError
+                    color: fieldTheme.error
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.onboardingControlHeight
+                    visible:
+                        root.walletState === "error"
 
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 120
+                    Layout.preferredHeight: 36
                     radius: 12
-                    color: "transparent"
+                    color: root.panel
                     border.width: 1
                     border.color: root.line
 
                     Text {
                         anchors.centerIn: parent
-                        text: "Cancel"
-                        color: root.secondary
+                        text: "Retry"
+                        color: root.primary
                         font.pixelSize: 14
-                        font.weight: Font.DemiBold
                     }
 
                     MouseArea {
                         cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-
-                        onClicked: {
-                            root.walletFolderUrl = ""
-                            root.importMode = ""
-                        }
+                        onClicked: root.refreshWallet()
                     }
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                visible:
-                    root.liveError.length > 0
-                    && root.liveError
-                        !== "switch: wallet_switch_requires_restart"
-                text: root.liveError
-                color: "#e58b8b"
-                font.pixelSize: 13
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Rectangle {
-                visible:
-                    root.walletState === "error"
-
-                Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: 120
-                Layout.preferredHeight: 36
-                radius: 12
-                color: root.panel
-                border.width: 1
-                border.color: root.line
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "Retry"
-                    color: root.primary
-                    font.pixelSize: 14
-                }
-
-                MouseArea {
-                    cursorShape: Qt.PointingHandCursor; anchors.fill: parent
-                    onClicked: root.refreshWallet()
                 }
             }
         }
@@ -4817,7 +5603,7 @@ Text {
 
 
     Popup {
-        id: tokenDiscoveryDialog
+        id: tokenDialog
         objectName: "tokenDiscoveryDialog"
         modal: true
         focus: true
@@ -4896,7 +5682,7 @@ Text {
                 color: root.secondary
                 font.pixelSize: 13
                 text: "Enter the token definition address. Field reads it from the verified zone for "
-                    + root.shortAccount(tokenDiscoveryDialog.accountId) + "."
+                    + root.shortAccount(tokenDialog.accountId) + "."
             }
             TextField {
                 id: tokenDefinitionField
@@ -4913,33 +5699,33 @@ Text {
                 textFormat: Text.PlainText
                 color: root.primary
                 font.pixelSize: 13
-                text: tokenDiscoveryDialog.resultText()
+                text: tokenDialog.resultText()
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 Button {
                     text: "Cancel"
-                    onClicked: tokenDiscoveryDialog.close()
+                    onClicked: tokenDialog.close()
                 }
                 Button {
                     id: checkTokenButton
                     objectName: "checkTokenButton"
                     text: "Check"
-                    enabled: tokenDiscoveryDialog.definitionId.length === 64 &&
-                        !(tokenDiscoveryDialog.result && tokenDiscoveryDialog.result.state === "checking")
+                    enabled: tokenDialog.definitionId.length === 64 &&
+                        !(tokenDialog.result && tokenDialog.result.state === "checking")
                     onClicked: root.backend.discoverToken(
-                        tokenDiscoveryDialog.accountId, tokenDiscoveryDialog.definitionId)
+                        tokenDialog.accountId, tokenDialog.definitionId)
                 }
                 Button {
                     objectName: "trackDiscoveredTokenButton"
                     text: "Track"
-                    enabled: !!tokenDiscoveryDialog.result &&
-                        tokenDiscoveryDialog.result.state === "ready" &&
-                        tokenDiscoveryDialog.result.definitionId === tokenDiscoveryDialog.definitionId
+                    enabled: !!tokenDialog.result &&
+                        tokenDialog.result.state === "ready" &&
+                        tokenDialog.result.definitionId === tokenDialog.definitionId
                     onClicked: {
                         root.backend.trackDiscoveredToken()
-                        tokenDiscoveryDialog.close()
+                        tokenDialog.close()
                     }
                 }
             }
@@ -5175,7 +5961,7 @@ Text {
                     && !unlockWalletDialog.pending
                 Layout.fillWidth: true
                 text: unlockWalletDialog.errorText
-                color: "#e07a7a"
+                color: fieldTheme.error
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
@@ -5248,7 +6034,7 @@ Text {
         }
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -5299,10 +6085,10 @@ Text {
             Button {
                 Layout.fillWidth: true
                 text: "Keep pending request"
-                palette.buttonText: "#e5f7f1"
+                palette.buttonText: fieldTheme.text
 
                 background: Rectangle {
-                    color: "#252b32"
+                    color: fieldTheme.muted
                     radius: 8
                     border.color: root.line
                 }
@@ -5314,7 +6100,7 @@ Text {
             Button {
                 Layout.fillWidth: true
                 text: "Confirm cancellation"
-                palette.buttonText: "#e5f7f1"
+                palette.buttonText: fieldTheme.text
 
                 background: Rectangle {
                     color: "#633638"
@@ -5777,7 +6563,8 @@ Text {
 
         // Canonical maximum fee the user approves, or "" when invalid.
         readonly property string maximumFeeValue: {
-            var value = sendMaxFee.text.trim()
+            // Entered in the selected native amount style.
+            var value = root.tokensToBaseUnits(sendMaxFee.text)
             if (!/^[1-9][0-9]*$/.test(value))
                 return ""
             var maximum = "340282366920938463463374607431768211455"
@@ -5787,8 +6574,11 @@ Text {
             return value
         }
 
+        // The amount in base units, entered in the selected native amount
+        // style ("" when malformed).
+        readonly property string amountBaseUnits: root.tokensToBaseUnits(sendAmount.text)
         readonly property bool amountValid: {
-            var value = sendAmount.text.trim()
+            var value = amountBaseUnits
 
             if (!/^[0-9]+$/.test(value))
                 return false
@@ -5821,7 +6611,7 @@ Text {
         }
 
         background: Rectangle {
-            color: "#151B22"
+            color: fieldTheme.dialog
             radius: 16
             border.color: root.line
         }
@@ -5890,7 +6680,7 @@ Text {
                         && !!root.backend.sendRecoveryError
                     text: root.backend
                         ? root.backend.sendRecoveryError : ""
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     wrapMode: Text.Wrap
                 }
 
@@ -5911,7 +6701,7 @@ Text {
                         && !!root.backend.sendCancelError
                     text: root.backend
                         ? root.backend.sendCancelError : ""
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -5967,7 +6757,7 @@ Text {
                                 // The core re-reads and verifies the saved
                                 // request; a fresh fee review is required.
                                 sendRecipient.text = modelData.destinationAccountId
-                                sendAmount.text = root.le16ToDecimal(modelData.amountLe16Hex)
+                                sendAmount.text = root.baseUnitsToTokenText(root.le16ToDecimal(modelData.amountLe16Hex))
                                 sendDialog.executeAttempt = ""
                                 sendDialog.preparationRequested = true
                                 sendDialog.reviewing = true
@@ -6007,10 +6797,10 @@ Text {
                     color: root.primary
                     placeholderTextColor: root.secondary
                     background: Rectangle {
-                        color: "#171c22"
+                        color: fieldTheme.inset
                         radius: 9
                         border.color: sendRecipient.activeFocus
-                            ? "#329A88" : root.line
+                            ? fieldTheme.focus : root.line
                     }
                 }
 
@@ -6018,23 +6808,27 @@ Text {
                     id: sendAmount
                     objectName: "sendAmountField"
                     Layout.fillWidth: true
-                    placeholderText: "Native amount (integer base units)"
+                    placeholderText: root.nativeAmountStyle === "tokens"
+                        ? "Amount (" + root.tokenSymbol + ")"
+                        : "Native amount (integer base units)"
                     selectByMouse: true
                     color: root.primary
                     placeholderTextColor: root.secondary
                     background: Rectangle {
-                        color: "#171c22"
+                        color: fieldTheme.inset
                         radius: 9
                         border.color: sendAmount.activeFocus
-                            ? "#329A88" : root.line
+                            ? fieldTheme.focus : root.line
                     }
                 }
 
                 Text {
                     objectName: "sendAmountPreview"
                     Layout.fillWidth: true
-                    visible: root.isDecimalString(sendAmount.text.trim())
-                    text: "= " + root.formatBaseUnits(sendAmount.text.trim())
+                    visible: root.isDecimalString(sendDialog.amountBaseUnits)
+                    text: root.nativeAmountStyle === "tokens"
+                        ? "= " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
+                        : "= " + root.formatBaseUnits(sendDialog.amountBaseUnits)
                     color: root.secondary
                     font.pixelSize: 11
                 }
@@ -6086,7 +6880,7 @@ Text {
                     visible: sendRecipient.text.length > 0
                         && !sendDialog.recipientValid
                     text: "Enter a valid public address (Base58 or 64 hex characters). For your own private account, use its 64-character identifier."
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
@@ -6095,8 +6889,10 @@ Text {
                     Layout.fillWidth: true
                     visible: sendAmount.text.length > 0
                         && !sendDialog.amountValid
-                    text: "Enter a positive integer within the 128-bit amount range."
-                    color: "#ff8b8b"
+                    text: root.nativeAmountStyle === "tokens"
+                        ? "Enter a positive amount with at most " + root.tokenDecimals + " decimal places."
+                        : "Enter a positive integer within the 128-bit amount range."
+                    color: fieldTheme.error
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
@@ -6137,14 +6933,14 @@ Text {
                 }
 
                 Text {
-                    text: "Amount · native base units"
+                    text: "Amount · " + root.tokenSymbol
                     color: root.secondary
                     font.pixelSize: 12
                 }
 
                 Text {
                     Layout.fillWidth: true
-                    text: sendAmount.text.trim()
+                    text: root.formatBaseUnits(sendDialog.amountBaseUnits)
                     color: root.primary
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
@@ -6154,8 +6950,8 @@ Text {
                 Button {
                     Layout.fillWidth: true
                     text: "Back to editing"
-                palette.button: "#252b32"
-                palette.buttonText: "#e5f7f1"
+                palette.button: fieldTheme.muted
+                palette.buttonText: fieldTheme.text
                     enabled: !sendDialog.preparing && !sendDialog.executePending
                     onClicked: {
                         sendDialog.preparationRequested = false
@@ -6192,7 +6988,7 @@ Text {
                         root.backend.prepareWalletSend(
                             sendDialog.accountId,
                             sendDialog.recipientAccountId,
-                            sendAmount.text.trim())
+                            sendDialog.amountBaseUnits)
                     }
                 }
 
@@ -6210,7 +7006,7 @@ Text {
                     Layout.fillWidth: true
                     visible: sendDialog.preparationError.length > 0
                     text: sendDialog.preparationError
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -6235,15 +7031,17 @@ Text {
                     visible: sendDialog.preparedTransaction !== null
                         && sendDialog.preparedTransaction.kind === "public_native_transfer"
                         && !sendDialog.reviewBlocked
-                    placeholderText: "Maximum fee you approve (integer base units)"
+                    placeholderText: root.nativeAmountStyle === "tokens"
+                        ? "Maximum fee you approve (" + root.tokenSymbol + ")"
+                        : "Maximum fee you approve (integer base units)"
                     selectByMouse: true
                     enabled: !sendDialog.feeReviewBusy && !sendDialog.executePending
                     color: root.primary
                     placeholderTextColor: root.secondary
                     background: Rectangle {
-                        color: "#171c22"
+                        color: fieldTheme.inset
                         radius: 9
-                        border.color: sendMaxFee.activeFocus ? "#329A88" : root.line
+                        border.color: sendMaxFee.activeFocus ? fieldTheme.focus : root.line
                     }
                 }
 
@@ -6268,8 +7066,8 @@ Text {
                     text: sendDialog.feeReviewBusy
                         ? "Reviewing fee…"
                         : sendDialog.feeReview ? "Review fee again" : "Review fee"
-                palette.button: "#252b32"
-                palette.buttonText: "#e5f7f1"
+                palette.button: fieldTheme.muted
+                palette.buttonText: fieldTheme.text
                     enabled: !!root.backend
                         && sendDialog.preparedTransaction !== null
                         && (sendDialog.preparedTransaction.kind !== "public_native_transfer"
@@ -6311,7 +7109,7 @@ Text {
                     visible: sendDialog.preparedTransaction !== null
                         && sendDialog.reviewRefusalText.length > 0
                     text: sendDialog.reviewRefusalText
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -6322,7 +7120,7 @@ Text {
                     visible: sendDialog.preparationRequested
                         && sendDialog.reviewUnresolvedText.length > 0
                     text: sendDialog.reviewUnresolvedText
-                    color: sendDialog.reviewBlocked ? "#e0a458" : root.secondary
+                    color: sendDialog.reviewBlocked ? fieldTheme.warning : root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -6337,8 +7135,8 @@ Text {
                         && (sendDialog.reviewUnresolved.state === "unresolved"
                             || sendDialog.reviewUnresolved.state === "executing")
                     text: "Check status again"
-                palette.button: "#252b32"
-                palette.buttonText: "#e5f7f1"
+                palette.button: fieldTheme.muted
+                palette.buttonText: fieldTheme.text
                     enabled: !!root.backend && !!root.backend.reconcileWalletReview
                     onClicked: root.backend.reconcileWalletReview(
                         Number(sendDialog.reviewUnresolved.requestId))
@@ -6351,7 +7149,7 @@ Text {
                     text: "Unknown outcome · The fee simulation could not be verified as not sent. "
                         + root.executionCodeText(sendDialog.reviewIndeterminateCode)
                         + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
-                    color: "#e0a458"
+                    color: fieldTheme.warning
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -6392,7 +7190,7 @@ Text {
                                     horizontalAlignment: Text.AlignRight
                                     text: modelData.value
                                     textFormat: Text.PlainText
-                                    color: modelData.value === "Not available" ? "#e0a458" : root.primary
+                                    color: modelData.value === "Not available" ? fieldTheme.warning : root.primary
                                     font.pixelSize: 13
                                     font.weight: modelData.key === "limit" || modelData.key === "reserve"
                                         ? Font.DemiBold : Font.Normal
@@ -6421,7 +7219,7 @@ Text {
                             + (sendDialog.feeIsReserve
                                 ? ") may not cover the amount plus the fee reserve."
                                 : ") may not cover the amount plus the fee limit.")
-                        color: "#e0a458"
+                        color: fieldTheme.warning
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
@@ -6446,8 +7244,8 @@ Text {
                         : sendDialog.executePending
                             ? "Sending…"
                             : "Confirm and send"
-                palette.button: sendDialog.canConfirm ? "#1f5f54" : "#252b32"
-                palette.buttonText: "#e5f7f1"
+                palette.button: sendDialog.canConfirm ? fieldTheme.accent : fieldTheme.muted
+                palette.buttonText: sendDialog.canConfirm ? fieldTheme.textOnAccent : fieldTheme.text
                     enabled: sendDialog.canConfirm
                     onClicked: sendDialog.confirmExecution()
                 }
@@ -6476,9 +7274,9 @@ Text {
                 visible: text.length > 0
                 text: sendDialog.executeOutcomeText
                 color: !sendDialog.executeOutcome ? root.secondary
-                    : sendDialog.executeOutcome.state === "indeterminate" ? "#e0a458"
+                    : sendDialog.executeOutcome.state === "indeterminate" ? fieldTheme.warning
                     : sendDialog.executeOutcome.state === "submitted" ? root.primary
-                    : "#ff8b8b"
+                    : fieldTheme.error
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
@@ -6488,8 +7286,8 @@ Text {
                 Layout.fillWidth: true
                 text: sendDialog.executeFinished ? "Close" : "Cancel"
                 enabled: !sendDialog.executePending
-            palette.button: "#252b32"
-            palette.buttonText: "#e5f7f1"
+            palette.button: fieldTheme.muted
+            palette.buttonText: fieldTheme.text
                 onClicked: sendDialog.close()
             }
         }
@@ -6576,7 +7374,7 @@ Text {
                 visible: text.length > 0
                 font.pixelSize: 12
                 color: root.backend && root.backend.zoneBindingResult === "zone_bound"
-                    ? root.cyan : "#e07a7a"
+                    ? root.cyan : fieldTheme.error
                 text: {
                     var r = root.backend ? root.backend.zoneBindingResult : ""
                     if (!r)
@@ -7028,7 +7826,7 @@ Text {
         palette.window: root.panel
         palette.button: "#18332F"
         palette.buttonText: root.primary
-        palette.base: "#10151B"
+        palette.base: fieldTheme.dialog
         palette.text: root.primary
         parent: Overlay.overlay
         width: Math.min(620, parent ? parent.width - 32 : 620)
@@ -7077,7 +7875,7 @@ Text {
                         width: ListView.view.width
                         height: 112
                         radius: 12
-                        color: "#171C22"
+                        color: fieldTheme.inset
                         border.color: modelData.accountId === root.liveAccountId ? root.cyan : root.line
                         ColumnLayout {
                             anchors.fill: parent
@@ -7091,7 +7889,7 @@ Text {
                                     maximumLength: 64
                                     color: root.primary
                                     selectByMouse: true
-                                    background: Rectangle { color: "#10151B"; radius: 6; border.color: root.line }
+                                    background: Rectangle { color: fieldTheme.dialog; radius: 6; border.color: root.line }
                                     onEditingFinished: {
                                         var newName = text.trim()
                                         if (newName.length && newName !== modelData.name)
@@ -7157,7 +7955,7 @@ Text {
                 visible: root.liveError.length > 0
                 Layout.fillWidth: true
                 text: root.liveError
-                color: "#e58b8b"
+                color: fieldTheme.error
                 wrapMode: Text.WordWrap
                 font.pixelSize: 12
             }
@@ -7224,9 +8022,9 @@ Text {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 radius: 13
-                color: "#16302b"
+                color: fieldTheme.accentSoft
                 border.width: 1
-                border.color: "#2d786b"
+                border.color: fieldTheme.accentBorder
 
                 Text {
                     anchors.centerIn: parent
@@ -7422,7 +8220,7 @@ Text {
                 Layout.fillWidth: true
                 visible: recoveryBackup.mismatch
                 text: "Those words do not match. Check your written copy, or go back to the phrase."
-                color: "#e07a7a"
+                color: fieldTheme.error
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
@@ -7470,6 +8268,49 @@ Text {
                         && (recoveryBackup.checkIndices.length < 3 || recoveryCheck2.text.trim().length > 0)
                     onClicked: recoveryBackup.confirmWords()
                 }
+            }
+        }
+    }
+
+    // An open wallet without a verified selected account must not become a
+    // blank screen or expose stale account controls after an inventory error.
+    Rectangle {
+        objectName: "accountRecoveryPanel"
+        visible: root.walletState === "open"
+            && !root.hasAccount && !root.showKeycardDetails
+            && !root.walletHomeVisible && root.recoveryPhrase.length === 0
+            && (!root.accountsLoaded || root.accounts.length > 0)
+        anchors.fill: parent
+        color: root.color
+        z: 20
+
+        ColumnLayout {
+            width: Math.min(520, parent.width - 48)
+            anchors.centerIn: parent
+            spacing: 16
+
+            Text {
+                Layout.fillWidth: true
+                text: "Account unavailable"
+                color: root.primary
+                font.pixelSize: 23
+                horizontalAlignment: Text.AlignHCenter
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.liveError.length > 0 ? root.liveError
+                    : "The selected account could not be loaded. Refresh to recover your wallet view."
+                color: root.secondary
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+            }
+            FieldActionButton {
+                objectName: "retryAccountInventoryButton"
+                Layout.alignment: Qt.AlignHCenter
+                text: "Refresh wallet"
+                enabled: root.accountControlsEnabled
+                onClicked: root.refreshWallet()
             }
         }
     }
@@ -7522,9 +8363,9 @@ Text {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: 13
-                    color: "#16302b"
+                    color: fieldTheme.accentSoft
                     border.width: 1
-                    border.color: "#2d786b"
+                    border.color: fieldTheme.accentBorder
 
                     Text {
                         anchors.centerIn: parent
@@ -7587,7 +8428,7 @@ Text {
                 Layout.fillWidth: true
                 visible: root.liveError.length > 0
                 text: root.liveError
-                color: "#e58b8b"
+                color: fieldTheme.error
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
@@ -7691,7 +8532,7 @@ Text {
         objectName: "connectedAppsPanel"
         visible: root.connectedAppsOpen && root.walletState === "open" && !root.privacyMode
         anchors.fill: parent
-        color: "#b0000000"
+        color: fieldTheme.scrim
         z: 48
 
         MouseArea { anchors.fill: parent }
@@ -7768,7 +8609,7 @@ Text {
                                 radius: 12
                                 color: fieldTheme.raised
                                 border.width: 1
-                                border.color: confirming ? "#e0a458" : fieldTheme.border
+                                border.color: confirming ? fieldTheme.warning : fieldTheme.border
 
                                 ColumnLayout {
                                     id: appColumn
@@ -7810,7 +8651,7 @@ Text {
                                         visible: appCard.confirming
                                         text: "Disconnect " + root.connectedAppLabel(appCard.modelData)
                                             + "? It loses access to these accounts in this wallet until you approve a new connection."
-                                        color: "#e0a458"
+                                        color: fieldTheme.warning
                                         font.pixelSize: 12
                                         wrapMode: Text.Wrap
                                     }
@@ -7851,7 +8692,7 @@ Text {
                     Layout.fillWidth: true
                     visible: !!root.backend && root.backend.connectionError.length > 0
                     text: visible ? root.executionCodeText(root.backend.connectionError) : ""
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -7878,7 +8719,7 @@ Text {
     Rectangle {
         visible: root.activeConnection !== null && root.walletState === "open"
         anchors.fill: parent
-        color: "#b0000000"
+        color: fieldTheme.scrim
         z: 49
 
         Rectangle {
@@ -7962,7 +8803,7 @@ Text {
                 Text {
                     visible: !!root.backend && root.backend.connectionError.length > 0
                     text: visible ? root.backend.connectionError : ""
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     wrapMode: Text.Wrap
                 }
                 RowLayout {
@@ -7998,7 +8839,7 @@ Text {
     Rectangle {
         visible: root.approvalVisible
         anchors.fill: parent
-        color: "#b0000000"
+        color: fieldTheme.scrim
         z: 50
 
         Rectangle {
@@ -8038,7 +8879,7 @@ Text {
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.approvalIsTestimonial ? 130 : 90
                     radius: 15
-                    color: "#171c22"
+                    color: fieldTheme.inset
                     border.width: 1
                     border.color: root.line
 
@@ -8200,7 +9041,7 @@ Text {
                     Layout.fillWidth: true
 
                     text: root.approvalError
-                    color: "#ff8b8b"
+                    color: fieldTheme.error
                     font.pixelSize: 9
                     wrapMode: Text.Wrap
                 }
@@ -8218,7 +9059,7 @@ Text {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: 13
-                        color: "#171c22"
+                        color: fieldTheme.inset
                         border.width: 1
                         border.color: root.line
                         opacity: root.approvalBusy ? 0.5 : 1.0
@@ -8250,9 +9091,9 @@ Text {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: 13
-                        color: "#16302b"
+                        color: fieldTheme.accentSoft
                         border.width: 1
-                        border.color: "#2d786b"
+                        border.color: fieldTheme.accentBorder
                         objectName: "approvalExecuteButton"
                         // Submission is disabled in this preview: approving
                         // would only ever fail, so the control is inert.
@@ -8347,7 +9188,7 @@ Text {
         radius: 13
         color: "#E61A1608"
         border.width: 1
-        border.color: "#a8863a"
+        border.color: fieldTheme.warningBorder
 
         Text {
             id: experimentalText
@@ -8356,7 +9197,7 @@ Text {
             width: Math.max(0, parent.width - 20)
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            color: "#e6c46a"
+            color: fieldTheme.warning
             font.pixelSize: 10
             font.weight: Font.DemiBold
         }

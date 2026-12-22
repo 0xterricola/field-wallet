@@ -1876,6 +1876,34 @@ private slots:
         QVERIFY(backend.walletError().contains("stale"));
     }
 
+    // Candidate "Refresh assets": a public account reloads its balance and
+    // re-resolves tracked tokens; a private account synchronizes first.
+    void refreshAssetsReloadsPublicAndSynchronizesPrivate() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.accountKind(), QString("public"));
+        const QString def(64, '1');
+        track(backend, publicId, def, tokenReply(publicId, def, "initialized", "5"));
+        st.balanceAccount.clear();
+        const int discoveries = st.tokenDiscoveryCalls;
+        backend.refreshAssets();
+        QCOMPARE(st.balanceAccount, publicId);
+        QCOMPARE(st.walletSyncs, 0);
+        QVERIFY(!backend.accountBusy());
+        drainTokens();
+        QCOMPARE(st.tokenDiscoveryCalls, discoveries + 1);
+        QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw").toString(), QString("5"));
+
+        backend.selectAccount(privateId);
+        backend.refreshAssets();
+        QCOMPARE(st.walletSyncs, 1);
+        QCOMPARE(st.balanceAccount, privateId);
+        QVERIFY(!backend.accountBusy());
+        QCOMPARE(trackedView(backend).size(), 0);
+    }
+
     void pendingShieldingRequestsAreListedWithTheirRoute() {
         auto& st = account_test::state;
         const QString recipient(64, 'd');
