@@ -26,6 +26,9 @@ logos_test(
         test_lez_transfer_result.cpp
         test_token_transfer_codec.cpp
         test_token_holding_codec.cpp
+        test_token_definition_codec.cpp
+        test_token_discovery.cpp
+        test_token_offline_layer.cpp
         test_owned_account.cpp
         test_public_initial_key.cpp
         test_account_readiness.cpp

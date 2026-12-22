@@ -1,0 +1,60 @@
+# Fungible tokens
+
+Field shows fungible-token balances for public accounts. It does not sign or
+submit token transactions in this release.
+
+## What works
+
+- **Add token.** From Assets, enter a token definition address. The core
+  reads the definition, its program and the account's holding from the
+  verified zone (`wallet_discover_token`). It accepts only the selected
+  public account.
+- **Tracked tokens.** Tracked tokens are saved per wallet and per account.
+  Each entry records the zone it was found in, and is shown only while the
+  core reports that same verified zone.
+- **Balances.** A number appears only for a trusted token program and an
+  initialized holding, so `0` means a verified zero. Every other case shows a
+  reason instead of a number:
+  - no holding for this account;
+  - the account holds a different token;
+  - the holding could not be verified;
+  - untrusted program;
+  - unavailable (a failed or inconsistent read).
+- **Offline planning.** The holding initialization and transfer plans, the
+  transfer preflight (`wallet_preflight_token_transfer`) and their codecs are
+  covered by tests. They never reach the journal, signing or submission:
+  `previewSupported` and `executionSupported` are always `false`, and there is
+  no token transaction kind.
+
+## Trusted token programs
+
+A program is trusted only when `token-programs.json` lists it. That file sits
+in the module's instance directory. It must be a regular file owned by the
+current user, with mode `0600` or stricter. Its format:
+
+```json
+{"version": 1, "deployments": [
+  {"zoneId": "<64 hex>", "programId": "<64 hex>",
+   "loaderHeader": "<132 hex>", "abi": "actor_v04"}]}
+```
+
+If the file is missing or malformed, no program is trusted. Balances from an
+untrusted program are never displayed.
+
+## Why sends stay disabled
+
+Official Core 0.8.1 has the API a token transfer needs:
+`send_generic_public_transaction` and `send_program_deployment_transaction`.
+What's missing is a verified token program:
+
+- LEZ `3478211` ships no fungible-token program. Its built-in programs are
+  bridge, clock, fee, sequencer_stake and system_upgrader.
+- The only token deployment Field has used was built from the unmerged
+  `logos-blockchain/lez-programs` branch `refactor/lez-v0.4.x`. That
+  deployment is mutable.
+- The live transfer acceptance ran on a non-official Core.
+
+Sends need a merged, immutable token program, deployed and verified on the
+target zone. Then the transfer path must be proven end to end on official
+Core: explicit approval, an applied transfer, and a matching sender debit,
+recipient credit and fee.

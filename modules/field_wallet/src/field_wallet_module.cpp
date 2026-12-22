@@ -11,6 +11,8 @@
 #include "provider_persistence.h"
 #include "approval_authorization.h"
 #include "connected_apps.h"
+#include "token_transfer_preflight.h"
+#include "token_discovery.h"
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
@@ -6115,6 +6117,221 @@ std::string FieldWalletModule::wallet_list_activity()
 
     // Do not log the wallet's full transaction history.
     return view->dump();
+}
+
+// ---- Fungible tokens: read only --------------------------------------------
+// Field never journals, signs or submits a token transaction: no token route
+// is in the execution allowlist, and these endpoints report preview and
+// execution as unsupported. Official LEZ v0.4.1 ships no fungible-token
+// program; a token program is trusted only through the local
+// token-programs.json registry (token_discovery.h).
+
+namespace {
+std::string lowerHex(std::string value)
+{
+    for (char& c : value)
+        if (c >= 'A' && c <= 'F')
+            c = static_cast<char>(c - 'A' + 'a');
+    return value;
+}
+}
+
+nlohmann::json FieldWalletModule::discoverTokenImpl(
+    const std::string& account_id, const std::string& definition_id)
+{
+    const auto fail = [](const char* code) {
+        return nlohmann::json{{"ok", false}, {"code", code}};
+    };
+    if (!wallet_open_)
+        return fail("wallet_not_open");
+    if (!field::isAccountIdHex(account_id))
+        return fail("invalid_account_id");
+    if (!field::isAccountIdHex(definition_id))
+        return fail("invalid_definition_id");
+    if (!field::detail::isLowerHexString(verified_zone_id_, 64) || zone_bound_pending_reopen_)
+        return fail("token_zone_unverified");
+    const auto account_read = account_persistence_.read();
+    if (!account_read.verified)
+        return fail("account_persistence_unverified");
+
+    const auto lower_id = lowerHex(definition_id);
+    const auto lower_account = lowerHex(account_id);
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+    const auto same_context = [&]() {
+        return wallet_open_ && verified_zone_id_ == zone &&
+            activeWalletScope() == scope && !zone_bound_pending_reopen_;
+    };
+
+    logos::CallError error;
+    const auto owned = loadOwnedAccounts(modules(), error, keycard_account_id_);
+    if (!error.ok() || !owned.has_value())
+        return fail("lez_error");
+    const auto selected = field::findOwnedAccount(*owned, lower_account);
+    if (!selected.has_value())
+        return fail("account_not_owned");
+    if (selected->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+    const auto definition_account = field::findOwnedAccount(*owned, lower_id);
+    if (definition_account && definition_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+    if (!same_context())
+        return fail("wallet_context_changed");
+
+    logos::CallError definition_error;
+    const auto raw = modules().lez_core.get_account_public(lower_id, &definition_error);
+    if (!same_context())
+        return fail("wallet_context_changed");
+    if (!definition_error.ok())
+        return fail("lez_error");
+    if (!field::isLezPublicAccountJson(raw))
+        return fail("token_account_malformed");
+
+    const auto definition_state = nlohmann::json::parse(raw);
+    std::string program_id;
+    std::optional<field::FungibleTokenDefinition> definition;
+    for (const auto& actor : definition_state["actor_states"]) {
+        const auto candidate = actor["program"].get<std::string>();
+        const auto decoded = field::discoverTokenDefinition(raw, candidate);
+        if (!decoded)
+            continue;
+        if (definition)
+            return fail("token_actor_ambiguous");
+        definition = decoded;
+        program_id = candidate;
+    }
+    if (!definition)
+        return fail("token_definition_invalid");
+    const auto program_account = field::findOwnedAccount(*owned, program_id);
+    if (program_account && program_account->account_kind != field::AccountKind::Public)
+        return fail("account_not_public");
+
+    logos::CallError program_error;
+    const auto program = modules().lez_core.get_account_public(program_id, &program_error);
+    if (!same_context())
+        return fail("wallet_context_changed");
+    if (!program_error.ok() || !field::hasCompatibleProgramHeader(program))
+        return fail("token_program_incompatible");
+
+    const auto registry = field::loadTokenProgramRegistry(instancePersistencePath());
+    const bool program_verified = registry.has_value() &&
+        field::matchesTrustedTokenProgram(*registry, zone, program_id, program);
+
+    logos::CallError holding_error;
+    const auto holding_raw = modules().lez_core.get_account_public(lower_account, &holding_error);
+    if (!same_context())
+        return fail("wallet_context_changed");
+    // A failed read is never a holding: inspectTokenHolding reports it as
+    // unable_to_verify, and only "initialized" carries a balance.
+    const auto holding = field::inspectTokenHolding(
+        holding_error.ok() ? holding_raw : std::string(), lower_id, program_id);
+
+    nlohmann::json out = {
+        {"ok", true},
+        {"accountId", lower_account},
+        {"walletScope", scope},
+        {"zoneId", zone},
+        {"definitionId", lower_id},
+        {"programId", program_id},
+        {"programVerified", program_verified},
+        {"holdingStatus", holding.status},
+        {"name", definition->name},
+        {"totalSupplyRaw", field::tokenQuantityDecimal(definition->supply_le)},
+        {"mintable", definition->authority_known
+            ? nlohmann::json(definition->authority.has_value())
+            : nlohmann::json(nullptr)},
+        {"previewSupported", false},
+        {"executionSupported", false}
+    };
+    if (holding.balance_raw)
+        out["balanceRaw"] = *holding.balance_raw;
+    return out;
+}
+
+std::string FieldWalletModule::wallet_discover_token(
+    const std::string& account_id, const std::string& definition_id)
+{
+    if (auto refused = refuseIfNotOperational("wallet_discover_token"))
+        return *refused;
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return diagnosticDump("discover_token",
+            nlohmann::json{{"ok", false}, {"code", "approval_not_authorized"}});
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("discover_token");
+    return diagnosticDump("discover_token", discoverTokenImpl(account_id, definition_id));
+}
+
+std::string FieldWalletModule::wallet_preflight_token_transfer(
+    const std::string& sender,
+    const std::string& recipient,
+    const std::string& definition,
+    const std::string& program,
+    const std::string& amount_le16_hex,
+    const std::string& expected_zone)
+{
+    if (auto refused = refuseIfNotOperational("wallet_preflight_token_transfer"))
+        return *refused;
+    const auto fail = [&](const char* code) {
+        return diagnosticDump("preflight_token_transfer",
+            nlohmann::json{{"ok", false}, {"code", code}});
+    };
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("approval_not_authorized");
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("preflight_token_transfer");
+    if (sync_incomplete_)
+        return fail("wallet_sync_incomplete");
+    if (expected_zone != verified_zone_id_ || !field::detail::isLowerHexString(expected_zone, 64))
+        return fail("token_zone_unverified");
+    if (!field::buildTokenTransferPlan(sender, recipient, definition, program, amount_le16_hex))
+        return fail("token_transfer_invalid");
+
+    const auto discovery = discoverTokenImpl(sender, definition);
+    if (discovery.value("ok", false) != true)
+        return fail("token_discovery_failed");
+    if (discovery.value("programId", std::string()) != program ||
+        discovery.value("zoneId", std::string()) != expected_zone ||
+        discovery.value("programVerified", false) != true ||
+        discovery.value("holdingStatus", std::string()) != "initialized")
+        return fail("token_deployment_unverified");
+
+    const auto signer = resolveSigningSource(
+        modules(), sender, field::AccountKind::Public, keycard_account_id_);
+    if (!signer || *signer != field::SigningSource::Software || sender == keycard_account_id_)
+        return fail("software_signer_required");
+    logos::CallError owned_error;
+    const auto owned = loadOwnedAccounts(modules(), owned_error, keycard_account_id_);
+    if (!owned_error.ok() || !owned)
+        return fail("wallet_context_unverified");
+    const auto destination = field::findOwnedAccount(*owned, recipient);
+    if (destination && destination->account_kind != field::AccountKind::Public)
+        return fail("token_recipient_not_public");
+
+    logos::CallError sender_error;
+    const auto sender_raw = modules().lez_core.get_account_public(sender, &sender_error);
+    logos::CallError recipient_error;
+    const auto recipient_raw = modules().lez_core.get_account_public(recipient, &recipient_error);
+    if (!sender_error.ok() || !recipient_error.ok())
+        return fail("lez_error");
+    if (verified_zone_id_ != expected_zone)
+        return fail("wallet_context_changed");
+    if (const char* error = field::tokenTransferAccountError(
+            sender_raw, recipient_raw, sender, recipient, definition, program, amount_le16_hex))
+        return fail(error);
+
+    return diagnosticDump("preflight_token_transfer", nlohmann::json{
+        {"ok", true},
+        {"accountId", sender},
+        {"destinationAccountId", recipient},
+        {"definitionId", definition},
+        {"programId", program},
+        {"zoneId", expected_zone},
+        {"amountLe16Hex", amount_le16_hex},
+        {"previewSupported", false},
+        {"executionSupported", false}
+    });
 }
 
 std::string FieldWalletModule::wallet_list_transactions()

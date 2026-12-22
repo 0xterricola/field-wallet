@@ -9,6 +9,11 @@
 
 namespace field {
 
+enum class TokenHoldingLayout {
+    Historical,
+    ActorV04
+};
+
 enum class TokenHoldingKind {
     Fungible,
     NftMaster,
@@ -24,8 +29,15 @@ struct TokenHolding {
 
 inline std::optional<TokenHolding>
 decodeTokenHolding(
-    const std::vector<std::uint8_t>& data)
+    const std::vector<std::uint8_t>& data,
+    TokenHoldingLayout layout = TokenHoldingLayout::Historical)
 {
+    const bool actor_model =
+        layout == TokenHoldingLayout::ActorV04;
+
+    if (actor_model && (data.size() != 49 || data[0] != 1))
+        return std::nullopt;
+
     constexpr std::size_t kDefinitionOffset = 1;
     constexpr std::size_t kDefinitionSize = 32;
     constexpr std::size_t kValueOffset =
@@ -45,7 +57,9 @@ decodeTokenHolding(
         if (data.size() != 49) {
             return std::nullopt;
         }
-        decoded.kind = TokenHoldingKind::NftMaster;
+        decoded.kind = actor_model
+            ? TokenHoldingKind::Fungible
+            : TokenHoldingKind::NftMaster;
         break;
 
     case 2:
@@ -85,6 +99,19 @@ decodeTokenHolding(
     }
 
     return decoded;
+}
+
+inline std::array<std::uint8_t, 33>
+encodeActorInitializeHolding(
+    const std::array<std::uint8_t, 32>& definition_id)
+{
+    std::array<std::uint8_t, 33> message{};
+    message[0] = 1;
+
+    for (std::size_t i = 0; i < definition_id.size(); ++i)
+        message[i + 1] = definition_id[i];
+
+    return message;
 }
 
 } // namespace field

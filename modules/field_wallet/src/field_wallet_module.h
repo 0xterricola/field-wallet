@@ -213,6 +213,19 @@ public:
     /// indeterminate). Survives restarts via the journal.
     std::string wallet_list_transactions();
 
+    /// Fungible tokens, read only (trusted wallet UI): discover one token
+    /// definition and the selected public account's holding in the verified
+    /// zone, and check a planned public token transfer against current state.
+    /// No token transaction is journaled, signed or submitted.
+    std::string wallet_discover_token(const std::string& account_id,
+                                      const std::string& definition_id);
+    std::string wallet_preflight_token_transfer(const std::string& sender,
+                                                const std::string& recipient,
+                                                const std::string& definition,
+                                                const std::string& program,
+                                                const std::string& amount_le16_hex,
+                                                const std::string& expected_zone);
+
     /// Network activity (read only): scoped observations of public native
     /// transfers involving this wallet's public accounts, with the scan
     /// coverage. Never a substitute for a local request's outcome.
@@ -288,6 +301,8 @@ private:
     // Refusal for any entry point when this process may not operate.
     std::optional<std::string> refuseIfNotOperational(const char* op);
 
+    nlohmann::json discoverTokenImpl(const std::string& account_id,
+                                     const std::string& definition_id);
     std::string syncActivityImpl(
         const std::string& first_block,
         const std::string& max_blocks,
