@@ -222,6 +222,25 @@ public:
         return false;
     }
 
+    // A disconnected app's requests in this context end as rejected, so its
+    // status checks stop reporting an approval. Other callers and other
+    // contexts are untouched. Returns how many requests changed.
+    std::size_t closeForCaller(
+        const std::string& caller_key,
+        const ConnectionContext& context)
+    {
+        std::size_t closed = 0;
+        for (auto& request : requests_) {
+            if (request.caller_key == caller_key &&
+                request.context == context &&
+                request.status != ConnectionStatus::Rejected) {
+                request.status = ConnectionStatus::Rejected;
+                ++closed;
+            }
+        }
+        return closed;
+    }
+
     std::uint64_t generation() const
     {
         return generation_;

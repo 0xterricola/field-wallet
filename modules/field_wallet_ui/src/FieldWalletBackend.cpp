@@ -296,6 +296,7 @@ FieldWalletBackend::FieldWalletBackend(
     setConnectionRequestsJson(QStringLiteral("[]"));
     setConnectionBusy(false);
     setConnectionError(QString());
+    setConnectedAppsJson(QString());
     setTestimonialSourceJson(QString());
     setTestimonialSourceBusy(false);
 
@@ -322,6 +323,7 @@ void FieldWalletBackend::clearAccountData()
     setApprovalBusy(false);
     setApprovalError(QString());
     setConnectionRequestsJson(QStringLiteral("[]"));
+    setConnectedAppsJson(QString());
     setConnectionBusy(false);
     setTestimonialSourceJson(QString());
     setTestimonialSourceBusy(false);
@@ -1948,6 +1950,79 @@ void FieldWalletBackend::finishConnection(QString requestId, QString accountId,
     else
         m_logos->field_wallet.approval_reject_connectionAsyncResult(
             requestId, complete, Timeout(30000));
+}
+
+void FieldWalletBackend::refreshConnectedApps()
+{
+    if (connectionBusy() || walletState() != QStringLiteral("open"))
+        return;
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+    setConnectionBusy(true);
+    setConnectionError(QString());
+    m_logos->field_wallet.approval_list_connected_appsAsyncResult(
+        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+            if (generation != m_requestContextGeneration || wallet != storagePath())
+                return;
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).isBool() ||
+                !result.value(QStringLiteral("ok")).toBool() ||
+                !result.value(QStringLiteral("walletScope")).isString() ||
+                !result.value(QStringLiteral("zoneId")).isString() ||
+                !result.value(QStringLiteral("apps")).isArray()) {
+                setConnectedAppsJson(QString());
+                setConnectionError(QStringLiteral("Connected apps could not be loaded."));
+            } else {
+                const QJsonObject view{
+                    {QStringLiteral("walletScope"), result.value(QStringLiteral("walletScope"))},
+                    {QStringLiteral("zoneId"), result.value(QStringLiteral("zoneId"))},
+                    {QStringLiteral("apps"), result.value(QStringLiteral("apps"))}};
+                setConnectedAppsJson(QString::fromUtf8(
+                    QJsonDocument(view).toJson(QJsonDocument::Compact)));
+            }
+            setConnectionBusy(false);
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::disconnectApp(QString moduleName, QString moduleInstance)
+{
+    if (connectionBusy() || walletState() != QStringLiteral("open") ||
+        moduleName.isEmpty())
+        return;
+    // The disconnect names the wallet and zone of the list the user reviewed;
+    // the core refuses it if either has changed since.
+    QJsonObject view;
+    if (!parseObject(connectedAppsJson(), view))
+        return;
+    const QString scope = view.value(QStringLiteral("walletScope")).toString();
+    const QString zone = view.value(QStringLiteral("zoneId")).toString();
+    if (scope.isEmpty() || zone.isEmpty())
+        return;
+    const auto generation = m_requestContextGeneration;
+    const auto wallet = storagePath();
+    setConnectionBusy(true);
+    setConnectionError(QString());
+    m_logos->field_wallet.approval_disconnect_appAsyncResult(
+        moduleName, moduleInstance, scope, zone,
+        [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+            if (generation != m_requestContextGeneration || wallet != storagePath())
+                return;
+            QJsonObject result;
+            QString error;
+            if (!outcome.ok() || !parseObject(outcome.value, result) ||
+                !result.value(QStringLiteral("ok")).isBool() ||
+                !result.value(QStringLiteral("ok")).toBool()) {
+                error = outcome.ok()
+                    ? resultCode(result, QStringLiteral("disconnect_failed"))
+                    : QStringLiteral("Disconnect failed.");
+            }
+            setConnectionBusy(false);
+            // Always show the core's current state, never an assumed one.
+            refreshConnectedApps();
+            if (!error.isEmpty())
+                setConnectionError(error);
+        }, Timeout(30000));
 }
 
 void FieldWalletBackend::verifyTestimonialSource(qulonglong requestId)

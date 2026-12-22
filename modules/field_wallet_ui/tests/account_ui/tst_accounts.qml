@@ -54,6 +54,11 @@ Item {
         property string approvedConnectionAccount: ""
         property int sourceVerifications: 0
         function refreshConnections() {}
+        property string connectedAppsJson: ""
+        property int connectedAppsRefreshes: 0
+        property var lastDisconnect: []
+        function refreshConnectedApps() { connectedAppsRefreshes++ }
+        function disconnectApp(name, instance) { lastDisconnect = [name, instance] }
         function approveConnection(id, account) {
             connectionApprovals++
             approvedConnectionAccount = account
@@ -519,6 +524,90 @@ Item {
             compare(accounts.itemAt(0).indicator.text, "✓")
             accounts.close()
         }
+        function connectedAppsView(apps) {
+            return JSON.stringify({walletScope: "/test/storage.json", zoneId: "cc".repeat(32), apps: apps})
+        }
+        function connectedAppRepeaterItem(index) {
+            return findChild(view, "connectedAppsRepeater").itemAt(index)
+        }
+        function childNamed(item, name) {
+            var stack = [item]
+            while (stack.length) {
+                var node = stack.pop()
+                if (node.objectName === name) return node
+                for (var i = 0; i < node.children.length; ++i) stack.push(node.children[i])
+            }
+            return null
+        }
+        function test_connectedAppsShowGrantsAndConfirmBeforeDisconnecting() {
+            var panel = findChild(view, "connectedAppsPanel")
+            fakeBackend.connectedAppsRefreshes = 0
+            fakeBackend.lastDisconnect = []
+            fakeBackend.connectedAppsJson = connectedAppsView([
+                {moduleName: "testimonial_demo", moduleInstance: "", grants: [
+                    {accountId: "aa".repeat(32), accountKind: "public",
+                     capabilities: ["account.identity.read", "public_program.propose"]}]},
+                {moduleName: "other_app", moduleInstance: "2", grants: [
+                    {accountId: "bb".repeat(32), accountKind: "public", capabilities: ["account.balance.read"]}]}])
+            var item = findChild(view, "connectedAppsMenuItem")
+            verify(item.enabled)
+            item.triggered()
+            tryCompare(panel, "visible", true)
+            compare(fakeBackend.connectedAppsRefreshes, 1)
+            tryVerify(function() { return findChild(view, "connectedAppsRepeater").count === 2 })
+            var first = connectedAppRepeaterItem(0)
+            compare(childNamed(first, "connectedAppName").text, "testimonial_demo")
+            compare(childNamed(connectedAppRepeaterItem(1), "connectedAppName").text, "other_app (2)")
+            var grant = childNamed(first, "connectedAppGrant")
+            verify(grant.text.indexOf("See the account address") > 0)
+            verify(grant.text.indexOf("Propose Testimonial posts for review") > 0)
+
+            // The first click only asks; nothing is disconnected yet.
+            var button = childNamed(first, "connectedAppDisconnectButton")
+            // Cards are positioned on the next frame.
+            tryVerify(function() { return connectedAppRepeaterItem(1).y >= first.height })
+            mouseClick(button)
+            compare(fakeBackend.lastDisconnect.length, 0)
+            verify(childNamed(first, "connectedAppConfirmText").visible)
+            compare(button.text, "Disconnect now")
+            // Keeping it connected cancels the confirmation.
+            mouseClick(childNamed(first, "connectedAppCancelButton"))
+            verify(!childNamed(first, "connectedAppConfirmText").visible)
+            compare(fakeBackend.lastDisconnect.length, 0)
+            // Confirming disconnects exactly that app.
+            mouseClick(button)
+            mouseClick(button)
+            compare(fakeBackend.lastDisconnect[0], "testimonial_demo")
+            compare(fakeBackend.lastDisconnect[1], "")
+            findChild(view, "connectedAppsCloseButton").clicked()
+            tryCompare(panel, "visible", false)
+            fakeBackend.connectedAppsJson = ""
+        }
+        function test_connectedAppsEmptyErrorAndPrivacyStates() {
+            var panel = findChild(view, "connectedAppsPanel")
+            fakeBackend.connectedAppsJson = connectedAppsView([])
+            view.openConnectedApps()
+            tryCompare(panel, "visible", true)
+            verify(findChild(view, "connectedAppsEmpty").visible)
+            // A refused disconnect is explained in plain words.
+            fakeBackend.connectionError = "permission_revocation_not_saved"
+            var error = findChild(view, "connectedAppsError")
+            tryVerify(function() { return error.visible })
+            verify(error.text.indexOf("disconnect the app again after restarting") > 0)
+            fakeBackend.connectionError = "wallet_context_changed"
+            verify(error.text.indexOf("review the list again") > 0)
+            fakeBackend.connectionError = ""
+            // Unreadable data shows no apps at all.
+            fakeBackend.connectedAppsJson = "{oops"
+            compare(findChild(view, "connectedAppsRepeater").count, 0)
+            verify(!findChild(view, "connectedAppsEmpty").visible)
+            // Privacy mode hides and closes the panel.
+            view.privacyMode = true
+            verify(!panel.visible)
+            view.privacyMode = false
+            verify(!view.connectedAppsOpen)
+            fakeBackend.connectedAppsJson = ""
+        }
         function test_accountSummaryUsesNameAndStacksAtNarrowWidths() {
             var panel = findChild(view, "accountSummaryPanel")
             var identity = findChild(view, "accountSummaryIdentity")
@@ -730,7 +819,7 @@ Item {
             mouseClick(button)
             var menu = findChild(view, "accountMenu")
             tryCompare(menu, "opened", true)
-            compare(menu.count, 6) // Two accounts, separator, management, refresh, private sync.
+            compare(menu.count, 7) // Two accounts, separator, management, refresh, private sync, connected apps.
             compare(menu.itemAt(5).objectName, "syncPrivateBalanceItem")
             verify(!menu.itemAt(5).visible) // The selected account is public.
             compare(menu.itemAt(0).checked, true)

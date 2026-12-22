@@ -10,6 +10,7 @@
 #include "provider_authorization.h"
 #include "provider_persistence.h"
 #include "approval_authorization.h"
+#include "connected_apps.h"
 #include "approval_request_policy.h"
 #include "wallet_recovery_policy.h"
 #include "wallet_preparation_policy.h"
@@ -3312,6 +3313,87 @@ std::string FieldWalletModule::approval_reject_connection(
     }.dump();
 }
 
+
+std::string FieldWalletModule::approval_list_connected_apps()
+{
+    if (auto refused = refuseIfNotOperational("approval_list_connected_apps"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_list_connected_apps");
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+    const auto context = connectionContext();
+    if (!context.valid() || !field::validPermissionZone(context.zone_id) ||
+        zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+    return nlohmann::json{
+        {"ok", true},
+        {"walletScope", context.wallet_scope},
+        {"zoneId", context.zone_id},
+        {"apps", field::connectedAppsJson(
+            field::connectedApps(provider_state_.permissions(), context))}
+    }.dump();
+}
+
+std::string FieldWalletModule::approval_disconnect_app(
+    const std::string& module_name,
+    const std::string& module_instance,
+    const std::string& wallet_scope,
+    const std::string& zone_id)
+{
+    if (auto refused = refuseIfNotOperational("approval_disconnect_app"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("approval_disconnect_app");
+    if (!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return connectionRefusal("approval_not_authorized");
+    if (!provider_state_.ready())
+        return connectionRefusal("provider_not_ready");
+    const auto context = connectionContext();
+    if (!context.valid() || !field::validPermissionZone(context.zone_id) ||
+        zone_bound_pending_reopen_)
+        return connectionRefusal("wallet_not_ready");
+    // The disconnect applies only to the wallet and zone the user reviewed.
+    if (wallet_scope != context.wallet_scope || zone_id != context.zone_id)
+        return connectionRefusal("wallet_context_changed");
+
+    logos::LogosCaller target;
+    target.kind = logos::CallerKind::Module;
+    target.name = module_name;
+    target.instance = module_instance;
+    if (module_name.empty() || !field::isDappCallerEligible(target) ||
+        field::isTrustedApprovalCaller(target))
+        return connectionRefusal("invalid_target");
+    const auto key = field::callerKey(target);
+    if (!key)
+        return connectionRefusal("invalid_target");
+
+    const auto revoked = provider_state_.revokeCallerPermissions(
+        *key, context.wallet_scope, context.zone_id);
+    if (!revoked) {
+        // Not saved: provider access is now blocked for this session, and the
+        // disconnect must be repeated after a restart.
+        return connectionRefusal(provider_state_.ready()
+            ? "permission_update_failed"
+            : "permission_revocation_not_saved");
+    }
+    const auto closed = connection_requests_.closeForCaller(*key, context);
+    if (*revoked == 0 && closed == 0)
+        return connectionRefusal("app_not_connected");
+
+    return nlohmann::json{
+        {"ok", true},
+        {"status", "disconnected"},
+        {"moduleName", module_name},
+        {"moduleInstance", module_instance},
+        {"revokedGrants", *revoked},
+        {"closedRequests", closed}
+    }.dump();
+}
 
 std::string FieldWalletModule::provider_request_capability(
     const std::string& capability)
@@ -7123,10 +7205,19 @@ std::string FieldWalletModule::approval_revoke(
         return out.dump();
     }
 
+    // Grants are bound to the verified zone; revoke that one.
+    if (!field::validPermissionZone(verified_zone_id_) ||
+        zone_bound_pending_reopen_) {
+        out["ok"] = false;
+        out["code"] = "wallet_not_ready";
+        return out.dump();
+    }
+
     if (!provider_state_.revokePermission(
             *target_key,
             account_id,
-            activeWalletScope())) {
+            activeWalletScope(),
+            verified_zone_id_)) {
         out["ok"] = false;
         // Not saved: provider access is now blocked for this session, and
         // the revocation must be repeated after a restart.

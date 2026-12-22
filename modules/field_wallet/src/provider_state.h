@@ -205,6 +205,45 @@ public:
         return true;
     }
 
+    // Disconnect one app from one wallet and zone: every live grant it holds
+    // there is revoked in one durable write. Its grants in other wallets or
+    // zones, and every other app's grants, are untouched. Returns how many
+    // grants were revoked (0 when it held none there), or nullopt when nothing
+    // was saved; a failed write closes the provider for this process, as in
+    // revokePermission.
+    std::optional<std::size_t> revokeCallerPermissions(
+        const std::string& caller_key,
+        const std::string& wallet_storage_path,
+        const std::string& zone_id)
+    {
+        if (!ready() || !repository_.has_value() || caller_key.empty() ||
+            wallet_storage_path.empty() || !validPermissionZone(zone_id))
+            return std::nullopt;
+
+        PermissionStore candidate = store_;
+        std::size_t revoked = 0;
+        for (const auto& grant : candidate.all()) {
+            if (grant.revoked || grant.caller_key != caller_key ||
+                grant.wallet_storage_path != wallet_storage_path ||
+                grant.zone_id != zone_id)
+                continue;
+            if (!candidate.revoke(grant.caller_key, grant.account_id,
+                                  grant.wallet_storage_path, grant.zone_id))
+                return std::nullopt;
+            ++revoked;
+        }
+        if (revoked == 0)
+            return std::size_t{0};
+
+        if (!repository_->save(candidate)) {
+            status_ = ProviderStateStatus::IoError;
+            return std::nullopt;
+        }
+
+        store_ = std::move(candidate);
+        return revoked;
+    }
+
 private:
     ProviderStateStatus status_ =
         ProviderStateStatus::Uninitialized;

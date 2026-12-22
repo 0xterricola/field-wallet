@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QStringList>
 #include <functional>
 #include <vector>
 #include <string>
@@ -97,6 +98,11 @@ struct State {
     QString approvalExecuteReply;
     QString approvalKeycardExecuteReply;
     QString connectionListReply;
+    QString connectedAppsReply;
+    QString disconnectReply;
+    int connectedAppsLists = 0;
+    int disconnects = 0;
+    QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString testimonialSourceReply;
     int connectionApprovals = 0;
@@ -719,6 +725,29 @@ struct TestFieldWallet {
         const auto reply = account_test::state.connectionApprovalReply.isEmpty()
             ? account_test::encode({{"ok", true}})
             : account_test::state.connectionApprovalReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_list_connected_appsAsyncResult(Callback cb, Timeout)
+    {
+        ++account_test::state.connectedAppsLists;
+        const auto reply = account_test::state.connectedAppsReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"walletScope", "/test/storage.json"},
+                {"zoneId", QString(64, 'a')}, {"apps", QJsonArray{}}})
+            : account_test::state.connectedAppsReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
+    void approval_disconnect_appAsyncResult(const QString& name, const QString& instance,
+        const QString& scope, const QString& zone, Callback cb, Timeout)
+    {
+        ++account_test::state.disconnects;
+        account_test::state.lastDisconnect = {name, instance, scope, zone};
+        const auto reply = account_test::state.disconnectReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"status", "disconnected"}})
+            : account_test::state.disconnectReply;
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

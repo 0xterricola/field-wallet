@@ -320,6 +320,69 @@ private slots:
         s.inventories["/test/vault-b/storage.json"] = {account_test::account(otherId, "public")};
     }
 
+    // Connected Apps: the list is the core's, the disconnect names the
+    // reviewed wallet and zone, and a context change drops the view.
+    void connectedAppsListAndDisconnectTheReviewedScope() {
+        auto& st = account_test::state;
+        const QString zone(64, 'c');
+        st.connectedAppsReply = account_test::encode({{"ok", true},
+            {"walletScope", st.storage}, {"zoneId", zone},
+            {"apps", QJsonArray{QJsonObject{{"moduleName", "testimonial_demo"},
+                {"moduleInstance", ""},
+                {"grants", QJsonArray{QJsonObject{{"accountId", publicId},
+                    {"accountKind", "public"},
+                    {"capabilities", QJsonArray{"account.identity.read"}}}}}}}}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshConnectedApps();
+        QCOMPARE(st.connectedAppsLists, 1);
+        QVERIFY(backend.connectedAppsJson().contains("testimonial_demo"));
+        QVERIFY(backend.connectedAppsJson().contains(zone));
+
+        backend.disconnectApp("testimonial_demo", "");
+        QCOMPARE(st.disconnects, 1);
+        QCOMPARE(st.lastDisconnect, (QStringList{"testimonial_demo", "", st.storage, zone}));
+        // The view is re-read from the core after the disconnect.
+        QCOMPARE(st.connectedAppsLists, 2);
+        QVERIFY(backend.connectionError().isEmpty());
+
+        // A refused disconnect is reported, and the list is still re-read.
+        st.disconnectReply = account_test::encode({{"ok", false}, {"code", "wallet_context_changed"}});
+        backend.disconnectApp("testimonial_demo", "");
+        QCOMPARE(st.disconnects, 2);
+        QCOMPARE(backend.connectionError(), QString("wallet_context_changed"));
+        QCOMPARE(st.connectedAppsLists, 3);
+
+        // A malformed list is never shown, and nothing can be disconnected.
+        st.connectedAppsReply = account_test::encode({{"ok", true}, {"apps", QJsonArray{}}});
+        backend.refreshConnectedApps();
+        QVERIFY(backend.connectedAppsJson().isEmpty());
+        QVERIFY(!backend.connectionError().isEmpty());
+        backend.disconnectApp("testimonial_demo", "");
+        QCOMPARE(st.disconnects, 2);
+    }
+
+    void connectedAppsViewIsDroppedOnWalletChange() {
+        auto& st = account_test::state;
+        st.connectedAppsReply = account_test::encode({{"ok", true},
+            {"walletScope", st.storage}, {"zoneId", QString(64, 'c')},
+            {"apps", QJsonArray{QJsonObject{{"moduleName", "app"}, {"moduleInstance", ""},
+                {"grants", QJsonArray{}}}}}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshConnectedApps();
+        QVERIFY(!backend.connectedAppsJson().isEmpty());
+        // Grants are per wallet and zone, not per account: an account change
+        // keeps the view.
+        backend.selectAccount(otherId);
+        QVERIFY(!backend.connectedAppsJson().isEmpty());
+        // Another wallet drops it, and nothing from it can be disconnected.
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
+        QVERIFY(backend.connectedAppsJson().isEmpty());
+        backend.disconnectApp("app", "");
+        QCOMPARE(st.disconnects, 0);
+    }
+
     void testimonialConnectionAndSourceResponsesAreStrictlyCorrelated() {
         auto& st = account_test::state;
         st.connectionListReply = account_test::encode({{"ok", true},

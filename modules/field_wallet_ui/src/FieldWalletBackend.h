@@ -115,6 +115,8 @@ public slots:
     void refreshConnections() override;
     void approveConnection(QString requestId, QString accountId) override;
     void rejectConnection(QString requestId) override;
+    void refreshConnectedApps() override;
+    void disconnectApp(QString moduleName, QString moduleInstance) override;
     void verifyTestimonialSource(qulonglong requestId) override;
     void refreshExecutionAvailability() override;
     void rejectTransaction(qulonglong requestId) override;

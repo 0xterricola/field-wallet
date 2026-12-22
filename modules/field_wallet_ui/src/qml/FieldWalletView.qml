@@ -286,6 +286,48 @@ Rectangle {
         catch (e) { return null }
     }
     property string selectedConnectionAccount: ""
+
+    // Connected Apps: the core's view of apps holding grants in the active
+    // wallet and verified zone. Disconnecting revokes all of an app's grants
+    // there; it never grants anything.
+    property bool connectedAppsOpen: false
+    property string confirmDisconnectKey: ""
+    readonly property var connectedApps: {
+        if (!backend || !backend.connectedAppsJson)
+            return null
+        try {
+            var view = JSON.parse(backend.connectedAppsJson)
+            return view && Array.isArray(view.apps) ? view : null
+        } catch (e) {
+            return null
+        }
+    }
+
+    function openConnectedApps() {
+        confirmDisconnectKey = ""
+        connectedAppsOpen = true
+        if (backend && backend.refreshConnectedApps)
+            backend.refreshConnectedApps()
+    }
+
+    function connectedAppKey(app) {
+        return app.moduleName + "\u0000" + app.moduleInstance
+    }
+
+    function connectedAppLabel(app) {
+        return app.moduleInstance.length
+            ? app.moduleName + " (" + app.moduleInstance + ")" : app.moduleName
+    }
+
+    function capabilityLabel(name) {
+        switch (name) {
+        case "account.identity.read": return "See the account address"
+        case "account.balance.read": return "See the account balance"
+        case "transaction.propose": return "Propose transfers for review"
+        case "public_program.propose": return "Propose Testimonial posts for review"
+        }
+        return name
+    }
     property string lastConnectionRequestId: ""
     onActiveConnectionChanged: {
         var id = activeConnection ? String(activeConnection.requestId) : ""
@@ -759,6 +801,7 @@ Rectangle {
 
     onPrivacyModeChanged: {
         if (privacyMode) {
+            connectedAppsOpen = false
             accountMenu.close()
             addAccountMenu.close()
             accountManager.close()
@@ -1210,6 +1253,14 @@ Rectangle {
         case "fee_review_has_tx_hash":
         case "fee_review_not_dry_run":
             text = "The outcome could not be verified. The transaction may or may not have been sent. Do not resend."; break
+        case "wallet_context_changed":
+            text = "The wallet or network changed since this list was shown. Nothing was changed; review the list again."; break
+        case "app_not_connected":
+            text = "This app is no longer connected."; break
+        case "permission_revocation_not_saved":
+            text = "The disconnect could not be saved. All app access is blocked until Field Wallet restarts; disconnect the app again after restarting."; break
+        case "permission_update_failed":
+            text = "App access could not be updated. Nothing was changed."; break
         default:
             text = "The request was refused."
         }
@@ -1708,6 +1759,13 @@ Rectangle {
                                     enabled: root.accountControlsEnabled
                                         && !!root.backend && !!root.backend.syncPrivateBalance
                                     onTriggered: root.backend.syncPrivateBalance()
+                                }
+                                FieldMenuItem {
+                                    objectName: "connectedAppsMenuItem"
+                                    text: "Connected apps…"
+                                    enabled: root.walletState === "open" && !root.privacyMode
+                                        && !!root.backend && !!root.backend.refreshConnectedApps
+                                    onTriggered: root.openConnectedApps()
                                 }
                             }
                         }
@@ -7360,6 +7418,194 @@ Text {
                             : ""
                 color: root.secondary
                 font.pixelSize: 10
+            }
+        }
+    }
+
+    Rectangle {
+        objectName: "connectedAppsPanel"
+        visible: root.connectedAppsOpen && root.walletState === "open" && !root.privacyMode
+        anchors.fill: parent
+        color: "#b0000000"
+        z: 48
+
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(520, parent.width - 32)
+            height: Math.min(520, parent.height - 32)
+            radius: 20
+            color: fieldTheme.dialog
+            border.color: fieldTheme.border
+            border.width: 1
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+
+                Text {
+                    text: "Connected apps"
+                    color: root.primary
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Apps connected to this wallet on this network. Disconnecting removes all of an app's access here; it has to ask again to reconnect."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "connectedAppsEmpty"
+                    Layout.fillWidth: true
+                    visible: !!root.connectedApps && root.connectedApps.apps.length === 0
+                    text: "No apps are connected."
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+                Text {
+                    objectName: "connectedAppsLoading"
+                    Layout.fillWidth: true
+                    visible: !root.connectedApps && !!root.backend && root.backend.connectionBusy
+                    text: "Loading connected apps…"
+                    color: root.secondary
+                    font.pixelSize: 12
+                }
+
+                Flickable {
+                    id: connectedAppsScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: connectedAppsColumn.implicitHeight
+
+                    Column {
+                        id: connectedAppsColumn
+                        width: connectedAppsScroll.width
+                        spacing: 10
+
+                        Repeater {
+                            objectName: "connectedAppsRepeater"
+                            model: root.connectedApps ? root.connectedApps.apps : []
+
+                            delegate: Rectangle {
+                                id: appCard
+                                required property var modelData
+                                readonly property string appKey: root.connectedAppKey(modelData)
+                                readonly property bool confirming: root.confirmDisconnectKey === appKey
+                                objectName: "connectedApp_" + modelData.moduleName
+                                width: connectedAppsColumn.width
+                                height: appColumn.implicitHeight + 24
+                                radius: 12
+                                color: fieldTheme.raised
+                                border.width: 1
+                                border.color: confirming ? "#e0a458" : fieldTheme.border
+
+                                ColumnLayout {
+                                    id: appColumn
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
+                                    spacing: 6
+
+                                    Text {
+                                        objectName: "connectedAppName"
+                                        Layout.fillWidth: true
+                                        text: root.connectedAppLabel(appCard.modelData)
+                                        textFormat: Text.PlainText
+                                        color: root.primary
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Repeater {
+                                        model: appCard.modelData.grants
+                                        delegate: Text {
+                                            required property var modelData
+                                            objectName: "connectedAppGrant"
+                                            Layout.fillWidth: true
+                                            text: root.shortAccount(modelData.accountId)
+                                                + " · " + modelData.capabilities.map(root.capabilityLabel).join(", ")
+                                            textFormat: Text.PlainText
+                                            color: root.secondary
+                                            font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+
+                                    Text {
+                                        objectName: "connectedAppConfirmText"
+                                        Layout.fillWidth: true
+                                        visible: appCard.confirming
+                                        text: "Disconnect " + root.connectedAppLabel(appCard.modelData)
+                                            + "? It loses access to these accounts in this wallet until you approve a new connection."
+                                        color: "#e0a458"
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            objectName: "connectedAppCancelButton"
+                                            visible: appCard.confirming
+                                            text: "Keep connected"
+                                            onClicked: root.confirmDisconnectKey = ""
+                                        }
+                                        Button {
+                                            objectName: "connectedAppDisconnectButton"
+                                            text: appCard.confirming ? "Disconnect now" : "Disconnect…"
+                                            enabled: !!root.backend && !root.backend.connectionBusy
+                                            onClicked: {
+                                                if (!appCard.confirming) {
+                                                    root.confirmDisconnectKey = appCard.appKey
+                                                    return
+                                                }
+                                                root.confirmDisconnectKey = ""
+                                                root.backend.disconnectApp(appCard.modelData.moduleName,
+                                                                           appCard.modelData.moduleInstance)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    objectName: "connectedAppsError"
+                    Layout.fillWidth: true
+                    visible: !!root.backend && root.backend.connectionError.length > 0
+                    text: visible ? root.executionCodeText(root.backend.connectionError) : ""
+                    color: "#ff8b8b"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Button {
+                        objectName: "connectedAppsRefreshButton"
+                        text: "Refresh"
+                        enabled: !!root.backend && !root.backend.connectionBusy
+                        onClicked: root.backend.refreshConnectedApps()
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        objectName: "connectedAppsCloseButton"
+                        text: "Close"
+                        onClicked: root.connectedAppsOpen = false
+                    }
+                }
             }
         }
     }

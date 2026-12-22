@@ -92,6 +92,17 @@ public:
     std::string approval_approve_connection(const std::string& request_id,
         const std::string& account_id);
 
+    /// Connected Apps (trusted wallet UI only): the apps holding grants in the
+    /// active wallet and verified zone, and disconnecting one of them. A
+    /// disconnect revokes every grant the app holds there in one durable write
+    /// and closes its connection requests; it never grants anything.
+    std::string approval_list_connected_apps();
+    std::string approval_disconnect_app(
+        const std::string& module_name,
+        const std::string& module_instance,
+        const std::string& wallet_scope,
+        const std::string& zone_id);
+
     /// Request one wallet capability for the authenticated dApp caller.
     std::string provider_request_capability(const std::string& capability);
 
