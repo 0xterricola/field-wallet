@@ -110,7 +110,7 @@ public:
 
             if (!candidate.markIndeterminate(
                     request.id,
-                    "recovered_after_restart")) {
+                    kRecoveredAfterRestart)) {
                 status_ =
                     TransactionStateStatus::
                         InvalidStore;
@@ -875,6 +875,12 @@ private:
             if (candidate.find(id)->status == TransactionRequestStatus::Executing) {
                 if (!candidate.markIndeterminate(id, record["evidence"].get<std::string>()))
                     return false;
+                changed = true;
+            } else if (candidate.attachRecoveredEvidence(
+                           id, record["evidence"].get<std::string>())) {
+                // Recovered from Executing at this start: keep the unrecorded
+                // LEZ result (and any hash) instead of the bare recovery
+                // marker, so the outcome can still be checked.
                 changed = true;
             }
         }
