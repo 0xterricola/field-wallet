@@ -85,7 +85,7 @@ int main()
 {
     const auto identity = Capability::AccountIdentityRead;
     const auto balance = Capability::AccountBalanceRead;
-    const auto propose = Capability::TransactionPropose;
+    const auto propose = Capability::PublicProgramPropose;
 
     const std::string id =
         "1234567890abcdef1234567890abcdef";
@@ -99,7 +99,7 @@ int main()
         {"requestId", id},
         {"status", "pending"},
         {"capabilities", {
-            "transaction.propose",
+            "public_program.propose",
             "account.identity.read",
             "account.balance.read"
         }}
@@ -141,7 +141,7 @@ int main()
     check(Json::parse(wallet.argument) == Json::array({
         "account.identity.read",
         "account.balance.read",
-        "transaction.propose"
+        "public_program.propose"
     }), "canonical capability encoding");
 
     auto before = wallet.calls;
@@ -158,6 +158,36 @@ int main()
     }
 
     check(wallet.calls == before, "invalid input not sent");
+
+    // Least privilege: identity alone, or with balance and/or program
+    // proposals, is sent; nothing without identity, and no transfer scope.
+    for (const auto& scopes : std::vector<std::vector<Capability>>{
+             {identity}, {identity, balance}, {propose, identity}}) {
+        Json reply{{"ok", true}, {"requestId", id}, {"status", "pending"},
+                   {"capabilities", Json::array()}};
+        const auto canonical = canonicalCapabilities(scopes);
+        for (const auto c : *canonical)
+            reply["capabilities"].push_back(std::string(*capabilityName(c)));
+        if (scopes.size() == 1)
+            reply["capability"] = "account.identity.read";
+        wallet.response = reply.dump();
+        before = wallet.calls;
+        const auto scoped = client.requestConnection(scopes);
+        check(std::holds_alternative<ConnectionAcknowledgement>(scoped) &&
+              wallet.calls == before + 1,
+              "least-privilege scope set requested and acknowledged");
+    }
+    before = wallet.calls;
+    for (const auto& unsupported : std::vector<std::vector<Capability>>{
+             {balance}, {propose}, {balance, propose},
+             {identity, Capability::TransactionPropose}}) {
+        const auto refused = client.requestConnection(unsupported);
+        check(hasError(refused, ErrorKind::InvalidInput) &&
+              std::get<Error>(refused).code == "unsupported_connection_scopes",
+              "unsupported scope set refused locally");
+    }
+    check(wallet.calls == before, "unsupported scopes not sent");
+    wallet.response = ack.dump();
 
     for (const auto response : {
         "",

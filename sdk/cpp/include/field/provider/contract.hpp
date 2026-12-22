@@ -187,6 +187,32 @@ canonicalCapabilities(
         seen.begin(), seen.end());
 }
 
+// The scopes Field accepts in one connection (Field's
+// connectionCapabilitiesAllowed): account identity, plus balance reads and/or
+// public program proposals, each only if the app asks for it. Native transfer
+// proposals are not a connection scope.
+inline bool connectionScopesSupported(
+    const std::vector<Capability>& capabilities)
+{
+    const auto normalized = canonicalCapabilities(capabilities);
+    if (!normalized)
+        return false;
+    bool identity = false;
+    for (const auto capability : *normalized) {
+        switch (capability) {
+        case Capability::AccountIdentityRead:
+            identity = true;
+            break;
+        case Capability::AccountBalanceRead:
+        case Capability::PublicProgramPropose:
+            break;
+        default:
+            return false;
+        }
+    }
+    return identity;
+}
+
 inline std::optional<std::string_view>
 transferMethod(TransferRoute route)
 {

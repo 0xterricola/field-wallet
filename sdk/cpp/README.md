@@ -19,7 +19,7 @@ or make synchronous calls on the UI thread.
 ## Main-branch integration boundary
 
 The SDK contract is Field's provider interface and nothing more: scoped
-connection and its status, the legacy capability request, authorized account
+connection (least-privilege scopes, below) and its status, the legacy capability request, authorized account
 discovery and balances, Testimonial proposals and pending-request recovery,
 native transfer proposals and read-only request status. It has no disconnect,
 public actor reads, source verification or generic program proposals,
@@ -58,6 +58,26 @@ program instruction or chooses a fee. Its proposal acknowledgment means
 queued, not approved or published. An `operation_in_progress` status refusal
 keeps the same request for later read-only reconciliation. A missing or
 ambiguous proposal response must not cause an automatic retry.
+
+## Connection scopes
+
+`requestConnection` takes identity alone, or identity with
+`AccountBalanceRead` and/or `PublicProgramPropose`. The SDK refuses any other
+set locally with `unsupported_connection_scopes` before calling Field;
+`connectionScopesSupported` makes the same check. An app that only shows an
+address and balance asks for:
+
+```cpp
+using field::provider::Capability;
+auto ack = client.requestConnection({Capability::AccountIdentityRead,
+                                     Capability::AccountBalanceRead});
+// Pending until the user approves in Field's Connected apps; then
+// getAccounts() lists the one public account they chose, and
+// getBalance(id) reads it. A Testimonial proposal from this app is refused.
+```
+
+See [examples/balance-reader](examples/balance-reader/README.md) for a
+complete third-party module flow.
 
 ## Publication boundary
 

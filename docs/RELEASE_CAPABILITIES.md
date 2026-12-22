@@ -130,7 +130,7 @@ boundary still applies.
 | Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
 | Provider (dApp) permissions and proposals | Present | Backend infrastructure: wallet-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Provider execution remains disabled by the eligibility policy. |
 | Wallet Provider SDK package | Unsupported | Not yet packaged or documented for third-party developers. |
-| dApp connection and approval interface | Unsupported | Not yet implemented beyond inert controls. |
+| dApp connection and approval interface | Present | Connection review in **Connected apps**. An app requests identity alone, or with balance reads and/or public program proposals. The user approves all requested scopes for one software public account, or rejects. The grant is bound to the app, wallet, account and verified zone, and disconnect or revocation is durable. Unit, backend and QML tested; not validated with a live third-party app. |
 | Fungible tokens | Unsupported | Codec helpers exist but are not connected to balances, transfers or the interface. |
 | Wallet CLI | Unsupported | Not yet implemented. |
 | Basecamp runtime integration and catalog installation | Unsupported | Not verified. |
