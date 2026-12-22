@@ -919,6 +919,86 @@ private slots:
         st.adoptionReply.clear();
     }
 
+    static QString validVpkHex() {
+        QString hex;
+        for (int i = 0; i < 384; ++i)
+            hex += QStringLiteral("011000");
+        return hex + QString(64, 'a');
+    }
+
+    // Foreign private send: the pasted receive keys go to Field Core as the
+    // share text, the prepared request is verified like any Send, and its
+    // recipient side is "pending recipient receive", never confirmed credit.
+    void foreignPrivateSendIsPreparedFromReceiveKeysAndNeverConfirmsCredit() {
+        auto& st = account_test::state;
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""},
+            {"foreignPrivateSendSubmissionEnabled", true},
+            {"foreignDeshieldingSubmissionEnabled", true}};
+        const QString npk(64, '4');
+        const QString keys = npk + "\n" + validVpkHex() + "\n";
+        st.statusExtra = QJsonObject{
+            {"recipientReceipt", QJsonObject{{"recipient", "foreign_private"},
+                {"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", false}}},
+            {"recipientKeysFingerprint", "0123456789abcdef"}};
+        st.foreignSenderPrivate = false;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshExecutionAvailability();
+        QVERIFY(backend.walletForeignPrivateSendAvailable());
+        const int before = st.foreignPrivatePrepares;
+        backend.prepareForeignPrivateSend(publicId, keys, "1000");
+        QCOMPARE(st.foreignPrivatePrepares, before + 1);
+        QCOMPARE(st.lastForeignKeys, keys);
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
+        QCOMPARE(prepared.value("destinationAccountId").toString(), npk);
+        QCOMPARE(prepared.value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
+        QCOMPARE(prepared.value("recipientReceipt").toObject().value("receipt").toString(),
+                 QString("pending_recipient_receive"));
+        QCOMPARE(prepared.value("recipientReceipt").toObject().value("senderCanConfirmCredit").toBool(true),
+                 false);
+
+        // A core answer claiming anything but pending recipient receipt is refused.
+        FieldWalletBackend claim;
+        claim.refreshWallet();
+        claim.refreshExecutionAvailability();
+        st.statusExtra = QJsonObject{
+            {"recipientReceipt", QJsonObject{{"receipt", "owned"}}},
+            {"recipientKeysFingerprint", "0123456789abcdef"}};
+        claim.prepareForeignPrivateSend(publicId, keys, "1000");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(claim.sendPreparedJson().isEmpty());
+
+        // Incomplete keys never reach the core.
+        FieldWalletBackend incomplete;
+        incomplete.refreshWallet();
+        incomplete.refreshExecutionAvailability();
+        const int count = st.foreignPrivatePrepares;
+        for (const QString& bad : {npk, validVpkHex(), npk + "\n", QString(64, '0') + "\n" + validVpkHex(),
+                                   npk + "\n" + validVpkHex().left(100)}) {
+            incomplete.prepareForeignPrivateSend(publicId, bad, "1000");
+            QVERIFY(incomplete.sendError().contains("receive keys"));
+        }
+        QCOMPARE(st.foreignPrivatePrepares, count);
+
+        // Route closed: nothing is prepared.
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""}};
+        FieldWalletBackend closed;
+        closed.refreshWallet();
+        closed.refreshExecutionAvailability();
+        QVERIFY(!closed.walletForeignPrivateSendAvailable());
+        closed.prepareForeignPrivateSend(publicId, keys, "1000");
+        QCOMPARE(st.foreignPrivatePrepares, count);
+        QVERIFY(closed.sendError().contains("not available"));
+        st.statusExtra = QJsonObject();
+        st.executionStatusOverride = QJsonValue();
+    }
+
     void publicSendReviewNeverUsesTheSigningPreview() {
         auto& st = account_test::state;
         FieldWalletBackend backend;
@@ -2371,9 +2451,17 @@ private slots:
                       {"programId", QString(64, '7')}, {"programVerified", verified},
                       {"holdingStatus", holding}, {"name", "Field Test Token"},
                       {"totalSupplyRaw", "1000000"}, {"mintable", false},
-                      {"previewSupported", false}, {"executionSupported", false}};
+                      {"previewSupported", false}, {"executionSupported", false},
+                      {"accountKind", "public"}, {"holdingSource", "public_state"}};
         if (!balance.isNull())
             r.insert("balanceRaw", balance);
+        return r;
+    }
+    static QJsonObject privateTokenReply(const QString& account, const QString& definition,
+                                         const QString& holding, const QString& balance = {}) {
+        auto r = tokenReply(account, definition, holding, balance);
+        r.insert("accountKind", "private");
+        r.insert("holdingSource", "private_state_synced");
         return r;
     }
     static QJsonObject tokenView(const FieldWalletBackend& backend) {
@@ -2467,13 +2555,63 @@ private slots:
         expectRefused({{"ok", false}, {"code", "token_zone_unverified"}}, "token_zone_unverified");
         expectRefused({{"ok", false}, {"code", "something_new"}}, "discovery_refused");
 
-        // Only the selected public account; nothing is asked of the core otherwise.
+        // A public reply must say it came from the public state.
+        auto sourceless = tokenReply(publicId, def, "initialized", "1");
+        sourceless.remove("holdingSource");
+        expectRefused(sourceless, "discovery_inconsistent");
+        auto claimedPrivate = tokenReply(publicId, def, "initialized", "1");
+        claimedPrivate.insert("accountKind", "private");
+        expectRefused(claimedPrivate, "discovery_inconsistent");
+
+        // Only the selected account; nothing is asked of the core otherwise.
         const int calls = account_test::state.tokenDiscoveryCalls;
         backend.discoverToken(privateId, def);
-        QCOMPARE(tokenView(backend).value("code").toString(), QString("account_not_selected_public"));
+        QCOMPARE(tokenView(backend).value("code").toString(), QString("account_not_selected"));
         backend.discoverToken(publicId, "not-an-id");
         QCOMPARE(tokenView(backend).value("code").toString(), QString("invalid_address"));
         QCOMPARE(account_test::state.tokenDiscoveryCalls, calls);
+    }
+
+    // A private account's token holding: shown only from this wallet's own
+    // synchronized private state; a stale private state is named, and a
+    // reply claiming the public state for a private account is refused.
+    void privateTokenHoldingsNeedSynchronizedPrivateState() {
+        auto& st = account_test::state;
+        bool present = false;
+        for (const auto& a : st.inventories[st.storage])
+            present = present || a.toObject().value("accountId").toString() == privateId;
+        if (!present)
+            st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountKind(), QString("private"));
+        const QString def(64, '1');
+        account_test::state.tokenReplies[def] = account_test::encode(
+            privateTokenReply(privateId, def, "initialized", "42"));
+        backend.discoverToken(privateId, def);
+        drainTokens();
+        auto shown = tokenView(backend);
+        QCOMPARE(shown.value("state").toString(), QString("ready"));
+        QCOMPARE(shown.value("accountKind").toString(), QString("private"));
+        QCOMPARE(shown.value("holdingSource").toString(), QString("private_state_synced"));
+        QCOMPARE(shown.value("balanceRaw").toString(), QString("42"));
+        QCOMPARE(shown.value("executionSupported").toBool(true), false);
+        backend.trackDiscoveredToken();
+        QCOMPARE(trackedView(backend).size(), 1);
+
+        account_test::state.tokenReplies[def] = account_test::encode(
+            tokenReply(privateId, def, "initialized", "42"));   // public-state claim
+        backend.discoverToken(privateId, def);
+        drainTokens();
+        QCOMPARE(tokenView(backend).value("code").toString(), QString("discovery_inconsistent"));
+        account_test::state.tokenReplies[def] = account_test::encode(
+            QJsonObject{{"ok", false}, {"code", "private_sync_stale"}});
+        backend.discoverToken(privateId, def);
+        drainTokens();
+        QCOMPARE(tokenView(backend).value("code").toString(), QString("private_sync_stale"));
+        QVERIFY(!tokenView(backend).contains("balanceRaw"));
+        backend.selectAccount(publicId);
     }
 
     void trackedTokensFollowAccountWalletAndZone() {

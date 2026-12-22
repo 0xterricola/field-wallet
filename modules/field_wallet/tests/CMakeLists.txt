@@ -56,6 +56,7 @@ logos_test(
         test_connected_apps.cpp
         test_zone_bound_provider_access.cpp
         test_app_transfer_lifecycle.cpp
+        test_foreign_transfer.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp
         test_program_registry.cpp

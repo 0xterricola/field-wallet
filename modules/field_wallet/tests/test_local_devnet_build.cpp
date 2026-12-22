@@ -28,11 +28,23 @@ LOGOS_TEST(devnet_build_is_its_own_mode)
 LOGOS_TEST(devnet_build_allows_public_send_only)
 {
     using K = field::TransactionRequestKind;
-    LOGOS_ASSERT_FALSE(field::kShieldingSubmissionEnabled);
+    const bool all = field::kLocalDevnetAllRoutes;
+#if defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
+    LOGOS_ASSERT_TRUE(all);
+#else
+    LOGOS_ASSERT_FALSE(all);
+#endif
+    LOGOS_ASSERT_EQ(field::kShieldingSubmissionEnabled, all);
     LOGOS_ASSERT_TRUE(field::supportedExecutionRoute(K::PublicNativeTransfer));
+    // Public Send only, unless the all-routes acceptance variant is built;
+    // program calls never run in either.
     for (const K kind : {K::PublicToOwnedPrivateNativeTransfer, K::PrivateToPublicNativeTransfer,
-                         K::PrivateToOwnedPrivateNativeTransfer})
-        LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(kind));
+                         K::PrivateToOwnedPrivateNativeTransfer,
+                         K::PublicToForeignPrivateNativeTransfer,
+                         K::PrivateToForeignPrivateNativeTransfer,
+                         K::PrivateToForeignPublicNativeTransfer})
+        LOGOS_ASSERT_EQ(field::supportedExecutionRoute(kind), all);
+    LOGOS_ASSERT_FALSE(field::supportedExecutionRoute(K::PublicProgramCallReview));
 }
 
 LOGOS_TEST(devnet_build_fails_closed_without_a_fresh_preflight)

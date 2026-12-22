@@ -247,6 +247,66 @@ public:
         return id;
     }
 
+    // The three foreign sends (foreign_transfer.h): same rules as the owned
+    // routes. An equivalent unresolved transfer blocks the new one, and an
+    // identical pending one (same kind, sender, recipient keys or account
+    // and amount) is reused.
+    std::optional<std::uint64_t>
+    createWalletForeignTransfer(
+        TransactionRequestKind kind,
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::optional<PrivateRecipientKeys>& recipient,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable() || !isForeignTransferKind(kind))
+            return std::nullopt;
+
+        TransactionRequest proposed;
+        proposed.origin = TransactionOrigin::Wallet;
+        proposed.wallet_storage_path = wallet_storage_path;
+        proposed.kind = kind;
+        proposed.account_kind = kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer
+            ? AccountKind::Public : AccountKind::Private;
+        proposed.signing_source = SigningSource::Software;
+        proposed.account_id = account_id;
+        proposed.destination_account_id = recipient ? recipient->npk_hex : destination_account_id;
+        proposed.destination_viewing_key_hex = recipient ? recipient->vpk_hex : std::string();
+        proposed.amount_le16_hex = amount_le16_hex;
+        if (!(isValidWalletForeignPrivateRequest(proposed) ||
+              isValidWalletForeignDeshieldingRequest(proposed)))
+            return std::nullopt;
+
+        if (const auto blocking =
+                equivalentUnresolvedLocked(store_, proposed, 0, allow_wallet_repeat)) {
+            if (equivalent_unresolved)
+                *equivalent_unresolved = blocking;
+            return std::nullopt;
+        }
+        for (const auto& request : store_.all())
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.kind == proposed.kind &&
+                request.account_id == proposed.account_id &&
+                request.destination_account_id == proposed.destination_account_id &&
+                request.destination_viewing_key_hex == proposed.destination_viewing_key_hex &&
+                request.amount_le16_hex == proposed.amount_le16_hex &&
+                request.wallet_storage_path == wallet_storage_path)
+                return request.id;
+
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createWalletForeignTransfer(kind, account_id,
+            destination_account_id, recipient, amount_le16_hex, wallet_storage_path);
+        if (!id || !repository_->save(candidate))
+            return std::nullopt;
+        store_ = std::move(candidate);
+        return id;
+    }
+
     // Owned private -> owned private (transfer_private_owned).
     std::optional<std::uint64_t>
     createWalletPrivateTransfer(

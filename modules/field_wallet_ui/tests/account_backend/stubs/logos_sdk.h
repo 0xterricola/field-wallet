@@ -106,6 +106,11 @@ struct State {
     QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString programSourceReply;
+    int foreignPrivatePrepares = 0;
+    QString lastForeignKeys;
+    bool foreignSenderPrivate = false;
+    QString foreignKindOverride;
+    QJsonObject statusExtra;   // merged into wallet_get_transaction_status replies
     int adoptions = 0;
     qulonglong lastAdoptionSource = 0;
     QString adoptionReply;
@@ -556,6 +561,22 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_prepare_foreign_private_transferAsyncResult(
+        const QString& sender, const QString& keys,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        auto& st = account_test::state;
+        ++st.foreignPrivatePrepares;
+        st.lastForeignKeys = keys;
+        const QString npk = keys.section(QLatin1Char('\n'), 0, 0);
+        wallet_prepare_public_transferAsyncResult(sender, npk, amount, cb, t);
+        st.sendKind = st.foreignKindOverride.isEmpty()
+            ? (st.foreignSenderPrivate ? "private_to_foreign_private_native_transfer"
+                                       : "public_to_foreign_private_native_transfer")
+            : st.foreignKindOverride;
+    }
+
+    template<class Callback>
     void wallet_syncAsyncResult(const QString&, Callback cb, Timeout)
     {
         auto& st = account_test::state;
@@ -621,16 +642,23 @@ struct TestFieldWallet {
                 {"status", "pending"}
             })
             : st.sendStatusReply;
+        QString merged = reply;
+        if (!st.statusExtra.isEmpty() && st.sendStatusReply.isEmpty()) {
+            QJsonObject object = QJsonDocument::fromJson(reply.toUtf8()).object();
+            for (auto it = st.statusExtra.begin(); it != st.statusExtra.end(); ++it)
+                object.insert(it.key(), it.value());
+            merged = account_test::encode(object);
+        }
 
         const bool fail = st.sendStatusTransportFailure;
 
-        st.pendingSendStatus = [cb, reply, fail]() {
+        st.pendingSendStatus = [cb, merged, fail]() {
             if (fail) {
                 cb(logos::AsyncResult<QString>{{}, {"timeout"}});
                 return;
             }
 
-            cb(logos::AsyncResult<QString>{reply, {}});
+            cb(logos::AsyncResult<QString>{merged, {}});
         };
     }
 

@@ -25,6 +25,12 @@ inline const char* transactionKindName(
         return "private_to_owned_private_native_transfer";
     case TransactionRequestKind::PublicProgramCallReview:
         return "public_program_call_review";
+    case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+        return "public_to_foreign_private_native_transfer";
+    case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+        return "private_to_foreign_private_native_transfer";
+    case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
+        return "private_to_foreign_public_native_transfer";
     }
 
     return "";
@@ -50,6 +56,13 @@ parseTransactionKind(const std::string& value)
 
     if (value == "public_program_call_review")
         return TransactionRequestKind::PublicProgramCallReview;
+
+    if (value == "public_to_foreign_private_native_transfer")
+        return TransactionRequestKind::PublicToForeignPrivateNativeTransfer;
+    if (value == "private_to_foreign_private_native_transfer")
+        return TransactionRequestKind::PrivateToForeignPrivateNativeTransfer;
+    if (value == "private_to_foreign_public_native_transfer")
+        return TransactionRequestKind::PrivateToForeignPublicNativeTransfer;
 
     return std::nullopt;
 }
@@ -161,7 +174,9 @@ inline std::string transactionStoreToJsonString(
     // programZoneId / programId / programInstructionHex). v7 journals, whose
     // only program call was the Testimonial review, are read losslessly.
     // v8 also records app transfer bindings: appZoneId, and the mutual
-    // sourceRequestId / adoptedRequestId links (0 when absent).
+    // sourceRequestId / adoptedRequestId links (0 when absent); and the three
+    // foreign send kinds with destinationViewingKey (empty unless the
+    // recipient is a foreign private account).
     root["version"] = 8;
     root["requests"] = nlohmann::json::array();
 
@@ -186,6 +201,7 @@ inline std::string transactionStoreToJsonString(
              request.destination_account_id},
             {"amountLe16Hex",
              request.amount_le16_hex},
+            {"destinationViewingKey", request.destination_viewing_key_hex},
             {"appZoneId", request.app_zone_id},
             {"sourceRequestId", request.source_request_id},
             {"adoptedRequestId", request.adopted_request_id},
@@ -293,7 +309,10 @@ transactionStoreFromJsonString(
             ? (version == 7 ? std::optional<TransactionRequestKind>(
                                   TransactionRequestKind::PublicProgramCallReview)
                             : std::nullopt)
-            : (kind_name == "public_program_call_review" && version < 8
+            : ((kind_name == "public_program_call_review" ||
+                kind_name == "public_to_foreign_private_native_transfer" ||
+                kind_name == "private_to_foreign_private_native_transfer" ||
+                kind_name == "private_to_foreign_public_native_transfer") && version < 8
                    ? std::nullopt
                    : parseTransactionKind(kind_name));
 
@@ -429,6 +448,12 @@ transactionStoreFromJsonString(
             request.app_zone_id = value["appZoneId"].get<std::string>();
             request.source_request_id = value["sourceRequestId"].get<std::uint64_t>();
             request.adopted_request_id = value["adoptedRequestId"].get<std::uint64_t>();
+            // The foreign private recipient's viewing public key (empty for
+            // every other kind; restore() checks the shape per kind).
+            if (!value.contains("destinationViewingKey") ||
+                !value["destinationViewingKey"].is_string())
+                return std::nullopt;
+            request.destination_viewing_key_hex = value["destinationViewingKey"].get<std::string>();
         }
         // Older journals predate app transfer bindings: they are never read
         // from them, so every older request stays unbound.

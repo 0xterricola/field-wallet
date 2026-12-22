@@ -384,17 +384,25 @@ LOGOS_TEST(only_the_eligible_path_can_submit_supported_transfers)
                     total);
     // The eligible path takes the policy's token and permits only explicit
     // routes: transfer_public, and, for wallet-owned requests,
-    // transfer_shielded_owned, transfer_private_owned and transfer_deshielded.
+    // transfer_shielded_owned, transfer_private_owned and transfer_deshielded,
+    // plus the foreign sends (transfer_shielded, transfer_private and a
+    // second transfer_deshielded), each behind its own switch and validity.
     LOGOS_ASSERT_TRUE(eligible.find("const field::EligibleExecution& eligible") != std::string::npos ||
                       kModuleSource.find("const field::EligibleExecution& eligible,") != std::string::npos);
-    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(4));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_"), std::size_t(7));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_shielded("), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_private("), std::size_t(1));
+    LOGOS_ASSERT_TRUE(eligible.find("!field::kForeignPrivateSendSubmissionEnabled") != std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::kForeignDeshieldingSubmissionEnabled") != std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletForeignDeshieldingRequest(request)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(eligible.find("field::foreignRecipientKeysJson(request)") != std::string::npos);
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_public("), std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_shielded_owned("),
                     std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_private_owned("),
                     std::size_t(1));
     LOGOS_ASSERT_EQ(countOf(eligible, "lez_core.transfer_deshielded("),
-                    std::size_t(1));
+                    std::size_t(2));
     LOGOS_ASSERT_TRUE(eligible.find("!field::kPrivateTransferSubmissionEnabled") !=
                       std::string::npos);
     LOGOS_ASSERT_TRUE(eligible.find("!field::isValidWalletPrivateTransferRequest(request)") !=
@@ -415,7 +423,7 @@ LOGOS_TEST(only_the_eligible_path_can_submit_supported_transfers)
         "constexpr int kShieldingProofTimeoutMs = 15 * 60 * 1000;") !=
                       std::string::npos);
     // The preview simulation is always a dry run.
-    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(4));
+    LOGOS_ASSERT_EQ(countOf(simulate, "fee_params_json, true, &error)"), std::size_t(7));
     LOGOS_ASSERT_EQ(countOf(simulate, "false"), std::size_t(0));
 }
 

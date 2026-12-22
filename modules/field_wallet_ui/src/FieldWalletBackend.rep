@@ -70,6 +70,10 @@ class FieldWalletBackend
     PROP(bool walletShieldingAvailable READONLY)
     PROP(bool walletPrivateTransferAvailable READONLY)
     PROP(bool walletDeshieldingAvailable READONLY)
+    // Sends to another user's account: by private receive keys, and
+    // deshielding to an admitted foreign public account.
+    PROP(bool walletForeignPrivateSendAvailable READONLY)
+    PROP(bool walletForeignDeshieldingAvailable READONLY)
     PROP(QString remoteActivityJson READONLY)
     PROP(QString remoteActivityError READONLY)
     PROP(QString remoteActivitySyncStatus READONLY)
@@ -209,6 +213,8 @@ class FieldWalletBackend
         QString amountBaseUnits))
     SLOT(void adoptProviderTransfer(QString requestId, QString sender,
         QString recipient, QString amountBaseUnits))
+    SLOT(void prepareForeignPrivateSend(QString sender, QString recipientKeys,
+        QString amountBaseUnits))
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))

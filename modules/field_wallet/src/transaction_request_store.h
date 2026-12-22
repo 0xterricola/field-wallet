@@ -7,6 +7,7 @@
 #include "provider_permissions.h"
 #include "builtin_program_artifacts.h"
 #include "program_call_review.h"
+#include "private_recipient_keys.h"
 
 #include <cstdint>
 #include <limits>
@@ -36,7 +37,15 @@ enum class TransactionRequestKind {
     PublicToOwnedPrivateNativeTransfer,
     PrivateToOwnedPrivateNativeTransfer,
     // App-origin public program call, review only (program_call_review.h).
-    PublicProgramCallReview
+    PublicProgramCallReview,
+    // Wallet-owned sends to another user's account (foreign_transfer.h):
+    // public -> foreign private (LEZ Core transfer_shielded), owned private ->
+    // foreign private (transfer_private), both by the recipient's public
+    // receive keys; and owned private -> another user's public account that
+    // is already in the public state (transfer_deshielded).
+    PublicToForeignPrivateNativeTransfer,
+    PrivateToForeignPrivateNativeTransfer,
+    PrivateToForeignPublicNativeTransfer
 };
 
 enum class TransactionOrigin {
@@ -79,7 +88,12 @@ struct TransactionRequest {
     // Independent of active hardware connection state.
     SigningSource signing_source = SigningSource::Unknown;
 
+    // For the two foreign private kinds destination_account_id is the
+    // recipient's nullifier public key (64 hex) and this is its ML-KEM-768
+    // viewing public key (2368 hex). Public keys only; empty for every other
+    // kind.
     std::string destination_account_id;
+    std::string destination_viewing_key_hex;
     std::string amount_le16_hex;
 
     // App-origin native transfer (public -> public): the verified zone the
@@ -206,13 +220,76 @@ inline bool isValidWalletDeshieldingRequest(
                std::string::npos;
 }
 
+namespace detail {
+inline bool walletOwnedSoftwareSend(const TransactionRequest& request, AccountKind source)
+{
+    return request.origin == TransactionOrigin::Wallet &&
+           request.account_kind == source &&
+           request.signing_source == SigningSource::Software &&
+           !request.wallet_storage_path.empty() &&
+           request.caller_key.empty() &&
+           request.module_name.empty() &&
+           request.module_instance.empty() &&
+           request.app_zone_id.empty() &&
+           request.source_request_id == 0 &&
+           request.adopted_request_id == 0 &&
+           isAccountIdHex(request.account_id) &&
+           isAmountLe16Hex(request.amount_le16_hex) &&
+           request.amount_le16_hex.find_first_not_of('0') != std::string::npos;
+}
+} // namespace detail
+
+// Wallet-owned, software-signed send to another user's private account by
+// its public receive keys: from a public account (transfer_shielded) or an
+// owned private account (transfer_private). LEZ delivers the credit as a
+// pending message; it is the recipient's wallet that receives it.
+inline bool isValidWalletForeignPrivateRequest(const TransactionRequest& request)
+{
+    const bool shielded =
+        request.kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer;
+    const bool private_source =
+        request.kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer;
+    if (!shielded && !private_source)
+        return false;
+    return detail::walletOwnedSoftwareSend(request,
+               shielded ? AccountKind::Public : AccountKind::Private) &&
+           makePrivateRecipientKeys(request.destination_account_id,
+                                    request.destination_viewing_key_hex).has_value() &&
+           request.destination_account_id == detail::canonicalHex(
+               request.destination_account_id, kNullifierPublicKeyHexLength).value_or("") &&
+           request.destination_viewing_key_hex == detail::canonicalHex(
+               request.destination_viewing_key_hex, kViewingPublicKeyHexLength).value_or("");
+}
+
+// Wallet-owned, software-signed deshielding to another user's public account
+// that is already in the public state (checked at preparation and again
+// before execution; no first credit).
+inline bool isValidWalletForeignDeshieldingRequest(const TransactionRequest& request)
+{
+    return request.kind == TransactionRequestKind::PrivateToForeignPublicNativeTransfer &&
+           detail::walletOwnedSoftwareSend(request, AccountKind::Private) &&
+           isAccountIdHex(request.destination_account_id) &&
+           request.account_id != request.destination_account_id &&
+           request.destination_viewing_key_hex.empty();
+}
+
+inline bool isForeignTransferKind(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToForeignPublicNativeTransfer;
+}
+
 // The wallet-owned routes whose source is a private account: the fee is a
 // private fee paid inside the proof by the sender.
 inline bool isValidWalletPrivateSourceRequest(
     const TransactionRequest& request)
 {
     return isValidWalletPrivateTransferRequest(request) ||
-           isValidWalletDeshieldingRequest(request);
+           isValidWalletDeshieldingRequest(request) ||
+           (request.kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer &&
+            isValidWalletForeignPrivateRequest(request)) ||
+           isValidWalletForeignDeshieldingRequest(request);
 }
 
 inline bool isValidWalletShieldingRequest(
@@ -336,6 +413,44 @@ public:
         if (!isValidWalletDeshieldingRequest(request) || !restore(request))
             return std::nullopt;
 
+        return request.id;
+    }
+
+    // The three foreign routes. For the private-recipient kinds `recipient`
+    // carries the receive keys; for foreign deshielding it is unused and
+    // destination_account_id names the public account.
+    std::optional<std::uint64_t> createWalletForeignTransfer(
+        TransactionRequestKind kind,
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::optional<PrivateRecipientKeys>& recipient,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path)
+    {
+        TransactionRequest request;
+        request.id = next_id_;
+        request.origin = TransactionOrigin::Wallet;
+        request.kind = kind;
+        request.account_kind = kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer
+            ? AccountKind::Public : AccountKind::Private;
+        request.signing_source = SigningSource::Software;
+        request.wallet_storage_path = wallet_storage_path;
+        request.account_id = account_id;
+        if (kind == TransactionRequestKind::PrivateToForeignPublicNativeTransfer) {
+            if (recipient)
+                return std::nullopt;
+            request.destination_account_id = destination_account_id;
+        } else {
+            if (!recipient)
+                return std::nullopt;
+            request.destination_account_id = recipient->npk_hex;
+            request.destination_viewing_key_hex = recipient->vpk_hex;
+        }
+        request.amount_le16_hex = amount_le16_hex;
+        if (!(isValidWalletForeignPrivateRequest(request) ||
+              isValidWalletForeignDeshieldingRequest(request)) ||
+            !restore(request))
+            return std::nullopt;
         return request.id;
     }
 
@@ -966,6 +1081,21 @@ public:
         if (!request.program_zone_id.empty() ||
             !request.program_id.empty() ||
             !request.program_instruction_hex.empty())
+            return false;
+        // Foreign sends: wallet-owned only, each with its exact recipient
+        // shape; the viewing key appears on the private-recipient kinds only.
+        if (isForeignTransferKind(request.kind)) {
+            if (request.id == 0 ||
+                !(isValidWalletForeignPrivateRequest(request) ||
+                  isValidWalletForeignDeshieldingRequest(request)))
+                return false;
+            const auto [it, inserted] = requests_.emplace(request.id, request);
+            if (!inserted)
+                return false;
+            advanceId(request.id);
+            return true;
+        }
+        if (!request.destination_viewing_key_hex.empty())
             return false;
         // App transfer binding: only public -> public; a source link only on
         // a wallet request and an adoption link only on an app proposal, each

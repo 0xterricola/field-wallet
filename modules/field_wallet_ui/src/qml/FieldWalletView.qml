@@ -2448,6 +2448,15 @@ Rectangle {
     readonly property bool deshieldingSubmissionEnabled:
         submissionEnabled &&
         !!(backend && backend.walletDeshieldingAvailable === true)
+    // Sends to another user's account: to a private account by its public
+    // receive keys, and deshielding to another user's public account that
+    // already exists on chain.
+    readonly property bool foreignPrivateSendEnabled:
+        submissionEnabled && releaseRoutes.foreignPrivateSend === true &&
+        !!(backend && backend.walletForeignPrivateSendAvailable === true)
+    readonly property bool foreignDeshieldingEnabled:
+        submissionEnabled && releaseRoutes.foreignDeshielding === true &&
+        !!(backend && backend.walletForeignDeshieldingAvailable === true)
     readonly property string executionBlocker:
         backend && backend.walletExecutionBlocker
             ? backend.walletExecutionBlocker : "submission_disabled"
@@ -3730,7 +3739,11 @@ Rectangle {
                             id: addTokenAction
                             objectName: "inspectTokenButton"
                             text: "+ Add token"
-                            visible: root.liveAccountKind === "public"
+                            // Public holdings from the public state; private
+                            // holdings from this wallet's synchronized private
+                            // state (display only; token writes stay closed).
+                            visible: (root.liveAccountKind === "public"
+                                    || root.liveAccountKind === "private")
                                 && root.accountControlsEnabled
                             enabled: visible
                             onClicked: {
@@ -7156,7 +7169,7 @@ Rectangle {
 
         readonly property bool contextValid:
             root.accountControlsEnabled
-            && root.liveAccountKind === "public"
+            && (root.liveAccountKind === "public" || root.liveAccountKind === "private")
             && root.liveAccountId === accountId
 
         onContextValidChanged: {
@@ -7341,6 +7354,23 @@ Rectangle {
                     onClicked: root.backend.discoverToken(
                         tokenDialog.accountId,
                         tokenDefinitionInput.text.trim())
+                }
+
+                Text {
+                    objectName: "tokenHoldingSourceText"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: tokenDialog.result && tokenDialog.result.state === "ready"
+                        ? (tokenDialog.result.holdingSource === "private_state_synced"
+                            ? "Private holding, read from this wallet's private state after a verified sync. Not visible to apps."
+                            : tokenDialog.result.holdingSource === "public_state"
+                            ? "Public holding, read from the public state." : "")
+                        : tokenDialog.result && tokenDialog.result.code === "private_sync_stale"
+                        ? "This wallet's private state is not synchronized. Sync, then inspect again."
+                        : ""
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
@@ -8358,6 +8388,22 @@ Rectangle {
         // Never dismissed while a confirmation is waiting for its outcome.
         closePolicy: executePending ? Popup.NoAutoClose : Popup.CloseOnEscape
 
+        // Recipient named by public receive keys (another user's private
+        // account) instead of an address.
+        property bool foreignKeysMode: false
+        readonly property var recipientKeys: {
+            if (!foreignKeysMode)
+                return null
+            var lines = sendRecipientKeys.text.split("\n").map(function(line) {
+                return line.trim()
+            }).filter(function(line) { return line.length > 0 })
+            if (lines.length !== 2 || !/^[0-9a-fA-F]{64}$/.test(lines[0])
+                    || !/^[0-9a-fA-F]{2368}$/.test(lines[1])
+                    || /^0+$/.test(lines[0]) || /^0+$/.test(lines[1]))
+                return null
+            return {npk: lines[0].toLowerCase(), vpk: lines[1].toLowerCase()}
+        }
+
         // Set when this Send reviews an app's transfer proposal: the
         // proposal's request ID and the app's name. Recipient and amount are
         // then fixed to the proposal's terms.
@@ -8664,14 +8710,24 @@ Rectangle {
         readonly property string confirmationSummary: {
             if (!feeReview || !preparedTransaction || !maximumDebit.length)
                 return ""
+            var foreignPrivate = preparedTransaction.kind === "public_to_foreign_private_native_transfer"
+                || preparedTransaction.kind === "private_to_foreign_private_native_transfer"
             return (preparedTransaction.kind === "private_to_public_native_transfer"
+                    || preparedTransaction.kind === "private_to_foreign_public_native_transfer"
                     ? "Leaving private state · The recipient address and the amount become"
                       + " public on chain once this is sent.\n"
                     : "")
-                + "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
-                + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
-                    ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
-                    : "address")
+                + (foreignPrivate
+                    ? "Recipient · another user's private account (receive keys "
+                      + (preparedTransaction.recipientKeysFingerprint || "?") + ")"
+                      + "\nRecipient identified by · nullifier and viewing public keys"
+                      + "\nRecipient receipt · their wallet must receive it; Field shows it as pending"
+                    : "Recipient · " + root.publicAddress(preparedTransaction.destinationAccountId)
+                      + (preparedTransaction.kind === "private_to_foreign_public_native_transfer"
+                          ? " (another user's account)" : "")
+                      + "\nRecipient identified by · " + (preparedTransaction.destinationInitialKey
+                          ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
+                          : "address"))
                 + "\nNetwork · " + root.sendNetworkLabel
                 + "\nFee payer · " + root.shortAccount(feeReview.payer)
                     + (privateFeeReview ? " (private reserve)" : "")
@@ -8703,7 +8759,18 @@ Rectangle {
                 || (accountKind === "private"
                     && preparedTransaction.kind === "private_to_public_native_transfer"
                     && deshieldingTransfer
-                    && root.deshieldingSubmissionEnabled))
+                    && root.deshieldingSubmissionEnabled)
+                || (foreignKeysMode && root.foreignPrivateSendEnabled
+                    && !preparedTransaction.destinationInitialKey
+                    && preparedTransaction.recipientReceipt
+                    && preparedTransaction.recipientReceipt.receipt === "pending_recipient_receive"
+                    && preparedTransaction.kind === (accountKind === "private"
+                        ? "private_to_foreign_private_native_transfer"
+                        : "public_to_foreign_private_native_transfer"))
+                || (accountKind === "private"
+                    && preparedTransaction.kind === "private_to_foreign_public_native_transfer"
+                    && foreignDeshieldingTransfer
+                    && root.foreignDeshieldingEnabled))
             && feeReview !== null
             // Private-sender routes' fee is private (in-proof); others are public.
             && feeReview.kind === (accountKind === "private" ? "private" : "public")
@@ -8780,8 +8847,9 @@ Rectangle {
         }
 
         // Internal lowercase hex of the typed recipient (hex or Base58).
-        readonly property string recipientAccountId:
-            root.accountIdFromAddress(sendRecipient.text)
+        readonly property string recipientAccountId: foreignKeysMode
+            ? (recipientKeys ? recipientKeys.npk : "")
+            : root.accountIdFromAddress(sendRecipient.text)
 
         readonly property bool recipientValid:
             recipientAccountId.length === 64
@@ -8820,7 +8888,20 @@ Rectangle {
         readonly property bool deshieldingTransfer:
             accountKind === "private" && ownedPublicRecipient && !ownedPrivateRecipient
 
-        readonly property string expectedTransferKind: deshieldingTransfer
+        // Deshielding to another user's public account (not in this wallet);
+        // Field Core requires it to exist on chain already.
+        readonly property bool foreignDeshieldingTransfer:
+            root.foreignDeshieldingEnabled
+            && !foreignKeysMode && accountKind === "private" && recipientValid
+            && !ownedPrivateRecipient && !ownedPublicRecipient
+            && recipientAccountId !== accountId.toLowerCase()
+
+        readonly property string expectedTransferKind: foreignKeysMode
+            ? (accountKind === "private" ? "private_to_foreign_private_native_transfer"
+                                         : "public_to_foreign_private_native_transfer")
+            : foreignDeshieldingTransfer
+            ? "private_to_foreign_public_native_transfer"
+            : deshieldingTransfer
             ? "private_to_public_native_transfer"
             : accountKind === "private"
             ? "private_to_owned_private_native_transfer"
@@ -8861,6 +8942,17 @@ Rectangle {
             }
         }
         readonly property string recipientGuidance: {
+            if (foreignKeysMode)
+                return recipientKeys
+                    ? "Another user's private account. Their wallet must receive this payment; "
+                      + "Field will show it as pending and cannot see when they do."
+                    : "Paste the recipient's receive keys: two lines, the nullifier public key "
+                      + "and the viewing public key, as `wallet account show-keys` prints them."
+            if (foreignDeshieldingTransfer)
+                return root.foreignDeshieldingEnabled
+                    ? "Another user's public account. It must already exist on chain; "
+                      + "the recipient address and the amount become public."
+                    : "A private account can send only to another account in this wallet."
             if (ownedPrivateRecipient && accountKind === "private")
                 return "Transfer between your own private accounts. Review the fee reserve."
             if (deshieldingTransfer)
@@ -8942,6 +9034,8 @@ Rectangle {
             executeAttempt = ""
             adoptedFromRequest = ""
             adoptedFromApp = ""
+            foreignKeysMode = false
+            sendRecipientKeys.text = ""
             accountId = ""
             accountKind = ""
             sendRecipient.text = ""
@@ -9102,9 +9196,16 @@ Rectangle {
                                     : modelData.kind === "private_to_owned_private_native_transfer"
                                     ? "Review private transfer"
                                     : modelData.kind === "private_to_public_native_transfer"
-                                    ? "Review move to public" : "Review and confirm"
+                                    ? "Review move to public"
+                                    : modelData.kind === "private_to_foreign_public_native_transfer"
+                                    ? "Review send to another user" : "Review and confirm"
+                                // A send by receive keys is not resumed here (the
+                                // keys are not re-entered from the list); it can be
+                                // cancelled, and prepared again with the keys.
                                 visible: modelData.signingSource === "software"
                                     && modelData.routeMismatch !== true
+                                    && modelData.kind !== "public_to_foreign_private_native_transfer"
+                                    && modelData.kind !== "private_to_foreign_private_native_transfer"
                                     && !sendDialog.requestReviewBlocked(modelData.requestId)
                                 enabled: !!root.backend
                                     && !!root.backend.resumePendingWalletSend
@@ -9161,6 +9262,40 @@ Rectangle {
                         }
                     }
 
+                    DialogActionButton {
+                        objectName: "sendForeignKeysToggle"
+                        Layout.fillWidth: true
+                        visible: root.foreignPrivateSendEnabled
+                            && sendDialog.adoptedFromRequest === ""
+                            && !sendDialog.reviewing
+                        text: sendDialog.foreignKeysMode
+                            ? "Send to an address instead"
+                            : "Send to a private account by its receive keys"
+                        onClicked: {
+                            sendDialog.foreignKeysMode = !sendDialog.foreignKeysMode
+                            sendRecipient.text = ""
+                            sendRecipientKeys.text = ""
+                        }
+                    }
+
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 84
+                        visible: sendDialog.foreignKeysMode
+                        TextArea {
+                            id: sendRecipientKeys
+                            objectName: "sendRecipientKeysField"
+                            readOnly: sendDialog.reviewing
+                            wrapMode: TextEdit.WrapAnywhere
+                            placeholderText: "Recipient receive keys (nullifier public key, then viewing public key)"
+                            color: root.primary
+                            placeholderTextColor: root.secondary
+                            selectByMouse: true
+                            font.family: "Monospace"
+                            font.pixelSize: 10
+                        }
+                    }
+
                     Text {
                         objectName: "sendAdoptedFromApp"
                         Layout.fillWidth: true
@@ -9177,6 +9312,7 @@ Rectangle {
                         id: sendRecipient
                         objectName: "sendRecipientField"
                         Layout.fillWidth: true
+                        visible: !sendDialog.foreignKeysMode
                         readOnly: sendDialog.adoptedFromRequest !== ""
                         placeholderText: "Recipient address (Base58 or 64-character hex)"
                         selectByMouse: true
@@ -9304,10 +9440,15 @@ Rectangle {
                             && !root.backend.walletSwitchBusy
                             && !root.backend.accountBusy
                             && root.walletState === "open"
-                            && (sendDialog.accountKind === "public"
+                            && (sendDialog.foreignKeysMode
+                                ? (root.foreignPrivateSendEnabled
+                                    && sendDialog.initialKeyText.length === 0)
+                                : sendDialog.accountKind === "public"
                                 || (sendDialog.accountKind === "private"
                                     && (sendDialog.ownedPrivateRecipient
-                                        || sendDialog.deshieldingTransfer)
+                                        || sendDialog.deshieldingTransfer
+                                        || (sendDialog.foreignDeshieldingTransfer
+                                            && root.foreignDeshieldingEnabled))
                                     && sendDialog.initialKeyText.length === 0))
                             && sendDialog.accountId.toLowerCase()
                                 === root.liveAccountId.toLowerCase()
@@ -9326,7 +9467,13 @@ Rectangle {
                             // dialog validated and shows, whether the
                             // recipient was typed as Base58, Public/<Base58>
                             // or hex: never the raw text.
-                            if (sendDialog.adoptedFromRequest !== "")
+                            if (sendDialog.foreignKeysMode)
+                                root.backend.prepareForeignPrivateSend(
+                                    sendDialog.accountId,
+                                    sendDialog.recipientKeys.npk + "\n"
+                                        + sendDialog.recipientKeys.vpk + "\n",
+                                    sendDialog.amountBaseUnits)
+                            else if (sendDialog.adoptedFromRequest !== "")
                                 root.backend.adoptProviderTransfer(
                                     sendDialog.adoptedFromRequest,
                                     sendDialog.accountId,
@@ -9366,10 +9513,21 @@ Rectangle {
                         Layout.fillWidth: true
                         objectName: "sendReviewRecipient"
                         visible: !sendDialog.feeReview && !sendDialog.executePending
-                        text: (sendDialog.ownedPrivateRecipient
+                        text: sendDialog.foreignKeysMode
+                            ? "Another user's private account · receive keys "
+                              + (sendDialog.preparedTransaction
+                                  && sendDialog.preparedTransaction.recipientKeysFingerprint
+                                  ? sendDialog.preparedTransaction.recipientKeysFingerprint
+                                  : sendDialog.recipientAccountId.slice(0, 16))
+                              + "\nThe recipient's wallet must receive this payment. "
+                              + "Field cannot see when it does."
+                            : (sendDialog.ownedPrivateRecipient
                             ? "Owned private account · "
                             : sendDialog.deshieldingTransfer
-                            ? "Owned public account (address and amount become public) · " : "")
+                            ? "Owned public account (address and amount become public) · "
+                            : sendDialog.foreignDeshieldingTransfer
+                            ? "Another user's public account (must exist on chain; address and amount become public) · "
+                            : "")
                             + root.publicAddress(sendDialog.recipientAccountId)
                             + (sendDialog.initialKeyText.length
                                 ? "\nFirst credit · identified by initial public key "
@@ -9780,10 +9938,31 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: sendDialog.executeFinished || sendDialog.executePending
                     text: root.formatBaseUnits(sendDialog.amountBaseUnits)
-                        + " → " + root.publicAddress(sendDialog.recipientAccountId)
+                        + " → " + (sendDialog.foreignKeysMode
+                            ? "another user's private account"
+                            : root.publicAddress(sendDialog.recipientAccountId))
                     color: root.primary
                     font.pixelSize: 14
                     wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    objectName: "sendRecipientReceiptText"
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    // A foreign private credit waits for the recipient's
+                    // wallet; submitted or unknown, it is never shown as
+                    // received.
+                    text: sendDialog.foreignKeysMode && sendDialog.executeOutcome
+                        && (sendDialog.executeOutcome.state === "submitted"
+                            || sendDialog.executeOutcome.state === "indeterminate")
+                        ? "Recipient receipt: pending. The recipient's wallet still has to receive "
+                          + "this payment; Field cannot confirm when it does."
+                        : ""
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
                 }
 
                 Text {

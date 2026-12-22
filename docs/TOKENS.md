@@ -1,14 +1,24 @@
 # Fungible tokens
 
-Field shows fungible-token balances for public accounts. It does not sign or
-submit token transactions in this release.
+Field shows fungible-token balances for public accounts and, from verified
+synchronized private state, for private accounts. It does not sign or submit
+token transactions in this release.
 
 ## What works
 
 - **Add token.** From Assets, enter a token definition address. The core
   reads the definition, its program and the account's holding from the
   verified zone (`wallet_discover_token`). It accepts only the selected
-  public account.
+  account of this wallet.
+- **Private holdings.** For a private account the holding is read with
+  LEZ Core `get_account_private` only while the private state is synchronized
+  (no incomplete sync, within 2 blocks of the tip), checked before and after
+  the read; otherwise the core refuses with `private_sync_stale` and no
+  number is shown. Results carry `accountKind` and `holdingSource`
+  (`private_state_synced` or `public_state`); the interface labels a private
+  holding as read from synchronized private state, and the backend refuses a
+  reply whose source does not match the account kind. A private holding is
+  read-only: the transfer preflight refuses any account that is not public.
 - **Tracked tokens.** Tracked tokens are saved per wallet and per account.
   Each entry records the zone it was found in, and is shown only while the
   core reports that same verified zone.

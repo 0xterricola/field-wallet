@@ -57,7 +57,7 @@ Item {
         }
 
         // Wallet-owned Testimonial
-        property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"tokenInitialization":true,"tokenTransfer":true,"walletTestimonial":true}'
+        property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true,"walletTestimonial":true}'
         property string testimonialReviewJson: ""
         property string testimonialPublicationJson: ""
         property bool testimonialBusy: false
@@ -193,6 +193,12 @@ Item {
         property bool walletShieldingAvailable: false
         property bool walletPrivateTransferAvailable: false
         property bool walletDeshieldingAvailable: false
+        property bool walletForeignPrivateSendAvailable: false
+        property bool walletForeignDeshieldingAvailable: false
+        property var foreignPrepareCalls: []
+        function prepareForeignPrivateSend(a, keys, amount) {
+            foreignPrepareCalls = foreignPrepareCalls.concat([[a, keys, amount]])
+        }
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -434,6 +440,9 @@ Item {
             fakeBackend.walletShieldingAvailable = false
             fakeBackend.walletPrivateTransferAvailable = false
             fakeBackend.walletDeshieldingAvailable = false
+            fakeBackend.walletForeignPrivateSendAvailable = false
+            fakeBackend.walletForeignDeshieldingAvailable = false
+            fakeBackend.foreignPrepareCalls = []
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
@@ -1226,6 +1235,43 @@ Item {
             revealInWallet(assetsRefresh)
             mouseClick(assetsRefresh)
             tryVerify(function() { return fakeBackend.walletRefreshes > before })
+        }
+
+        // Private accounts can inspect token holdings: shown from the
+        // synchronized private state, labelled as such; a stale state is
+        // explained. Writes stay closed.
+        function test_privateTokenHoldingIsLabelledAndReadOnly() {
+            var previousKind = fakeBackend.accountKind
+            var assets = findChild(view, "assetsPanel")
+            var add = findChild(assets, "inspectTokenButton")
+            var dialog = findChild(view, "tokenDiscoveryDialog")
+            try {
+                fakeBackend.accountKind = "private"
+                tryVerify(function() { return add.visible && add.enabled })
+                revealInWallet(add)
+                mouseClick(add)
+                tryCompare(dialog, "opened", true)
+                verify(dialog.contextValid)
+                var label = findChild(view, "tokenHoldingSourceText")
+                fakeBackend.tokenDiscoveryJson = JSON.stringify({state: "ready",
+                    accountId: fakeBackend.accountId.toLowerCase(), zoneId: "ab".repeat(32),
+                    definitionId: "11".repeat(32), programId: "77".repeat(32),
+                    programVerified: true, holdingStatus: "initialized", balanceRaw: "42",
+                    name: "Field Test Token", totalSupplyRaw: "1000", mintable: false,
+                    accountKind: "private", holdingSource: "private_state_synced",
+                    previewSupported: false, executionSupported: false})
+                tryCompare(label, "visible", true)
+                verify(label.text.indexOf("private state after a verified sync") >= 0)
+                verify(label.text.indexOf("Not visible to apps") >= 0)
+                fakeBackend.tokenDiscoveryJson = JSON.stringify({state: "unable_to_verify",
+                    code: "private_sync_stale"})
+                tryVerify(function() { return label.text.indexOf("not synchronized") >= 0 })
+                dialog.close()
+                tryCompare(dialog, "opened", false)
+            } finally {
+                fakeBackend.tokenDiscoveryJson = ""
+                fakeBackend.accountKind = previousKind
+            }
         }
 
         function test_dashboardMenusUseExplicitDarkHighlight() {
@@ -2988,6 +3034,7 @@ Item {
             var executes = fakeBackend.walletExecutes
             var reviews = fakeBackend.reviews
             var prepares = fakeBackend.prepareCalls.length + fakeBackend.adoptCalls.length
+                + fakeBackend.foreignPrepareCalls.length
             mouseClick(action, action.width / 2, action.height / 2)
             if (action.objectName === "sendConfirmButton")
                 tryCompare(fakeBackend, "walletExecutes", executes + 1)
@@ -2995,7 +3042,8 @@ Item {
                 tryCompare(fakeBackend, "reviews", reviews + 1)
             else if (action.objectName === "sendPrepareButton")
                 tryVerify(function() {
-                    return fakeBackend.prepareCalls.length + fakeBackend.adoptCalls.length === prepares + 1
+                    return fakeBackend.prepareCalls.length + fakeBackend.adoptCalls.length
+                        + fakeBackend.foreignPrepareCalls.length === prepares + 1
                 })
         }
 
@@ -3180,6 +3228,147 @@ Item {
                 fakeBackend.walletShieldingAvailable = false
                 fakeBackend.walletPrivateTransferAvailable = false
                 fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = originalAccounts
+                send.close()
+            }
+        }
+
+        function validVpkHex() {
+            return "011000".repeat(384) + "a".repeat(64)
+        }
+
+        // A send to another user's private account by receive keys: both keys
+        // are required, the prepared request is the keys' route, the review
+        // says the recipient's wallet must receive it, and after submission
+        // the receipt stays pending (never "received").
+        function test_foreignPrivateSendByReceiveKeys() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
+                genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
+            var send = findChild(view, "sendDialog")
+            var toggle = findChild(view, "sendForeignKeysToggle")
+            try {
+                send.accountId = fakeBackend.accountId
+                send.accountKind = "public"
+                send.open()
+                tryCompare(send, "opened", true)
+                // Route closed: no toggle.
+                verify(!toggle.visible)
+                fakeBackend.walletForeignPrivateSendAvailable = true
+                tryCompare(toggle, "visible", true)
+                toggle.clicked()
+                verify(send.foreignKeysMode)
+                var keysField = findChild(view, "sendRecipientKeysField")
+                verify(!findChild(view, "sendRecipientField").visible)
+                findChild(view, "sendAmountField").text = "0.001"
+                var next = findChild(view, "sendPrepareButton")
+                // Incomplete keys: nothing to prepare.
+                for (var bad of ["44".repeat(32), "44".repeat(32) + "\n" + "01".repeat(10),
+                                 "00".repeat(32) + "\n" + validVpkHex(), validVpkHex()]) {
+                    keysField.text = bad
+                    verify(send.recipientKeys === null, bad.slice(0, 20))
+                    verify(!next.enabled)
+                }
+                var npk = "44".repeat(32)
+                keysField.text = npk + "\n" + validVpkHex() + "\n"
+                verify(send.recipientKeys !== null)
+                compare(send.expectedTransferKind, "public_to_foreign_private_native_transfer")
+                verify(send.recipientGuidance.indexOf("must receive") >= 0)
+                tryCompare(next, "enabled", true)
+                clickSendAction(next)
+                compare(fakeBackend.foreignPrepareCalls.length, 1)
+                compare(fakeBackend.foreignPrepareCalls[0],
+                        [fakeBackend.accountId, npk + "\n" + validVpkHex() + "\n", "1000000"])
+                compare(fakeBackend.prepareCalls.length, 0)
+
+                fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                    kind: "public_to_foreign_private_native_transfer",
+                    accountId: fakeBackend.accountId, destinationAccountId: npk,
+                    amountLe16Hex: "40420f00000000000000000000000000",
+                    signingSource: "software", status: "pending",
+                    recipientKeysFingerprint: "0123456789abcdef",
+                    recipientReceipt: {recipient: "foreign_private",
+                        receipt: "pending_recipient_receive", senderCanConfirmCredit: false}})
+                tryVerify(function() { return send.preparedTransaction !== null })
+                verify(findChild(view, "sendReviewRecipient").text.indexOf("must receive") >= 0)
+                verify(findChild(view, "sendReviewRecipient").text.indexOf("0123456789abcdef") >= 0)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeReview !== null })
+                tryVerify(function() { return send.canConfirm })
+                var summary = findChild(view, "sendConfirmSummary").text
+                verify(summary.indexOf("another user's private account") >= 0)
+                verify(summary.indexOf("their wallet must receive it") >= 0)
+                // Without the route capability: no confirmation.
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                verify(!send.canConfirm)
+                fakeBackend.walletForeignPrivateSendAvailable = true
+                tryVerify(function() { return send.canConfirm })
+                // A prepared request not reporting pending receipt is never confirmed.
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.recipientReceipt.receipt = "owned"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                tryVerify(function() { return !send.canConfirm })
+                prepared.recipientReceipt.receipt = "pending_recipient_receive"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                tryVerify(function() { return send.canConfirm })
+
+                clickSendAction(findChild(view, "sendConfirmButton"))
+                fakeBackend.finishExecute(send.executeAttempt, "submitted")
+                var receipt = findChild(view, "sendRecipientReceiptText")
+                tryCompare(receipt, "visible", true)
+                verify(receipt.text.indexOf("Recipient receipt: pending") === 0)
+                verify(receipt.text.indexOf("received") < 0 || receipt.text.indexOf("not") >= 0
+                       || receipt.text.indexOf("cannot confirm") >= 0)
+            } finally {
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+                send.close()
+                tryCompare(send, "opened", false)
+            }
+        }
+
+        // Deshielding to another user's public account: only with its own
+        // capability, disclosed as leaving private state to another user.
+        function test_foreignDeshieldingNeedsItsCapability() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            var originalAccounts = fakeBackend.accountsJson
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: "aaaaaaaaaaaaaaaa", accountKind: "private"}])
+            // Without its capability, a recipient outside the wallet is not
+            // the foreign deshielding route at all.
+            var closedSend = openReviewedSend("private")
+            verify(!closedSend.foreignDeshieldingTransfer)
+            verify(!closedSend.canConfirm)
+            closedSend.close()
+            tryCompare(closedSend, "opened", false)
+            fakeBackend.walletForeignDeshieldingAvailable = true
+            var send = openReviewedSend("private")
+            try {
+                verify(send.foreignDeshieldingTransfer)
+                compare(send.expectedTransferKind, "private_to_foreign_public_native_transfer")
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
+                tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
+                tryVerify(function() { return send.canConfirm })
+                // The capability withdrawn: the prepared request no longer matches.
+                fakeBackend.walletForeignDeshieldingAvailable = false
+                tryVerify(function() { return !send.canConfirm })
+                fakeBackend.walletDeshieldingAvailable = true   // the owned capability is not enough
+                verify(!send.canConfirm)
+                fakeBackend.walletForeignDeshieldingAvailable = true
+                tryVerify(function() { return send.canConfirm })
+                var summary = findChild(view, "sendConfirmSummary").text
+                verify(summary.indexOf("Leaving private state") === 0)
+                verify(summary.indexOf("another user's account") >= 0)
+                verify(findChild(view, "sendReviewRecipient").text.indexOf("must exist on chain") >= 0)
+            } finally {
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.walletForeignDeshieldingAvailable = false
                 fakeBackend.accountsJson = originalAccounts
                 send.close()
             }

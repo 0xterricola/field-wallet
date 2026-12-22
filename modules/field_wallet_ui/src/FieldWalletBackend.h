@@ -12,6 +12,7 @@
 
 #include <memory>
 
+#include "PrivateReceiveKeysCodec.h"
 #include "rep_FieldWalletBackend_source.h"
 
 class LogosAPI;
@@ -87,6 +88,8 @@ public slots:
         QString amountBaseUnits) override;
     void adoptProviderTransfer(QString requestId, QString sender,
         QString recipient, QString amountBaseUnits) override;
+    void prepareForeignPrivateSend(QString sender, QString recipientKeys,
+        QString amountBaseUnits) override;
 
     void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
@@ -170,6 +173,8 @@ private:
     quint64 m_connectionInventory = 0;
     // The app proposal being adopted while adoptProviderTransfer() runs.
     std::optional<qulonglong> m_adoptingProviderRequest;
+    // The foreign recipient's receive keys while prepareForeignPrivateSend() runs.
+    std::optional<field_wallet_ui::PrivateReceiveKeys> m_foreignRecipientKeys;
     // The last published inventory: its content without the generation, and
     // the exact snapshot text it was published as.
     QString m_connectionInventoryContent;

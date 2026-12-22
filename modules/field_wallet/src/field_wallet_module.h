@@ -158,6 +158,16 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
+    /// Prepare a send to another user's private account by its public
+    /// receive keys (LEZ CLI share text or LEZ Core keys JSON; both keys
+    /// required). From a public account: transfer_shielded; from an owned
+    /// private account: transfer_private. The recipient's wallet must
+    /// receive the credit; the sender never sees it confirmed.
+    std::string wallet_prepare_foreign_private_transfer(
+        const std::string& account_id,
+        const std::string& recipient_keys,
+        const std::string& amount_le16_hex);
+
     /// Propose a public native transfer for wallet review. The app names the
     /// zone it built the request for; it must be the wallet's verified zone,
     /// matching the app's transaction-proposal grant. Field adopts it into a
