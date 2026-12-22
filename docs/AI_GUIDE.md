@@ -45,7 +45,7 @@ Guide me through these quests in order, skipping only steps I confirm I've done:
    - If the outcome is unknown, use Check status in Activity. Never resend.
 5. If I want to try the Testimonial app:
    - Install testimonial_demo.lgx, then testimonial_demo_ui.lgx, from files, after I check each against SHA256SUMS.
-   - In Testimonial demo, choose Connect. In Field, open Requests, choose Review request, check the requested permissions (account.identity.read and public_program.propose), choose a public account, and Approve myself.
+   - In Testimonial demo, choose Connect. In Field, open the wallet menu, choose Connected apps, then Review request, check the requested permissions (account.identity.read and public_program.propose), choose a public account, and Approve myself.
    - In Testimonial, choose Check connection, pick the account, and write my own honest note naming Field Wallet. The username is optional and public; the app attaches the submission identifier itself. Choose Propose to Field Wallet.
    - In Field, under Requests, review the app, account, exact post and source check. Explain that publishing is unavailable on official Core 0.8.1, so I can reject the request or leave it pending.
    - Refresh status in Testimonial only reads the state; it never resends.

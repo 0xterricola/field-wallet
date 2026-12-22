@@ -19,8 +19,8 @@ or make synchronous calls on the UI thread.
 ## Main-branch integration boundary
 
 The SDK contract is Field's provider interface and nothing more: scoped
-connection (least-privilege scopes, below) and its status, the legacy capability request, authorized account
-discovery and balances, Testimonial proposals and pending-request recovery,
+connection (least-privilege scopes, below) and its status, the legacy
+capability request, authorized account discovery and balances, Testimonial proposals and pending-request recovery,
 native transfer proposals and read-only request status. It has no disconnect,
 public actor reads, source verification or generic program proposals,
 because Field does not offer those to apps; source review happens in Field's
@@ -35,7 +35,7 @@ bindings generated from Field.
 | `Client` method | Field endpoint | What Field does on official Core 0.8.1 |
 |---|---|---|
 | `requestCapability` | `provider_request_capability` | Legacy capability request. |
-| `requestConnection` | `provider_request_connection` | Queues a session-bound connection request. You approve it in Field's Requests view, with one public account. |
+| `requestConnection` | `provider_request_connection` | Queues a session-bound connection request for identity, plus balance reads and/or program proposals only if asked ([Connection scopes](#connection-scopes)). The user approves it in Field's **Connected apps**, with one public account. |
 | `getConnectionStatus` | `provider_get_connection_status` | Read-only. |
 | `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
@@ -44,8 +44,10 @@ bindings generated from Field.
 | `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_private_to_private_transfer` | You can review and reject the proposal in Field, but Field does not send app transfers in this release: official Core has no way to review them at a user-chosen maximum fee without signing. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only request status. |
 
-Capabilities are `account.identity.read`, `account.balance.read`, `transaction.propose` and
-`public_program.propose`. Connections are limited to public accounts. Apps can't disconnect
+Capability names are `account.identity.read`, `account.balance.read`, `transaction.propose`
+and `public_program.propose`. A connection may carry only the first, plus either or both of
+`account.balance.read` and `public_program.propose`; `transaction.propose` is not a
+connection scope. Connections are limited to public accounts. Apps can't disconnect
 themselves; the user disconnects them under **Connected apps** in Field.
 
 The SDK and example tests run without a live Field module. They are not evidence of a live

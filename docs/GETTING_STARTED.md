@@ -101,7 +101,8 @@ publish.
    The files are `[pending: release download location and SHA256SUMS]`. Check each file against
    SHA256SUMS before installing.
 2. In **Testimonial demo**, choose **Connect**.
-3. In Field Wallet, open **Requests**, choose **Review request** and check **Requested permissions**:
+3. In Field Wallet, open the wallet menu, choose **Connected apps**, then **Review request** for the app, and check
+   **Requested permissions**:
    - `account.identity.read`
    - `public_program.propose`
 
