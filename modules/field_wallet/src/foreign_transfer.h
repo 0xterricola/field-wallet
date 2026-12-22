@@ -79,6 +79,9 @@ inline nlohmann::json recipientReceiptJson(const TransactionRequest& request)
         out["recipient"] = "foreign_private";
         out["receipt"] = "pending_recipient_receive";
         out["senderCanConfirmCredit"] = false;
+        // The recipient's wallet must receive the pending message; sender-side
+        // inclusion never means it was received.
+        out["recipientActionRequired"] = true;
         break;
     case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
         out["recipient"] = "foreign_public";
@@ -103,6 +106,8 @@ inline nlohmann::json recipientReceiptJson(const TransactionRequest& request)
         out["senderCanConfirmCredit"] = false;
         break;
     }
+    if (!out.contains("recipientActionRequired"))
+        out["recipientActionRequired"] = false;   // credited on inclusion, if at all
     return out;
 }
 

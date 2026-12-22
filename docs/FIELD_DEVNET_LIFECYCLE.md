@@ -1,0 +1,36 @@
+# Field-level foreign-recipient lifecycle on a disposable chain
+
+This is acceptance evidence that Field itself can send to another user's private account by receive keys, and deshield to another user's public account. Everything runs on a sequencer you start on `127.0.0.1`, in a disposable Basecamp profile. It is not a release, not public-testnet evidence, and never packaged.
+
+| Part | What it is |
+| --- | --- |
+| Sender | Field, with the `devnet-all-routes-lgx-portable` Core (built with `FIELD_WALLET_LOCAL_DEVNET` and `FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES`). It has every wallet-owned native route, including the shielding preparation and the unproven dry-run fee review. Wallet create, restore, switch and zone binding stay refused, and `check-lgx.sh` refuses the plugin. |
+| Recipient | The official LEZ wallet CLI at `3478211`. Official Core 0.8.1 has no pending-receive call, so a Field recipient cannot receive yet. |
+| Chain | A standalone sequencer in `RISC0_DEV_MODE` (proofs skipped) on `127.0.0.1`, started by `scripts/e2e/field-devnet-lifecycle.py setup`. |
+
+## Steps
+
+1. Run `field-devnet-lifecycle.py setup --lez-checkout <clean LEZ at 3478211>`. It prints:
+   - the Basecamp environment: `FIELD_WALLET_DEVNET_SEQUENCER`, `_CHANNEL_ID`, `_GENESIS_HASH`, `FIELD_WALLET_V04_DISPOSABLE_ROOT` and `RISC0_DEV_MODE`;
+   - the paths of the fixture wallet files and its disposable password file;
+   - the recipient's receive-keys file (public keys only), plus an incomplete copy of it for the refusal check;
+   - the foreign public recipient.
+2. Launch Basecamp with that environment, using `scripts/basecamp/sandbox.sh` and a new sandbox. Install the devnet-all-routes `field_wallet` and the ordinary `field_wallet_ui` there. In Field, choose **Open wallet files**: the fixture's `config.json` and `storage.json`, plus the password from its file. Field's status must report the devnet build and a verified devnet zone. Stop on any `devnet_*` refusal.
+3. In Field, run these checks:
+   1. Paste the incomplete keys. They are refused at the input, and nothing is prepared.
+   2. Send **Public → Private** with the full keys. Review the fee and confirm.
+   3. Create a private account and shield into it. Then send **Private → Private** with the keys.
+   4. From the private account, send to the foreign public recipient. This is deshielding to another user's account.
+4. Run `field-devnet-lifecycle.py observe --work DIR --field-request ID:OUTCOME ...`. This step is read-only:
+   - the recipient has one pending message per foreign private send;
+   - its private balance is unchanged, because submission is not receipt;
+   - the foreign public account is credited without any action from the recipient.
+5. Run `field-devnet-lifecycle.py receive --work DIR --expect A,B`. The recipient's wallet receives each message once. The script checks that each credit is exact, and that a second receive is refused and credits nothing.
+6. Run `field-devnet-lifecycle.py stop --work DIR`. This stops the sequencer; the folder is kept.
+
+The receipts keep three kinds of evidence apart:
+- the submission outcomes that Field reported;
+- the recipient receipts measured with the LEZ CLI;
+- the fact that proofs were skipped.
+
+Not yet verified: the `devnet-all-routes-lgx-portable` flake output builds, and Basecamp passes its environment to the Field module host.

@@ -981,7 +981,10 @@ private slots:
         for (const QString& bad : {npk, validVpkHex(), npk + "\n", QString(64, '0') + "\n" + validVpkHex(),
                                    npk + "\n" + validVpkHex().left(100)}) {
             incomplete.prepareForeignPrivateSend(publicId, bad, "1000");
-            QVERIFY(incomplete.sendError().contains("receive keys"));
+            // Reported at the key input, never as a preparation failure.
+            QVERIFY(incomplete.sendRecipientKeysError().contains("receive keys"));
+            QVERIFY(incomplete.sendError().isEmpty());
+            QVERIFY(incomplete.sendPreparedJson().isEmpty());
         }
         QCOMPARE(st.foreignPrivatePrepares, count);
 
@@ -997,6 +1000,133 @@ private slots:
         QVERIFY(closed.sendError().contains("not available"));
         st.statusExtra = QJsonObject();
         st.executionStatusOverride = QJsonValue();
+    }
+
+    // Acceptance (ck2, Basecamp): Field Core's recipient_keys_invalid was
+    // shown as a generic preparation failure. It is now an actionable message
+    // at the key input; nothing is prepared and the dialog can retry.
+    void coreRecipientKeysRefusalIsShownAtTheInput() {
+        auto& st = account_test::state;
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""},
+            {"foreignPrivateSendSubmissionEnabled", true}};
+        st.statusExtra = QJsonObject{
+            {"recipientReceipt", QJsonObject{{"receipt", "pending_recipient_receive"}}},
+            {"recipientKeysFingerprint", "0123456789abcdef"}};
+        st.foreignSenderPrivate = false;
+        const QString keys = QString(64, '4') + "\n" + validVpkHex() + "\n";
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshExecutionAvailability();
+        st.sendPrepareReply = account_test::encode({{"ok", false}, {"code", "recipient_keys_invalid"}});
+        backend.prepareForeignPrivateSend(publicId, keys, "1000");
+        account_test::finishSendPrepare();
+        QVERIFY(backend.sendRecipientKeysError().contains("Ask the recipient"));
+        QVERIFY(backend.sendError().isEmpty());
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(!backend.sendBusy());
+        backend.clearRecipientKeysError();
+        QVERIFY(backend.sendRecipientKeysError().isEmpty());
+        // Nothing was prepared, so a corrected retry is not "already prepared".
+        st.sendPrepareReply.clear();
+        backend.prepareForeignPrivateSend(publicId, keys, "1000");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendError().isEmpty());
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+        st.statusExtra = QJsonObject();
+        st.executionStatusOverride = QJsonValue();
+    }
+
+    // Acceptance (ck2, Basecamp): after a confirmed cancellation of the
+    // prepared request, Send still said "A transaction is already prepared".
+    // A definitive Rejected clears exactly that preparation.
+    void confirmedCancellationClearsOnlyThatPreparation() {
+        auto& st = account_test::state;
+        const QString recipient(64, 'd');
+        const QString amount = "e8030000000000000000000000000000";
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, recipient, "1000");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(!backend.sendPreparedJson().isEmpty());
+
+        // Preparing again is refused while request 42 is prepared.
+        backend.prepareWalletSend(publicId, recipient, "1000");
+        QVERIFY(backend.sendError().contains("already prepared"));
+
+        st.sendRecoveryReply = mockPendingRecovery(publicId, recipient, amount);
+        backend.refreshPendingWalletTransactions();
+        st.sendStatusReply = mockPendingStatus(publicId, recipient, amount);
+        backend.cancelPendingWalletTransaction(42);
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendCancelResult().contains("42"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+
+        // The identical payment can be prepared again as a new request (the
+        // canceled one is resolved: Rejected never blocks an equivalent).
+        st.sendStatusReply.clear();
+        st.sendRecoveryReply.clear();
+        st.sendRequestId = 43;
+        const int prepares = st.sendPrepares;
+        backend.prepareWalletSend(publicId, recipient, "1000");
+        QCOMPARE(st.sendPrepares, prepares + 1);
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendError().isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object()
+                     .value("requestId").toString(), QString("43"));
+        st.sendRequestId = 42;
+    }
+
+    // An unconfirmed cancellation, or the cancellation of another request,
+    // never clears the prepared request.
+    void ambiguousOrOtherCancellationKeepsThePreparation() {
+        auto& st = account_test::state;
+        const QString recipient(64, 'd');
+        const QString amount = "e8030000000000000000000000000000";
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.prepareWalletSend(publicId, recipient, "1000");
+        account_test::finishSendPrepare();
+        account_test::finishSendStatus();
+        const QString prepared = backend.sendPreparedJson();
+        QVERIFY(!prepared.isEmpty());
+
+        st.sendRecoveryReply = mockPendingRecovery(publicId, recipient, amount);
+        backend.refreshPendingWalletTransactions();
+        st.sendStatusReply = mockPendingStatus(publicId, recipient, amount);
+
+        // Lost or non-Rejected answer: not definitive.
+        for (const QString& reply : {QString("not json"),
+                 account_test::encode({{"ok", true}, {"requestId", 42}, {"status", "pending"}}),
+                 account_test::encode({{"ok", false}, {"code", "persistence_failed"}})}) {
+            st.sendCancelReply = reply;
+            backend.cancelPendingWalletTransaction(42);
+            account_test::finishSendStatus();
+            QVERIFY(!backend.sendCancelError().isEmpty());
+            QCOMPARE(backend.sendPreparedJson(), prepared);
+            backend.prepareWalletSend(publicId, recipient, "1000");
+            QVERIFY(backend.sendError().contains("already prepared"));
+        }
+
+        // A confirmed cancellation of a different request (43) leaves 42.
+        st.sendCancelReply.clear();
+        QString other = mockPendingRecovery(publicId, recipient, amount);
+        other.replace("\"requestId\":42", "\"requestId\":43");
+        st.sendRecoveryReply = other;
+        backend.refreshPendingWalletTransactions();
+        QString otherStatus = mockPendingStatus(publicId, recipient, amount);
+        otherStatus.replace("\"requestId\":42", "\"requestId\":43");
+        st.sendStatusReply = otherStatus;
+        backend.cancelPendingWalletTransaction(43);
+        account_test::finishSendStatus();
+        QVERIFY(backend.sendCancelResult().contains("43"));
+        QCOMPARE(backend.sendPreparedJson(), prepared);
+        st.sendStatusReply.clear();
+        st.sendRecoveryReply.clear();
     }
 
     void publicSendReviewNeverUsesTheSigningPreview() {
@@ -3347,6 +3477,55 @@ private slots:
         QCOMPARE(shown[1].toObject().value("outcome").toString(), QString("included"));
         QCOMPARE(shown[2].toObject().value("outcome").toString(), QString("indeterminate"));
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
+    }
+
+    // History (Activity, CLI history/poll): an included foreign private send
+    // stays pending for its recipient; a deshield to another user's public
+    // account needs no recipient action. Inconsistent receipts fail closed.
+    void walletHistoryKeepsRecipientReceiptSeparateFromInclusion() {
+        const QString hash(64, 'c');
+        auto foreign = history_test::historyEntry("included", hash, false);
+        foreign["kind"] = "public_to_foreign_private_native_transfer";
+        foreign["recipientReceipt"] = QJsonObject{{"recipient", "foreign_private"},
+            {"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", false},
+            {"recipientActionRequired", true}};
+        auto deshield = history_test::historyEntry("included", hash, false);
+        deshield["kind"] = "private_to_foreign_public_native_transfer";
+        deshield["recipientReceipt"] = QJsonObject{{"recipient", "foreign_public"},
+            {"receipt", "public_recipient"}, {"senderCanConfirmCredit", false},
+            {"recipientActionRequired", false}};
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{foreign, deshield}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto shown = QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(), 2);
+        QCOMPARE(shown[0].toObject().value("outcome").toString(), QString("included"));
+        QCOMPARE(shown[0].toObject().value("recipientReceipt").toObject().value("receipt").toString(),
+                 QString("pending_recipient_receive"));
+        QVERIFY(shown[0].toObject().value("recipientReceipt").toObject()
+                    .value("recipientActionRequired").toBool());
+        QVERIFY(!shown[1].toObject().value("recipientReceipt").toObject()
+                     .value("recipientActionRequired").toBool());
+
+        for (const QJsonObject& receipt : {
+                 QJsonObject{{"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", true},
+                             {"recipientActionRequired", true}},
+                 QJsonObject{{"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", false},
+                             {"recipientActionRequired", false}},
+                 QJsonObject{{"receipt", "received"}, {"senderCanConfirmCredit", true},
+                             {"recipientActionRequired", false}}}) {
+            init();
+            auto bad = foreign;
+            bad["recipientReceipt"] = receipt;
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", QJsonArray{bad}}});
+            FieldWalletBackend refused;
+            refused.refreshWalletTransactions();
+            QVERIFY(!refused.walletTransactionsError().isEmpty());
+            QCOMPARE(refused.walletTransactionsJson(), QString("[]"));
+        }
     }
 
     void walletHistoryRejectsMalformedEntriesEntirely() {

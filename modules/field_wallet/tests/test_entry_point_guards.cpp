@@ -203,7 +203,13 @@ LOGOS_TEST(local_devnet_checks_sit_before_every_effect)
              {"wallet_prepare_shielding_transfer", "prepare_shielding_transfer"},
              {"wallet_review_transfer", "review_transfer"}}) {
         const std::string b = body(name);
-        const std::string refuse = "#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)\n"
+        // The two reviewed-route entries stay open only in the devnet
+        // all-routes variant (disposable loopback chain, never packaged).
+        const bool route = op == "prepare_shielding_transfer" || op == "review_transfer";
+        const std::string guard = route
+            ? "#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD) && !defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)\n"
+            : "#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)\n";
+        const std::string refuse = guard +
             "    // Local devnet: one provisioned fixture wallet, Public Send only.\n"
             "    return devnetRouteDisabled(\"" + op + "\");\n#endif";
         LOGOS_ASSERT_TRUE(b.find(refuse) != std::string::npos);

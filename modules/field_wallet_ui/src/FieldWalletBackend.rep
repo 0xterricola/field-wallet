@@ -42,6 +42,9 @@ class FieldWalletBackend
 
     PROP(bool sendBusy READONLY)
     PROP(QString sendError READONLY)
+    // A refusal of the recipient's receive keys (local parse or Field Core's
+    // recipient_keys_invalid), shown at the key input; never a review failure.
+    PROP(QString sendRecipientKeysError READONLY)
     PROP(QString sendPreparedJson READONLY)
     PROP(bool sendCancelBusy READONLY)
     PROP(QString sendCancelError READONLY)
@@ -213,6 +216,7 @@ class FieldWalletBackend
         QString amountBaseUnits))
     SLOT(void adoptProviderTransfer(QString requestId, QString sender,
         QString recipient, QString amountBaseUnits))
+    SLOT(void clearRecipientKeysError())
     SLOT(void prepareForeignPrivateSend(QString sender, QString recipientKeys,
         QString amountBaseUnits))
 

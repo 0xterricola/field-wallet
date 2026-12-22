@@ -88,6 +88,7 @@ public slots:
         QString amountBaseUnits) override;
     void adoptProviderTransfer(QString requestId, QString sender,
         QString recipient, QString amountBaseUnits) override;
+    void clearRecipientKeysError() override;
     void prepareForeignPrivateSend(QString sender, QString recipientKeys,
         QString amountBaseUnits) override;
 
@@ -240,6 +241,7 @@ private:
                              QString account, int index);
 
     quint64 m_sendContextGeneration = 0;
+    void clearCanceledPreparation(qulonglong requestId);
     bool m_sendPreparedForContext = false;
 
     void invalidateSendPreparation();

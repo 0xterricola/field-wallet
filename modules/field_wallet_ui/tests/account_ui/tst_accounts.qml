@@ -33,6 +33,8 @@ Item {
         property string keycardError: ""
         property bool sendBusy: false
         property string sendError: ""
+        property string sendRecipientKeysError: ""
+        function clearRecipientKeysError() { sendRecipientKeysError = "" }
         property string sendPreparedJson: ""
         property bool sendCancelBusy: false
         property string sendCancelError: ""
@@ -443,6 +445,7 @@ Item {
             fakeBackend.walletForeignPrivateSendAvailable = false
             fakeBackend.walletForeignDeshieldingAvailable = false
             fakeBackend.foreignPrepareCalls = []
+            fakeBackend.sendRecipientKeysError = ""
             fakeBackend.executionAvailabilityRefreshes = 0
             fakeBackend.queuedExecutionStatus = null
             fakeBackend.walletExecutionBlocker = "submission_disabled"
@@ -3248,28 +3251,55 @@ Item {
                 pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
                 genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
             var send = findChild(view, "sendDialog")
-            var toggle = findChild(view, "sendForeignKeysToggle")
             try {
                 send.accountId = fakeBackend.accountId
                 send.accountKind = "public"
                 send.open()
                 tryCompare(send, "opened", true)
-                // Route closed: no toggle.
-                verify(!toggle.visible)
+                var selector = findChild(view, "sendRecipientKindSelector")
+                var publicKind = findChild(view, "sendRecipientKindPublic")
+                var privateKind = findChild(view, "sendRecipientKindPrivate")
+                verify(publicKind !== null && privateKind !== null)
+                // The oversized toggle is gone; the label row carries a compact
+                // Public/Private selector, shown only while the route is open.
+                compare(findChild(view, "sendForeignKeysToggle"), null)
+                verify(findChild(view, "sendRecipientHeader").visible)
+                verify(!selector.visible)
                 fakeBackend.walletForeignPrivateSendAvailable = true
-                tryCompare(toggle, "visible", true)
-                toggle.clicked()
+                tryCompare(selector, "visible", true)
+                verify(selector.height <= 32)
+                verify(publicKind.selected && !privateKind.selected)
+                privateKind.clicked()
                 verify(send.foreignKeysMode)
+                verify(privateKind.selected && !publicKind.selected)
                 var keysField = findChild(view, "sendRecipientKeysField")
                 verify(!findChild(view, "sendRecipientField").visible)
+                // A clear bordered field, explained as public receive keys only.
+                var frame = findChild(view, "sendRecipientKeysFrame")
+                tryVerify(function() { return frame.visible && frame.height >= 90 }, 2000, "key field height")
+                verify(frame.background.border.width >= 1)
+                var help = findChild(view, "sendRecipientKeysHelp")
+                verify(help.visible)
+                verify(help.text.indexOf("public receive keys") >= 0)
+                verify(help.text.indexOf("never paste a secret") >= 0)
                 findChild(view, "sendAmountField").text = "0.001"
                 var next = findChild(view, "sendPrepareButton")
-                // Incomplete keys: nothing to prepare.
-                for (var bad of ["44".repeat(32), "44".repeat(32) + "\n" + "01".repeat(10),
-                                 "00".repeat(32) + "\n" + validVpkHex(), validVpkHex()]) {
-                    keysField.text = bad
-                    verify(send.recipientKeys === null, bad.slice(0, 20))
+                var keysError = findChild(view, "sendRecipientKeysError")
+                // Incomplete or malformed keys: a specific message at the
+                // input, nothing to prepare.
+                var malformed = "010d00" + validVpkHex().slice(6)   // coefficient 3329
+                var cases = [["44".repeat(32), "Both receive keys are needed"],
+                             ["44".repeat(32) + "\n" + "01".repeat(10), "2368 hexadecimal"],
+                             ["44".repeat(32) + "\n" + validVpkHex().slice(0, 2366), "cut off"],
+                             ["00".repeat(32) + "\n" + validVpkHex(), "all zeros"],
+                             ["44".repeat(32) + "\n" + malformed, "not a valid key"],
+                             [validVpkHex(), "Both receive keys"]]
+                for (var c of cases) {
+                    keysField.text = c[0]
+                    verify(send.recipientKeys === null, c[1])
                     verify(!next.enabled)
+                    tryCompare(keysError, "visible", true)
+                    verify(keysError.text.indexOf(c[1]) >= 0, keysError.text)
                 }
                 var npk = "44".repeat(32)
                 keysField.text = npk + "\n" + validVpkHex() + "\n"
@@ -3320,10 +3350,132 @@ Item {
                 var receipt = findChild(view, "sendRecipientReceiptText")
                 tryCompare(receipt, "visible", true)
                 verify(receipt.text.indexOf("Recipient receipt: pending") === 0)
+                verify(receipt.text.indexOf("Submission is not receipt") >= 0)
                 verify(receipt.text.indexOf("received") < 0 || receipt.text.indexOf("not") >= 0
                        || receipt.text.indexOf("cannot confirm") >= 0)
             } finally {
                 fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+                send.close()
+                tryCompare(send, "opened", false)
+            }
+        }
+
+        // Acceptance (ck2): Field Core's recipient_keys_invalid came back as a
+        // generic review failure. It returns to the key input with an
+        // actionable message; editing the keys clears it.
+        function test_coreRecipientKeysRefusalReturnsToTheInput() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletForeignPrivateSendAvailable = true
+            var send = findChild(view, "sendDialog")
+            try {
+                send.accountId = fakeBackend.accountId
+                send.accountKind = "public"
+                send.open()
+                tryCompare(send, "opened", true)
+                tryVerify(function() { return findChild(view, "sendRecipientKindPrivate") !== null })
+                findChild(view, "sendRecipientKindPrivate").clicked()
+                var keysField = findChild(view, "sendRecipientKeysField")
+                keysField.text = "44".repeat(32) + "\n" + validVpkHex() + "\n"
+                findChild(view, "sendAmountField").text = "0.001"
+                var next = findChild(view, "sendPrepareButton")
+                tryCompare(next, "enabled", true)
+                clickSendAction(next)
+                verify(send.reviewing)
+                fakeBackend.sendRecipientKeysError = "These receive keys are not valid. Ask the recipient to share them again."
+                tryCompare(send, "reviewing", false)
+                verify(!send.preparationRequested)
+                verify(!send.autoReviewPending)
+                var keysError = findChild(view, "sendRecipientKeysError")
+                tryCompare(keysError, "visible", true)
+                verify(keysError.text.indexOf("Ask the recipient") >= 0)
+                verify(!next.enabled)
+                verify(send.preparationError === "")
+                // Editing the keys clears the refusal.
+                keysField.text = "45".repeat(32) + "\n" + validVpkHex() + "\n"
+                compare(fakeBackend.sendRecipientKeysError, "")
+                tryCompare(next, "enabled", true)
+            } finally {
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.sendRecipientKeysError = ""
+                send.close()
+                tryCompare(send, "opened", false)
+            }
+        }
+
+        // Acceptance (ck2): a valid private-recipient request reached review
+        // with "Review fee again" and no fee terms. Before any fee review the
+        // action is "Review fee" and the dialog says no terms exist yet;
+        // nothing can be confirmed without a review.
+        function test_initialFeeReviewStateHasNoTermsAndCannotConfirm() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletForeignPrivateSendAvailable = true
+            var send = findChild(view, "sendDialog")
+            var npk = "44".repeat(32)
+            try {
+                send.accountId = fakeBackend.accountId
+                send.accountKind = "public"
+                send.open()
+                tryCompare(send, "opened", true)
+                tryVerify(function() { return findChild(view, "sendRecipientKindPrivate") !== null })
+                findChild(view, "sendRecipientKindPrivate").clicked()
+                findChild(view, "sendRecipientKeysField").text = npk + "\n" + validVpkHex() + "\n"
+                findChild(view, "sendAmountField").text = "0.001"
+                var reviewsBefore = fakeBackend.reviews
+                // Basecamp replica race (report: no review_transfer op): the
+                // previous attempt's error is still set when Continue runs,
+                // because the backend has not executed the call yet. It must
+                // not cancel the automatic review of the new preparation.
+                fakeBackend.sendError = "Transaction preparation failed."
+                clickSendAction(findChild(view, "sendPrepareButton"))
+                verify(send.autoReviewPending)
+                compare(send.preparationError, "")
+                fakeBackend.sendError = ""   // the backend starts the new attempt
+                fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
+                    kind: "public_to_foreign_private_native_transfer",
+                    accountId: fakeBackend.accountId, destinationAccountId: npk,
+                    amountLe16Hex: "40420f00000000000000000000000000",
+                    signingSource: "software", status: "pending",
+                    recipientKeysFingerprint: "0123456789abcdef",
+                    recipientReceipt: {recipient: "foreign_private",
+                        receipt: "pending_recipient_receive", senderCanConfirmCredit: false}})
+                tryVerify(function() { return send.preparedTransaction !== null })
+                // The automatic review was requested once for this preparation.
+                tryVerify(function() { return fakeBackend.reviews === reviewsBefore + 1 })
+                // Its answer has not arrived yet when the user looks again:
+                send.autoReviewPending = false
+                var button = findChild(view, "sendReviewFeeButton")
+                tryCompare(button, "visible", true)
+                compare(button.text, "Review fee")
+                var none = findChild(view, "sendFeeNotReviewed")
+                tryCompare(none, "visible", true)
+                verify(none.text.indexOf("No fee terms yet") === 0)
+                verify(!send.canConfirm)
+                compare(findChild(view, "sendConfirmSummary").text, "")
+                // A refusal replaces the generic line with the reason.
+                fakeBackend.sendReviewError = "review: fee_review_insufficient_funds"
+                tryCompare(none, "visible", false)
+                verify(findChild(view, "sendReviewRefusal").text.indexOf("does not cover") >= 0)
+                compare(button.text, "Review fee")
+                verify(!send.canConfirm)
+                // Once terms were received, a later re-review says "again".
+                fakeBackend.sendReviewError = ""
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5",
+                    chargeIsMaximum: true})
+                tryVerify(function() { return send.feeReview !== null })
+                verify(findChild(view, "sendConfirmSummary").text.indexOf("Fee payer") >= 0)
+                tryCompare(findChild(view, "sendFeeNotReviewed"), "visible", false)
+                tryVerify(function() { return send.canConfirm })
+                fakeBackend.sendReviewError = "review: fee_state_unavailable"
+                tryCompare(button, "visible", true)
+                compare(button.text, "Review fee again")
+            } finally {
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.sendReviewError = ""
                 fakeBackend.sendPreparedJson = ""
                 fakeBackend.sendFeeReviewJson = ""
                 send.close()
@@ -3366,6 +3518,13 @@ Item {
                 verify(summary.indexOf("Leaving private state") === 0)
                 verify(summary.indexOf("another user's account") >= 0)
                 verify(findChild(view, "sendReviewRecipient").text.indexOf("must exist on chain") >= 0)
+                // After submission: no recipient action, and no pending-receive wording.
+                clickSendAction(findChild(view, "sendConfirmButton"))
+                fakeBackend.finishExecute(send.executeAttempt, "submitted")
+                var receipt = findChild(view, "sendRecipientReceiptText")
+                tryCompare(receipt, "visible", true)
+                verify(receipt.text.indexOf("no action needed from the recipient") >= 0)
+                verify(receipt.text.indexOf("pending") < 0)
             } finally {
                 fakeBackend.walletDeshieldingAvailable = false
                 fakeBackend.walletForeignDeshieldingAvailable = false

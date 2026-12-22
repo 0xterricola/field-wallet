@@ -252,6 +252,69 @@ LOGOS_TEST(foreign_identity_blocks_duplicates_and_unknown_outcomes_never_resend)
     LOGOS_ASSERT_TRUE(repeat && *repeat != first);
 }
 
+// Acceptance (ck2): a definitively canceled request (Rejected) is resolved:
+// an identical new payment is a new request, even without a deliberate
+// repeat, and the canceled one can never be executed. An Executing request
+// still blocks it, and an Indeterminate one blocks it unless the user
+// deliberately repeats it.
+LOGOS_TEST(canceled_foreign_request_does_not_block_an_identical_new_payment)
+{
+    Dir dir;
+    TransactionState state;
+    state.initialize(dir.path);
+    const auto kind = TransactionRequestKind::PublicToForeignPrivateNativeTransfer;
+    const auto first = *state.createWalletForeignTransfer(kind, kPublicSender, "", keys(),
+        kAmount, kWallet);
+    LOGOS_ASSERT_TRUE(state.cancelWalletPending(first));
+    LOGOS_ASSERT_TRUE(state.find(first)->status == TransactionRequestStatus::Rejected);
+    LOGOS_ASSERT_FALSE(state.beginExecution(first));
+    std::optional<std::uint64_t> blocking;
+    const auto again = state.createWalletForeignTransfer(kind, kPublicSender, "", keys(),
+        kAmount, kWallet, &blocking);
+    LOGOS_ASSERT_TRUE(again && *again != first);
+    LOGOS_ASSERT_FALSE(blocking.has_value());
+
+    // Executing: blocked, even as a deliberate repeat.
+    LOGOS_ASSERT_TRUE(state.beginExecution(*again));
+    LOGOS_ASSERT_FALSE(state.createWalletForeignTransfer(kind, kPublicSender, "", keys(),
+        kAmount, kWallet, &blocking, true).has_value());
+    LOGOS_ASSERT_TRUE(blocking && *blocking == *again);
+    // Unknown outcome: blocked unless deliberately repeated; never resent.
+    LOGOS_ASSERT_TRUE(state.markIndeterminate(*again, "no_response"));
+    blocking.reset();
+    LOGOS_ASSERT_FALSE(state.createWalletForeignTransfer(kind, kPublicSender, "", keys(),
+        kAmount, kWallet, &blocking).has_value());
+    LOGOS_ASSERT_TRUE(blocking && *blocking == *again);
+    LOGOS_ASSERT_FALSE(state.beginExecution(*again));
+}
+
+// History rows (GUI Activity, CLI history/poll) carry the route and the
+// recipient side: sender inclusion is never shown as recipient receipt, and a
+// deshield to another user's existing public account needs no recipient action.
+LOGOS_TEST(history_rows_keep_recipient_receipt_separate_from_sender_outcome)
+{
+    TransactionRequestStore store;
+    const auto shielded = *store.find(*store.createWalletForeignTransfer(
+        TransactionRequestKind::PublicToForeignPrivateNativeTransfer, kPublicSender, "", keys(),
+        kAmount, kWallet));
+    const auto deshield = *store.find(*store.createWalletForeignTransfer(
+        TransactionRequestKind::PrivateToForeignPublicNativeTransfer, kPrivateSender,
+        std::string(64, '9'), std::nullopt, kAmount, kWallet));
+    auto included = shielded;
+    included.status = TransactionRequestStatus::Included;
+    const auto a = recipientReceiptJson(included);
+    LOGOS_ASSERT_EQ(a["receipt"].get<std::string>(), std::string("pending_recipient_receive"));
+    LOGOS_ASSERT_TRUE(a["recipientActionRequired"].get<bool>());
+    LOGOS_ASSERT_FALSE(a["senderCanConfirmCredit"].get<bool>());
+    const auto b = recipientReceiptJson(deshield);
+    LOGOS_ASSERT_EQ(b["recipient"].get<std::string>(), std::string("foreign_public"));
+    LOGOS_ASSERT_FALSE(b["recipientActionRequired"].get<bool>());
+
+    const auto list = functionBody("std::string FieldWalletModule::wallet_list_transactions(");
+    LOGOS_ASSERT_TRUE(list.find("summary[\"kind\"]") != std::string::npos);
+    LOGOS_ASSERT_TRUE(list.find("recipientReceiptJson(request)") != std::string::npos);
+}
+
 LOGOS_TEST(foreign_routes_follow_the_eligibility_and_fee_policies)
 {
     TransactionRequestStore store;

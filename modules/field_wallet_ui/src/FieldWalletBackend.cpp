@@ -30,6 +30,14 @@
 
 namespace {
 
+// Field Core refused the recipient's receive keys (recipient_keys_invalid)
+// or they did not parse: say what to do, at the input.
+const QString kRecipientKeysInvalidMessage = QStringLiteral(
+    "These receive keys are not valid. Ask the recipient to share their public "
+    "receive keys again (nullifier public key, then viewing public key) and paste "
+    "both lines exactly. Nothing was prepared or sent.");
+
+
 bool parseObject(
     const QString& raw,
     QJsonObject& object)
@@ -2256,6 +2264,13 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
                             setSendCancelResult(
                                 QStringLiteral("Request %1 canceled.")
                                     .arg(requestId));
+                            // Field Core confirmed this exact request Rejected:
+                            // nothing can be sent for it. If it is the prepared
+                            // one, drop that preparation so a new Send can be
+                            // prepared. Only this definitive answer clears it;
+                            // an unconfirmed cancellation, an unresolved review
+                            // or any submitted or unknown outcome never does.
+                            clearCanceledPreparation(requestId);
 
                             setSendCancelBusy(false);
                             refreshPendingWalletTransactions();
@@ -2263,6 +2278,25 @@ void FieldWalletBackend::cancelPendingWalletTransaction(
                         Timeout(30000));
             },
             Timeout(30000));
+}
+
+void FieldWalletBackend::clearCanceledPreparation(qulonglong requestId)
+{
+    QJsonObject prepared;
+    if (!m_sendPreparedForContext ||
+        !parseObject(sendPreparedJson(), prepared) ||
+        prepared.value(QStringLiteral("requestId")).toString() !=
+            QString::number(requestId))
+        return;
+    const QString key = storagePath() + QLatin1Char('#') + QString::number(requestId);
+    if (m_unresolvedReviews.contains(key) ||
+        m_sendAttemptedRequests.contains(key) ||
+        sendExecuteBusy() || sendReviewBusy())
+        return;
+    m_sendPreparedForContext = false;
+    setSendPreparedJson(QString());
+    setSendFeeReviewJson(QString());
+    setSendReviewError(QString());
 }
 
 // Refresh assets (candidate behavior): a public account reloads its balance
@@ -2503,6 +2537,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     ++m_sendContextGeneration;
     clearRemoteActivity();
     m_sendPreparedForContext = false;
+    setSendRecipientKeysError(QString());
     setSendCancelBusy(false);
     setSendCancelError(QString());
     setSendCancelResult(QString());
@@ -2556,6 +2591,7 @@ void FieldWalletBackend::prepareWalletSend(
         return;
 
     if (syncIncomplete()) {
+        setSendError(QString());   // a new attempt: always a change for replicas
         setSendError(QStringLiteral(
             "Chain sync is incomplete for this wallet, so balances may be out of date. "
             "Restart Field Wallet and reopen the wallet to retry before sending."));
@@ -2563,6 +2599,7 @@ void FieldWalletBackend::prepareWalletSend(
     }
 
     if (m_sendPreparedForContext) {
+        setSendError(QString());   // a new attempt: always a change for replicas
         setSendError(QStringLiteral(
             "A transaction is already prepared for this account. "
             "Switch or refresh the account before preparing another."));
@@ -2572,6 +2609,7 @@ void FieldWalletBackend::prepareWalletSend(
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
     setSendError(QString());
+    setSendRecipientKeysError(QString());
     setSendPreparedJson(QString());
 
     auto validId = [](const QString& value) {
@@ -2713,6 +2751,19 @@ void FieldWalletBackend::prepareWalletSend(
                         QStringLiteral("equivalent_transfer_unresolved")) {
                     fail(equivalentTransferMessage(
                         prepared.value(QStringLiteral("equivalentRequestId"))));
+                    return;
+                }
+
+                // Field Core refused the receive keys: nothing was created.
+                // Reported at the key input with what to do, not as a
+                // generic preparation failure.
+                if (outcome.ok() && parseObject(outcome.value, prepared) &&
+                    !prepared.value(QStringLiteral("ok")).toBool() &&
+                    prepared.value(QStringLiteral("code")).toString() ==
+                        QStringLiteral("recipient_keys_invalid")) {
+                    setSendPreparedJson(QString());
+                    setSendRecipientKeysError(kRecipientKeysInvalidMessage);
+                    setSendBusy(false);
                     return;
                 }
 
@@ -2916,14 +2967,18 @@ void FieldWalletBackend::prepareWalletSend(
 // CLI share text or LEZ Core keys JSON). Both keys are required; Field Core
 // checks them again, including the viewing key's ML-KEM-768 form. The
 // prepared request is then reviewed and confirmed like any Send.
+void FieldWalletBackend::clearRecipientKeysError()
+{
+    setSendRecipientKeysError(QString());
+}
+
 void FieldWalletBackend::prepareForeignPrivateSend(
     QString sender, QString recipientKeys, QString amountBaseUnits)
 {
     const auto keys = field_wallet_ui::parsePrivateReceiveKeys(recipientKeys);
     if (!keys) {
-        setSendError(QStringLiteral(
-            "Paste the recipient's receive keys: the nullifier public key and the "
-            "viewing public key, as `wallet account show-keys` prints them."));
+        // At the key input, not as a preparation or review failure.
+        setSendRecipientKeysError(kRecipientKeysInvalidMessage);
         return;
     }
     m_foreignRecipientKeys = *keys;
@@ -3663,6 +3718,7 @@ void FieldWalletBackend::resumePendingWalletSend(
         return;
 
     if (syncIncomplete()) {
+        setSendError(QString());   // a new attempt: always a change for replicas
         setSendError(QStringLiteral(
             "Chain sync is incomplete for this wallet, so balances may be out of date. "
             "Restart Field Wallet and reopen the wallet to retry before sending."));
@@ -3670,6 +3726,7 @@ void FieldWalletBackend::resumePendingWalletSend(
     }
 
     if (m_sendPreparedForContext) {
+        setSendError(QString());   // a new attempt: always a change for replicas
         setSendError(QStringLiteral(
             "A transaction is already prepared for this account. "
             "Switch or refresh the account before preparing another."));
@@ -3834,6 +3891,35 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         shown.insert(QStringLiteral("txHash"), hash.toLower());
         shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
         shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
+        // Route and recipient side (absent on older cores). A present but
+        // malformed recipient receipt fails the whole history; a foreign
+        // private credit is never reported as confirmable by the sender.
+        const QJsonValue kind = r.value(QStringLiteral("kind"));
+        if (!kind.isUndefined()) {
+            if (!kind.isString() || kind.toString().size() > 64)
+                return std::nullopt;
+            shown.insert(QStringLiteral("kind"), kind.toString());
+        }
+        const QJsonValue receiptValue = r.value(QStringLiteral("recipientReceipt"));
+        if (!receiptValue.isUndefined()) {
+            static const QStringList kReceipts = {
+                QStringLiteral("pending_recipient_receive"), QStringLiteral("public_recipient"),
+                QStringLiteral("owned"), QStringLiteral("none")};
+            const QJsonObject receipt = receiptValue.toObject();
+            const QString state = receipt.value(QStringLiteral("receipt")).toString();
+            const bool pending = state == QStringLiteral("pending_recipient_receive");
+            if (!receiptValue.isObject() || !kReceipts.contains(state) ||
+                !receipt.value(QStringLiteral("senderCanConfirmCredit")).isBool() ||
+                !receipt.value(QStringLiteral("recipientActionRequired")).isBool() ||
+                receipt.value(QStringLiteral("recipientActionRequired")).toBool() != pending ||
+                (pending && receipt.value(QStringLiteral("senderCanConfirmCredit")).toBool()))
+                return std::nullopt;
+            shown.insert(QStringLiteral("recipientReceipt"), QJsonObject{
+                {QStringLiteral("receipt"), state},
+                {QStringLiteral("recipientActionRequired"), pending},
+                {QStringLiteral("senderCanConfirmCredit"),
+                 receipt.value(QStringLiteral("senderCanConfirmCredit")).toBool()}});
+        }
         out.append(shown);
     }
     return out;

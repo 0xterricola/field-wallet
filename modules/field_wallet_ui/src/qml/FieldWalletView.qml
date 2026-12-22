@@ -2485,6 +2485,21 @@ Rectangle {
             + (code ? " (" + code + ")" : "")
     }
 
+    // ML-KEM-768 encapsulation key form (FIPS 203 ByteEncode12): 384 byte
+    // triples, each two 12-bit coefficients below 3329, then a 32-byte rho.
+    function wellFormedViewingPublicKey(hex) {
+        if (!/^[0-9a-fA-F]{2368}$/.test(hex))
+            return false
+        for (var i = 0; i < 1152; i += 3) {
+            var b0 = parseInt(hex.substr(2 * i, 2), 16)
+            var b1 = parseInt(hex.substr(2 * i + 2, 2), 16)
+            var b2 = parseInt(hex.substr(2 * i + 4, 2), 16)
+            if ((b0 | ((b1 & 0x0f) << 8)) >= 3329 || ((b1 >> 4) | (b2 << 4)) >= 3329)
+                return false
+        }
+        return true
+    }
+
     function executionCodeText(code, unsignedPublicRoute) {
         var text = ""
         switch (code) {
@@ -2569,7 +2584,18 @@ Rectangle {
         case "amount_overflow":
             text = "The amount plus the maximum fee is too large. Nothing was sent."; break
         case "fee_preview_route_unsupported":
-            text = "Fee previews are only available for public transfers from a public account."; break
+            text = "Field Wallet cannot review the fee for this kind of transfer, so it cannot be sent. Nothing was sent."; break
+        case "fee_tip_unsupported":
+        case "tip_not_supported":
+            text = "LEZ proposed a fee with a tip; Field reviews fees only without a tip. Nothing was sent."; break
+        case "fee_policy_unapproved":
+            text = "This transfer has no approved fee policy, so it cannot be sent. Nothing was sent."; break
+        case "shielding_accounts_unverified":
+            text = "The sending account or the recipient could not be verified in this wallet. Nothing was sent."; break
+        case "dependency_not_ready":
+            text = "LEZ Core is not ready. Nothing was sent. Try reviewing again shortly."; break
+        case "recipient_keys_invalid":
+            text = "The recipient's receive keys are not valid. Nothing was prepared or sent."; break
         case "fee_kind_unsupported":
         case "fee_tip_mismatch":
         case "fee_payer_mismatch":
@@ -8391,18 +8417,105 @@ Rectangle {
         // Recipient named by public receive keys (another user's private
         // account) instead of an address.
         property bool foreignKeysMode: false
-        readonly property var recipientKeys: {
+        // The recipient's PUBLIC receive keys, checked as Field Core checks
+        // them (private_recipient_keys.h): a 32-byte nullifier public key and
+        // a 1184-byte ML-KEM-768 viewing public key whose 768 12-bit
+        // coefficients are all below 3329. {keys, problem}: exactly one set.
+        readonly property var recipientKeysCheck: {
             if (!foreignKeysMode)
-                return null
+                return {keys: null, problem: ""}
             var lines = sendRecipientKeys.text.split("\n").map(function(line) {
                 return line.trim()
             }).filter(function(line) { return line.length > 0 })
-            if (lines.length !== 2 || !/^[0-9a-fA-F]{64}$/.test(lines[0])
-                    || !/^[0-9a-fA-F]{2368}$/.test(lines[1])
-                    || /^0+$/.test(lines[0]) || /^0+$/.test(lines[1]))
-                return null
-            return {npk: lines[0].toLowerCase(), vpk: lines[1].toLowerCase()}
+            if (!lines.length)
+                return {keys: null, problem: ""}
+            if (lines.length === 1)
+                return {keys: null, problem: "Both receive keys are needed: the nullifier public key "
+                    + "on the first line and the viewing public key on the second. Ask the recipient "
+                    + "for the complete pair."}
+            if (lines.length !== 2)
+                return {keys: null, problem: "Paste exactly two lines: the nullifier public key, then "
+                    + "the viewing public key. Nothing else."}
+            if (!/^[0-9a-fA-F]{64}$/.test(lines[0]))
+                return {keys: null, problem: "The first line must be the nullifier public key: "
+                    + "64 hexadecimal characters (it has " + lines[0].length + ")."}
+            if (!/^[0-9a-fA-F]+$/.test(lines[1]) || lines[1].length !== 2368)
+                return {keys: null, problem: "The second line must be the viewing public key: "
+                    + "2368 hexadecimal characters (it has " + lines[1].length
+                    + "). It may have been cut off when copied."}
+            if (/^0+$/.test(lines[0]) || /^0+$/.test(lines[1]))
+                return {keys: null, problem: "These keys are all zeros, which no wallet derives. "
+                    + "Ask the recipient for their receive keys again."}
+            if (!root.wellFormedViewingPublicKey(lines[1]))
+                return {keys: null, problem: "The viewing public key is not a valid key (it may have "
+                    + "been altered or mistyped). Ask the recipient to share their receive keys again."}
+            return {keys: {npk: lines[0].toLowerCase(), vpk: lines[1].toLowerCase()}, problem: ""}
         }
+        readonly property var recipientKeys: recipientKeysCheck.keys
+        // Field Core (or the local parse) refused the receive keys: back to
+        // the input, where the refusal is shown. Nothing was prepared.
+        function returnToKeysIfRefused() {
+            if (!foreignKeysMode || !root.backend || !root.backend.sendRecipientKeysError)
+                return
+            autoReviewPending = false
+            autoReviewTimedOut = false
+            preparationRequested = false
+            reviewing = false
+        }
+        Connections {
+            target: root.backend
+            ignoreUnknownSignals: true
+            function onSendRecipientKeysErrorChanged() { sendDialog.returnToKeysIfRefused() }
+        }
+
+        // One segment of the compact Public/Private recipient selector.
+        component RecipientKindButton: Button {
+            id: kindButton
+            property bool keysMode: false
+            property string hint: ""
+            readonly property bool selected: sendDialog.foreignKeysMode === keysMode
+            enabled: !sendDialog.reviewing
+            implicitHeight: 24
+            leftPadding: 12
+            rightPadding: 12
+            topPadding: 0
+            bottomPadding: 0
+            hoverEnabled: true
+            Accessible.name: "Recipient type " + text + (selected ? ", selected" : "")
+            ToolTip.visible: hovered && hint.length > 0
+            ToolTip.text: hint
+            background: Rectangle {
+                radius: 6
+                color: kindButton.selected ? fieldTheme.accentSoft
+                    : kindButton.hovered ? fieldTheme.hover : "transparent"
+                border.width: kindButton.selected || kindButton.activeFocus ? 1 : 0
+                border.color: kindButton.activeFocus ? fieldTheme.focus : fieldTheme.accentBorder
+            }
+            contentItem: Text {
+                text: kindButton.text
+                textFormat: Text.PlainText
+                color: !kindButton.enabled ? fieldTheme.textMuted
+                    : kindButton.selected ? fieldTheme.accent : fieldTheme.textSecondary
+                font.pixelSize: 12
+                font.weight: kindButton.selected ? Font.DemiBold : Font.Normal
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            onClicked: sendDialog.setRecipientKeysMode(keysMode)
+        }
+
+        function setRecipientKeysMode(keys) {
+            if (reviewing || foreignKeysMode === keys)
+                return
+            foreignKeysMode = keys
+            sendRecipient.text = ""
+            sendRecipientKeys.text = ""
+        }
+        // A refusal for these keys: the local check, or Field Core's own
+        // (recipient_keys_invalid), shown at the input, never as a review failure.
+        readonly property string recipientKeysError: !foreignKeysMode ? ""
+            : recipientKeysCheck.problem.length ? recipientKeysCheck.problem
+            : root.backend ? root.backend.sendRecipientKeysError || "" : ""
 
         // Set when this Send reviews an app's transfer proposal: the
         // proposal's request ID and the app's name. Recipient and amount are
@@ -8595,7 +8708,9 @@ Rectangle {
         // UI fallback only: never repeats preparation or a fee request.
         Timer {
             id: autoReviewDeadline
-            interval: 65000
+            // Matches the backend's own review timeout (+5 s): a private
+            // sender's dry run runs the circuit unproven and may take minutes.
+            interval: sendDialog.accountKind === "private" ? 905000 : 125000
             repeat: false
             onTriggered: {
                 sendDialog.autoReviewPending = false
@@ -8615,10 +8730,34 @@ Rectangle {
         readonly property bool preparing:
             !!(root.backend && root.backend.sendBusy)
 
-        readonly property string preparationError:
-            preparationRequested && root.backend
-                ? root.backend.sendError || ""
-                : ""
+        // In Basecamp the backend is a remote replica: a prepare or resume
+        // call returns before the backend has run, so the error of an EARLIER
+        // attempt is still visible right after the call. That stale error
+        // must not count for the new attempt (acceptance ck2: it cancelled
+        // the automatic fee review, leaving "Review fee" with no terms). It
+        // is ignored until the backend reports any change of its error (it
+        // clears it when a preparation starts, and clears then sets it when
+        // it refuses one) or starts working.
+        property string staleSendError: ""
+        function beginPreparationAttempt() {
+            staleSendError = root.backend ? root.backend.sendError || "" : ""
+            preparationRequested = true
+        }
+        Connections {
+            target: root.backend
+            ignoreUnknownSignals: true
+            function onSendErrorChanged() { sendDialog.staleSendError = "" }
+            function onSendBusyChanged() {
+                if (root.backend.sendBusy)
+                    sendDialog.staleSendError = ""
+            }
+        }
+        readonly property string preparationError: {
+            if (!preparationRequested || !root.backend)
+                return ""
+            var error = root.backend.sendError || ""
+            return staleSendError.length && error === staleSendError ? "" : error
+        }
 
         readonly property var preparedTransaction: {
             if (!preparationRequested || !root.backend
@@ -8665,6 +8804,8 @@ Rectangle {
         }
 
         onFeeReviewChanged: {
+            if (feeReview !== null && preparedTransaction)
+                feeReviewedRequestId = String(preparedTransaction.requestId)
             if (visible && feeReview !== null)
                 root.refreshExecutionAvailability()
         }
@@ -8695,7 +8836,14 @@ Rectangle {
         readonly property bool tipChangedSinceReview:
             !!feeReview && feeReview.tip !== tipBaseUnits
 
+        // The request for which a fee review was received in this dialog.
+        // Until then the action is "Review fee", never "Review fee again".
+        property string feeReviewedRequestId: ""
+        readonly property bool feeEverReviewed: !!preparedTransaction
+            && feeReviewedRequestId === String(preparedTransaction.requestId)
+
         // Exact: amount from the prepared request plus the reviewed maximum fee.
+
         readonly property bool privateFeeReview:
             !!feeReview && (feeReview.kind === "private")
 
@@ -8798,8 +8946,12 @@ Rectangle {
                 return
             executeCounter += 1
             executeAttempt = "send-" + Date.now() + "-" + executeCounter
+            // The prepared JSON is cleared once the request is attempted; the
+            // route stays known for the recipient-side text.
+            preparedKindAtExecution = preparedTransaction.kind
             root.backend.executeWalletSend(executeAttempt, id)
         }
+        property string preparedKindAtExecution: ""
 
         readonly property string executeOutcomeText: {
             if (executePending)
@@ -9031,6 +9183,9 @@ Rectangle {
             autoReviewTimedOut = false
             reviewing = false
             preparationRequested = false
+            staleSendError = ""
+            feeReviewedRequestId = ""
+            preparedKindAtExecution = ""
             executeAttempt = ""
             adoptedFromRequest = ""
             adoptedFromApp = ""
@@ -9230,7 +9385,7 @@ Rectangle {
                                     sendAmount.text = root.baseUnitsToTokenText(
                                         root.le16ToDecimal(modelData.amountLe16Hex))
                                     sendDialog.executeAttempt = ""
-                                    sendDialog.preparationRequested = true
+                                    sendDialog.beginPreparationAttempt()
                                     sendDialog.reviewing = true
                                     sendDialog.armAutomaticReview(String(id))
                                     root.backend.resumePendingWalletSend(id)
@@ -9262,38 +9417,110 @@ Rectangle {
                         }
                     }
 
-                    DialogActionButton {
-                        objectName: "sendForeignKeysToggle"
+                    // Recipient: a public address (any account of this wallet,
+                    // or another user's public account), or another user's
+                    // private account named by its public receive keys.
+                    RowLayout {
+                        objectName: "sendRecipientHeader"
                         Layout.fillWidth: true
-                        visible: root.foreignPrivateSendEnabled
-                            && sendDialog.adoptedFromRequest === ""
-                            && !sendDialog.reviewing
-                        text: sendDialog.foreignKeysMode
-                            ? "Send to an address instead"
-                            : "Send to a private account by its receive keys"
-                        onClicked: {
-                            sendDialog.foreignKeysMode = !sendDialog.foreignKeysMode
-                            sendRecipient.text = ""
-                            sendRecipientKeys.text = ""
+                        spacing: 8
+
+                        Text {
+                            text: "Recipient"
+                            color: root.secondary
+                            font.pixelSize: 13
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            id: recipientKindSelector
+                            objectName: "sendRecipientKindSelector"
+                            visible: root.foreignPrivateSendEnabled
+                                && sendDialog.adoptedFromRequest === ""
+                            implicitWidth: recipientKindRow.implicitWidth + 4
+                            implicitHeight: 28
+                            radius: 8
+                            color: fieldTheme.inset
+                            border.color: fieldTheme.border
+
+                            Row {
+                                id: recipientKindRow
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                RecipientKindButton {
+                                    objectName: "sendRecipientKindPublic"
+                                    text: "Public"
+                                    keysMode: false
+                                    hint: "A public address: one of your accounts or another user's public account"
+                                }
+                                RecipientKindButton {
+                                    objectName: "sendRecipientKindPrivate"
+                                    text: "Private"
+                                    keysMode: true
+                                    hint: "Another user's private account, by their public receive keys"
+                                }
+                            }
                         }
                     }
 
-                    ScrollView {
+                    Text {
+                        objectName: "sendRecipientKeysHelp"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 84
                         visible: sendDialog.foreignKeysMode
+                        textFormat: Text.PlainText
+                        text: "Paste the recipient's public receive keys: the nullifier public key "
+                            + "on the first line, the viewing public key on the second. These are "
+                            + "public keys only; never paste a secret key or recovery phrase. "
+                            + "Their wallet must receive the payment before it is credited."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    ScrollView {
+                        id: sendRecipientKeysScroll
+                        objectName: "sendRecipientKeysFrame"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 104
+                        visible: sendDialog.foreignKeysMode
+                        clip: true
+                        background: Rectangle {
+                            color: fieldTheme.inset
+                            radius: 9
+                            border.width: sendRecipientKeys.activeFocus ? 2 : 1
+                            border.color: sendDialog.recipientKeysError.length ? fieldTheme.errorBorder
+                                : sendRecipientKeys.activeFocus ? fieldTheme.accentBorder
+                                : fieldTheme.borderStrong
+                        }
                         TextArea {
                             id: sendRecipientKeys
                             objectName: "sendRecipientKeysField"
                             readOnly: sendDialog.reviewing
                             wrapMode: TextEdit.WrapAnywhere
-                            placeholderText: "Recipient receive keys (nullifier public key, then viewing public key)"
+                            placeholderText: "Nullifier public key (64 hex)\nViewing public key (2368 hex)"
                             color: root.primary
-                            placeholderTextColor: root.secondary
+                            placeholderTextColor: fieldTheme.textMuted
                             selectByMouse: true
                             font.family: "Monospace"
-                            font.pixelSize: 10
+                            font.pixelSize: 11
+                            padding: 10
+                            background: null
+                            Accessible.name: "Recipient public receive keys"
+                            onTextChanged: if (root.backend && root.backend.clearRecipientKeysError)
+                                root.backend.clearRecipientKeysError()
                         }
+                    }
+
+                    Text {
+                        objectName: "sendRecipientKeysError"
+                        Layout.fillWidth: true
+                        visible: sendDialog.foreignKeysMode && sendDialog.recipientKeysError.length > 0
+                        textFormat: Text.PlainText
+                        text: sendDialog.recipientKeysError
+                        color: fieldTheme.error
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
                     }
 
                     Text {
@@ -9453,14 +9680,16 @@ Rectangle {
                             && sendDialog.accountId.toLowerCase()
                                 === root.liveAccountId.toLowerCase()
                             && sendDialog.recipientValid
+                            && !sendDialog.recipientKeysError.length
                             && sendDialog.initialKeyValid
                             && sendDialog.amountValid
 
                         onClicked: {
                             if (!enabled)
                                 return
-                            sendDialog.preparationRequested = true
+                            sendDialog.beginPreparationAttempt()
                             sendDialog.reviewing = true
+                            sendDialog.feeReviewedRequestId = ""
                             sendDialog.armAutomaticReview("")
 
                             // The canonical account ID (lowercase hex) the
@@ -9492,6 +9721,7 @@ Rectangle {
                                     sendDialog.amountBaseUnits)
                             if (sendDialog.preparationError.length)
                                 sendDialog.autoReviewPending = false
+                            sendDialog.returnToKeysIfRefused()
                         }
                     }
 
@@ -9688,8 +9918,7 @@ Rectangle {
                         visible: sendDialog.canReviewFee && !sendDialog.autoReviewPending
                             && (!sendDialog.feeReview || sendDialog.tipChangedSinceReview
                                 || sendDialog.autoReviewTimedOut || !!sendDialog.reviewRefusalText.length)
-                        text: sendDialog.publicUnsignedRoute && !sendDialog.feeReview
-                            ? "Review fee" : "Review fee again"
+                        text: sendDialog.feeEverReviewed ? "Review fee again" : "Review fee"
                         enabled: visible && sendDialog.canReviewFee
                         visualRole: "primary"
                         onClicked: sendDialog.requestFeeReview()
@@ -9701,6 +9930,28 @@ Rectangle {
                             && !!sendDialog.preparedTransaction)
                         text: "Calculating fees… No submission requested."
                         color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    // No fee terms yet: say so, and that nothing can be confirmed
+                    // without them. Never shown beside a refusal or an unknown outcome.
+                    Text {
+                        objectName: "sendFeeNotReviewed"
+                        Layout.fillWidth: true
+                        visible: sendDialog.reviewing && sendDialog.preparedTransaction !== null
+                            && !sendDialog.feeReview && !sendDialog.feeReviewBusy
+                            && !sendDialog.autoReviewPending && !sendDialog.preparing
+                            && !sendDialog.executePending && !sendDialog.executeFinished
+                            && !sendDialog.reviewRefusalText.length
+                            && !sendDialog.reviewIndeterminateCode.length
+                            && !sendDialog.reviewBlocked
+                        text: sendDialog.autoReviewTimedOut
+                            ? "The fee review did not answer in time. No fee terms were received; "
+                              + "nothing has been signed or sent. Review the fee before you can confirm."
+                            : "No fee terms yet. Nothing has been signed or sent. "
+                              + "Review the fee to see the terms before you can confirm."
+                        color: fieldTheme.warning
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
@@ -9954,11 +10205,25 @@ Rectangle {
                     // A foreign private credit waits for the recipient's
                     // wallet; submitted or unknown, it is never shown as
                     // received.
-                    text: sendDialog.foreignKeysMode && sendDialog.executeOutcome
+                    // Sender side (submitted / unknown) and recipient side are
+                    // separate: a submitted foreign private send is still only
+                    // pending for the recipient; a deshield to another user's
+                    // existing public account needs nothing from them.
+                    readonly property bool sentOrUnknown: !!sendDialog.executeOutcome
                         && (sendDialog.executeOutcome.state === "submitted"
                             || sendDialog.executeOutcome.state === "indeterminate")
+                    text: !sentOrUnknown ? ""
+                        : sendDialog.foreignKeysMode
                         ? "Recipient receipt: pending. The recipient's wallet still has to receive "
-                          + "this payment; Field cannot confirm when it does."
+                          + "this payment; Field cannot confirm when it does. "
+                          + (sendDialog.executeOutcome.state === "submitted"
+                              ? "Submission is not receipt."
+                              : "The submission outcome is also unknown: do not resend.")
+                        : sendDialog.preparedKindAtExecution === "private_to_foreign_public_native_transfer"
+                        ? "Recipient receipt: no action needed from the recipient. Their public "
+                          + "account is credited when the transaction is included."
+                          + (sendDialog.executeOutcome.state === "indeterminate"
+                              ? " The submission outcome is unknown: do not resend." : "")
                         : ""
                     color: root.secondary
                     font.pixelSize: 12

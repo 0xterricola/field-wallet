@@ -4,3 +4,5 @@ result-*
 **/result
 **/result-*
 .basecamp-out/
+__pycache__/
+*.pyc

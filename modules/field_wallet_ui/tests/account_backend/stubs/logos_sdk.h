@@ -135,6 +135,7 @@ struct State {
     int sendStatusQueries = 0;
 
     qulonglong sendRequestId = 42;
+    QString sendCancelReply;   // empty: {"ok":true,"status":"rejected"}
 
     QString sendSender;
     QString sendRecipient;
@@ -610,6 +611,10 @@ struct TestFieldWallet {
         ++account_test::state.sendCancellations;
         account_test::state.lastSendCancellationId = requestId;
 
+        if (!account_test::state.sendCancelReply.isEmpty()) {
+            cb(logos::AsyncResult<QString>{account_test::state.sendCancelReply, {}});
+            return;
+        }
         cb(logos::AsyncResult<QString>{
             account_test::encode({
                 {"ok", true},

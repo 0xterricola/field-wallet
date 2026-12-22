@@ -245,6 +245,32 @@ private slots:
         QVERIFY(!stale.json.contains("requests"));
     }
 
+    // Parity, read-only: history shows a foreign private send's recipient side
+    // apart from the sender outcome. The CLI still has no private send command.
+    void historyKeepsRecipientReceiptApartFromInclusion() {
+        auto& st = account_test::state;
+        CliSession cli(replica.get(), 1000);
+        QCOMPARE(run(cli, "accounts").code, 0);
+        st.transactionsReply = account_test::encode({{"ok", true}, {"requests",
+            QJsonArray{QJsonObject{{"requestId", 42}, {"accountId", publicId},
+                {"destinationAccountId", QString(64, '4')},
+                {"amountLe16Hex", "00010000000000000000000000000000"},
+                {"outcome", "included"}, {"txHash", QString(64, 'c')}, {"pollable", false},
+                {"feeReviewed", true}, {"kind", "public_to_foreign_private_native_transfer"},
+                {"recipientReceipt", QJsonObject{{"receipt", "pending_recipient_receive"},
+                    {"senderCanConfirmCredit", false}, {"recipientActionRequired", true}}}}}}});
+        const auto listed = run(cli, "history");
+        QCOMPARE(listed.code, 0);
+        const auto row = listed.json.value("requests").toArray().at(0).toObject();
+        QCOMPARE(row.value("outcome").toString(), QString("included"));
+        QCOMPARE(row.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
+        QCOMPARE(row.value("recipientReceipt").toObject().value("receipt").toString(),
+                 QString("pending_recipient_receive"));
+        QVERIFY(row.value("recipientReceipt").toObject().value("recipientActionRequired").toBool());
+        QVERIFY(!CliSession::usage().contains("--to-keys"));
+        QVERIFY(CliSession::usage().contains("No wallet/account creation, shielding, private"));
+    }
+
     void cleanup() {
         replica.reset();
         node.reset();

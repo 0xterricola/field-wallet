@@ -4045,7 +4045,7 @@ std::string FieldWalletModule::wallet_prepare_shielding_transfer(
     if (auto refused = refuseIfNotOperational("wallet_prepare_shielding_transfer"))
         return *refused;
 
-#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD) && !defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
     // Local devnet: one provisioned fixture wallet, Public Send only.
     return devnetRouteDisabled("prepare_shielding_transfer");
 #endif
@@ -5587,7 +5587,7 @@ std::string FieldWalletModule::wallet_review_transfer(
     if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
         return *refused;
 
-#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD) && !defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
     // Local devnet: one provisioned fixture wallet, Public Send only.
     return devnetRouteDisabled("review_transfer");
 #endif
@@ -6897,6 +6897,11 @@ std::string FieldWalletModule::wallet_list_transactions()
         if (!field::isWalletRequestForStorage(request, wallet_scope))
             continue;
         nlohmann::json summary = field::walletRequestSummary(request);
+        // The route and the recipient side, separate from the sender's
+        // outcome: an included foreign private send is still only pending
+        // for its recipient.
+        summary["kind"] = field::transactionKindName(request.kind);
+        summary["recipientReceipt"] = field::recipientReceiptJson(request);
         // A possibly broadcast request whose record could not be saved.
         if (transaction_state_.isQuarantined(request.id)) {
             summary["outcome"] = "indeterminate";
