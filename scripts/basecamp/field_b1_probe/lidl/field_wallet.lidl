@@ -1,5 +1,5 @@
 module field_wallet {
-  version "0.1.0"
+  version "0.2.0"
   description "Privacy-preserving wallet provider and approval layer for Logos Execution Zones"
   category "wallet"
   depends [lez_core]

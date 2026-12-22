@@ -1083,7 +1083,7 @@ std::string FieldWalletModule::name() const {
 }
 
 std::string FieldWalletModule::version() const {
-    return "0.1.0";
+    return "0.2.0";
 }
 
 std::string FieldWalletModule::lez_core_version() {
