@@ -462,6 +462,28 @@ private slots:
         QCOMPARE(shown.value("artifactStatus").toString(), QString("artifact_match_immutable"));
         QCOMPARE(shown.value("effectPreview").toObject().value("text").toString(), QString("Great wallet"));
         QCOMPARE(shown.value("executionAuthorized").toBool(true), false);
+        QVERIFY(!shown.contains("registry"));
+        // Registry evidence passes through beside artifactStatus only with a known
+        // status and claimVerified == false; it never replaces the artifact verdict.
+        const QJsonObject registry{{"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
+            {"claim", QJsonObject{{"sourceRepo", "https://github.com/0xterricola/field-wallet"}}}};
+        const auto withRegistry = [&](QJsonObject r) {
+            st.testimonialSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
+                {"programId", program}, {"zoneId", QString(64, 'c')},
+                {"artifactStatus", "artifact_mismatch"}, {"executionAuthorized", false},
+                {"registry", r}});
+            backend.verifyApprovalProgramSource("7", program, QString(64, 'c'));
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        };
+        shown = withRegistry(registry);
+        QCOMPARE(shown.value("registry").toObject(), registry);
+        QCOMPARE(shown.value("artifactStatus").toString(), QString("artifact_mismatch"));
+        auto claimed = registry;
+        claimed.insert("claimVerified", true);
+        QVERIFY(!withRegistry(claimed).contains("registry"));
+        auto unknown = registry;
+        unknown.insert("status", "verified");
+        QVERIFY(!withRegistry(unknown).contains("registry"));
         // Another request's answer, or another zone, is never shown as verified.
         backend.verifyApprovalProgramSource("8", program, QString(64, 'c'));
         shown = QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();

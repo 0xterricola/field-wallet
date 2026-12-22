@@ -2448,6 +2448,77 @@ Item {
             }
         }
 
+        // Registry evidence is shown beside the bytecode match, as the author's claim:
+        // fresh, stale, not registered or unavailable, and never as a verified rebuild.
+        function test_appTestimonialRegistryClaimIsSeparateAndNeverVerified() {
+            var previousZone = fakeBackend.zoneBindingJson
+            try {
+                var zone = openAppTestimonialRequest("82", "11".repeat(32))
+                var box = findChild(view, "approvalRegistryEvidence")
+                var status = findChild(view, "approvalRegistryStatus")
+                var src = findChild(view, "approvalRegistryClaimSource")
+                var build = findChild(view, "approvalRegistryClaimBuild")
+                var note = findChild(view, "approvalRegistryClaimNote")
+                var source = findChild(view, "testimonialSourceStatus")
+                var claim = {name: "field-testimonial", version: "1.0.0", revision: 1, frozen: false,
+                    imageId: "f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9",
+                    sourceRepo: "https://github.com/0xterricola/field-wallet",
+                    sourceCommit: "7b80f2221ece5da50c967c4c1250d5bd23e4bb32",
+                    sourceRoot: "programs/testimonial", sourceArchive: false,
+                    build: {binary: "field_testimonial", builderImageTag: "r0.1.97.0",
+                        builderImageDigest: "7ae0a27f".repeat(8), lockSha256: "9433401b".repeat(8),
+                        features: [], risc0Build: "3.0.5", hostRisc0Rust: "1.97.0",
+                        manifestPath: "m/Cargo.toml", dockerEnvCount: 0}}
+                var answer = function(registry, artifact) {
+                    fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
+                        programId: kTestimonialProgram, zoneId: zone,
+                        artifactStatus: artifact || "artifact_mismatch", executionAuthorized: false,
+                        registry: registry})
+                }
+                answer({status: "fresh", reason: "", claimVerified: false, claim: claim})
+                tryVerify(function() { return box.visible })
+                compare(status.text, "Registry · claimed image matches the live program")
+                compare(src.text, "Claimed source · https://github.com/0xterricola/field-wallet @ 7b80f2221ece… · programs/testimonial")
+                verify(build.text.indexOf("Claimed build · field_testimonial · r0.1.97.0 · builder 7ae0a27f7ae0…") === 0)
+                compare(note.text, "Registered by the program's author. Not a verified rebuild.")
+                verify(note.visible)
+                // The registry never changes the bytecode verdict or the publish gate.
+                verify(source.text.indexOf("Could not verify the source (Bytecode mismatch)") === 0)
+                verify(!findChild(view, "appTestimonialPublishButton").enabled)
+                for (var t of [status.text, src.text, build.text])
+                    verify(t.toLowerCase().indexOf("verified") < 0)
+
+                answer({status: "stale", reason: "", claimVerified: false, claim: claim})
+                tryCompare(status, "text", "Registry · stale: the entry claims another image than the live program")
+                verify(src.visible && note.visible)
+
+                answer({status: "not_registered", reason: "", claimVerified: false, claim: null})
+                tryCompare(status, "text", "Registry · not registered")
+                verify(!src.visible && !build.visible && !note.visible)
+
+                answer({status: "unavailable", reason: "registry_changed", claimVerified: false, claim: null})
+                tryCompare(status, "text", "Registry · unavailable (registry changed)")
+                verify(!src.visible && !note.visible)
+
+                // Anything that claims verification, or an unknown status, is not shown.
+                answer({status: "fresh", reason: "", claimVerified: true, claim: claim})
+                tryVerify(function() { return !box.visible })
+                answer({status: "verified", reason: "", claimVerified: false, claim: claim})
+                tryVerify(function() { return !box.visible })
+                // Another request's answer is not shown either.
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "83",
+                    programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
+                    executionAuthorized: false, registry: {status: "fresh", claimVerified: false, claim: claim}})
+                tryVerify(function() { return !box.visible })
+                compare(fakeBackend.testimonialPublishes, 0)
+            } finally {
+                fakeBackend.approvalTransactionsJson = "[]"
+                fakeBackend.clearApprovalProgramVerification()
+                fakeBackend.zoneBindingJson = previousZone
+                tryVerify(function() { return !view.approvalVisible })
+            }
+        }
+
         function test_programVerificationIsExplicitAndContextBound() {
             var previousZone = fakeBackend.zoneBindingJson
             var zone = "ab".repeat(32)

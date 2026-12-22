@@ -150,6 +150,17 @@ should confirm before they count as covered:
   logos-modules-release workflow. The release-base repository it follows has no license file in the
   local clone at `11382460`.
 
+- **Program registry schema:** `decodeRegistryEntryV1` in
+  `modules/field_wallet/src/program_source_identity.h` is written independently. It follows the
+  record layout and write rules of
+  [lez-program-registry](https://github.com/jefdiesel/lez-program-registry) at
+  `094d1f293861254552f0c20f894bf8f7fa0ca13e` (Apache-2.0); no code is copied. The test fixtures in
+  `modules/field_wallet/tests/test_program_registry.cpp` come from that project:
+  - four entries are Borsh bytes generated with its `lezreg-types` crate;
+  - `kUpstreamDecodeOnlyVector` is copied from its `sdk/js/vectors.json`.
+
+  These are test data from an Apache-2.0 project. Keep this attribution if they are redistributed.
+
 ## 6. Dependencies and binary packages
 
 Nothing from these is vendored in this repository. Nix fetches them at build time through the

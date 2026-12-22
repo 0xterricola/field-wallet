@@ -3885,6 +3885,29 @@ const char* FieldWalletModule::testimonialSourceStatus(
         request.testimonial_program_id, read, current);
 }
 
+// Read-only registry lookup for the Testimonial program, through the same
+// trusted get_account_public reader and context check as the artifact match.
+// Registry status is reported beside artifactStatus, never merged into it:
+// a registry entry is the author's claim about source and build.
+nlohmann::json FieldWalletModule::testimonialRegistryEvidence(
+    const field::TransactionRequest& request)
+{
+    const auto current = [this, &request]() {
+        return wallet_open_ && !zone_bound_pending_reopen_ &&
+            activeWalletScope() == request.wallet_storage_path &&
+            verified_zone_id_ == request.testimonial_zone_id;
+    };
+    const auto read = [this](std::string_view account) -> std::optional<std::string> {
+        logos::CallError error;
+        const auto raw = modules().lez_core.get_account_public(
+            std::string(account), &error);
+        return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
+    };
+    const auto& pin = field::kLezProgramRegistryTestnet;
+    return field::programRegistryJson(pin, field::lookupProgramRegistry(pin,
+        request.testimonial_zone_id, request.testimonial_program_id, read, current));
+}
+
 std::string FieldWalletModule::approval_verify_testimonial_source(
     std::uint64_t request_id)
 {
@@ -3904,11 +3927,13 @@ std::string FieldWalletModule::approval_verify_testimonial_source(
     if (!effect)
         return connectionRefusal("request_invalid");
     const char* status = testimonialSourceStatus(*request);
+    auto registry = testimonialRegistryEvidence(*request);
     return nlohmann::json{{"ok", true}, {"requestId", request_id},
         {"accountId", request->account_id},
         {"zoneId", request->testimonial_zone_id},
         {"programId", request->testimonial_program_id},
-        {"artifactStatus", status}, {"executionAuthorized", false},
+        {"artifactStatus", status}, {"registry", std::move(registry)},
+        {"executionAuthorized", false},
         {"publicationAvailable", false},
         {"publicationBlocker", "official_core_actor_authorization_unavailable"},
         {"feeEstimate", nullptr},
