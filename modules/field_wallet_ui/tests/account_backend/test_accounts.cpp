@@ -2466,6 +2466,25 @@ private slots:
         QVERIFY(account_test::state.initialKeyRequests.isEmpty());
     }
 
+    // Official Core 0.8.1 exposes no private receive-keys endpoint: the
+    // export is closed with a stated reason and makes no Core call (the stub
+    // no longer has the endpoint, so a call would not compile).
+    void privateReceiveKeysStayUnavailableOnOfficialCore() {
+        useKeyAccounts();
+        keyReply(sevensId, sevensKey);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountKind(), QString("private"));
+        backend.refreshReceivePrivateKeys(privateId);
+        const auto keys = QJsonDocument::fromJson(backend.receivePrivateKeysJson().toUtf8()).object();
+        QCOMPARE(keys.value("accountId").toString(), privateId);
+        QCOMPARE(keys.value("state").toString(), QString("unavailable"));
+        QCOMPARE(keys.value("code").toString(), QString("route_disabled_in_release"));
+        QVERIFY(!keys.contains("shareText"));
+        // Public Receive is unchanged (receiveKey* tests).
+    }
+
     void readinessReportsReadyOnlyForVerifiedExistingAccounts() {
         useKeyAccounts();   // sevens (public), zeros (public), private
         readyReply(sevensId, zoneA);   // funded

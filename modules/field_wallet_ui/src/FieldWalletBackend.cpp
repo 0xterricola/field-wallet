@@ -5019,66 +5019,15 @@ void FieldWalletBackend::publishReceivePrivateKeys(
 // the keys re-parse exactly; anything else is unavailable.
 void FieldWalletBackend::refreshReceivePrivateKeys(QString requestedAccountId)
 {
+    // Official LEZ Core 0.8.1 has no call to list or receive pending messages,
+    // so another wallet could not receive with these keys, and Field Core
+    // exposes no private receive-keys endpoint. The export stays closed and
+    // says so; no Core call is made. Public Receive (address and verified
+    // initial key) is unaffected.
     ++m_receivePrivateKeysGeneration;
-    const quint64 generation = m_receivePrivateKeysGeneration;
-    const QString id = requestedAccountId.trimmed().toLower();
-
-    if (!field_wallet_ui::kReleaseForeignPrivateTransfer) {
-        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                  QString::fromLatin1(field_wallet_ui::kRouteDisabledCode));
-        return;
-    }
-    const bool lowerHex64 = id.size() == 64 &&
-        std::all_of(id.cbegin(), id.cend(), [](QChar c) {
-            const ushort u = c.unicode();
-            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
-        });
-    if (!lowerHex64 || walletState() != QStringLiteral("open") ||
-        id != accountId().toLower()) {
-        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                  QStringLiteral("account_not_selected"));
-        return;
-    }
-    if (accountKind() != QStringLiteral("private")) {
-        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                  QStringLiteral("account_not_private"));
-        return;
-    }
-
-    publishReceivePrivateKeys(id, QStringLiteral("loading"), QString(), QString());
-
-    m_logos->field_wallet.wallet_private_receive_keysAsyncResult(
-        id,
-        [this, id, generation](logos::AsyncResult<QString> outcome) {
-            if (generation != m_receivePrivateKeysGeneration)
-                return;
-            if (id != accountId().toLower() ||
-                accountKind() != QStringLiteral("private") ||
-                walletState() != QStringLiteral("open")) {
-                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                          QStringLiteral("account_changed"));
-                return;
-            }
-            QJsonObject result;
-            if (!outcome.ok() || !parseObject(outcome.value, result) ||
-                !result.value(QStringLiteral("ok")).toBool() ||
-                result.value(QStringLiteral("accountId")).toString() != id) {
-                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                          QStringLiteral("receive_keys_unavailable"));
-                return;
-            }
-            const auto keys = field_wallet_ui::parsePrivateReceiveKeys(
-                result.value(QStringLiteral("shareText")).toString());
-            if (!keys) {
-                publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(),
-                                          QStringLiteral("receive_keys_unverified"));
-                return;
-            }
-            publishReceivePrivateKeys(id, QStringLiteral("ready"),
-                                      field_wallet_ui::privateReceiveKeysShareText(*keys),
-                                      QString());
-        },
-        Timeout(30000));
+    publishReceivePrivateKeys(requestedAccountId.trimmed().toLower(),
+                              QStringLiteral("unavailable"), QString(),
+                              QString::fromLatin1(field_wallet_ui::kRouteDisabledCode));
 }
 
 void FieldWalletBackend::publishReceiveInitialKey(

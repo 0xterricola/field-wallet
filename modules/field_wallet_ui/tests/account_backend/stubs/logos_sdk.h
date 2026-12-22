@@ -165,7 +165,6 @@ struct State {
     QStringList readinessTransportFailures;
     QStringList readinessRequests;
     std::vector<std::pair<QString, std::function<void()>>> pendingReadiness;
-    int receivePrivateKeyRequests = 0;
 
     // Token discovery: replies by definition id, held until delivered.
     std::map<QString, QString> tokenReplies;
@@ -324,14 +323,6 @@ struct TestFieldWallet {
                 result.error.message = "timeout";
             cb(result);
         });
-    }
-
-    template<class Callback>
-    void wallet_private_receive_keysAsyncResult(const QString&, Callback cb, Timeout)
-    {
-        ++account_test::state.receivePrivateKeyRequests;
-        cb(logos::AsyncResult<QString>{
-            QStringLiteral("{\"ok\":false,\"code\":\"not_stubbed\"}"), {}});
     }
 
     template<class Callback>
