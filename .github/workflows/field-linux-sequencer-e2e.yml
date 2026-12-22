@@ -2,7 +2,8 @@ name: Field Linux sequencer end-to-end
 
 # Manual only. ci/linux-sequencer-e2e.sh builds the loopback demo Field CLI for
 # x86_64-linux on official lez_core 6f12c25 / LEZ 3478211 and LEZ's standalone
-# sequencer and wallet CLI from the same LEZ commit, then runs one
+# sequencer and wallet CLI from the same LEZ commit, plus r0vm 3.1.0 (the RISC Zero executor
+# that sequencer runs programs in) from its checksum-pinned crate, then runs one
 # reviewed Public Send on a fresh sequencer, in a network namespace with only
 # a loopback interface. No testnet transaction, no secrets, nothing published.
 on:
@@ -65,9 +66,9 @@ jobs:
           set -euo pipefail
           bash -n ci/linux-sequencer-e2e.sh
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/demo/tests -v
-          command -v unshare setpriv setsid ip timeout
+          command -v unshare setpriv setsid ip timeout curl sha256sum
 
-      - name: Build test inputs (Field CLI for x86_64-linux, LEZ standalone sequencer and wallet)
+      - name: Build test inputs (Field CLI for x86_64-linux, LEZ standalone sequencer and wallet, r0vm)
         run: bash ci/linux-sequencer-e2e.sh build "$RUNNER_TEMP/e2e-build"
 
       - name: Public Send end to end (loopback-only namespace)

@@ -32,7 +32,7 @@ public:
 
     QString version() const override
     {
-        return QStringLiteral("0.1.0");
+        return QStringLiteral("0.2.0");
     }
 
     Q_INVOKABLE void initLogos(LogosAPI* api);

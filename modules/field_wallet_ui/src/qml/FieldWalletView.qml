@@ -392,6 +392,79 @@ Rectangle {
     }
 
 
+    // Program registry evidence for the request under review, kept apart from the
+    // bytecode match: a registry entry is its author's claim about source and
+    // build, never a verified rebuild. Bound to the same request, program and
+    // zone as programVerificationLabel.
+    readonly property var approvalRegistry: {
+        if (!approvalVisible || !testimonialProgramRequest || !backend ||
+                !backend.approvalProgramVerificationJson || !zoneBinding ||
+                programVerificationKey !== providerApprovalKey)
+            return null
+        try {
+            var result = JSON.parse(backend.approvalProgramVerificationJson)
+            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    result.zoneId !== zoneBinding.zoneId)
+                return null
+            var r = result.registry
+            if (!r || r.claimVerified !== false ||
+                    ["fresh", "stale", "not_registered", "unavailable"].indexOf(r.status) < 0)
+                return null
+            return r
+        } catch (error) {
+            return null
+        }
+    }
+    // Recorded source rebuild for the request under review: evidence shipped with
+    // the app that a no-cache rebuild from source produced the pinned bytes. Not a
+    // rebuild on this device, not a registry claim, and not the live check.
+    readonly property var approvalRecordedRebuild: {
+        if (!approvalVisible || !testimonialProgramRequest || !backend ||
+                !backend.approvalProgramVerificationJson || !zoneBinding ||
+                programVerificationKey !== providerApprovalKey)
+            return null
+        try {
+            var result = JSON.parse(backend.approvalProgramVerificationJson)
+            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    result.zoneId !== zoneBinding.zoneId)
+                return null
+            var r = result.sourceRebuild
+            if (!r || r.status !== "recorded_match" || r.localRebuild !== false ||
+                    typeof r.userElfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(r.userElfSha256) ||
+                    typeof r.completed !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(r.completed))
+                return null
+            return r
+        } catch (error) {
+            return null
+        }
+    }
+
+    function registryStatusText(r) {
+        if (!r) return ""
+        switch (r.status) {
+        case "fresh": return "Registry · claimed image matches the live program"
+        case "stale": return "Registry · stale: the entry claims another image than the live program"
+        case "not_registered": return "Registry · not registered"
+        default: return "Registry · unavailable" + (typeof r.reason === "string" && r.reason.length > 0
+            && r.reason.length <= 48 ? " (" + r.reason.replace(/_/g, " ") + ")" : "")
+        }
+    }
+    function registryClaimLine(r, part) {
+        var c = r && (r.status === "fresh" || r.status === "stale") ? r.claim : null
+        if (!c || typeof c !== "object") return ""
+        var clip = function(v, n) { return typeof v === "string" ? (v.length > n ? v.slice(0, n) + "…" : v) : "" }
+        if (part === "source")
+            return "Claimed source · " + (c.sourceRepo ? clip(c.sourceRepo, 64) : "archive only")
+                + (c.sourceCommit ? " @ " + clip(c.sourceCommit, 12) : "")
+                + (c.sourceRoot ? " · " + clip(c.sourceRoot, 48) : "")
+        var b = c.build || {}
+        return "Claimed build · " + clip(b.binary, 48) + " · " + clip(b.builderImageTag, 48)
+            + " · builder " + clip(b.builderImageDigest, 12) + " · lock " + clip(b.lockSha256, 12)
+            + (b.features && b.features.length ? " · features " + b.features.length : "")
+    }
+
     // Wallet-owned Testimonial composer (testnet). Field composes the request
     // from what is typed here; Review asks the core for a capped review and a
     // single-use ticket; Publish is the one explicit approval that signs and
@@ -11225,6 +11298,71 @@ Rectangle {
                                             && (root.programSourceFailed || root.programVerificationKey !== root.providerApprovalKey)
                                         enabled: visible && root.programVerificationPossible
                                         onClicked: root.requestProgramVerification()
+                                    }
+                                }
+                                // Recorded source rebuild: separate from the live bytecode
+                                // match above and from the registry claim below.
+                                Text {
+                                    objectName: "approvalRecordedRebuild"
+                                    Layout.fillWidth: true
+                                    visible: !!root.approvalRecordedRebuild
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    text: root.approvalRecordedRebuild
+                                        ? "Recorded source rebuild · a no-cache rebuild from source on "
+                                          + root.approvalRecordedRebuild.completed.slice(0, 10)
+                                          + " produced these bytes (" + root.approvalRecordedRebuild.userElfSha256.slice(0, 12)
+                                          + "…). Recorded evidence, not rebuilt on this device."
+                                        : ""
+                                }
+                                // Registry claim: separate from the bytecode match above.
+                                ColumnLayout {
+                                    objectName: "approvalRegistryEvidence"
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    visible: !!root.approvalRegistry
+                                    Text {
+                                        objectName: "approvalRegistryStatus"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        color: root.approvalRegistry && root.approvalRegistry.status === "stale"
+                                            ? fieldTheme.warning : root.secondary
+                                        font.pixelSize: 11
+                                        text: root.registryStatusText(root.approvalRegistry)
+                                    }
+                                    Text {
+                                        objectName: "approvalRegistryClaimSource"
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        color: root.secondary
+                                        font.pixelSize: 10
+                                        text: root.registryClaimLine(root.approvalRegistry, "source")
+                                    }
+                                    Text {
+                                        objectName: "approvalRegistryClaimBuild"
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        color: root.secondary
+                                        font.pixelSize: 10
+                                        text: root.registryClaimLine(root.approvalRegistry, "build")
+                                    }
+                                    Text {
+                                        objectName: "approvalRegistryClaimNote"
+                                        Layout.fillWidth: true
+                                        visible: root.approvalRegistry && (root.approvalRegistry.status === "fresh"
+                                            || root.approvalRegistry.status === "stale")
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        color: root.secondary
+                                        font.pixelSize: 10
+                                        text: "Registered by the program's author. Not a verified rebuild."
                                     }
                                 }
                             }

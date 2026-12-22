@@ -303,6 +303,7 @@ private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
     const char* testimonialSourceStatus(const field::TransactionRequest& request);
+    nlohmann::json testimonialRegistryEvidence(const field::TransactionRequest& request);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.

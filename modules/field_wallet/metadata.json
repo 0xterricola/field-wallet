@@ -1,7 +1,7 @@
 {
   "name": "field_wallet",
   "display_name": "Field Wallet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Privacy-preserving wallet provider and approval layer for Logos Execution Zones",
   "author": "0xterricola",
   "type": "core",

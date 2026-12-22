@@ -1,0 +1,90 @@
+{
+  "schema": "field-testimonial-source-rebuild-receipt/1",
+  "result": "match",
+  "kind": "recorded_no_cache_rebuild",
+  "program": {
+    "name": "Testimonial v1",
+    "zone": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+    "program": "9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg",
+    "program_hex": "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779",
+    "deployment_manifest_sha256": "745faa25fbef586836a8de2588e7df0ac949460cd1606fdd6305c93d8635373b"
+  },
+  "completed": "2026-12-21T23:11-08:00",
+  "artifacts_written_utc": "2026-12-22T06:57Z",
+  "source": {
+    "guest": {
+      "field_testimonial.rs": "8de4b97bf9ed7031758d8896ed814988a0eff8032fc77f5823c0f1bcdab7cdad",
+      "protocol.rs": "fceaed81a1f05ee1e3b3d0eea6867962eebf1d4c3971053fa7d8110b0dc51668"
+    },
+    "guest_in_repository": "programs/testimonial/ (same sha256 as above)",
+    "lez_revision": "347821138182b9daf09b5a8472ef003d959f51b2",
+    "lez_checkout": "fresh clone; only the two guest sources and .cargo/config.toml added",
+    "upstream_cargo_lock_sha256": "9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986",
+    "upstream_revision_txt_sha256": "caadb4fdaca79c9ed8fd821dde272f0f4dbabd2b430f71fd24483153d8b99214",
+    "cargo_build_config_sha256": "817c1139f5f06e98f65527321100fe89b3815a7296470a2891ecc0f8af66d47f"
+  },
+  "builder": {
+    "base_image": "risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468",
+    "local_image": "risczero/risc0-guest-builder:r0.1.97.0-field-git",
+    "local_image_id": "sha256:73cdefe78bb483a0868d54139db31153f89d4483e55b970123740a5127b70256",
+    "docker_no_cache": true,
+    "cached_steps": [
+      "WORKDIR /src"
+    ],
+    "cargo_risczero": "3.1.0",
+    "risc0_zkvm": "3.1.0",
+    "risc0_build": "3.0.7",
+    "commands": [
+      "cargo +risc0 fetch --locked --target riscv32im-risc0-zkvm-elf --manifest-path examples/program_deployment/methods/guest/Cargo.toml",
+      "cargo +risc0 build --release --locked --target riscv32im-risc0-zkvm-elf --manifest-path examples/program_deployment/methods/guest/Cargo.toml"
+    ],
+    "driver": "local wrapper around programs/testimonial/build-guest.sh that forced Docker --no-cache (not part of this record)"
+  },
+  "outputs": {
+    "r0bf": {
+      "file": "field_testimonial.bin",
+      "sha256": "971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb",
+      "size_bytes": 248092,
+      "layout": "32-byte header, then the user ELF, then the kernel ELF; no other bytes"
+    },
+    "user_elf": {
+      "sha256": "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a",
+      "size_bytes": 215668,
+      "offset": 32
+    },
+    "kernel_elf": {
+      "sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+      "size_bytes": 32392,
+      "offset": 215700
+    },
+    "image_id": "f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9",
+    "image_id_source": "cargo risczero build output (build.log)"
+  },
+  "compared_with_deployment": {
+    "r0bf": "equal",
+    "user_elf": "equal",
+    "kernel_elf": "equal",
+    "image_id": "equal",
+    "guest_sources": "equal",
+    "upstream_cargo_lock": "equal",
+    "cargo_build_config": "equal"
+  },
+  "guest_protocol_tests": "6 passed, 0 failed",
+  "live_bytecode": {
+    "block": 26175,
+    "result": "immutable_match",
+    "recorded_by": "operator",
+    "note": "Field checks the live bytecode itself on every approval (artifactStatus); this entry only records the operator's check."
+  },
+  "log": {
+    "file": "build.log",
+    "sha256": "13b195786936b984f8e069c538bccd18bec05861dc1acb76c44e6dd4ed7fa31d",
+    "original_sha256": "b50d2419fe8c2ea7240e2dcddbc708b25d15ac9106a877cd0156cb1a178d2c70",
+    "sanitization": "home-directory prefix replaced with ~ (11 lines); ANSI colour codes removed; nothing else changed"
+  },
+  "limits": [
+    "Recorded evidence: Field does not rebuild on the user's device.",
+    "Same locally extended builder image (73cdefe7) as the deployment build; not a third-party reproduction.",
+    "Not a contract-safety attestation and not an execution authorization."
+  ]
+}

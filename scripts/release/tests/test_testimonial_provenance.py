@@ -93,6 +93,51 @@ class TestimonialProvenanceTests(unittest.TestCase):
         self.assertIn(str(program["user_elf_size_bytes"]) + ",", record)
         self.assertIn(sha((DEPLOY / "manifest.json").read_bytes()), record)
 
+    def test_recorded_rebuild_receipt_matches_the_deployment_and_the_pin(self):
+        """The 2026-12-21 no-cache rebuild receipt: consistent with the deployment
+        record, sanitized, and pinned in builtin_program_artifacts.h. Offline, no rebuild."""
+        rdir = DEPLOY / "reproduction/2026-12-21-nocache"
+        for line in (rdir / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split()
+            self.assertEqual(sha((rdir / name).read_bytes()), digest, name)
+        receipt = json.loads((rdir / "receipt.json").read_text())
+        art = self.manifest["artifacts"]
+        out = receipt["outputs"]
+        self.assertEqual(receipt["result"], "match")
+        self.assertEqual(out["r0bf"]["sha256"], art["artifacts/field_testimonial.bin"]["sha256"])
+        self.assertEqual(out["r0bf"]["size_bytes"], art["artifacts/field_testimonial.bin"]["size_bytes"])
+        self.assertEqual(out["user_elf"]["sha256"], sha(self.elf))
+        self.assertEqual(out["user_elf"]["size_bytes"], len(self.elf))
+        self.assertEqual(out["kernel_elf"]["sha256"], art["artifacts/field_testimonial.kernel.elf"]["sha256"])
+        self.assertEqual(out["kernel_elf"]["size_bytes"], art["artifacts/field_testimonial.kernel.elf"]["size_bytes"])
+        # header + user ELF + kernel ELF account for every R0BF byte
+        self.assertEqual(32 + out["user_elf"]["size_bytes"] + out["kernel_elf"]["size_bytes"], out["r0bf"]["size_bytes"])
+        self.assertEqual(out["image_id"], self.manifest["program"]["image_id"])
+        src = receipt["source"]
+        for name, digest in src["guest"].items():
+            self.assertEqual(sha((ROOT / "programs/testimonial" / name).read_bytes()), digest, name)
+        self.assertEqual(src["upstream_cargo_lock_sha256"], sha((DEPLOY / "artifacts/upstream-Cargo.lock").read_bytes()))
+        self.assertEqual(src["cargo_build_config_sha256"], sha((DEPLOY / "artifacts/cargo-build-config.toml").read_bytes()))
+        self.assertEqual(src["lez_revision"], (DEPLOY / "artifacts/upstream-revision.txt").read_text().strip())
+        self.assertTrue(receipt["builder"]["docker_no_cache"])
+        # Sanitized log: no home directory, no colour codes, and it ends in the recorded result.
+        log = (rdir / "build.log").read_text()
+        self.assertEqual(sha(log.encode()), receipt["log"]["sha256"])
+        self.assertNotIn("/Users/", log)
+        self.assertNotIn("/home/", log)
+        self.assertNotIn("\x1b", log)
+        self.assertIn("ImageID: " + out["image_id"], log)
+        self.assertIn(out["r0bf"]["sha256"] + "  field_testimonial.bin", log)
+        self.assertTrue(log.rstrip().endswith("FINISH rc=0"))
+        # The app pins exactly this receipt and these outputs.
+        pins = (ROOT / "modules/field_wallet/src/builtin_program_artifacts.h").read_text()
+        record = pins[pins.index("kTestimonialV1RecordedRebuild{"):]
+        record = record[:record.index("};")]
+        for value in (sha((rdir / "receipt.json").read_bytes()), out["r0bf"]["sha256"],
+                      out["user_elf"]["sha256"], out["image_id"], src["lez_revision"],
+                      receipt["builder"]["local_image_id"]):
+            self.assertIn('"%s"' % value, record)
+
     def test_no_binaries_or_secrets_in_the_record(self):
         for path in DEPLOY.rglob("*"):
             if path.is_file():

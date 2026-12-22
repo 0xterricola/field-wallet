@@ -8,6 +8,31 @@ Field Wallet's original code is licensed `MIT OR Apache-2.0` (see `README.md`). 
 
 Nothing here asserts ownership of an open item.
 
+## Outstanding redistribution questions (not settled)
+
+These questions are **open**. Nothing in this file, this release or its packaging settles them.
+Until the maintainer resolves each one, the item stays outside the `MIT OR Apache-2.0` grant and
+any redistribution of it rests on the upstream terms named in its section.
+
+1. **lez-core-keycard patch (§1):** the logos-execution-zone-module license is not yet confirmed
+   at the pinned `6f12c25`.
+2. **`keycard.rs` (§2):** whether any of it is copied or adapted from LEZ is not established.
+3. **Compiled Testimonial bytes (§3c):** two things are not inventoried: the licenses and
+   required notices of every crate compiled into the ELF (RISC Zero runtime and others), and the
+   rights in the locally extended builder image layer.
+4. **Images (§4):** the authorship and rights of the six images are not recorded.
+5. **Mirrors (§5):** the Logos SDK test stubs, the Basecamp-derived color fallbacks, and the
+   catalog workflow. The release-base repository it follows has no license file.
+6. **Bundled dependencies (§6):** there is no per-package notice list for the distributed `.lgx`
+   packages and CLI yet. In particular, Qt's LGPL obligations for the bundled Qt libraries are
+   unresolved.
+7. **Attribution string:** the Testimonial modules' `metadata.json` say `"author": "Terricola"`,
+   while the project attribution is `0xterricola`. Testimonial is unchanged in this release; the
+   maintainer should decide whether to align it.
+
+The release candidate's PR description repeats this list. Signing or publishing a package does not
+answer any of these questions.
+
 ## 1. Upstream source patches (derivative of upstream files)
 
 | Path | Upstream | Upstream license (verified) | Status |
@@ -108,16 +133,31 @@ crates and Rust `core`/`alloc`, so it is **excluded from the blanket grant**.
     `git` and `ca-certificates` as `r0.1.97.0-field-git` (image `sha256:73cdefe7…`);
   - rustc `1.97.0-dev (e638c6cfe 2026-07-15)`.
 
-This shows the pinned bytecode matches the record. It does **not** show that the sources rebuild to
-it. The deployment record states `independent_reproduction: false`. Until a reproducible rebuild is
-verified, Field's UI says "Pinned bytecode matches", not "Source verified".
+This shows the pinned bytecode matches the record.
+
+**Recorded source rebuild (2026-12-21):**
+`programs/testimonial/deployments/lez-testnet-v1/reproduction/2026-12-21-nocache/` records a
+Docker `--no-cache` rebuild of the guest sources in a fresh LEZ `3478211` clone, with the recorded
+Cargo.lock and build config. Its outputs equal the deployment's:
+- R0BF `971fb44a…`;
+- user ELF `dde98ef0…`;
+- kernel ELF `7ffd942e…`;
+- image `f33b1a7b…`.
+
+The receipt is pinned in `builtin_program_artifacts.h`, and the provenance test checks it.
+`build.log` is the run's log, with only the home-directory prefix and colour codes removed. The
+rebuild used the same locally extended builder image as the deployment, so it is not a third-party
+reproduction. The deployment manifest, which is pinned by hash, is unchanged and still states
+`independent_reproduction: false`. The UI keeps "Pinned bytecode matches" for the live check, and
+shows this rebuild separately as "Recorded source rebuild". That line is distinct from any program
+registry claim and from a rebuild on the user's device (Field does none).
 
 **Open:**
 - the licenses and required notices of every crate from that `Cargo.lock` that is compiled into the
   ELF (RISC Zero runtime and others);
 - the rights in the locally extended builder image layer (the base image's license, and the
   packages added);
-- an independent, reproducible rebuild of the ELF from `programs/testimonial/`.
+- a third-party reproduction on a builder image that is not locally extended.
 
 ## 4. Images (open provenance)
 
@@ -149,6 +189,18 @@ should confirm before they count as covered:
 - **Catalog workflow:** `catalog/rebuild-index.workflow.yml` mirrors the official
   logos-modules-release workflow. The release-base repository it follows has no license file in the
   local clone at `11382460`.
+
+- **Program registry schema:** `decodeRegistryEntryV1` in
+  `modules/field_wallet/src/program_source_identity.h` is written independently. It follows the
+  record layout and write rules of
+  [lez-program-registry](https://github.com/jefdiesel/lez-program-registry) at
+  `094d1f293861254552f0c20f894bf8f7fa0ca13e` (Apache-2.0); no code is copied. The test fixtures in
+  `modules/field_wallet/tests/test_program_registry.cpp` come from that project:
+  - four entries are Borsh bytes generated with its `lezreg-types` crate;
+  - `kUpstreamDecodeOnlyVector` is copied from its `sdk/js/vectors.json`.
+
+  These are test data from an Apache-2.0 project. At `094d1f2` the repository has an Apache-2.0
+  `LICENSE` and no `NOTICE` file. Keep this attribution if they are redistributed.
 
 ## 6. Dependencies and binary packages
 
