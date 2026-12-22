@@ -8,6 +8,31 @@ Field Wallet's original code is licensed `MIT OR Apache-2.0` (see `README.md`). 
 
 Nothing here asserts ownership of an open item.
 
+## Outstanding redistribution questions (not settled)
+
+These questions are **open**. Nothing in this file, this release or its packaging settles them.
+Until the maintainer resolves each one, the item stays outside the `MIT OR Apache-2.0` grant and
+any redistribution of it rests on the upstream terms named in its section.
+
+1. **lez-core-keycard patch (§1):** the logos-execution-zone-module license is not yet confirmed
+   at the pinned `6f12c25`.
+2. **`keycard.rs` (§2):** whether any of it is copied or adapted from LEZ is not established.
+3. **Compiled Testimonial bytes (§3c):** two things are not inventoried: the licenses and
+   required notices of every crate compiled into the ELF (RISC Zero runtime and others), and the
+   rights in the locally extended builder image layer.
+4. **Images (§4):** the authorship and rights of the six images are not recorded.
+5. **Mirrors (§5):** the Logos SDK test stubs, the Basecamp-derived color fallbacks, and the
+   catalog workflow. The release-base repository it follows has no license file.
+6. **Bundled dependencies (§6):** there is no per-package notice list for the distributed `.lgx`
+   packages and CLI yet. In particular, Qt's LGPL obligations for the bundled Qt libraries are
+   unresolved.
+7. **Attribution string:** the Testimonial modules' `metadata.json` say `"author": "Terricola"`,
+   while the project attribution is `0xterricola`. Testimonial is unchanged in this release; the
+   maintainer should decide whether to align it.
+
+The release candidate's PR description repeats this list. Signing or publishing a package does not
+answer any of these questions.
+
 ## 1. Upstream source patches (derivative of upstream files)
 
 | Path | Upstream | Upstream license (verified) | Status |
@@ -174,7 +199,8 @@ should confirm before they count as covered:
   - four entries are Borsh bytes generated with its `lezreg-types` crate;
   - `kUpstreamDecodeOnlyVector` is copied from its `sdk/js/vectors.json`.
 
-  These are test data from an Apache-2.0 project. Keep this attribution if they are redistributed.
+  These are test data from an Apache-2.0 project. At `094d1f2` the repository has an Apache-2.0
+  `LICENSE` and no `NOTICE` file. Keep this attribution if they are redistributed.
 
 ## 6. Dependencies and binary packages
 
