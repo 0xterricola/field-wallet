@@ -5,6 +5,7 @@
 
 #include "connected_apps.h"
 #include "connection_request_store.h"
+#include "provider_access.h"
 #include "provider_identity.h"
 #include "provider_state.h"
 
@@ -274,4 +275,40 @@ LOGOS_TEST(connection_scopes_are_wired_least_privilege_in_the_module)
     LOGOS_ASSERT_TRUE(balance.find("AccountIdentityRead") == std::string::npos);
     // Testimonial proposals still need the program-proposal scope.
     LOGOS_ASSERT_TRUE(testimonial.find("field::Capability::PublicProgramPropose, scope, zone") != std::string::npos);
+}
+
+// The Testimonial app is installed as `testimonial`. A grant held by the
+// sandbox `testimonial_demo` module never authorizes it: grants are keyed by
+// the caller's module identity, and nothing migrates them. The renamed app
+// needs its own connection, reviewed and approved in Field.
+LOGOS_TEST(renamed_testimonial_app_does_not_inherit_the_demo_grant)
+{
+    Fixture fixture;
+    ProviderState state;
+    state.initialize(fixture.path);
+    LOGOS_ASSERT_TRUE(state.ready());
+    const auto demo = key("testimonial_demo");
+    const auto app = key("testimonial");
+    LOGOS_ASSERT_TRUE(demo != app);
+    LOGOS_ASSERT_TRUE(state.replaceConnection(demo, kAccount1, kTestimonial, kWalletA, kZone1));
+
+    logos::LogosCaller caller;
+    caller.kind = logos::CallerKind::Module;
+    caller.name = "testimonial";
+    for (const auto capability : kTestimonial) {
+        LOGOS_ASSERT_FALSE(state.permissions().allows(app, kAccount1, capability, kWalletA, kZone1));
+        LOGOS_ASSERT_FALSE(authorizedGrant(caller, state.permissions(), kAccount1, capability,
+                                           kWalletA, kZone1).has_value());
+    }
+    LOGOS_ASSERT_TRUE(authorizedGrants(caller, state.permissions(), Capability::AccountIdentityRead,
+                                       kWalletA, kZone1).empty());
+    // The renamed app is listed only after its own approval.
+    LOGOS_ASSERT_EQ(connectedApps(state.permissions(), context(kWalletA, kZone1)).size(), std::size_t(1));
+    LOGOS_ASSERT_TRUE(state.replaceConnection(app, kAccount1, kTestimonial, kWalletA, kZone1));
+    caller.name = "testimonial";
+    LOGOS_ASSERT_TRUE(authorizedGrant(caller, state.permissions(), kAccount1,
+                                      Capability::PublicProgramPropose, kWalletA, kZone1).has_value());
+    // Field Core names no Testimonial module: any app may ask, none is preferred.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("\"testimonial_demo\"") == std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("\"testimonial\"") == std::string::npos);
 }

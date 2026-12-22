@@ -1,10 +1,10 @@
-#include "../examples/testimonial-demo/src/testimonial_demo_flow.hpp"
+#include "../examples/testimonial-demo/src/testimonial_flow.hpp"
 
 #include <iostream>
 
 using namespace field::provider;
-using field::testimonial_demo::Stage;
-using field::testimonial_demo::TestimonialDemoFlow;
+using field::testimonial::Stage;
+using field::testimonial::TestimonialFlow;
 
 namespace {
 
@@ -56,7 +56,7 @@ int main()
 {
     {   // Happy path: connect, approve, select, propose, follow status.
         FakeClient client;
-        TestimonialDemoFlow flow(client);
+        TestimonialFlow flow(client);
         check(!flow.propose(kZone, "Field works", ""), "no proposal before connecting");
         check(flow.connect() && flow.stage() == Stage::AwaitingConnection, "connection requested");
         check(client.requested == std::vector<Capability>{Capability::AccountIdentityRead,
@@ -104,7 +104,7 @@ int main()
     {   // Rejection frees the app to propose again (a new request).
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
-        TestimonialDemoFlow flow(client);
+        TestimonialFlow flow(client);
         flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
         flow.propose(kZone, "first", "");
         setStatus(client, TransactionStatus::Rejected);
@@ -117,7 +117,7 @@ int main()
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
         client.pending = std::optional<std::string>{"21"};
-        TestimonialDemoFlow restarted(client);
+        TestimonialFlow restarted(client);
         check(restarted.connect() && restarted.refreshConnection() &&
               restarted.stage() == Stage::AwaitingApproval &&
               restarted.requestId() == "21" && client.proposals == 0,
@@ -130,7 +130,7 @@ int main()
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
         client.proposal = Error{ErrorKind::UnknownOutcome, "proposal_outcome_unknown"};
-        TestimonialDemoFlow flow(client);
+        TestimonialFlow flow(client);
         flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
         check(!flow.propose(kZone, "Field works", "") && flow.stage() == Stage::Unknown,
               "unclear proposal reply is unknown");
@@ -140,7 +140,7 @@ int main()
 
         FakeClient indeterminate;
         indeterminate.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
-        TestimonialDemoFlow second(indeterminate);
+        TestimonialFlow second(indeterminate);
         second.connect(); second.refreshConnection(); second.selectAccount(kPublic);
         second.propose(kZone, "x", "");
         setStatus(indeterminate, TransactionStatus::Indeterminate);
@@ -151,7 +151,7 @@ int main()
     {   // Refusals and revocation.
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
-        TestimonialDemoFlow flow(client);
+        TestimonialFlow flow(client);
         flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
         client.proposal = Error{ErrorKind::WalletRefusal, "permission_denied"};
         check(!flow.propose(kZone, "x", "") && flow.stage() == Stage::Connected &&
@@ -166,14 +166,14 @@ int main()
         FakeClient rejectedConnection;
         rejectedConnection.connection =
             ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Rejected};
-        TestimonialDemoFlow denied(rejectedConnection);
+        TestimonialFlow denied(rejectedConnection);
         denied.connect();
         check(!denied.refreshConnection() && denied.stage() == Stage::Idle,
               "rejected connection returns to idle");
 
         FakeClient lost;
         lost.connection = Error{ErrorKind::WalletRefusal, "request_not_found"};
-        TestimonialDemoFlow restarted(lost);
+        TestimonialFlow restarted(lost);
         restarted.connect();
         check(!restarted.refreshConnection() && restarted.stage() == Stage::Idle &&
               restarted.connect(), "lost session-only connection can be requested again");

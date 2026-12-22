@@ -11,10 +11,10 @@
 // Field for a connection, lists the public accounts Field authorized, and
 // proposes text and username; the user reviews, caps and approves it in
 // Field. The app never signs, never sees a fee and never resends.
-class TestimonialDemo : public LogosModuleContext {
+class Testimonial : public LogosModuleContext {
 public:
-    TestimonialDemo();
-    ~TestimonialDemo();
+    Testimonial();
+    ~Testimonial();
     std::string name() const;
     std::string version() const;
 

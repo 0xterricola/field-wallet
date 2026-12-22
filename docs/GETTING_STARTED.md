@@ -95,12 +95,12 @@ post is not available on official Core 0.8.1.** You can connect, propose and rev
 publish.
 
 1. Install it from files, in this order, in the Package Manager:
-   1. `testimonial_demo.lgx`
-   2. `testimonial_demo_ui.lgx`
+   1. `testimonial.lgx`
+   2. `testimonial_ui.lgx`
 
    The files are `[pending: release download location and SHA256SUMS]`. Check each file against
    SHA256SUMS before installing.
-2. In **Testimonial demo**, choose **Connect**.
+2. In **Testimonial**, choose **Connect**.
 3. In Field Wallet, open the wallet menu, choose **Connected apps**, then **Review request** for the app, and check
    **Requested permissions**:
    - `account.identity.read`

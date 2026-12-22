@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(TestimonialDemoUIPlugin LANGUAGES CXX)
+project(TestimonialUIPlugin LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,12 +11,12 @@ else()
 endif()
 
 logos_module(
-    NAME testimonial_demo_ui
-    REP_FILE src/TestimonialDemoBackend.rep
+    NAME testimonial_ui
+    REP_FILE src/TestimonialBackend.rep
     SOURCES
-        src/TestimonialDemoPluginInterface.h
-        src/TestimonialDemoPlugin.h
-        src/TestimonialDemoPlugin.cpp
-        src/TestimonialDemoBackend.h
-        src/TestimonialDemoBackend.cpp
+        src/TestimonialPluginInterface.h
+        src/TestimonialPlugin.h
+        src/TestimonialPlugin.cpp
+        src/TestimonialBackend.h
+        src/TestimonialBackend.cpp
 )

@@ -2,11 +2,11 @@
 # Build Field Wallet's Basecamp packages, and optionally the separate
 # Testimonial app and the CLI, from the committed revision.
 #
-#   scripts/release/build-packages.sh OUT_DIR [--with-demo] [--with-cli]
+#   scripts/release/build-packages.sh OUT_DIR [--with-testimonial] [--with-cli]
 #
 #   field_wallet.lgx, field_wallet_ui.lgx            the Basecamp release pair
 #                                                    (scripts/basecamp/package.sh)
-#   testimonial_demo.lgx, testimonial_demo_ui.lgx    --with-demo: the separate
+#   testimonial.lgx, testimonial_ui.lgx              --with-testimonial: the separate
 #                                                    Testimonial app (SDK example;
 #                                                    installed from files, never
 #                                                    catalogued)
@@ -22,14 +22,14 @@
 # Exit status: 0 only when every package was built and checked.
 set -euo pipefail
 
-usage() { echo "usage: $0 OUT_DIR [--with-demo] [--with-cli]" >&2; exit 2; }
+usage() { echo "usage: $0 OUT_DIR [--with-testimonial] [--with-cli]" >&2; exit 2; }
 [ "$#" -ge 1 ] || usage
 OUT="$1"; shift
 case "$OUT" in -*|"") usage ;; esac
-WITH_DEMO=0; WITH_CLI=0
+WITH_TESTIMONIAL=0; WITH_CLI=0
 for a in "$@"; do
   case "$a" in
-    --with-demo) WITH_DEMO=1 ;;
+    --with-testimonial) WITH_TESTIMONIAL=1 ;;
     --with-cli) WITH_CLI=1 ;;
     *) echo "unknown option $a" >&2; usage ;;
   esac
@@ -40,7 +40,7 @@ LGX_REF="github:logos-co/logos-package/4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c"
 CORE_REV=6f12c2528ac9c113fbc40853dcde10f4eb12dbb2
 LEZ_REV=347821138182b9daf09b5a8472ef003d959f51b2
 FIELD_ICON_SHA=f88924fdc77fd12c56c7fc39854b9437faf084b9a03f5ea3943cee8850a94e3f
-DEMO_ICON_SHA=aa4b7d3382adba8536855d6750da3d50306837ad9dc0f827f2b50382826e0b33
+TESTIMONIAL_ICON_SHA=aa4b7d3382adba8536855d6750da3d50306837ad9dc0f827f2b50382826e0b33
 NIX=(nix --extra-experimental-features 'nix-command flakes')
 BUILD_FLAGS=(--no-update-lock-file --no-write-lock-file --no-link --print-out-paths --accept-flake-config -L)
 
@@ -59,15 +59,15 @@ sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all -- modules sdk scripts)" ] \
   || stop 1 'untracked files under modules/, sdk/ or scripts/; remove them first'
 LOCKS=(modules/field_wallet/flake.lock modules/field_wallet_ui/flake.lock)
-[ "$WITH_DEMO" = 1 ] && LOCKS+=(sdk/cpp/examples/testimonial-demo/flake.lock sdk/cpp/examples/testimonial-demo/ui/flake.lock)
+[ "$WITH_TESTIMONIAL" = 1 ] && LOCKS+=(sdk/cpp/examples/testimonial-demo/flake.lock sdk/cpp/examples/testimonial-demo/ui/flake.lock)
 for lock in "${LOCKS[@]}"; do
   grep -q "$CORE_REV" "$ROOT/$lock" || stop 1 "$lock does not pin official Core $CORE_REV"
   grep -q "$LEZ_REV" "$ROOT/$lock" || stop 1 "$lock does not pin LEZ $LEZ_REV"
 done
 [ "$(sha256 "$ROOT/modules/field_wallet_ui/src/icons/field_wallet.png")" = "$FIELD_ICON_SHA" ] \
   || stop 1 'the Field Wallet icon is not the reviewed one'
-if [ "$WITH_DEMO" = 1 ]; then
-  [ "$(sha256 "$ROOT/sdk/cpp/examples/testimonial-demo/ui/icon.png")" = "$DEMO_ICON_SHA" ] \
+if [ "$WITH_TESTIMONIAL" = 1 ]; then
+  [ "$(sha256 "$ROOT/sdk/cpp/examples/testimonial-demo/ui/icon.png")" = "$TESTIMONIAL_ICON_SHA" ] \
     || stop 1 'the Testimonial app icon is not the reviewed one'
 fi
 REV="$(git -C "$ROOT" rev-parse HEAD)"
@@ -80,7 +80,7 @@ echo "Source revision: $REV"
 WT=""
 cleanup() { [ -z "$WT" ] || git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-if [ "$WITH_DEMO" = 1 ] || [ "$WITH_CLI" = 1 ]; then
+if [ "$WITH_TESTIMONIAL" = 1 ] || [ "$WITH_CLI" = 1 ]; then
   WT="$(mktemp -d "${TMPDIR:-/tmp}/field-release-wt.XXXXXX")"
   rmdir "$WT"
   git -C "$ROOT" worktree add --quiet --detach "$WT" "$REV" || stop 1 'could not create the release worktree'
@@ -104,9 +104,9 @@ grep -q "^Source revision: $REV$" "$OUT/package-report.txt" \
 PKGS=(field_wallet field_wallet_ui)
 
 # --- the separate Testimonial app ---------------------------------------------
-if [ "$WITH_DEMO" = 1 ]; then
+if [ "$WITH_TESTIMONIAL" = 1 ]; then
   for part in "" "ui/"; do
-    name="testimonial_demo"; [ -z "$part" ] || name="testimonial_demo_ui"
+    name="testimonial"; [ -z "$part" ] || name="testimonial_ui"
     if bash "$WT/sdk/cpp/examples/testimonial-demo/${part}build.sh" --package "$OUT" > "$OUT/$name.build.log" 2>&1; then
       sanitize_file "$OUT/$name.build.log"
     else

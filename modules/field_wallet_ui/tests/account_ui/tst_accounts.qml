@@ -2092,7 +2092,7 @@ Item {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "61", type: "public_program_proposal", accountKind: "public",
                 accountId: payer, publicProgramId: program, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                publicProgramInstructionBytes: 60, moduleName: "testimonial",
                 moduleInstance: "instance"}])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -2128,7 +2128,7 @@ Item {
             var source = findChild(view, "testimonialSourceStatus")
             var footer = findChild(view, "providerApprovalFooter")
             var viewport = findChild(view, "providerApprovalViewport")
-            compare(findChild(view, "providerApprovalHeader").subtitle, "Requested by testimonial_demo / instance")
+            compare(findChild(view, "providerApprovalHeader").subtitle, "Requested by testimonial / instance")
             compare(findChild(view, "approvalPayerAddress").text, view.accountAddress(payer, "public"))
             // Opening the request starts the read-only source check by itself, once.
             tryCompare(fakeBackend, "programVerificationCalls", 1)
@@ -2174,7 +2174,7 @@ Item {
 
             var review = {ok: true, origin: "app", requestId: "61", programId: program,
                 zoneId: zone, executionAuthorized: false,
-                app: {module: "testimonial_demo", instance: "instance"},
+                app: {module: "testimonial", instance: "instance"},
                 effect: {kind: "testimonial_publication",
                          text: "From the app, a longer post that wraps over several lines in the request dialog.",
                          username: "terricola"},
@@ -2249,7 +2249,7 @@ Item {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: id, type: "public_program_proposal", accountKind: "public",
                 accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                publicProgramInstructionBytes: 60, moduleName: "testimonial",
                 moduleInstance: "instance"}])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -2273,7 +2273,7 @@ Item {
         }
         function appReview(id, zone, payer, text, cap) {
             return JSON.stringify({ok: true, origin: "app", requestId: id, programId: kTestimonialProgram,
-                zoneId: zone, executionAuthorized: false, app: {module: "testimonial_demo", instance: "instance"},
+                zoneId: zone, executionAuthorized: false, app: {module: "testimonial", instance: "instance"},
                 effect: {kind: "testimonial_publication", text: text, username: null},
                 fee: {kind: "public", payer: payer, tip: "0", maxCharge: cap, maxChargeEnforceable: true}})
         }
@@ -2297,7 +2297,7 @@ Item {
                 fakeBackend.approvalTransactionsJson = JSON.stringify([{
                     requestId: "72", type: "public_program_proposal", accountKind: "public",
                     accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                    publicProgramInstructionBytes: 60, moduleName: "testimonial_demo",
+                    publicProgramInstructionBytes: 60, moduleName: "testimonial",
                     moduleInstance: "instance"}])
                 tryVerify(function() { return !view.approvalVisible })
                 verify(fakeBackend.testimonialClears > clears)

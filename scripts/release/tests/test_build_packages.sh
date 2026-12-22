@@ -60,9 +60,9 @@ refuses "Field Wallet icon is not the reviewed one" "a changed Field icon" "$T/o
 reset_repo
 
 printf 'not-the-icon' > "$R/sdk/cpp/examples/testimonial-demo/ui/icon.png"
-"${G[@]}" commit -q -am "test: changed demo icon"
-refuses "Testimonial app icon is not the reviewed one" "a changed Testimonial icon" "$T/out" --with-demo
-run "$T/out" || true   # without --with-demo the demo icon is not part of the build
+"${G[@]}" commit -q -am "test: changed Testimonial icon"
+refuses "Testimonial app icon is not the reviewed one" "a changed Testimonial icon" "$T/out" --with-testimonial
+run "$T/out" || true   # without --with-testimonial the Testimonial icon is not part of the build
 grep -Fq "verification tool build failed" "$T/result"
 reset_repo
 
@@ -75,7 +75,7 @@ echo 'ok    build-packages refuses a non-empty output directory before nix'
 
 # A clean checkout passes every gate, reaches the pinned lgx build (the stub
 # fails it), stops, and leaves no release worktree behind.
-if run "$T/out" --with-demo --with-cli; then echo "stub nix unexpectedly succeeded" >&2; exit 1; fi
+if run "$T/out" --with-testimonial --with-cli; then echo "stub nix unexpectedly succeeded" >&2; exit 1; fi
 grep -Fq "Source revision: $BASE" "$T/result"
 grep -Fq "verification tool build failed" "$T/result"
 grep -Fq "logos-package/4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c#lgx" "$T/nix-called"

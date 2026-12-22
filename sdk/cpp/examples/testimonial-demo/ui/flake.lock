@@ -20,6 +20,7 @@
         "logos-container": "logos-container",
         "logos-nix": "logos-nix_32",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -48,6 +49,7 @@
         "logos-container": "logos-container_6",
         "logos-nix": "logos-nix_79",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -137,6 +139,7 @@
       "inputs": {
         "logos-container": "logos-container_2",
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -147,6 +150,7 @@
         "logos-module-loader": "logos-module-loader",
         "logos-nix": "logos-nix_36",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -154,6 +158,7 @@
           "logos-protocol"
         ],
         "logos-qt-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -161,6 +166,7 @@
           "logos-qt-sdk"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -188,6 +194,7 @@
       "inputs": {
         "logos-container": "logos-container_7",
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -202,6 +209,7 @@
         "logos-module-loader": "logos-module-loader_3",
         "logos-nix": "logos-nix_83",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -213,6 +221,7 @@
           "logos-protocol"
         ],
         "logos-qt-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -224,6 +233,7 @@
           "logos-qt-sdk"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -361,6 +371,24 @@
         "type": "github"
       }
     },
+    "field_wallet": {
+      "inputs": {
+        "lez_core": "lez_core",
+        "logos-module-builder": "logos-module-builder_2",
+        "nix-bundle-lgx": "nix-bundle-lgx_10"
+      },
+      "locked": {
+        "path": "../../../../modules/field_wallet",
+        "type": "path"
+      },
+      "original": {
+        "path": "../../../../modules/field_wallet",
+        "type": "path"
+      },
+      "parent": [
+        "testimonial"
+      ]
+    },
     "lez-rust-overlay": {
       "inputs": {
         "nixpkgs": "nixpkgs"
@@ -496,6 +524,7 @@
     "logos-container": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -504,6 +533,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -531,6 +561,7 @@
     "logos-container_10": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -543,6 +574,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -874,6 +906,7 @@
       "inputs": {
         "logos-nix": "logos-nix_33",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -942,6 +975,7 @@
     "logos-container_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -951,6 +985,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -980,6 +1015,7 @@
       "inputs": {
         "logos-nix": "logos-nix_64",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1006,6 +1042,7 @@
     "logos-container_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1014,6 +1051,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1041,6 +1079,7 @@
     "logos-container_6": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1053,6 +1092,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1085,6 +1125,7 @@
       "inputs": {
         "logos-nix": "logos-nix_80",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1116,6 +1157,7 @@
     "logos-container_8": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1129,6 +1171,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1162,6 +1205,7 @@
       "inputs": {
         "logos-nix": "logos-nix_111",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1193,18 +1237,21 @@
       "inputs": {
         "logos-lidl": "logos-lidl",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -1231,6 +1278,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_38",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1246,6 +1294,7 @@
         ],
         "logos-protocol": "logos-protocol_17",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1281,6 +1330,7 @@
         "logos-lidl": "logos-lidl_40",
         "logos-nix": "logos-nix_112",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1292,6 +1342,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1323,6 +1374,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_46",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1334,6 +1386,7 @@
         ],
         "logos-protocol": "logos-protocol_22",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1363,6 +1416,7 @@
     "logos-cpp-sdk_13": {
       "inputs": {
         "logos-lidl": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1371,6 +1425,7 @@
           "logos-lidl"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1379,6 +1434,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1387,6 +1443,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -1415,18 +1472,21 @@
       "inputs": {
         "logos-lidl": "logos-lidl_52",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -1629,6 +1689,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_8",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -1636,6 +1697,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -1643,6 +1705,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -1955,16 +2018,19 @@
       "inputs": {
         "logos-lidl": "logos-lidl_10",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk",
@@ -1991,12 +2057,14 @@
         "logos-lidl": "logos-lidl_15",
         "logos-nix": "logos-nix_31",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2024,6 +2092,7 @@
         "logos-lidl": "logos-lidl_16",
         "logos-nix": "logos-nix_37",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2033,6 +2102,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2062,6 +2132,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_23",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2073,6 +2144,7 @@
         ],
         "logos-protocol": "logos-protocol_10",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2104,6 +2176,7 @@
         "logos-lidl": "logos-lidl_25",
         "logos-nix": "logos-nix_67",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2113,6 +2186,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2144,6 +2218,7 @@
         "logos-nix": "logos-nix_78",
         "logos-protocol": "logos-protocol_14",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2175,6 +2250,7 @@
         "logos-lidl": "logos-lidl_31",
         "logos-nix": "logos-nix_84",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2188,6 +2264,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2224,6 +2301,7 @@
         "nix-bundle-dir": "nix-bundle-dir_5",
         "nix-bundle-macos-app": "nix-bundle-macos-app",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
@@ -2252,6 +2330,7 @@
         "nix-bundle-dir": "nix-bundle-dir_6",
         "nix-bundle-macos-app": "nix-bundle-macos-app_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2284,6 +2363,7 @@
         "nix-bundle-dir": "nix-bundle-dir_11",
         "nix-bundle-macos-app": "nix-bundle-macos-app_3",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2316,6 +2396,7 @@
         "nix-bundle-dir": "nix-bundle-dir_12",
         "nix-bundle-macos-app": "nix-bundle-macos-app_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2475,6 +2556,7 @@
         "logos-blockchain-circuits": "logos-blockchain-circuits",
         "logos-nix": "logos-nix",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-execution-zone",
@@ -2482,6 +2564,7 @@
           "nixpkgs"
         ],
         "rust-overlay": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "lez-rust-overlay"
@@ -2510,6 +2593,7 @@
         "logos-capability-module": "logos-capability-module",
         "logos-container": "logos-container_4",
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2521,12 +2605,14 @@
         "logos-nix": "logos-nix_144",
         "logos-package-manager": "logos-package-manager_6",
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2534,6 +2620,7 @@
         ],
         "logos-qt-sdk": "logos-qt-sdk_11",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2572,6 +2659,7 @@
         "logos-protocol": "logos-protocol_19",
         "logos-qt-sdk": "logos-qt-sdk_9",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2693,6 +2781,7 @@
     "logos-lidl": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -2700,6 +2789,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -2726,12 +2816,14 @@
     "logos-lidl_10": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk",
@@ -2757,12 +2849,14 @@
     "logos-lidl_11": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-core",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-core",
@@ -2788,12 +2882,14 @@
     "logos-lidl_12": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-qt",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-qt",
@@ -2819,12 +2915,14 @@
     "logos-lidl_13": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-qt-sdk",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-qt-sdk",
@@ -2850,12 +2948,14 @@
     "logos-lidl_14": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-rust-sdk",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-rust-sdk",
@@ -2881,6 +2981,7 @@
     "logos-lidl_15": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2888,6 +2989,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2914,6 +3016,7 @@
     "logos-lidl_16": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2924,6 +3027,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2953,6 +3057,7 @@
     "logos-lidl_17": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2963,6 +3068,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -2992,6 +3098,7 @@
     "logos-lidl_18": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3002,6 +3109,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3031,6 +3139,7 @@
     "logos-lidl_19": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3041,6 +3150,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3070,6 +3180,7 @@
     "logos-lidl_2": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -3077,6 +3188,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -3103,6 +3215,7 @@
     "logos-lidl_20": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3113,6 +3226,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3142,6 +3256,7 @@
     "logos-lidl_21": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3153,6 +3268,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3183,6 +3299,7 @@
     "logos-lidl_22": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3194,6 +3311,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3224,6 +3342,7 @@
     "logos-lidl_23": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3235,6 +3354,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3265,6 +3385,7 @@
     "logos-lidl_24": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3276,6 +3397,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3306,6 +3428,7 @@
     "logos-lidl_25": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3316,6 +3439,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3345,6 +3469,7 @@
     "logos-lidl_26": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3355,6 +3480,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3384,6 +3510,7 @@
     "logos-lidl_27": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3394,6 +3521,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3423,6 +3551,7 @@
     "logos-lidl_28": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3433,6 +3562,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3462,6 +3592,7 @@
     "logos-lidl_29": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3472,6 +3603,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3501,6 +3633,7 @@
     "logos-lidl_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -3508,6 +3641,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -3534,6 +3668,7 @@
     "logos-lidl_30": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3545,6 +3680,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3575,6 +3711,7 @@
     "logos-lidl_31": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3589,6 +3726,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3622,6 +3760,7 @@
     "logos-lidl_32": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3636,6 +3775,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3669,6 +3809,7 @@
     "logos-lidl_33": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3683,6 +3824,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3716,6 +3858,7 @@
     "logos-lidl_34": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3730,6 +3873,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3763,6 +3907,7 @@
     "logos-lidl_35": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3777,6 +3922,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3810,6 +3956,7 @@
     "logos-lidl_36": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3825,6 +3972,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3859,6 +4007,7 @@
     "logos-lidl_37": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3874,6 +4023,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3908,6 +4058,7 @@
     "logos-lidl_38": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3923,6 +4074,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3957,6 +4109,7 @@
     "logos-lidl_39": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -3972,6 +4125,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4006,6 +4160,7 @@
     "logos-lidl_4": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -4013,6 +4168,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -4039,6 +4195,7 @@
     "logos-lidl_40": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4051,6 +4208,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4082,6 +4240,7 @@
     "logos-lidl_41": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4094,6 +4253,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4125,6 +4285,7 @@
     "logos-lidl_42": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4137,6 +4298,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4168,6 +4330,7 @@
     "logos-lidl_43": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4179,6 +4342,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4209,6 +4373,7 @@
     "logos-lidl_44": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4220,6 +4385,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4250,6 +4416,7 @@
     "logos-lidl_45": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4261,6 +4428,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4291,6 +4459,7 @@
     "logos-lidl_46": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4302,6 +4471,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4332,6 +4502,7 @@
     "logos-lidl_47": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4343,6 +4514,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4373,6 +4545,7 @@
     "logos-lidl_48": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4381,6 +4554,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4408,6 +4582,7 @@
     "logos-lidl_49": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4415,6 +4590,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -4441,6 +4617,7 @@
     "logos-lidl_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -4448,6 +4625,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -4474,6 +4652,7 @@
     "logos-lidl_50": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -4481,6 +4660,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -4507,6 +4687,7 @@
     "logos-lidl_51": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -4514,6 +4695,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -4540,6 +4722,7 @@
     "logos-lidl_52": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -4547,6 +4730,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -4573,6 +4757,7 @@
     "logos-lidl_53": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -4580,6 +4765,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -4782,6 +4968,7 @@
     "logos-lidl_6": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -4790,6 +4977,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -5195,6 +5383,7 @@
     "logos-lidl_7": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -5203,6 +5392,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -5642,6 +5832,7 @@
     "logos-lidl_8": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -5650,6 +5841,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -6105,6 +6297,7 @@
     "logos-lidl_9": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -6113,6 +6306,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -6407,6 +6601,7 @@
       "inputs": {
         "logos-nix": "logos-nix_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -6445,6 +6640,7 @@
         "nix-bundle-lgx": "nix-bundle-lgx",
         "nix-bundle-logos-module-install": "nix-bundle-logos-module-install",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -6486,6 +6682,7 @@
         "nix-bundle-lgx": "nix-bundle-lgx_9",
         "nix-bundle-logos-module-install": "nix-bundle-logos-module-install_5",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix",
@@ -6519,6 +6716,7 @@
         "logos-qt-sdk": "logos-qt-sdk_4",
         "logos-rust-sdk": "logos-rust-sdk_3",
         "logos-standalone-app": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6531,6 +6729,7 @@
         "nix-bundle-lgx": "nix-bundle-lgx_3",
         "nix-bundle-logos-module-install": "nix-bundle-logos-module-install_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6574,6 +6773,7 @@
         "nix-bundle-lgx": "nix-bundle-lgx_7",
         "nix-bundle-logos-module-install": "nix-bundle-logos-module-install_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6611,6 +6811,7 @@
         "logos-qt-sdk": "logos-qt-sdk_7",
         "logos-rust-sdk": "logos-rust-sdk_5",
         "logos-standalone-app": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6627,6 +6828,7 @@
         "nix-bundle-lgx": "nix-bundle-lgx_5",
         "nix-bundle-logos-module-install": "nix-bundle-logos-module-install_3",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6843,6 +7045,7 @@
         "logos-container": "logos-container_3",
         "logos-nix": "logos-nix_35",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6872,6 +7075,7 @@
         "logos-container": "logos-container_5",
         "logos-nix": "logos-nix_66",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6900,6 +7104,7 @@
         "logos-container": "logos-container_8",
         "logos-nix": "logos-nix_82",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -6933,6 +7138,7 @@
         "logos-container": "logos-container_10",
         "logos-nix": "logos-nix_114",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7082,6 +7288,7 @@
       "inputs": {
         "logos-nix": "logos-nix_39",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7111,6 +7318,7 @@
       "inputs": {
         "logos-nix": "logos-nix_41",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7141,6 +7349,7 @@
       "inputs": {
         "logos-nix": "logos-nix_43",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7171,6 +7380,7 @@
       "inputs": {
         "logos-nix": "logos-nix_47",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7202,6 +7412,7 @@
       "inputs": {
         "logos-nix": "logos-nix_49",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7233,6 +7444,7 @@
       "inputs": {
         "logos-nix": "logos-nix_51",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7265,6 +7477,7 @@
         "logos-nix": "logos-nix_65",
         "logos-package": "logos-package_7",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7292,6 +7505,7 @@
       "inputs": {
         "logos-nix": "logos-nix_69",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7321,6 +7535,7 @@
       "inputs": {
         "logos-nix": "logos-nix_71",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7351,6 +7566,7 @@
       "inputs": {
         "logos-nix": "logos-nix_73",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7381,6 +7597,7 @@
       "inputs": {
         "logos-nix": "logos-nix_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -7408,6 +7625,7 @@
       "inputs": {
         "logos-nix": "logos-nix_77",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7439,6 +7657,7 @@
       "inputs": {
         "logos-nix": "logos-nix_81",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7471,6 +7690,7 @@
       "inputs": {
         "logos-nix": "logos-nix_86",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7504,6 +7724,7 @@
       "inputs": {
         "logos-nix": "logos-nix_88",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7538,6 +7759,7 @@
       "inputs": {
         "logos-nix": "logos-nix_90",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7572,6 +7794,7 @@
       "inputs": {
         "logos-nix": "logos-nix_94",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7607,6 +7830,7 @@
       "inputs": {
         "logos-nix": "logos-nix_96",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7642,6 +7866,7 @@
       "inputs": {
         "logos-nix": "logos-nix_98",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7677,6 +7902,7 @@
       "inputs": {
         "logos-nix": "logos-nix_113",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7708,6 +7934,7 @@
       "inputs": {
         "logos-nix": "logos-nix_121",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7740,6 +7967,7 @@
       "inputs": {
         "logos-nix": "logos-nix_6",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -7767,6 +7995,7 @@
       "inputs": {
         "logos-nix": "logos-nix_126",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7798,6 +8027,7 @@
       "inputs": {
         "logos-nix": "logos-nix_129",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7829,6 +8059,7 @@
       "inputs": {
         "logos-nix": "logos-nix_131",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7860,6 +8091,7 @@
       "inputs": {
         "logos-nix": "logos-nix_153",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -7887,6 +8119,7 @@
       "inputs": {
         "logos-nix": "logos-nix_158",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -7914,6 +8147,7 @@
       "inputs": {
         "logos-nix": "logos-nix_160",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -8042,6 +8276,7 @@
       "inputs": {
         "logos-nix": "logos-nix_9",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -8359,6 +8594,7 @@
       "inputs": {
         "logos-nix": "logos-nix_11",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -8709,6 +8945,7 @@
       "inputs": {
         "logos-nix": "logos-nix_25",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-module",
@@ -8902,6 +9139,7 @@
       "inputs": {
         "logos-nix": "logos-nix_27",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-core",
@@ -8928,6 +9166,7 @@
       "inputs": {
         "logos-nix": "logos-nix_29",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-qt",
@@ -8954,6 +9193,7 @@
       "inputs": {
         "logos-nix": "logos-nix_34",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15087,6 +15327,7 @@
       "inputs": {
         "logos-nix": "logos-nix_13",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -15117,6 +15358,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage",
         "nix-bundle-dir": "nix-bundle-dir_3",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -15269,6 +15511,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_4",
         "nix-bundle-dir": "nix-bundle-dir_9",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15302,6 +15545,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_7",
         "nix-bundle-dir": "nix-bundle-dir_15",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15339,6 +15583,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_8",
         "nix-bundle-dir": "nix-bundle-dir_18",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15373,6 +15618,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_9",
         "nix-bundle-dir": "nix-bundle-dir_21",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15406,6 +15652,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_10",
         "nix-bundle-dir": "nix-bundle-dir_24",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15436,6 +15683,7 @@
         "nix-bundle-appimage": "nix-bundle-appimage_11",
         "nix-bundle-dir": "nix-bundle-dir_27",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -15530,6 +15778,7 @@
       "inputs": {
         "logos-nix": "logos-nix_109",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15565,6 +15814,7 @@
       "inputs": {
         "logos-nix": "logos-nix_117",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15597,6 +15847,7 @@
       "inputs": {
         "logos-nix": "logos-nix_133",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15627,6 +15878,7 @@
       "inputs": {
         "logos-nix": "logos-nix_137",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15658,6 +15910,7 @@
       "inputs": {
         "logos-nix": "logos-nix_142",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15689,6 +15942,7 @@
       "inputs": {
         "logos-nix": "logos-nix_146",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -15717,6 +15971,7 @@
       "inputs": {
         "logos-nix": "logos-nix_162",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-lgx",
@@ -15743,6 +15998,7 @@
       "inputs": {
         "logos-nix": "logos-nix_166",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -15770,6 +16026,7 @@
       "inputs": {
         "logos-nix": "logos-nix_171",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "nix-bundle-lgx",
           "logos-package",
@@ -15824,6 +16081,7 @@
       "inputs": {
         "logos-nix": "logos-nix_17",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -16166,6 +16424,7 @@
       "inputs": {
         "logos-nix": "logos-nix_22",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "nix-bundle-lgx",
@@ -16294,6 +16553,7 @@
       "inputs": {
         "logos-nix": "logos-nix_53",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16324,6 +16584,7 @@
       "inputs": {
         "logos-nix": "logos-nix_57",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16355,6 +16616,7 @@
       "inputs": {
         "logos-nix": "logos-nix_62",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16385,6 +16647,7 @@
     "logos-package_7": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16393,6 +16656,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16421,6 +16685,7 @@
       "inputs": {
         "logos-nix": "logos-nix_100",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16455,6 +16720,7 @@
       "inputs": {
         "logos-nix": "logos-nix_104",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16492,12 +16758,14 @@
         "logos-module": "logos-module_2",
         "logos-nix": "logos-nix_5",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -16526,11 +16794,13 @@
         "logos-module": "logos-module_7",
         "logos-nix": "logos-nix_28",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-core",
@@ -16558,6 +16828,7 @@
         "logos-module": "logos-module_11",
         "logos-nix": "logos-nix_42",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16567,6 +16838,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16598,6 +16870,7 @@
         "logos-module": "logos-module_18",
         "logos-nix": "logos-nix_72",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16607,6 +16880,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16638,6 +16912,7 @@
         "logos-module": "logos-module_23",
         "logos-nix": "logos-nix_89",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16651,6 +16926,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16837,18 +17113,21 @@
         "logos-lidl": "logos-lidl_3",
         "logos-module": "logos-module_3",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -16874,6 +17153,7 @@
     "logos-plugin-qt_10": {
       "inputs": {
         "logos-lidl": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16885,6 +17165,7 @@
         ],
         "logos-module": "logos-module_20",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16895,6 +17176,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16905,6 +17187,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16937,6 +17220,7 @@
         "logos-module": "logos-module_24",
         "logos-nix": "logos-nix_91",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16950,6 +17234,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16982,6 +17267,7 @@
     "logos-plugin-qt_12": {
       "inputs": {
         "logos-lidl": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -16997,6 +17283,7 @@
         ],
         "logos-module": "logos-module_25",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17011,6 +17298,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17025,6 +17313,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17060,6 +17349,7 @@
         "logos-lidl": "logos-lidl_36",
         "logos-module": "logos-module_26",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17074,6 +17364,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17088,6 +17379,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17121,6 +17413,7 @@
         "logos-lidl": "logos-lidl_39",
         "logos-module": "logos-module_27",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17135,6 +17428,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17149,6 +17443,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17182,6 +17477,7 @@
         "logos-lidl": "logos-lidl_41",
         "logos-module": "logos-module_29",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17193,6 +17489,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17204,6 +17501,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17234,6 +17532,7 @@
         "logos-lidl": "logos-lidl_43",
         "logos-module": "logos-module_30",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17244,6 +17543,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17254,6 +17554,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17283,6 +17584,7 @@
         "logos-lidl": "logos-lidl_44",
         "logos-module": "logos-module_31",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17293,6 +17595,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17303,6 +17606,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17332,6 +17636,7 @@
         "logos-lidl": "logos-lidl_47",
         "logos-module": "logos-module_32",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17342,6 +17647,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17352,6 +17658,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17382,12 +17689,14 @@
         "logos-module": "logos-module_33",
         "logos-nix": "logos-nix_154",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -17415,6 +17724,7 @@
         "logos-lidl": "logos-lidl_6",
         "logos-module": "logos-module_4",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -17422,6 +17732,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -17429,6 +17740,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -17455,18 +17767,21 @@
         "logos-lidl": "logos-lidl_50",
         "logos-module": "logos-module_34",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -17492,18 +17807,21 @@
         "logos-lidl": "logos-lidl_53",
         "logos-module": "logos-module_35",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -17888,6 +18206,7 @@
         "logos-lidl": "logos-lidl_9",
         "logos-module": "logos-module_5",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -17895,6 +18214,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -17902,6 +18222,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -18403,16 +18724,19 @@
         "logos-lidl": "logos-lidl_12",
         "logos-module": "logos-module_8",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-qt",
@@ -18440,6 +18764,7 @@
         "logos-module": "logos-module_12",
         "logos-nix": "logos-nix_44",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18449,6 +18774,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18477,6 +18803,7 @@
     "logos-plugin-qt_6": {
       "inputs": {
         "logos-lidl": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18488,6 +18815,7 @@
         ],
         "logos-module": "logos-module_13",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18498,6 +18826,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18508,6 +18837,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18539,6 +18869,7 @@
         "logos-lidl": "logos-lidl_21",
         "logos-module": "logos-module_14",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18549,6 +18880,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18559,6 +18891,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18588,6 +18921,7 @@
         "logos-lidl": "logos-lidl_24",
         "logos-module": "logos-module_15",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18598,6 +18932,7 @@
           "logos-nix"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18608,6 +18943,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18638,6 +18974,7 @@
         "logos-module": "logos-module_19",
         "logos-nix": "logos-nix_74",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18647,6 +18984,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18675,12 +19013,14 @@
     "logos-protocol": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -18706,6 +19046,7 @@
     "logos-protocol_10": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18717,6 +19058,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18747,6 +19089,7 @@
     "logos-protocol_11": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18757,6 +19100,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18785,6 +19129,7 @@
       "inputs": {
         "logos-nix": "logos-nix_75",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18813,6 +19158,7 @@
     "logos-protocol_13": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18823,6 +19169,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18852,6 +19199,7 @@
     "logos-protocol_14": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18863,6 +19211,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18894,6 +19243,7 @@
       "inputs": {
         "logos-nix": "logos-nix_92",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18926,6 +19276,7 @@
     "logos-protocol_16": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18940,6 +19291,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18971,6 +19323,7 @@
     "logos-protocol_17": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -18986,6 +19339,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19020,6 +19374,7 @@
     "logos-protocol_18": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19034,6 +19389,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19066,6 +19422,7 @@
       "inputs": {
         "logos-nix": "logos-nix_122",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19096,6 +19453,7 @@
     "logos-protocol_2": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -19103,6 +19461,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -19129,6 +19488,7 @@
     "logos-protocol_20": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19139,6 +19499,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19166,6 +19527,7 @@
     "logos-protocol_21": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19176,6 +19538,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19203,6 +19566,7 @@
     "logos-protocol_22": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19214,6 +19578,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19244,6 +19609,7 @@
     "logos-protocol_23": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19254,6 +19620,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19282,6 +19649,7 @@
       "inputs": {
         "logos-nix": "logos-nix_155",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -19307,12 +19675,14 @@
     "logos-protocol_25": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -19336,12 +19706,14 @@
     "logos-protocol_26": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -19449,6 +19821,7 @@
     "logos-protocol_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -19456,6 +19829,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -19852,6 +20226,7 @@
     "logos-protocol_4": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -19859,6 +20234,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -20179,11 +20555,13 @@
     "logos-protocol_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-protocol",
@@ -20208,12 +20586,14 @@
     "logos-protocol_6": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-rust-sdk",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-rust-sdk",
@@ -20240,6 +20620,7 @@
       "inputs": {
         "logos-nix": "logos-nix_45",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20268,6 +20649,7 @@
     "logos-protocol_8": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20278,6 +20660,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20307,6 +20690,7 @@
     "logos-protocol_9": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20317,6 +20701,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20345,6 +20730,7 @@
       "inputs": {
         "logos-nix": "logos-nix_127",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20375,6 +20761,7 @@
       "inputs": {
         "logos-nix": "logos-nix_156",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20454,6 +20841,7 @@
     "logos-qt-sdk": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -20462,18 +20850,21 @@
         "logos-lidl": "logos-lidl_4",
         "logos-nix": "logos-nix_7",
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -20499,6 +20890,7 @@
     "logos-qt-sdk_10": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20510,6 +20902,7 @@
         ],
         "logos-lidl": "logos-lidl_45",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20520,6 +20913,7 @@
           "logos-nix"
         ],
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20530,6 +20924,7 @@
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20540,6 +20935,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20570,6 +20966,7 @@
         "logos-lidl": "logos-lidl_48",
         "logos-nix": "logos-nix_150",
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20577,6 +20974,7 @@
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20584,6 +20982,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -20610,6 +21009,7 @@
     "logos-qt-sdk_12": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -20617,24 +21017,28 @@
         ],
         "logos-lidl": "logos-lidl_51",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-nix"
         ],
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -21042,6 +21446,7 @@
     "logos-qt-sdk_2": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21050,6 +21455,7 @@
         ],
         "logos-lidl": "logos-lidl_7",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21057,6 +21463,7 @@
           "logos-nix"
         ],
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21064,6 +21471,7 @@
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21071,6 +21479,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21241,6 +21650,7 @@
     "logos-qt-sdk_3": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk"
@@ -21248,16 +21658,19 @@
         "logos-lidl": "logos-lidl_13",
         "logos-nix": "logos-nix_30",
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-qt-sdk",
@@ -21282,6 +21695,7 @@
     "logos-qt-sdk_4": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21294,6 +21708,7 @@
         "logos-nix": "logos-nix_46",
         "logos-plugin-qt": "logos-plugin-qt_6",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21303,6 +21718,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21331,6 +21747,7 @@
     "logos-qt-sdk_5": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21342,6 +21759,7 @@
         ],
         "logos-lidl": "logos-lidl_22",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21352,6 +21770,7 @@
           "logos-nix"
         ],
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21362,6 +21781,7 @@
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21372,6 +21792,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21399,6 +21820,7 @@
     "logos-qt-sdk_6": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21411,6 +21833,7 @@
         "logos-nix": "logos-nix_76",
         "logos-plugin-qt": "logos-plugin-qt_10",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21420,6 +21843,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21448,6 +21872,7 @@
     "logos-qt-sdk_7": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21464,6 +21889,7 @@
         "logos-nix": "logos-nix_93",
         "logos-plugin-qt": "logos-plugin-qt_12",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21477,6 +21903,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21509,6 +21936,7 @@
     "logos-qt-sdk_8": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21524,6 +21952,7 @@
         ],
         "logos-lidl": "logos-lidl_37",
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21538,6 +21967,7 @@
           "logos-nix"
         ],
         "logos-plugin-qt": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21552,6 +21982,7 @@
           "logos-plugin-qt"
         ],
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21566,6 +21997,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21597,6 +22029,7 @@
     "logos-qt-sdk_9": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21610,6 +22043,7 @@
         "logos-lidl": "logos-lidl_42",
         "logos-nix": "logos-nix_123",
         "logos-protocol": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21621,6 +22055,7 @@
           "logos-protocol"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21652,18 +22087,21 @@
       "inputs": {
         "logos-lidl": "logos-lidl_5",
         "logos-logoscore-cli": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-cpp-sdk"
         ],
         "logos-module-builder": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-cpp-sdk"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21671,6 +22109,7 @@
         ],
         "logos-protocol": "logos-protocol_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -21697,22 +22136,26 @@
       "inputs": {
         "logos-lidl": "logos-lidl_14",
         "logos-logoscore-cli": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk"
         ],
         "logos-module-builder": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix"
         ],
         "logos-protocol": "logos-protocol_6",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-rust-sdk",
@@ -21738,6 +22181,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_20",
         "logos-logoscore-cli": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21747,6 +22191,7 @@
           "logos-cpp-sdk"
         ],
         "logos-module-builder": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21756,6 +22201,7 @@
           "logos-cpp-sdk"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21766,6 +22212,7 @@
         ],
         "logos-protocol": "logos-protocol_8",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21795,6 +22242,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_29",
         "logos-logoscore-cli": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21804,6 +22252,7 @@
           "logos-cpp-sdk"
         ],
         "logos-module-builder": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21813,6 +22262,7 @@
           "logos-cpp-sdk"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21823,6 +22273,7 @@
         ],
         "logos-protocol": "logos-protocol_13",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21852,6 +22303,7 @@
       "inputs": {
         "logos-lidl": "logos-lidl_35",
         "logos-logoscore-cli": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21865,6 +22317,7 @@
           "logos-cpp-sdk"
         ],
         "logos-module-builder": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21878,6 +22331,7 @@
           "logos-cpp-sdk"
         ],
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -21891,6 +22345,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22135,6 +22590,7 @@
       "inputs": {
         "logos-cpp-sdk": "logos-cpp-sdk_4",
         "logos-design-system": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system"
@@ -22145,11 +22601,13 @@
         "logos-protocol": "logos-protocol_24",
         "logos-qt-mcp": "logos-qt-mcp_2",
         "logos-view-module-runtime": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22175,6 +22633,7 @@
       "inputs": {
         "logos-cpp-sdk": "logos-cpp-sdk_8",
         "logos-design-system": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22189,6 +22648,7 @@
         "logos-protocol": "logos-protocol_20",
         "logos-qt-mcp": "logos-qt-mcp",
         "logos-view-module-runtime": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22198,6 +22658,7 @@
           "logos-view-module-runtime"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22312,6 +22773,7 @@
     "logos-test-framework": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -22322,6 +22784,7 @@
         "logos-protocol": "logos-protocol_3",
         "logos-qt-sdk": "logos-qt-sdk_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -22347,6 +22810,7 @@
     "logos-test-framework_2": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22360,6 +22824,7 @@
         "logos-protocol": "logos-protocol_9",
         "logos-qt-sdk": "logos-qt-sdk_5",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22388,6 +22853,7 @@
     "logos-test-framework_3": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22405,6 +22871,7 @@
         "logos-protocol": "logos-protocol_16",
         "logos-qt-sdk": "logos-qt-sdk_8",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22437,6 +22904,7 @@
     "logos-test-framework_4": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22450,6 +22918,7 @@
         "logos-protocol": "logos-protocol_21",
         "logos-qt-sdk": "logos-qt-sdk_10",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22478,6 +22947,7 @@
     "logos-test-framework_5": {
       "inputs": {
         "logos-cpp-sdk": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-cpp-sdk"
@@ -22487,6 +22957,7 @@
         "logos-protocol": "logos-protocol_25",
         "logos-qt-sdk": "logos-qt-sdk_12",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-test-framework",
@@ -22667,12 +23138,14 @@
     "logos-view-module": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -22702,6 +23175,7 @@
         "logos-plugin-qt": "logos-plugin-qt_3",
         "logos-protocol": "logos-protocol_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -22731,6 +23205,7 @@
         "logos-plugin-qt": "logos-plugin-qt_8",
         "logos-protocol": "logos-protocol_11",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22763,6 +23238,7 @@
         "logos-plugin-qt": "logos-plugin-qt_14",
         "logos-protocol": "logos-protocol_18",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22799,6 +23275,7 @@
         "logos-plugin-qt": "logos-plugin-qt_18",
         "logos-protocol": "logos-protocol_23",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22831,6 +23308,7 @@
         "logos-plugin-qt": "logos-plugin-qt_21",
         "logos-protocol": "logos-protocol_26",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module-runtime",
@@ -22979,6 +23457,7 @@
     "logos-view-module_2": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -22988,6 +23467,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23016,6 +23496,7 @@
     "logos-view-module_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23029,6 +23510,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23061,6 +23543,7 @@
     "logos-view-module_4": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23070,6 +23553,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23098,11 +23582,13 @@
     "logos-view-module_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-view-module",
@@ -23269,6 +23755,7 @@
         "logos-nix": "logos-nix_18",
         "nix-bundle-dir": "nix-bundle-dir_2",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -23298,6 +23785,7 @@
         "logos-nix": "logos-nix_147",
         "nix-bundle-dir": "nix-bundle-dir_23",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23327,6 +23815,7 @@
         "logos-nix": "logos-nix_167",
         "nix-bundle-dir": "nix-bundle-dir_26",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -23658,18 +24147,21 @@
     "nix-bundle-appimage_2": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
@@ -23748,6 +24240,7 @@
     "nix-bundle-appimage_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23758,6 +24251,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23768,6 +24262,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23797,6 +24292,7 @@
         "logos-nix": "logos-nix_58",
         "nix-bundle-dir": "nix-bundle-dir_8",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23827,6 +24323,7 @@
     "nix-bundle-appimage_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23837,6 +24334,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23847,6 +24345,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23874,6 +24373,7 @@
     "nix-bundle-appimage_6": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23888,6 +24388,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23902,6 +24403,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23935,6 +24437,7 @@
         "logos-nix": "logos-nix_105",
         "nix-bundle-dir": "nix-bundle-dir_14",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -23971,6 +24474,7 @@
         "logos-nix": "logos-nix_118",
         "nix-bundle-dir": "nix-bundle-dir_17",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24004,6 +24508,7 @@
         "logos-nix": "logos-nix_138",
         "nix-bundle-dir": "nix-bundle-dir_20",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24035,6 +24540,7 @@
       "inputs": {
         "logos-nix": "logos-nix_14",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -24062,6 +24568,7 @@
       "inputs": {
         "logos-nix": "logos-nix_63",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24092,6 +24599,7 @@
     "nix-bundle-dir_11": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24102,6 +24610,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24129,6 +24638,7 @@
     "nix-bundle-dir_12": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24143,6 +24653,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24175,6 +24686,7 @@
       "inputs": {
         "logos-nix": "logos-nix_101",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24209,6 +24721,7 @@
       "inputs": {
         "logos-nix": "logos-nix_106",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24243,6 +24756,7 @@
       "inputs": {
         "logos-nix": "logos-nix_107",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24278,6 +24792,7 @@
       "inputs": {
         "logos-nix": "logos-nix_110",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24313,6 +24828,7 @@
       "inputs": {
         "logos-nix": "logos-nix_119",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24344,6 +24860,7 @@
       "inputs": {
         "logos-nix": "logos-nix_120",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24376,6 +24893,7 @@
       "inputs": {
         "logos-nix": "logos-nix_134",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24406,6 +24924,7 @@
       "inputs": {
         "logos-nix": "logos-nix_19",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -24433,6 +24952,7 @@
       "inputs": {
         "logos-nix": "logos-nix_139",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24463,6 +24983,7 @@
       "inputs": {
         "logos-nix": "logos-nix_140",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24494,6 +25015,7 @@
       "inputs": {
         "logos-nix": "logos-nix_143",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24525,6 +25047,7 @@
       "inputs": {
         "logos-nix": "logos-nix_148",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24552,6 +25075,7 @@
       "inputs": {
         "logos-nix": "logos-nix_149",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -24580,6 +25104,7 @@
       "inputs": {
         "logos-nix": "logos-nix_163",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-lgx",
@@ -24606,6 +25131,7 @@
       "inputs": {
         "logos-nix": "logos-nix_168",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -24632,6 +25158,7 @@
       "inputs": {
         "logos-nix": "logos-nix_169",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -24659,6 +25186,7 @@
       "inputs": {
         "logos-nix": "logos-nix_172",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "nix-bundle-lgx",
           "nix-bundle-dir",
@@ -24711,6 +25239,7 @@
       "inputs": {
         "logos-nix": "logos-nix_20",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -25070,6 +25599,7 @@
       "inputs": {
         "logos-nix": "logos-nix_23",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "nix-bundle-lgx",
@@ -25386,12 +25916,14 @@
     "nix-bundle-dir_5": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
@@ -25490,6 +26022,7 @@
     "nix-bundle-dir_6": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25500,6 +26033,7 @@
           "logos-nix"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25528,6 +26062,7 @@
       "inputs": {
         "logos-nix": "logos-nix_54",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25558,6 +26093,7 @@
       "inputs": {
         "logos-nix": "logos-nix_59",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25588,6 +26124,7 @@
       "inputs": {
         "logos-nix": "logos-nix_60",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25621,6 +26158,7 @@
         "logos-package": "logos-package",
         "nix-bundle-dir": "nix-bundle-dir",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -25649,6 +26187,7 @@
         "logos-package": "logos-package_18",
         "nix-bundle-dir": "nix-bundle-dir_28",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "nix-bundle-lgx",
           "logos-nix",
@@ -25917,6 +26456,7 @@
         "logos-package": "logos-package_3",
         "nix-bundle-dir": "nix-bundle-dir_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "nix-bundle-lgx",
@@ -25945,6 +26485,7 @@
         "logos-package": "logos-package_4",
         "nix-bundle-dir": "nix-bundle-dir_7",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -25976,6 +26517,7 @@
         "logos-package": "logos-package_6",
         "nix-bundle-dir": "nix-bundle-dir_10",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26008,6 +26550,7 @@
         "logos-package": "logos-package_8",
         "nix-bundle-dir": "nix-bundle-dir_13",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26043,6 +26586,7 @@
         "logos-package": "logos-package_10",
         "nix-bundle-dir": "nix-bundle-dir_16",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26079,6 +26623,7 @@
         "logos-package": "logos-package_12",
         "nix-bundle-dir": "nix-bundle-dir_19",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26110,6 +26655,7 @@
         "logos-package": "logos-package_14",
         "nix-bundle-dir": "nix-bundle-dir_22",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26142,6 +26688,7 @@
         "logos-package": "logos-package_16",
         "nix-bundle-dir": "nix-bundle-dir_25",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-lgx",
@@ -26168,12 +26715,14 @@
         "logos-nix": "logos-nix_15",
         "logos-package-manager": "logos-package-manager",
         "nix-bundle-lgx": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
           "nix-bundle-lgx"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -26202,6 +26751,7 @@
         "logos-package-manager": "logos-package-manager_2",
         "nix-bundle-lgx": "nix-bundle-lgx_4",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26233,6 +26783,7 @@
         "logos-package-manager": "logos-package-manager_3",
         "nix-bundle-lgx": "nix-bundle-lgx_6",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26268,6 +26819,7 @@
         "logos-package-manager": "logos-package-manager_5",
         "nix-bundle-lgx": "nix-bundle-lgx_8",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26298,11 +26850,13 @@
         "logos-nix": "logos-nix_164",
         "logos-package-manager": "logos-package-manager_7",
         "nix-bundle-lgx": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-lgx"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nix-bundle-logos-module-install",
@@ -26450,18 +27004,21 @@
     "nix-bundle-macos-app": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-design-system",
@@ -26485,6 +27042,7 @@
     "nix-bundle-macos-app_2": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26495,6 +27053,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26505,6 +27064,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26532,6 +27092,7 @@
     "nix-bundle-macos-app_3": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26542,6 +27103,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26552,6 +27114,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26579,6 +27142,7 @@
     "nix-bundle-macos-app_4": {
       "inputs": {
         "logos-nix": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26593,6 +27157,7 @@
           "logos-nix"
         ],
         "nix-bundle-dir": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -26607,6 +27172,7 @@
           "nix-bundle-dir"
         ],
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36655,6 +37221,7 @@
       "inputs": {
         "logos-nix": "logos-nix_124",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36686,6 +37253,7 @@
       "inputs": {
         "logos-nix": "logos-nix_151",
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36769,12 +37337,13 @@
       "inputs": {
         "logos-module-builder": "logos-module-builder_6",
         "nix-bundle-lgx": "nix-bundle-lgx_18",
-        "testimonial_demo": "testimonial_demo"
+        "testimonial": "testimonial"
       }
     },
     "rust-overlay": {
       "inputs": {
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "lez_core",
           "logos-module-builder",
@@ -36798,6 +37367,7 @@
     "rust-overlay_2": {
       "inputs": {
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36824,6 +37394,7 @@
     "rust-overlay_3": {
       "inputs": {
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36854,6 +37425,7 @@
     "rust-overlay_4": {
       "inputs": {
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "logos-standalone-app",
@@ -36880,6 +37452,7 @@
     "rust-overlay_5": {
       "inputs": {
         "nixpkgs": [
+          "testimonial",
           "field_wallet",
           "logos-module-builder",
           "nixpkgs"
@@ -37018,25 +37591,7 @@
         "type": "github"
       }
     },
-    "field_wallet": {
-      "inputs": {
-        "lez_core": "lez_core",
-        "logos-module-builder": "logos-module-builder_2",
-        "nix-bundle-lgx": "nix-bundle-lgx_10"
-      },
-      "locked": {
-        "path": "../../../../modules/field_wallet",
-        "type": "path"
-      },
-      "original": {
-        "path": "../../../../modules/field_wallet",
-        "type": "path"
-      },
-      "parent": [
-        "testimonial_demo"
-      ]
-    },
-    "testimonial_demo": {
+    "testimonial": {
       "inputs": {
         "field_wallet": "field_wallet",
         "logos-module-builder": "logos-module-builder_6",

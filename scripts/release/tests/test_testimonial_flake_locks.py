@@ -1,10 +1,12 @@
-"""The Testimonial demo flakes build directly from a checkout with the reviewed pins.
+"""The Testimonial flakes build directly from a checkout with the reviewed pins.
 
 Offline, no nix. Their locks must be modules/field_wallet_ui/flake.lock with
 only the local inputs changed:
-- the core demo: field_wallet -> ../../../../modules/field_wallet;
-- the UI demo: testimonial_demo -> .., and its field_wallet -> the same
-  committed Field Core.
+- testimonial (core): field_wallet -> ../../../../modules/field_wallet;
+- testimonial_ui: testimonial -> .., and its field_wallet -> the same
+  committed Field Core. Because field_wallet sits one level deeper there,
+  every `follows` path into it gains the `testimonial` prefix: follows paths
+  are absolute from the lock root.
 Their inputs and sources must resolve inside the committed tree, with no
 staging. Update these locks together with the UI lock.
 """
@@ -29,13 +31,29 @@ def without(nodes, *names):
     return {k: v for k, v in nodes.items() if k not in names}
 
 
-class DemoFlakeLockTests(unittest.TestCase):
+def resolve(nodes, path):
+    """The node a follows path names, from the lock root (KeyError if none)."""
+    cur = "root"
+    for seg in path:
+        target = nodes[cur]["inputs"][seg]
+        cur = target if isinstance(target, str) else resolve(nodes, target)
+    return cur
+
+
+def follows(nodes):
+    for key, node in nodes.items():
+        for name, target in node.get("inputs", {}).items():
+            if isinstance(target, list):
+                yield key, name, target
+
+
+class TestimonialFlakeLockTests(unittest.TestCase):
     def setUp(self):
         self.ui = load("modules/field_wallet_ui/flake.lock")
         self.core = load("sdk/cpp/examples/testimonial-demo/flake.lock")
         self.demo_ui = load("sdk/cpp/examples/testimonial-demo/ui/flake.lock")
 
-    def test_core_demo_lock_is_the_reviewed_ui_lock(self):
+    def test_core_lock_is_the_reviewed_ui_lock(self):
         n = self.core["nodes"]
         self.assertEqual(self.core["version"], self.ui["version"])
         self.assertEqual(n["root"], self.ui["nodes"]["root"])
@@ -46,14 +64,14 @@ class DemoFlakeLockTests(unittest.TestCase):
         self.assertEqual(fw["original"], fw["locked"])
         self.assertEqual(fw["parent"], [])
 
-    def test_ui_demo_lock_shares_the_reviewed_pins(self):
+    def test_ui_lock_shares_the_reviewed_pins(self):
         n = self.demo_ui["nodes"]
         r = self.ui["nodes"]["root"]["inputs"]
         self.assertEqual(n["root"]["inputs"], {
             "logos-module-builder": r["logos-module-builder"],
             "nix-bundle-lgx": r["nix-bundle-lgx"],
-            "testimonial_demo": "testimonial_demo"})
-        demo = n["testimonial_demo"]
+            "testimonial": "testimonial"})
+        demo = n["testimonial"]
         self.assertEqual(demo["locked"], {"path": "..", "type": "path"})
         self.assertEqual(demo["parent"], [])
         self.assertEqual(demo["inputs"], {"field_wallet": "field_wallet",
@@ -61,9 +79,29 @@ class DemoFlakeLockTests(unittest.TestCase):
                                           "nix-bundle-lgx": r["nix-bundle-lgx"]})
         fw = n["field_wallet"]
         self.assertEqual(fw["locked"], {"path": FIELD, "type": "path"})
-        self.assertEqual(fw["parent"], ["testimonial_demo"])
-        self.assertEqual(without(n, "root", "testimonial_demo", "field_wallet"),
-                         without(self.ui["nodes"], "root", "field_wallet"))
+        self.assertEqual(fw["parent"], ["testimonial"])
+        # Apart from the prefix, every node is the reviewed one.
+        unprefixed = json.loads(json.dumps(without(n, "root", "testimonial")))
+        for node in unprefixed.values():
+            for name, target in node.get("inputs", {}).items():
+                if isinstance(target, list) and target[:1] == ["testimonial"]:
+                    node["inputs"][name] = target[1:]
+        unprefixed["field_wallet"]["locked"] = self.ui["nodes"]["field_wallet"]["locked"]
+        unprefixed["field_wallet"]["original"] = self.ui["nodes"]["field_wallet"]["original"]
+        unprefixed["field_wallet"]["parent"] = []
+        self.assertEqual(unprefixed, without(self.ui["nodes"], "root"))
+
+    def test_every_follows_resolves_to_the_reviewed_node(self):
+        ref = self.ui["nodes"]
+        for lock, prefix in ((self.core, []), (self.demo_ui, ["testimonial"])):
+            n = lock["nodes"]
+            count = 0
+            for key, name, target in follows(n):
+                node = resolve(n, target)   # KeyError: a follows into nothing
+                orig = target[len(prefix):] if target[:1] == ["testimonial"] else target
+                self.assertEqual(node, resolve(ref, orig), (key, name, target))
+                count += 1
+            self.assertGreater(count, 500)
 
     def test_reviewed_pins(self):
         for lock in (self.core, self.demo_ui):
@@ -79,8 +117,8 @@ class DemoFlakeLockTests(unittest.TestCase):
         self.assertTrue((DEMO / FIELD / "flake.nix").resolve().is_file())
         self.assertIn("FIELD_PROVIDER_SDK_INCLUDE=${../../include}", core)
         self.assertTrue((DEMO / "../../include/field/provider/client.hpp").is_file())
-        self.assertIn('testimonial_demo.url = "path:..";', (DEMO / "ui/flake.nix").read_text())
-        for src in ("src/testimonial_demo.cpp", "src/testimonial_demo_flow.hpp"):
+        self.assertIn('testimonial.url = "path:..";', (DEMO / "ui/flake.nix").read_text())
+        for src in ("src/testimonial.cpp", "src/testimonial_flow.hpp"):
             self.assertNotRegex((DEMO / src).read_text(), r'#include "\.\./include/')
         for script in ("build.sh", "ui/build.sh"):
             text = (DEMO / script).read_text()

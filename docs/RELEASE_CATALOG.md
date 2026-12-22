@@ -25,10 +25,10 @@ not.
 
 1. **Commit the release pass** (go-ahead required).
 2. **Build and check the packages on macOS:**
-   `scripts/release/build-packages.sh OUT [--with-demo] [--with-cli]`. It
+   `scripts/release/build-packages.sh OUT [--with-testimonial] [--with-cli]`. It
    requires a clean checkout and the official Core and LEZ pins and reviewed
    icons, builds the release pair through `scripts/basecamp/package.sh` and the
-   separate Testimonial app (`--with-demo`) and CLI (`--with-cli`) from the
+   separate Testimonial app (`--with-testimonial`) and CLI (`--with-cli`) from the
    same commit, and runs `lgx verify` and `check-lgx.sh` (including the
    local-devnet exclusion) on every package. The Testimonial app is installed
    from files; only the release pair is catalogued.

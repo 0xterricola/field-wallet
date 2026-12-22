@@ -27,7 +27,7 @@ target_link_libraries(field_provider INTERFACE
 )
 
 if(BUILD_TESTING)
-    foreach(suite types contract response client connection testimonial_demo_flow balance_reader_flow)
+    foreach(suite types contract response client connection testimonial_flow balance_reader_flow)
         add_executable(test_${suite} tests/test_${suite}.cpp)
         target_link_libraries(test_${suite} PRIVATE Field::Provider)
 

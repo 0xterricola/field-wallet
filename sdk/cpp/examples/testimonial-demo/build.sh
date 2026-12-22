@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build the Testimonial demo core module (testimonial_demo) from the checkout.
+# Build the Testimonial core module (testimonial) from the checkout.
 #
 #   build.sh                      build the plugin (lib)
-#   build.sh --package OUT_DIR    build, verify and copy testimonial_demo.lgx
+#   build.sh --package OUT_DIR    build, verify and copy testimonial.lgx
 #
 # The same as the catalog action's `nix build .#lgx-portable` in this
 # directory: the committed flake and flake.lock, inputs resolved inside the
@@ -27,7 +27,7 @@ printf '%s\n' "$RESULT"
 if [ "$TARGET" = lgx-portable ]; then
   LGX="$(find -L "$RESULT" -name '*.lgx' -type f | head -1)"
   [ -f "$LGX" ]
-  cp "$LGX" "$OUT/testimonial_demo.lgx"
-  nix run "$LGX_REF#lgx" --accept-flake-config -- verify "$OUT/testimonial_demo.lgx"
-  echo "TESTIMONIAL DEMO OK: $OUT/testimonial_demo.lgx"
+  cp "$LGX" "$OUT/testimonial.lgx"
+  nix run "$LGX_REF#lgx" --accept-flake-config -- verify "$OUT/testimonial.lgx"
+  echo "TESTIMONIAL OK: $OUT/testimonial.lgx"
 fi

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build the Testimonial demo UI module (testimonial_demo_ui) from the checkout.
+# Build the Testimonial UI module (testimonial_ui) from the checkout.
 #
 #   ui/build.sh                      build the plugin (lib)
-#   ui/build.sh --package OUT_DIR    build, verify and copy testimonial_demo_ui.lgx
+#   ui/build.sh --package OUT_DIR    build, verify and copy testimonial_ui.lgx
 #
 # The same as the catalog action's `nix build .#lgx-portable` in this
 # directory: the committed flake and flake.lock (the reviewed pins of
-# modules/field_wallet_ui), the core demo as the committed sibling flake, no
+# modules/field_wallet_ui), the Testimonial core module as the committed sibling flake, no
 # staging, no overrides, and the lock is never updated.
 set -euo pipefail
 
@@ -27,7 +27,7 @@ printf '%s\n' "$RESULT"
 if [ "$TARGET" = lgx-portable ]; then
   LGX="$(find -L "$RESULT" -name '*.lgx' -type f | head -1)"
   [ -f "$LGX" ]
-  cp "$LGX" "$OUT/testimonial_demo_ui.lgx"
-  nix run "$LGX_REF#lgx" --accept-flake-config -- verify "$OUT/testimonial_demo_ui.lgx"
-  echo "TESTIMONIAL DEMO UI OK: $OUT/testimonial_demo_ui.lgx"
+  cp "$LGX" "$OUT/testimonial_ui.lgx"
+  nix run "$LGX_REF#lgx" --accept-flake-config -- verify "$OUT/testimonial_ui.lgx"
+  echo "TESTIMONIAL UI OK: $OUT/testimonial_ui.lgx"
 fi
