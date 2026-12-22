@@ -44,6 +44,9 @@
 #include "program_review_adapters.h"
 #include "app_transfer_authority.h"
 #include "foreign_transfer.h"
+#include "token_effect_preview.h"
+#include "private_inbox.h"
+#include "generic_execution_gate.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -1305,6 +1308,13 @@ std::string FieldWalletModule::wallet_status()
 
     out["zoneBinding"] =
         verified_zone_id_.empty() ? zone_binding_code_ : std::string("verified");
+    // Prepared, unavailable on official Core 0.8.1 (private_inbox.h,
+    // generic_execution_gate.h): reported so the UI can say why.
+    out["privateInbox"] = field::privateInboxStatus();
+    out["genericProgramExecution"] = {
+        {"available", field::kGenericProgramExecutionCapability &&
+                      field::officialCore081Capabilities().preserves_actor_authorization},
+        {"blocker", field::kGenericExecutionBlocker}};
 #if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
     out["buildMode"] = field::kDevnetBuildMarker;
 #endif
@@ -3957,7 +3967,7 @@ std::string FieldWalletModule::approval_verify_program_source(
             request->program_id, request->program_instruction_hex)},
         {"executionAuthorized", false},
         {"publicationAvailable", false},
-        {"publicationBlocker", "official_core_actor_authorization_unavailable"},
+        {"publicationBlocker", field::kGenericExecutionBlocker},
         {"feeEstimate", nullptr},
         {"feeEstimateUnavailable", "official_core_quote_signs_transaction"}}.dump();
 }
@@ -5122,7 +5132,7 @@ std::string FieldWalletModule::approval_list_transaction_requests()
                 {"effectPreview", field::programEffectPreview(request.program_zone_id,
                     request.program_id, request.program_instruction_hex)},
                 {"publicationAvailable", false},
-                {"publicationBlocker", "official_core_actor_authorization_unavailable"}});
+                {"publicationBlocker", field::kGenericExecutionBlocker}});
             continue;
         }
 
@@ -6704,7 +6714,11 @@ std::string FieldWalletModule::wallet_preflight_token_transfer(
         {"zoneId", expected_zone},
         {"amountLe16Hex", amount_le16_hex},
         {"previewSupported", false},
-        {"executionSupported", false}
+        {"executionSupported", false},
+        // Readable effect for review only (token_effect_preview.h).
+        {"effectPreview", field::tokenTransferEffectPreview(
+            discovery.value("name", std::string()), definition, program, expected_zone,
+            amount_le16_hex, recipient, discovery.value("programVerified", false) == true)}
     });
 }
 

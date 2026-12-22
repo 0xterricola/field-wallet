@@ -164,7 +164,11 @@ int main()
     for (const auto& scopes : std::vector<std::vector<Capability>>{
              {identity}, {identity, balance}, {propose, identity},
              {identity, Capability::TransactionPropose},
-             {identity, balance, Capability::TransactionPropose}}) {
+             {identity, balance, Capability::TransactionPropose},
+             // The separate private-access request must decode too.
+             {identity, Capability::PrivateAccountAccess},
+             {identity, Capability::PrivateAccountAccess, balance,
+              Capability::TransactionPropose}}) {
         Json reply{{"ok", true}, {"requestId", id}, {"status", "pending"},
                    {"capabilities", Json::array()}};
         const auto canonical = canonicalCapabilities(scopes);

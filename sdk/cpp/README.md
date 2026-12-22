@@ -93,6 +93,10 @@ complete third-party module flow.
 
 ## Native routes
 
+[examples/native-routes](examples/native-routes/README.md) is the worked
+example for every route below, including the separate private-account
+request, Review in Send and status handling.
+
 | `TransferRoute` | Recipient | Needs |
 | --- | --- | --- |
 | `PublicToPublic` | public account ID | `transaction.propose` on the public sender |

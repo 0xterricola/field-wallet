@@ -80,3 +80,16 @@ approval, an applied transfer, and a matching sender debit, recipient credit
 and fee.
 
 See [OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
+
+## Transfer preview and receipts
+
+A token Send review shows the effect in plain terms: asset name and
+definition ID, the raw amount, the recipient, the program ID and whether that
+program is verified for the zone. It also says token writes are unavailable
+on official Core 0.8.1. A preview is not a transaction.
+
+Receipt semantics shared by native and token transfers: **submitted** means
+the sequencer accepted the transaction hash; **included** means it was seen
+in a block, not that its effect succeeded. For a payment to another wallet's
+private account, neither means the recipient received it: the recipient's
+wallet must receive the pending message, which official Core 0.8.1 cannot do.

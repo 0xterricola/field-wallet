@@ -201,12 +201,12 @@ What a grant is bound to:
 
 What a connection never allows:
 
-- reading private accounts;
+- reading private accounts (that needs the separate private-access request);
 - signing;
 - generic execution;
 - automatic approval.
 
-### App transfers (public to public)
+### App transfers (every native route)
 
 An app with `transaction.propose` calls `provider_propose_public_transfer`
 with the zone it built the request for; Field records the app, wallet,
@@ -230,7 +230,17 @@ account, zone, recipient and amount. The proposal does nothing by itself.
 
 Disconnecting the app closes its open proposals and any adopted Send that has
 not started; a submission already made is not undone. Apps never execute,
-sign or submit, and the private transfer routes stay proposal-only.
+sign or submit.
+
+The other routes work the same way: `provider_propose_public_to_private_transfer`,
+`provider_propose_private_to_public_transfer`,
+`provider_propose_private_to_private_transfer` and
+`provider_propose_foreign_private_transfer` (the recipient's two public receive
+keys instead of an account). A private sender, or an owned private recipient,
+needs the app's separate `account.private.access` approval for that account.
+Adoption uses the wallet's own route decision and the route's fee review. For
+a foreign private payment, `submitted`/`included` never means the recipient
+received it. Worked example: `sdk/cpp/examples/native-routes`.
 
 ### Program calls
 

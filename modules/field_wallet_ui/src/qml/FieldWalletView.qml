@@ -1662,6 +1662,20 @@ Rectangle {
     readonly property string liveAccountId:
         (backend && backend.accountId) ? backend.accountId : ""
 
+    // Saved, unsubmitted wallet requests of the selected account.
+    readonly property int savedWalletRequestCount: {
+        if (!backend || !backend.sendPendingTransactionsJson)
+            return 0
+        try {
+            var id = liveAccountId.toLowerCase()
+            return JSON.parse(backend.sendPendingTransactionsJson).filter(function(r) {
+                return String(r.accountId).toLowerCase() === id && r.status === "pending"
+            }).length
+        } catch (error) {
+            return 0
+        }
+    }
+
     readonly property string liveAccountKind:
         (backend && backend.accountKind) ? backend.accountKind : ""
 
@@ -2761,6 +2775,11 @@ Rectangle {
         sendDialog.adoptedFromApp = String(a.moduleName) +
             (a.moduleInstance ? " / " + String(a.moduleInstance) : "")
         sendDialog.open()
+        sendDialog.applyRouteOfKind(
+            keys ? String(a.type)
+                 : String(a.type) === "public_to_private_native_transfer" ? "public_to_owned_private_native_transfer"
+                 : String(a.type) === "private_to_private_native_transfer" ? "private_to_owned_private_native_transfer"
+                 : String(a.type), destination)
         if (keys) {
             sendDialog.foreignKeysMode = true
             sendRecipientKeys.text = a.recipientKeys.nullifierPublicKey + "\n"
@@ -3624,15 +3643,27 @@ Rectangle {
                     inbox: true
                     pending: enabled
                     visible: root.walletState === "open" && !root.privacyMode
-                    enabled: !!root.activeApproval && !root.approvalVisible
+                    // App requests first; otherwise this account's saved,
+                    // unsubmitted wallet requests (never part of Send compose).
+                    enabled: (!!root.activeApproval && !root.approvalVisible)
+                        || root.savedWalletRequestCount > 0
                     // Teal with a dot only while a request waits; gray otherwise.
                     primaryAction: enabled
                     text: "Requests"
-                    Accessible.name: enabled ? "Requests: pending app request" : "Requests: none pending"
+                    Accessible.name: !enabled ? "Requests: none pending"
+                        : (!!root.activeApproval && !root.approvalVisible) ? "Requests: pending app request"
+                        : "Requests: saved request"
                     onClicked: {
-                        if (root.backend && root.backend.clearProviderReview)
-                            root.backend.clearProviderReview()
-                        root.openedProviderApprovalKey = root.providerApprovalKey
+                        if (!!root.activeApproval && !root.approvalVisible) {
+                            if (root.backend && root.backend.clearProviderReview)
+                                root.backend.clearProviderReview()
+                            root.openedProviderApprovalKey = root.providerApprovalKey
+                            return
+                        }
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.requestsMode = true
+                        sendDialog.open()
                     }
                 }
 
@@ -6936,12 +6967,14 @@ Rectangle {
 
         property var request: null
         property string accountId: ""
+        property bool closeSendAfter: false
 
         closePolicy: Popup.CloseOnEscape
 
         onClosed: {
             request = null
             accountId = ""
+            closeSendAfter = false
         }
 
         background: Rectangle {
@@ -7040,7 +7073,10 @@ Rectangle {
                         return
 
                     root.backend.cancelPendingWalletTransaction(id)
+                    var closeSend = cancelPendingDialog.closeSendAfter
                     cancelPendingDialog.close()
+                    if (closeSend)
+                        sendDialog.close()
                 }
             }
         }
@@ -7597,6 +7633,19 @@ Rectangle {
                         text: "Token transfer · enter raw units"
                         color: root.secondary
                         font.pixelSize: 12
+                    }
+
+                    Text {
+                        objectName: "tokenTransferEffectPreview"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.transferPreflight
+                            && tokenDialog.transferPreflight.state === "verified"
+                            && !!tokenDialog.transferPreflight.effectPreview
+                        textFormat: Text.PlainText
+                        text: visible ? String(tokenDialog.transferPreflight.effectPreview.summary) : ""
+                        color: root.secondary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
                     }
 
                     TextField {
@@ -8499,12 +8548,11 @@ Rectangle {
             function onSendRecipientKeysErrorChanged() { sendDialog.returnToKeysIfRefused() }
         }
 
-        // One segment of the compact Public/Private recipient selector.
-        component RecipientKindButton: Button {
-            id: kindButton
-            property bool keysMode: false
+        // One segment of a compact choice (recipient privacy, destination).
+        component ChoiceButton: Button {
+            id: choiceButton
+            property bool chosen: false
             property string hint: ""
-            readonly property bool selected: sendDialog.foreignKeysMode === keysMode
             enabled: !sendDialog.reviewing
             implicitHeight: 24
             leftPadding: 12
@@ -8512,35 +8560,107 @@ Rectangle {
             topPadding: 0
             bottomPadding: 0
             hoverEnabled: true
-            Accessible.name: "Recipient type " + text + (selected ? ", selected" : "")
+            Accessible.name: text + (chosen ? ", selected" : "")
             ToolTip.visible: hovered && hint.length > 0
             ToolTip.text: hint
             background: Rectangle {
                 radius: 6
-                color: kindButton.selected ? fieldTheme.accentSoft
-                    : kindButton.hovered ? fieldTheme.hover : "transparent"
-                border.width: kindButton.selected || kindButton.activeFocus ? 1 : 0
-                border.color: kindButton.activeFocus ? fieldTheme.focus : fieldTheme.accentBorder
+                color: choiceButton.chosen ? fieldTheme.accentSoft
+                    : choiceButton.hovered ? fieldTheme.hover : "transparent"
+                border.width: choiceButton.chosen || choiceButton.activeFocus ? 1 : 0
+                border.color: choiceButton.activeFocus ? fieldTheme.focus : fieldTheme.accentBorder
             }
             contentItem: Text {
-                text: kindButton.text
+                text: choiceButton.text
                 textFormat: Text.PlainText
-                color: !kindButton.enabled ? fieldTheme.textMuted
-                    : kindButton.selected ? fieldTheme.accent : fieldTheme.textSecondary
+                color: !choiceButton.enabled ? fieldTheme.textMuted
+                    : choiceButton.chosen ? fieldTheme.accent : fieldTheme.textSecondary
                 font.pixelSize: 12
-                font.weight: kindButton.selected ? Font.DemiBold : Font.Normal
+                font.weight: choiceButton.chosen ? Font.DemiBold : Font.Normal
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
-            onClicked: sendDialog.setRecipientKeysMode(keysMode)
         }
 
-        function setRecipientKeysMode(keys) {
-            if (reviewing || foreignKeysMode === keys)
+        // Send design contract (CK4 follow-up): recipient privacy and
+        // destination are chosen independently; the route is never inferred
+        // from an input format and never changes silently.
+        property string recipientPrivacy: "public"    // public | private
+        property string recipientOwner: "other"       // mine | other
+        property bool requestsMode: false             // Requests: saved wallet requests only
+        function setRecipientChoice(privacy, owner) {
+            if (reviewing || (recipientPrivacy === privacy && recipientOwner === owner))
                 return
-            foreignKeysMode = keys
+            recipientPrivacy = privacy
+            recipientOwner = owner
+            foreignKeysMode = privacy === "private" && owner === "other"
+            // A route change clears conflicting destination input.
             sendRecipient.text = ""
             sendRecipientKeys.text = ""
+        }
+        // The wallet's own accounts the user may send to for the chosen
+        // privacy: same wallet and zone (the inventory), never the source.
+        readonly property var eligibleOwnedAccounts: {
+            if (!root.backend || !root.backend.accountsJson)
+                return []
+            try {
+                var accounts = JSON.parse(root.backend.accountsJson)
+                return accounts.filter(function(a) {
+                    return a.accountKind === recipientPrivacy
+                        && String(a.accountId).toLowerCase() !== accountId.toLowerCase()
+                })
+            } catch (error) {
+                return []
+            }
+        }
+        // The UI title of the route (design contract table).
+        readonly property string routeTitle: {
+            var fromPublic = accountKind !== "private"
+            var toPrivate = recipientPrivacy === "private"
+            var mine = recipientOwner === "mine"
+            if (fromPublic && !toPrivate) return mine ? "Move publicly" : "Public send"
+            if (fromPublic && toPrivate) return mine ? "Shield" : "Private payment"
+            if (!fromPublic && toPrivate) return mine ? "Private transfer" : "Private payment"
+            return mine ? "Deshield" : "Deshield to public"
+        }
+        // A destination that does not match the chosen privacy and ownership
+        // is refused, never reclassified.
+        readonly property string destinationMismatch: {
+            if (adoptedFromRequest !== "")
+                return ""
+            if (recipientOwner === "other" && recipientPrivacy === "private"
+                    && !root.foreignPrivateSendEnabled)
+                return "Private payments to another wallet are not available in this build."
+            if (recipientOwner === "other" && recipientPrivacy === "public"
+                    && accountKind === "private" && !root.foreignDeshieldingEnabled)
+                return "Deshielding to another wallet is not available in this build."
+            if (!recipientValid || foreignKeysMode)
+                return ""
+            var owned = ownedPrivateRecipient || ownedPublicRecipient
+            if (recipientOwner === "other" && owned)
+                return "This is one of your accounts. Choose My account."
+            if (recipientOwner === "mine" && !(recipientPrivacy === "private"
+                    ? ownedPrivateRecipient : ownedPublicRecipient))
+                return "Choose one of your " + recipientPrivacy + " accounts."
+            return ""
+        }
+
+        // The privacy/destination choice an existing request (resumed or
+        // adopted) already fixed; the route title follows it.
+        function applyRouteOfKind(kind, destination) {
+            var owned = false
+            try {
+                owned = JSON.parse(root.backend.accountsJson || "[]").some(function(a) {
+                    return String(a.accountId).toLowerCase() === String(destination).toLowerCase()
+                })
+            } catch (error) {}
+            recipientPrivacy = /_private_native_transfer$/.test(kind) ? "private" : "public"
+            recipientOwner = /_foreign_/.test(kind) ? "other"
+                : /_owned_/.test(kind) || kind === "private_to_public_native_transfer" ? "mine"
+                : owned ? "mine" : "other"
+        }
+        function setRecipientKeysMode(keys) {
+            setRecipientChoice(keys ? "private" : "public", "other")
         }
         // A refusal for these keys: the local check, or Field Core's own
         // (recipient_keys_invalid), shown at the input, never as a review failure.
@@ -9214,6 +9334,9 @@ Rectangle {
             autoReviewTimedOut = false
             reviewing = false
             preparationRequested = false
+            recipientPrivacy = "public"
+            recipientOwner = "other"
+            requestsMode = false
             staleSendError = ""
             feeReviewedRequestId = ""
             preparedKindAtExecution = ""
@@ -9251,9 +9374,10 @@ Rectangle {
               Layout.fillWidth: true
             id: sendHeader
             objectName: "sendHeader"
-            title: sendDialog.executeFinished ? "Transaction result"
-                : sendDialog.executePending ? "Sending transaction"
-                : sendDialog.reviewing ? "Review transaction" : "Send"
+            title: sendDialog.executeFinished ? sendDialog.routeTitle + " · result"
+                : sendDialog.executePending ? sendDialog.routeTitle + " · sending"
+                : sendDialog.reviewing ? "Review · " + sendDialog.routeTitle
+                : sendDialog.requestsMode ? "Requests" : "Send"
           }
 
           ScrollView {
@@ -9304,6 +9428,21 @@ Rectangle {
                     spacing: 12
 
 
+                    // Requests: this account's saved, unsubmitted wallet requests
+                    // (never part of compose). Review resumes the same request.
+                    ColumnLayout {
+                    objectName: "sendSavedRequests"
+                    visible: sendDialog.requestsMode
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Text {
+                        objectName: "sendNoSavedRequests"
+                        Layout.fillWidth: true
+                        visible: sendDialog.recoveredPending.length === 0
+                        text: "No saved requests for this account."
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
                     Text {
                         Layout.fillWidth: true
                         visible: sendDialog.recoveredPending.length > 0
@@ -9416,6 +9555,9 @@ Rectangle {
                                     sendAmount.text = root.baseUnitsToTokenText(
                                         root.le16ToDecimal(modelData.amountLe16Hex))
                                     sendDialog.executeAttempt = ""
+                                    sendDialog.applyRouteOfKind(String(modelData.kind),
+                                                                String(modelData.destinationAccountId))
+                                    sendDialog.requestsMode = false
                                     sendDialog.beginPreparationAttempt()
                                     sendDialog.reviewing = true
                                     sendDialog.armAutomaticReview(String(id))
@@ -9448,51 +9590,157 @@ Rectangle {
                         }
                     }
 
+                    }
+
+                    ColumnLayout {
+                    objectName: "sendCompose"
+                    visible: !sendDialog.requestsMode
+                    Layout.fillWidth: true
+                    spacing: 12
                     // Recipient: a public address (any account of this wallet,
                     // or another user's public account), or another user's
                     // private account named by its public receive keys.
-                    RowLayout {
+                    ColumnLayout {
                         objectName: "sendRecipientHeader"
                         Layout.fillWidth: true
-                        spacing: 8
+                        spacing: 6
+                        visible: sendDialog.adoptedFromRequest === ""
 
-                        Text {
-                            text: "Recipient"
-                            color: root.secondary
-                            font.pixelSize: 13
+                        RowLayout {
                             Layout.fillWidth: true
-                        }
-
-                        Rectangle {
-                            id: recipientKindSelector
-                            objectName: "sendRecipientKindSelector"
-                            visible: root.foreignPrivateSendEnabled
-                                && sendDialog.adoptedFromRequest === ""
-                            implicitWidth: recipientKindRow.implicitWidth + 4
-                            implicitHeight: 28
-                            radius: 8
-                            color: fieldTheme.inset
-                            border.color: fieldTheme.border
-
-                            Row {
-                                id: recipientKindRow
-                                anchors.centerIn: parent
-                                spacing: 2
-
-                                RecipientKindButton {
-                                    objectName: "sendRecipientKindPublic"
-                                    text: "Public"
-                                    keysMode: false
-                                    hint: "A public address: one of your accounts or another user's public account"
-                                }
-                                RecipientKindButton {
-                                    objectName: "sendRecipientKindPrivate"
-                                    text: "Private"
-                                    keysMode: true
-                                    hint: "Another user's private account, by their public receive keys"
+                            spacing: 8
+                            Text {
+                                text: "Recipient privacy"
+                                color: root.secondary
+                                font.pixelSize: 13
+                                Layout.fillWidth: true
+                            }
+                            Rectangle {
+                                id: recipientKindSelector
+                                objectName: "sendRecipientKindSelector"
+                                implicitWidth: privacyRow.implicitWidth + 4
+                                implicitHeight: 28
+                                radius: 8
+                                color: fieldTheme.inset
+                                border.color: fieldTheme.border
+                                Row {
+                                    id: privacyRow
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    ChoiceButton {
+                                        objectName: "sendRecipientKindPublic"
+                                        text: "Public"
+                                        chosen: sendDialog.recipientPrivacy === "public"
+                                        hint: "A public account: address and amount are public"
+                                        onClicked: sendDialog.setRecipientChoice("public", sendDialog.recipientOwner)
+                                    }
+                                    ChoiceButton {
+                                        objectName: "sendRecipientKindPrivate"
+                                        text: "Private"
+                                        chosen: sendDialog.recipientPrivacy === "private"
+                                        hint: "A private account"
+                                        onClicked: sendDialog.setRecipientChoice("private", sendDialog.recipientOwner)
+                                    }
                                 }
                             }
                         }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Destination"
+                                color: root.secondary
+                                font.pixelSize: 13
+                                Layout.fillWidth: true
+                            }
+                            Rectangle {
+                                objectName: "sendRecipientOwnerSelector"
+                                implicitWidth: ownerRow.implicitWidth + 4
+                                implicitHeight: 28
+                                radius: 8
+                                color: fieldTheme.inset
+                                border.color: fieldTheme.border
+                                Row {
+                                    id: ownerRow
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    ChoiceButton {
+                                        objectName: "sendRecipientOwnerMine"
+                                        text: "My account"
+                                        chosen: sendDialog.recipientOwner === "mine"
+                                        hint: "Another account of this wallet"
+                                        onClicked: sendDialog.setRecipientChoice(sendDialog.recipientPrivacy, "mine")
+                                    }
+                                    ChoiceButton {
+                                        objectName: "sendRecipientOwnerOther"
+                                        text: "Another wallet"
+                                        chosen: sendDialog.recipientOwner === "other"
+                                        hint: "Someone else's account"
+                                        onClicked: sendDialog.setRecipientChoice(sendDialog.recipientPrivacy, "other")
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            objectName: "sendRouteSummary"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: sendDialog.routeTitle + (
+                                sendDialog.recipientPrivacy === "private" && sendDialog.recipientOwner === "other"
+                                    ? " · their wallet must receive it before it is credited"
+                                : sendDialog.accountKind === "private" && sendDialog.recipientPrivacy === "public"
+                                    ? " · the recipient address and the amount become public"
+                                : sendDialog.accountKind !== "private" && sendDialog.recipientPrivacy === "private"
+                                    ? " · the amount leaves public state"
+                                    : "")
+                            color: fieldTheme.accent
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // My account: a picker of this wallet's eligible accounts.
+                    ColumnLayout {
+                        objectName: "sendOwnedPicker"
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: sendDialog.recipientOwner === "mine" && sendDialog.adoptedFromRequest === ""
+                        Repeater {
+                            objectName: "sendOwnedAccountRepeater"
+                            model: sendDialog.eligibleOwnedAccounts
+                            delegate: ChoiceButton {
+                                required property var modelData
+                                objectName: "sendOwnedAccountOption"
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                chosen: sendRecipient.text.toLowerCase() === String(modelData.accountId).toLowerCase()
+                                text: (modelData.name ? modelData.name + " · " : "")
+                                    + root.shortAccount(root.accountAddress(modelData.accountId, modelData.accountKind))
+                                onClicked: sendRecipient.text = String(modelData.accountId).toLowerCase()
+                            }
+                        }
+                        Text {
+                            objectName: "sendNoEligibleOwnedAccount"
+                            Layout.fillWidth: true
+                            visible: sendDialog.eligibleOwnedAccounts.length === 0
+                            text: "No other " + sendDialog.recipientPrivacy + " account in this wallet. "
+                                + "Create one from the account menu first; Field never creates one for you."
+                            color: root.secondary
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Text {
+                        objectName: "sendDestinationMismatch"
+                        Layout.fillWidth: true
+                        visible: sendDialog.destinationMismatch.length > 0
+                        text: sendDialog.destinationMismatch
+                        color: fieldTheme.error
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
                     }
 
                     Text {
@@ -9571,6 +9819,7 @@ Rectangle {
                         objectName: "sendRecipientField"
                         Layout.fillWidth: true
                         visible: !sendDialog.foreignKeysMode
+                            && (sendDialog.recipientOwner === "other" || sendDialog.adoptedFromRequest !== "")
                         readOnly: sendDialog.adoptedFromRequest !== ""
                         placeholderText: "Recipient address (Base58 or 64-character hex)"
                         selectByMouse: true
@@ -9711,6 +9960,7 @@ Rectangle {
                             && sendDialog.accountId.toLowerCase()
                                 === root.liveAccountId.toLowerCase()
                             && sendDialog.recipientValid
+                            && !sendDialog.destinationMismatch.length
                             && !sendDialog.recipientKeysError.length
                             && sendDialog.initialKeyValid
                             && sendDialog.amountValid
@@ -9762,6 +10012,7 @@ Rectangle {
                         }
                     }
 
+                    }
                 }
 
                 ColumnLayout {
@@ -10296,11 +10547,38 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 text: sendDialog.executeFinished || !sendDialog.preparedTransaction
-                    ? "Close" : sendDialog.reviewBlocked || sendDialog.reviewIndeterminateCode.length
-                        ? "Close · check Activity" : "Close · request stays pending"
+                    ? (sendDialog.reviewing || sendDialog.requestsMode ? "Close" : "Cancel")
+                    : sendDialog.reviewBlocked || sendDialog.reviewIndeterminateCode.length
+                        ? "Close · check Activity" : "Save for later"
                 visible: !sendDialog.executePending
                 enabled: !sendDialog.executePending
                 onClicked: sendDialog.close()
+            }
+
+            // Durably resolves exactly this unsubmitted request (Field Core
+            // confirms it Rejected). Never shown for an unknown outcome.
+            DialogActionButton {
+                objectName: "sendCancelRequestButton"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                visualRole: "danger"
+                text: "Cancel request"
+                visible: !!sendDialog.preparedTransaction && sendDialog.reviewing
+                    && !sendDialog.executePending && !sendDialog.executeFinished
+                    && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+                enabled: visible && !!root.backend && !root.backend.sendCancelBusy
+                    && !sendDialog.feeReviewBusy
+                onClicked: {
+                    var p = sendDialog.preparedTransaction
+                    if (root.backend.refreshPendingWalletTransactions)
+                        root.backend.refreshPendingWalletTransactions()
+                    cancelPendingDialog.request = {requestId: String(p.requestId), kind: p.kind,
+                        accountId: p.accountId, destinationAccountId: p.destinationAccountId,
+                        amountLe16Hex: p.amountLe16Hex}
+                    cancelPendingDialog.accountId = sendDialog.accountId
+                    cancelPendingDialog.closeSendAfter = true
+                    cancelPendingDialog.open()
+                }
             }
 
             DialogActionButton {
@@ -10316,7 +10594,7 @@ Rectangle {
                     ? "Submission not enabled"
                     : sendDialog.executePending
                         ? "Sending…"
-                        : "Confirm and send"
+                        : "Confirm " + sendDialog.routeTitle.toLowerCase()
                 enabled: sendDialog.canConfirm
                 onClicked: sendDialog.confirmExecution()
             }
@@ -10821,6 +11099,24 @@ Rectangle {
                         text = "Initial key copied"
                     }
                 }
+            }
+
+            // Private-payment inbox (recipient side): prepared for the LEZ
+            // Core pending-receive contract (PR #101), unavailable on official
+            // Core 0.8.1 (private_inbox.h). Payments other wallets send to this
+            // account stay pending and are not spendable until then.
+            Text {
+                objectName: "receivePrivateInboxNotice"
+                Layout.fillWidth: true
+                visible: receiveDialog.addressKind === "private"
+                textFormat: Text.PlainText
+                text: "Private payments inbox · not available yet. Receiving private payments "
+                    + "from other wallets needs a LEZ Core release with pending-receive support "
+                    + "(not in official Core 0.8.1). Payments sent to this account stay pending, "
+                    + "are not part of its balance and are not spendable until then."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
             }
 
             // Private accounts: receive keys for other users' wallets.

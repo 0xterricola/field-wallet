@@ -2897,6 +2897,118 @@ Item {
             }
         }
 
+        // Send design contract: independent privacy and destination; the
+        // eight route titles; the owned picker excludes the source and the
+        // wrong privacy; Another wallet refuses one of the wallet's own
+        // accounts; a route change clears the destination; review offers Save
+        // for later, Cancel request and "Confirm <route>"; Requests lists
+        // saved requests without compose.
+        function test_sendDesignContractRoutesPickerAndReviewActions() {
+            var original = fakeBackend.accountsJson
+            var originalPending = fakeBackend.sendPendingTransactionsJson
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: "aaaaaaaaaaaaaaaa", accountKind: "public"},
+                {accountId: "bb".repeat(32), accountKind: "public", name: "Savings"},
+                {accountId: "cc".repeat(32), accountKind: "private", name: "Vault"},
+                {accountId: "ee".repeat(32), accountKind: "private"}])
+            fakeBackend.walletForeignPrivateSendAvailable = true
+            fakeBackend.walletForeignDeshieldingAvailable = true
+            var send = findChild(view, "sendDialog")
+            try {
+                var titles = {}
+                for (var source of ["public", "private"]) {
+                    send.accountId = source === "public" ? "aaaaaaaaaaaaaaaa" : "cc".repeat(32)
+                    send.accountKind = source
+                    send.open()
+                    tryCompare(send, "opened", true)
+                    for (var privacy of ["public", "private"])
+                        for (var owner of ["mine", "other"]) {
+                            send.setRecipientChoice(privacy, owner)
+                            titles[source + ">" + privacy + ">" + owner] = send.routeTitle
+                        }
+                    send.close()
+                    tryCompare(send, "opened", false)
+                }
+                compare(titles["public>public>mine"], "Move publicly")
+                compare(titles["public>public>other"], "Public send")
+                compare(titles["public>private>mine"], "Shield")
+                compare(titles["public>private>other"], "Private payment")
+                compare(titles["private>private>mine"], "Private transfer")
+                compare(titles["private>private>other"], "Private payment")
+                compare(titles["private>public>mine"], "Deshield")
+                compare(titles["private>public>other"], "Deshield to public")
+
+                // Picker: Shield from the public source lists private accounts only.
+                send.accountId = "aaaaaaaaaaaaaaaa"
+                send.accountKind = "public"
+                send.open()
+                tryCompare(send, "opened", true)
+                send.setRecipientChoice("private", "mine")
+                compare(send.eligibleOwnedAccounts.map(function(a) { return a.accountId }),
+                        ["cc".repeat(32), "ee".repeat(32)])
+                verify(!findChild(view, "sendRecipientField").visible)
+                send.setRecipientChoice("public", "mine")
+                compare(send.eligibleOwnedAccounts.map(function(a) { return a.accountId }),
+                        ["bb".repeat(32)])   // never the source itself
+
+                // Another wallet: one of the wallet's own accounts is refused.
+                send.setRecipientChoice("public", "other")
+                var field = findChild(view, "sendRecipientField")
+                verify(field.visible)
+                field.text = "bb".repeat(32)
+                tryVerify(function() { return send.destinationMismatch === "This is one of your accounts. Choose My account." })
+                verify(!findChild(view, "sendPrepareButton").enabled)
+                // A route change clears the destination.
+                send.setRecipientChoice("private", "other")
+                compare(field.text, "")
+                compare(findChild(view, "sendRecipientKeysField").text, "")
+                send.close()
+                tryCompare(send, "opened", false)
+                compare(send.recipientPrivacy, "public")
+                compare(send.recipientOwner, "other")
+
+                // Review: title, Save for later, Cancel request, Confirm <route>.
+                var reviewed = openReviewedSend("public")
+                compare(findChild(view, "sendHeader").title, "Review · Public send")
+                compare(findChild(view, "sendCloseButton").text, "Save for later")
+                verify(findChild(view, "sendCancelRequestButton").visible)
+                compare(findChild(view, "sendConfirmButton").text,
+                        view.submissionEnabled ? "Confirm public send" : "Submission not enabled")
+                reviewed.close()
+                tryCompare(reviewed, "opened", false)
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+
+                // Requests: saved requests, no compose.
+                fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
+                fakeBackend.approvalTransactionsJson = "[]"
+                view.openedProviderApprovalKey = ""
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
+                    kind: "public_native_transfer", accountId: "aaaaaaaaaaaaaaaa",
+                    destinationAccountId: sendRecipientId,
+                    amountLe16Hex: "00010000000000000000000000000000",
+                    signingSource: "software", status: "pending", routeMismatch: false}])
+                tryVerify(function() { return view.savedWalletRequestCount === 1 })
+                var requests = findChild(view, "pendingProviderApprovalButton")
+                tryVerify(function() { return requests.enabled })
+                mouseClick(requests)
+                tryCompare(send, "opened", true)
+                verify(send.requestsMode)
+                compare(findChild(view, "sendHeader").title, "Requests")
+                verify(findChild(view, "sendSavedRequests").visible)
+                verify(!findChild(view, "sendCompose").visible)
+                send.close()
+                tryCompare(send, "opened", false)
+                verify(!send.requestsMode)
+            } finally {
+                fakeBackend.accountsJson = original
+                fakeBackend.sendPendingTransactionsJson = originalPending
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.walletForeignDeshieldingAvailable = false
+                if (send.opened) send.close()
+            }
+        }
+
         // CK4: an app's proposal to another user's private account is
         // reviewed in Send with exactly the public receive keys it proposed;
         // the keys are fixed, the recipient selector is hidden, and Continue
@@ -3383,14 +3495,22 @@ Item {
                 // Public/Private selector, shown only while the route is open.
                 compare(findChild(view, "sendForeignKeysToggle"), null)
                 verify(findChild(view, "sendRecipientHeader").visible)
-                verify(!selector.visible)
-                fakeBackend.walletForeignPrivateSendAvailable = true
                 tryCompare(selector, "visible", true)
+                // Design contract: privacy and destination are chosen
+                // independently; with the route closed, Private + Another
+                // wallet is refused with a specific message, never hidden or
+                // reclassified.
+                privateKind.clicked()
+                compare(send.recipientOwner, "other")
+                tryVerify(function() { return send.destinationMismatch.indexOf("not available") >= 0 })
+                verify(findChild(view, "sendDestinationMismatch").visible)
+                publicKind.clicked()
+                fakeBackend.walletForeignPrivateSendAvailable = true
                 verify(selector.height <= 32)
-                verify(publicKind.selected && !privateKind.selected)
+                verify(publicKind.chosen && !privateKind.chosen)
                 privateKind.clicked()
                 verify(send.foreignKeysMode)
-                verify(privateKind.selected && !publicKind.selected)
+                verify(privateKind.chosen && !publicKind.chosen)
                 var keysField = findChild(view, "sendRecipientKeysField")
                 verify(!findChild(view, "sendRecipientField").visible)
                 // A clear bordered field, explained as public receive keys only.
@@ -3661,6 +3781,7 @@ Item {
             var send = findChild(view, "sendDialog")
             send.accountId = "aaaaaaaaaaaaaaaa"
             send.accountKind = "private"
+            send.requestsMode = true   // saved requests live in Requests
             send.open()
             try {
                 fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
@@ -4085,11 +4206,11 @@ Item {
             compare(summary.text.split("limit").length - 1, 3)
             verify(summary.text.indexOf("high") < 0)
             // Closing the review is not cancelling the request.
-            compare(findChild(view, "sendCloseButton").text, "Close · request stays pending")
+            compare(findChild(view, "sendCloseButton").text, "Save for later")
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
             var confirm = findChild(view, "sendConfirmButton")
-            compare(confirm.text, "Confirm and send")
+            compare(confirm.text, "Confirm public send")
             verify(confirm.enabled)
             clickSendAction(confirm)
             compare(fakeBackend.walletExecutes, 1)
@@ -5276,6 +5397,7 @@ Item {
             var send = findChild(view, "sendDialog")
             send.accountId = "aaaaaaaaaaaaaaaa"
             send.accountKind = "public"
+            send.requestsMode = true   // saved requests live in Requests
             send.open()
             tryCompare(send, "opened", true)
             // Repeater delegates are reached through the repeater.
@@ -5415,6 +5537,7 @@ Item {
             var send = findChild(view, "sendDialog")
             send.accountId = "aaaaaaaaaaaaaaaa"
             send.accountKind = "public"
+            send.requestsMode = true   // saved requests live in Requests
             send.open()
             var repeater = findChild(view, "recoveredPendingRepeater")
             tryVerify(function() { return repeater.count === 1 })

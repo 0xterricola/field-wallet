@@ -9,7 +9,7 @@
 
 <p align="center">
   A self-custodial wallet for Logos Execution Zones (LEZ), with public and
-  private accounts and a Wallet Provider SDK in development.
+  private accounts, a wallet CLI and a Wallet Provider SDK.
 </p>
 
 <p align="center">
@@ -77,12 +77,15 @@ detail: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
 | Wallets, recovery, accounts, zone binding, balances | Yes | Yes | Validated live earlier (Previews 3-4); re-check in Basecamp |
 | Public Send (unsigned review at your maximum fee, guarded submission) | Yes | Yes | A live testnet send with official Core |
 | Shielding, owned private-to-private transfer, deshielding | Yes | Yes | A live send with this code on official Core |
+| Sending to another wallet's private account (public receive keys) | This branch | Yes | Disposable-chain run (`scripts/e2e/field-devnet-all-routes.py`); receiving needs LEZ module PR #101 |
+| One Send design (Public/Private × My account/Another wallet, named routes, Requests) | This branch | Yes (QML) | Basecamp review |
+| App proposals on all seven native routes, separate private-account approval, Review in Send | This branch | Yes (Core, backend, QML, SDK, CLI) | An app in Basecamp |
 | Activity, unknown-outcome handling, Requests | Yes | Yes | Live network drops with sending enabled |
 | Network Activity (read-only history) | Yes | Yes | Refresh needs block discovery, which official Core 0.8.1 does not expose |
 | Provider SDK and scoped app permissions | Yes | Yes, incl. the SDK against Field's generated bindings | An app in Basecamp |
 | Testimonial app: connect, account choice, review | Yes (publication disabled) | Yes | Publication needs a Core release that can submit it |
 | Connected Apps: list and disconnect app grants (wallet menu) | This branch | Yes | Basecamp |
-| CLI and loopback devnet demo | Yes (macOS packages) | Offline | A run against a real disposable sequencer |
+| CLI (reviewed sends on every route) and loopback devnet demo | Yes (macOS packages) | Yes, offline | A run against a real disposable sequencer (automatic Linux CI job added, not yet run) |
 | Release packages and catalog preparation | Yes | Packages built and checked on macOS | Signing, catalog publication, a fresh Basecamp install |
 | Fungible tokens: discovery and balances in Assets | This branch (read-only) | Yes | A verified token program on the zone; sends stay disabled ([docs/TOKENS.md](docs/TOKENS.md)) |
 | Dec 20 candidate interface: onboarding, unified dashboard, wallet menu, startup reveal, original icon | This branch | Yes | Basecamp review |
@@ -99,7 +102,7 @@ detail: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
 | **Fee review** | Prepare a transfer and review its fee with a dry run that broadcasts nothing. |
 | **Activity** | Requests persist across restarts. Uncertain outcomes are marked "do not resend" and are never retried. |
 | **Privacy screen** | Hide the interface with the privacy toggle or **Cmd+L / Ctrl+L**. This is a visual screen; it does not lock or encrypt the wallet. |
-| **Provider infrastructure** | Backend only: Logos modules can request separate, wallet-scoped capabilities (account identity, balance, transfer proposals) that are granted and revoked through the wallet, covered by unit tests. Not yet a packaged SDK, not validated with a live dApp, and without a finished approval interface; execution is disabled with submission. |
+| **Provider SDK and app approvals** | Apps use the C++ SDK (`sdk/cpp`, [worked examples](sdk/cpp/README.md)) to request least-privilege, wallet- and zone-bound scopes, ask separately for one private account, and propose transfers on every native route or program calls. You approve in **Connected apps**, review each proposal in Send and approve once; apps never sign or submit. Not yet validated with a live third-party app. |
 
 Feature-by-feature status, including what is validated live and what is
 covered by tests only: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
@@ -191,8 +194,11 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
 - **Keycard is unavailable.** The previous integration has to be adapted to
   LEZ v0.4 key rotation and the current upstream wallet interfaces, which
   expose no Keycard entry points ([review](docs/KEYCARD_V04_REVIEW.md)).
-- **Not yet implemented:** fungible-token support. Testimonial publication
-  stays disabled on official Core 0.8.1.
+- **Read-only tokens:** token holdings and a transfer preview; token writes
+  and Testimonial publication stay disabled on official Core 0.8.1
+  (actor authorization `c4a403de` is not in 0.8.1).
+- **Receiving a private payment from another wallet** needs the pending-message
+  calls of LEZ module PR #101, which official Core 0.8.1 does not have.
 - **Basecamp:** Field runs in Basecamp 0.4.0, validated in disposable
   profiles from locally built packages; it is not yet installable from a
   module catalog, and Basecamp shares the LEZ wallet session between apps
@@ -224,10 +230,12 @@ field_wallet — wallet lifecycle, accounts, zone binding, permissions,
         ^                                      |
         | authenticated provider calls         | LEZ module calls
         |                                      v
-Third-party Logos modules                   lez_core 0.8.0
+Third-party Logos modules (Field SDK)       lez_core 0.8.1
                                                |
                                       LEZ v0.4.1 testnet sequencer
 ```
+
+`field-wallet-cli` runs the same `field_wallet` Core headlessly (`docs/CLI.md`).
 
 - `field_wallet` (core module, `mkLogosModule`) depends on `lez_core` and
   delegates wallet storage, accounts, balances and transfers to it. Field does

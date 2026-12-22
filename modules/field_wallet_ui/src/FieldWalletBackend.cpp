@@ -6163,6 +6163,17 @@ void FieldWalletBackend::preflightTokenTransfer(
             verified.insert("state", "verified");
             verified.insert("previewSupported", false);
             verified.insert("executionSupported", false);
+            // The readable effect (asset, amount, recipient, verified
+            // program), passed on only when it names exactly these terms and
+            // never claims a write is available.
+            const QJsonObject effect = result.value("effectPreview").toObject();
+            if (!effect.isEmpty() &&
+                effect.value("writeAvailable") == QJsonValue(false) &&
+                effect.value("programId") == identity.value("programId") &&
+                effect.value("recipient") == identity.value("destinationAccountId") &&
+                effect.value("asset").toObject().value("definitionId") == identity.value("definitionId") &&
+                effect.value("summary").isString() && effect.value("summary").toString().size() <= 400)
+                verified.insert("effectPreview", effect);
 
             publish(verified);
         },

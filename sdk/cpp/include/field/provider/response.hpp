@@ -203,6 +203,8 @@ decodeCapabilitySet(const Json& value)
             result.push_back(Capability::TransactionPropose);
         else if (name == "public_program.propose")
             result.push_back(Capability::PublicProgramPropose);
+        else if (name == "account.private.access")
+            result.push_back(Capability::PrivateAccountAccess);
         else
             return std::nullopt;
     }
