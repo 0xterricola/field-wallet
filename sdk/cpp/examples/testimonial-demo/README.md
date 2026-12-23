@@ -19,10 +19,11 @@ Flow:
    instruction in the app (`src/testimonial_encoding.hpp`) and calls
    `provider_propose_program_call` with the testnet zone, the Testimonial
    program ID and those bytes. Stage: `awaiting_approval`.
-5. Field presents the app origin, source-verification result and the raw
-   instruction; its `testimonial_v1_reference` review adapter, bound to this
-   zone and program, decodes the exact post and username for the reviewer.
-   Bytes that do not decode are shown raw, never guessed. Publish remains disabled on stock
+5. Field presents the app origin, registry status and exact raw instruction.
+   No application-specific decoding is embedded in Field; the existing program
+   uses a historical custom wire format. The registry-compatible replacement is
+   [Testimonial v2](../../../../programs/testimonial-v2/README.md), built locally
+   but not yet deployed or bound to this app. Publish remains disabled on stock
    Core 0.8.1; this route does not estimate or approve a fee. The disposable
    proof used the exact upstream
    authorization correction `c4a403de` on pinned LEZ `3478211`; that local

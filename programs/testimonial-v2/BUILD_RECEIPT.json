@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-23",
+  "status": "local_build_succeeded_not_deployed",
+  "source": {
+    "Cargo.toml": "3eb1eb0b7c246423be03eca79d112779e8af5256bec4a1f174b625ab47bbc555",
+    "Cargo.lock": "7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575",
+    "field_testimonial_v2.rs": "eb10551b7a50d4cbe9cd3a1f588213f8dc16f50f0527b7347c24c1bb32bc99d9",
+    "protocol.rs": "2a1de661feac79d116896f82a8e7f42a3c8f4fcbf9ca807d48cb3762f5464ce4",
+    "idl.json": "fda73cb6572bf6f555c3678c4eac076528a011d5a5a94865d0f06a8410338a5b"
+  },
+  "build": {
+    "tool": "cargo-risczero 3.1.0",
+    "baseImage": "risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468",
+    "actualLocalImage": "risczero/risc0-guest-builder:r0.1.97.0-field-git",
+    "actualLocalImageId": "sha256:73cdefe78bb483a0868d54139db31153f89d4483e55b970123740a5127b70256",
+    "platform": "linux/amd64",
+    "hostTranslation": "Apple Rosetta via Colima VZ",
+    "cargoConfig": "\n\n[net]\ngit-fetch-with-cli = true\n\n[build]\njobs = 2\n\n[env]\nGIT_CONFIG_COUNT = \"3\"\nGIT_CONFIG_KEY_0 = \"pack.threads\"\nGIT_CONFIG_VALUE_0 = \"1\"\nGIT_CONFIG_KEY_1 = \"core.deltaBaseCacheLimit\"\nGIT_CONFIG_VALUE_1 = \"64m\"\nGIT_CONFIG_KEY_2 = \"gc.auto\"\nGIT_CONFIG_VALUE_2 = \"0\"\n",
+    "command": "RISC0_DOCKER_CONTAINER_TAG=r0.1.97.0-field-git cargo risczero build --manifest-path Cargo.toml",
+    "canonicalRegistryBuilderReproductionVerified": false
+  },
+  "imageId": "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5",
+  "artifacts": {
+    "Cargo.lock": {
+      "sha256": "7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575",
+      "bytes": 58563
+    },
+    "field_testimonial_v2.bin": {
+      "sha256": "b38fda4d175a392c9cec5295488c51732d853694a67b1576fb3451f15c977030",
+      "bytes": 330224
+    },
+    "field_testimonial_v2.kernel.elf": {
+      "sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+      "bytes": 32392
+    },
+    "field_testimonial_v2.user.elf": {
+      "sha256": "5875b985633c62ee8b9eb3fbeb51459e6e02323fece818c5929a7fd38813245a",
+      "bytes": 297800
+    }
+  },
+  "deployment": null,
+  "registration": null
+}
