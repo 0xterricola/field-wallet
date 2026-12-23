@@ -12,7 +12,9 @@ fresh owner-only folder. Nothing touches a shared network, a personal wallet,
 Basecamp or the public testnet.
 
 Routes (Field accounts P1, P2 public; Q1, Q2 private; recipient F_pub public,
-F_priv private by receive keys):
+F_priv private by receive keys). P1 (genesis-funded) funds the private senders:
+R2 credits Q1 and a funding shield F2 credits Q2, each with the routes' amounts
+plus a full private reserve budget per route (PRIVATE_RESERVE_BUDGET):
   R1 public -> public                P1 -> P2
   R2 public -> owned private         P1 -> Q1
   R3 owned private -> owned private  Q1 -> Q2
@@ -60,7 +62,31 @@ lifecycle = load("fdl", HERE / "field-devnet-lifecycle.py")
 fl, fx = lifecycle.fl, lifecycle.fx
 demo = load("demo", HERE.parent / "demo" / "cli-devnet-demo.py")
 
-AMOUNTS = {"R1": 4000, "R2": 9000, "R3": 1500, "R4": 700, "R5": 600, "R6": 1100, "R7": 800}
+AMOUNTS = {"R1": 4000, "R3": 1500, "R4": 700, "R5": 600, "R6": 1100, "R7": 800}
+
+# Private senders pay their own fee from a reviewed reserve. LEZ re-prices it
+# at submission; any surplus is not counted on as spendable here (on official
+# Core 0.8.1 it may come back as a private pending credit Field cannot
+# receive), so every private-sender route is funded for its amount plus a full
+# reserve budget. Observed on the disposable LEZ 3478211 chain: 5,170,328 for
+# R3; the budget leaves about 10x headroom. A review whose reserve exceeds the
+# budget stops the run (the funding plan below would no longer hold) instead
+# of failing later with insufficient_balance_for_fee.
+PRIVATE_RESERVE_BUDGET = 50_000_000
+# Which owned private account sends which routes.
+PRIVATE_SENDER_ROUTES = {"Q1": ("R3", "R4", "R5"), "Q2": ("R7",)}
+
+
+def private_funding(sender):
+    """Base units an owned private sender needs for all its routes."""
+    return sum(AMOUNTS[r] + PRIVATE_RESERVE_BUDGET for r in PRIVATE_SENDER_ROUTES[sender])
+
+
+# R2 (public -> owned private, Q1) is Q1's funding; Q2 gets its own shielded
+# funding step (F2) before R7. P1, the genesis-funded public account, pays
+# both and all public fees.
+AMOUNTS["R2"] = private_funding("Q1")
+AMOUNTS["F2"] = private_funding("Q2")
 
 
 class FieldCli:
@@ -113,6 +139,8 @@ def hexid(mention):
 
 
 def run_routes(field, state):
+    # Funding follows the reserve budget in force for this run.
+    amounts = dict(AMOUNTS, R2=private_funding("Q1"), F2=private_funding("Q2"))
     receipt = []
     recipient = lifecycle.recipient_wallet(state)
     keys_file = Path(state["work"]) / "recipient-receive-keys.txt"
@@ -128,9 +156,17 @@ def run_routes(field, state):
         before_sender = field.balance(sender)
         before_credit = credit()
         code, review = field("send", "--from", sender, *args, "--amount", str(amount), *(approve_extra or []))
+        if review.get("error") == "insufficient_balance_for_fee" or review.get("code") == "insufficient_balance_for_fee":
+            raise fl.Stop(f"{name}: harness funding insufficient: sender balance {before_sender}, "
+                          f"amount {amount}; fund it for amount + reviewed fee")
         fl.require(review.get("error") == "approval_required", f"{name}: review refused: {review.get('error')} {review.get('code')}")
         request = review["requestId"]
         charge = review["feeReview"]["maxCharge"] if "feeReview" in review else None
+        if flag == "--accept-reserve":
+            fl.require(charge is not None and int(charge) <= PRIVATE_RESERVE_BUDGET,
+                       f"{name}: reviewed reserve {charge} exceeds the harness budget {PRIVATE_RESERVE_BUDGET}")
+            fl.require(before_sender >= amount + int(charge),
+                       f"{name}: harness funding insufficient: balance {before_sender} < amount {amount} + reserve {charge}")
         if flag == "--accept-max-charge" and approve_extra:
             charge = approve_extra[1]
         code, sent = field("approve", request, flag, str(charge))
@@ -155,38 +191,45 @@ def run_routes(field, state):
                 "duplicateApprovalRefused": True, "before": before_credit}
 
     # R1 public -> public (Public Send at a user maximum)
-    r = field_side("R1 public->public", p1, ["--to", p2], AMOUNTS["R1"], "--accept-max-charge",
+    r = field_side("R1 public->public", p1, ["--to", p2], amounts["R1"], "--accept-max-charge",
                    lambda: field.balance(p2), approve_extra=["--max-fee", "5000"])
     after = field.balance(p2)
-    fl.require(after - r["before"] == AMOUNTS["R1"], "R1: recipient credit is not exact")
+    fl.require(after - r["before"] == amounts["R1"], "R1: recipient credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"]))
 
     # R2 public -> owned private (shielding)
-    r = field_side("R2 public->owned-private", p1, ["--to", q1], AMOUNTS["R2"], "--accept-max-charge",
+    r = field_side("R2 public->owned-private", p1, ["--to", q1], amounts["R2"], "--accept-max-charge",
                    lambda: field.balance(q1))
     after = field.balance(q1)
-    fl.require(after - r["before"] == AMOUNTS["R2"], "R2: credit is not exact")
+    fl.require(after - r["before"] == amounts["R2"], "R2: credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"]))
 
+    # F2 funding: public -> owned private Q2 (a shielding with the same checks)
+    r = field_side("F2 public->owned-private (funding Q2)", p1, ["--to", q2], amounts["F2"],
+                   "--accept-max-charge", lambda: field.balance(q2))
+    after = field.balance(q2)
+    fl.require(after - r["before"] == amounts["F2"], "F2: credit is not exact")
+    receipt.append(dict(r, recipientCredit=after - r["before"], funding=True))
+
     # R3 owned private -> owned private
-    r = field_side("R3 private->owned-private", q1, ["--to", q2], AMOUNTS["R3"], "--accept-reserve",
+    r = field_side("R3 private->owned-private", q1, ["--to", q2], amounts["R3"], "--accept-reserve",
                    lambda: field.balance(q2))
     after = field.balance(q2)
-    fl.require(after - r["before"] == AMOUNTS["R3"], "R3: credit is not exact")
+    fl.require(after - r["before"] == amounts["R3"], "R3: credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"]))
 
     # R4 owned private -> owned public (P2 is admitted by R1)
-    r = field_side("R4 private->owned-public", q1, ["--to", p2], AMOUNTS["R4"], "--accept-reserve",
+    r = field_side("R4 private->owned-public", q1, ["--to", p2], amounts["R4"], "--accept-reserve",
                    lambda: field.balance(p2))
     after = field.balance(p2)
-    fl.require(after - r["before"] == AMOUNTS["R4"], "R4: credit is not exact")
+    fl.require(after - r["before"] == amounts["R4"], "R4: credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"]))
 
     # R5 owned private -> another user's admitted public account
-    r = field_side("R5 private->foreign-public", q1, ["--to", hexid(f_pub)], AMOUNTS["R5"],
+    r = field_side("R5 private->foreign-public", q1, ["--to", hexid(f_pub)], amounts["R5"],
                    "--accept-reserve", lambda: recipient.balance(f_pub))
     after = recipient.balance(f_pub)
-    fl.require(after - r["before"] == AMOUNTS["R5"], "R5: credit is not exact")
+    fl.require(after - r["before"] == amounts["R5"], "R5: credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"], recipientAction="none"))
 
     # Adversarial: incomplete keys are refused before anything is prepared.
@@ -201,7 +244,7 @@ def run_routes(field, state):
     credited = {"total": recipient.balance(state["recipientPrivate"])}
     for name, sender, flag in (("R6 public->foreign-private", p1, "--accept-max-charge"),
                                ("R7 private->foreign-private", q2, "--accept-reserve")):
-        amount = AMOUNTS[name.split()[0]]
+        amount = amounts[name.split()[0]]
         r = field_side(name, sender, ["--to-keys", str(keys_file)], amount, flag,
                        lambda: recipient.balance(state["recipientPrivate"]))
         positions = recipient.pending()

@@ -49,6 +49,13 @@ python3 scripts/e2e/field-devnet-all-routes.py \
   --lez-checkout <clean LEZ at 3478211> --cli-devnet-all-routes <out path>
 ```
 
+Funding: the genesis-funded public account P1 pays every public fee and funds the private
+senders: R2 credits Q1 and a funding shield (F2) credits Q2. Each gets its routes' amounts plus
+a full private reserve budget per route (`PRIVATE_RESERVE_BUDGET`, 50,000,000; R3's reviewed
+reserve was 5,170,328). A surplus is never counted on. A review whose reserve exceeds the budget
+stops the run before anything is approved. An earlier run stopped at R3 with
+`insufficient_balance_for_fee`, because Q1 held only R2's 9,000.
+
 The script provisions a disposable chain and a fixture with Field accounts P1
 and P2 (public) and Q1 and Q2 (private). Accounts are created with the official
 LEZ CLI before Field opens the wallet. The recipient's LEZ CLI wallet holds

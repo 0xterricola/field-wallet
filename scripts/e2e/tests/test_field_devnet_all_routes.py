@@ -2,7 +2,10 @@
 
 Mock evidence only: no CLI, wallet, chain or network. It proves the harness
 fails on a duplicate submission, an inexact credit, a credit before receipt,
-a debit beyond the approved fee, and accepted incomplete keys.
+a debit beyond the approved fee, and accepted incomplete keys; and that its
+funding plan carries every private sender through R7 when each private route
+costs a full reserve (the simulated ledger refuses a review the sender cannot
+pay, as LEZ does with insufficient_balance_for_fee).
 
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/e2e/tests -v
 """
@@ -30,12 +33,17 @@ def b58(byte):
 
 
 P1, P2, Q1, Q2, FPUB = (b58(b) for b in (1, 2, 3, 4, 5))
+OBSERVED_RESERVE = 5_170_328   # R3's reviewed reserve on the disposable LEZ 3478211 chain
 HEX = {m: allroutes.lifecycle.b58_hex(m) for m in (P1, P2, Q1, Q2, FPUB)}
 
 
 class Ledger:
     def __init__(self, faults=()):
-        self.bal = {HEX[P1]: 10**6, HEX[P2]: 0, HEX[Q1]: 0, HEX[Q2]: 0, HEX[FPUB]: 5000}
+        # P1 as LEZ's genesis-funded test account; the private senders start empty.
+        self.bal = {HEX[P1]: 10**13, HEX[P2]: 0, HEX[Q1]: 0, HEX[Q2]: 0, HEX[FPUB]: 5000}
+        self.reserve = OBSERVED_RESERVE
+        self.public_fee = 50
+        self.min_balance = {}   # lowest balance each private sender reached
         self.priv = 0
         self.pending = []
         self.requests = {}
@@ -64,12 +72,17 @@ class FakeField:
                 dest = "keys"
             else:
                 dest = args[4]
+            private = sender in (HEX[Q1], HEX[Q2])
+            fee = l.reserve if private else l.public_fee
+            # LEZ refuses a review the sender cannot pay.
+            if l.bal[sender] < amount + fee:
+                return 2, {"ok": False, "error": "insufficient_balance_for_fee"}
             rid = str(l.next)
             l.next += 1
-            fee = 50
             l.requests[rid] = (sender, dest, amount, fee)
             return 2, {"ok": False, "error": "approval_required", "requestId": rid,
-                       "feeReview": {"maxCharge": "5000" if "--max-fee" in args else "100"}}
+                       "feeReview": {"maxCharge": str(fee) if private
+                                     else ("5000" if "--max-fee" in args else "100")}}
         if cmd == "approve":
             rid = args[1]
             if rid in l.attempted and "double_submit" not in l.faults:
@@ -78,7 +91,10 @@ class FakeField:
             sender, dest, amount, fee = l.requests[rid]
             if "overcharge" in l.faults:
                 fee = 10**5
+            # Worst case: the whole reserve is spent (no surplus comes back).
             l.bal[sender] -= amount + fee
+            if sender in (HEX[Q1], HEX[Q2]):
+                l.min_balance[sender] = min(l.min_balance.get(sender, l.bal[sender]), l.bal[sender])
             if dest == "keys":
                 l.pending.append(amount)
                 if "early_credit" in l.faults:
@@ -114,8 +130,12 @@ class FakeRecipient:
         raise AssertionError(args)
 
 
-def run(faults=()):
+def run(faults=(), reserve=None, ledger_out=None):
     ledger = Ledger(faults)
+    if reserve is not None:
+        ledger.reserve = reserve
+    if ledger_out is not None:
+        ledger_out.append(ledger)
     work = tempfile.mkdtemp()
     (Path(work) / "recipient-receive-keys.txt").write_text("k\n")
     (Path(work) / "recipient-incomplete-keys.txt").write_text("k\n")
@@ -130,11 +150,46 @@ class Harness(unittest.TestCase):
     def test_all_seven_routes_and_the_adversarial_case_pass(self):
         receipt = run()
         names = [r["route"].split()[0] for r in receipt]
-        self.assertEqual(names, ["R1", "R2", "R3", "R4", "R5", "adversarial:", "R6", "R7"])
+        self.assertEqual(names, ["R1", "R2", "F2", "R3", "R4", "R5", "adversarial:", "R6", "R7"])
         for r in receipt:
             if "amount" in r:
                 self.assertEqual(r["recipientCredit"], r["amount"])
                 self.assertTrue(r["duplicateApprovalRefused"])
+
+    def test_every_private_sender_is_funded_through_r7(self):
+        ledgers = []
+        receipt = run(ledger_out=ledgers)
+        ledger = ledgers[0]
+        # Q1 (R3, R4, R5) and Q2 (R7) never went negative with full reserves.
+        self.assertGreaterEqual(ledger.min_balance[HEX[Q1]], 0)
+        self.assertGreaterEqual(ledger.min_balance[HEX[Q2]], 0)
+        by = {r["route"].split()[0]: r for r in receipt}
+        self.assertEqual(by["R2"]["amount"], allroutes.private_funding("Q1"))
+        self.assertTrue(by["F2"]["funding"])
+        self.assertEqual(by["F2"]["amount"], allroutes.private_funding("Q2"))
+        for name in ("R3", "R4", "R5", "R7"):
+            self.assertEqual(by[name]["feeKind"], "private")
+            self.assertEqual(by[name]["approvedFee"], OBSERVED_RESERVE)
+
+    def test_the_failed_run_is_reproduced_by_the_old_funding(self):
+        # The old plan credited Q1 with 9,000: R3's reserve alone was 5,170,328.
+        saved = allroutes.private_funding
+        allroutes.private_funding = lambda sender: 9000 if sender == "Q1" else 0
+        try:
+            with self.assertRaises(fl.Stop) as stop:
+                run()
+            self.assertIn("R3", str(stop.exception))
+            self.assertIn("funding insufficient", str(stop.exception))
+        finally:
+            allroutes.private_funding = saved
+
+    def test_a_reserve_beyond_the_budget_stops_before_submission(self):
+        ledgers = []
+        with self.assertRaises(fl.Stop) as stop:
+            run(reserve=allroutes.PRIVATE_RESERVE_BUDGET + 1, ledger_out=ledgers)
+        self.assertIn("exceeds the harness budget", str(stop.exception))
+        # Nothing was approved for the refused private route.
+        self.assertNotIn(HEX[Q1], ledgers[0].min_balance)
 
     def test_duplicate_submission_fails(self):
         with self.assertRaises(fl.Stop):
