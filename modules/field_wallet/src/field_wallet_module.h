@@ -200,7 +200,17 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
-    /// Adopt one pending app transfer proposal (public -> public) into a
+    /// Propose a native transfer to another user's private account by its
+    /// public receive keys (both keys; never a viewing secret), from a
+    /// granted public account, or from a private account the user approved
+    /// separately for this app. Queued for wallet review only.
+    std::string provider_propose_foreign_private_transfer(
+        const std::string& account_id,
+        const std::string& expected_zone,
+        const std::string& recipient_keys,
+        const std::string& amount_le16_hex);
+
+    /// Adopt one pending app transfer proposal (any supported native route) into a
     /// wallet-owned Public Send with exactly the terms the user reviewed.
     /// Trusted wallet UI only. The returned wallet request is reviewed and
     /// executed like any Send; the app's authority is checked again before
@@ -363,6 +373,11 @@ private:
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
     bool privateStateSynced();
     bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
+    std::string proposeAppTransfer(const char* op, field::TransactionRequestKind kind,
+        const std::string& account_id, const std::string& expected_zone,
+        const std::string& destination,
+        const std::optional<field::PrivateRecipientKeys>& keys,
+        const std::string& amount_le16_hex);
     // Retries the chain sync of a wallet marked sync-incomplete; clears the
     // marker only after sync, save and storage sync all succeed.
     bool retryIncompleteSync(const std::string& storage_path);

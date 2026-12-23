@@ -32,6 +32,8 @@ field::PermissionGrant stateTestGrant()
     grant.zone_id = std::string(64, 'a');
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
+    // CK4: a private grant needs its separate private-account approval.
+    grant.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     return grant;
 }

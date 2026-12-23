@@ -272,9 +272,13 @@ LOGOS_TEST(connection_scopes_are_wired_least_privilege_in_the_module)
     // Approval grants exactly what the reviewed request asked for, to one
     // wallet-owned software public account, in the reviewed wallet and zone.
     LOGOS_ASSERT_TRUE(approve.find("isTrustedApprovalCaller(logos::currentCaller())") != std::string::npos);
-    LOGOS_ASSERT_TRUE(approve.find("replaceConnection(request->caller_key, account_id,\n"
-                                   "            request->capabilities, context.wallet_scope, context.zone_id)") != std::string::npos);
-    LOGOS_ASSERT_TRUE(approve.find("account->account_kind != field::AccountKind::Public") != std::string::npos);
+    // A public connection replaces the app's grants with one public account;
+    // a private-access request (CK4) adds one private account, separately.
+    LOGOS_ASSERT_TRUE(approve.find("provider_state_.replaceConnection(request->caller_key, account_id,\n"
+                                   "              request->capabilities, context.wallet_scope, context.zone_id)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(approve.find("provider_state_.addPrivateAccess(request->caller_key, account_id,") != std::string::npos);
+    LOGOS_ASSERT_TRUE(approve.find("account->account_kind != wanted_kind") != std::string::npos);
+    LOGOS_ASSERT_TRUE(approve.find("? field::AccountKind::Private\n                                            : field::AccountKind::Public") != std::string::npos);
     // Balance reads need an explicit balance grant bound to the verified zone
     // of this wallet; there is no zone-less (legacy) fallback.
     LOGOS_ASSERT_TRUE(balance.find("field::Capability::AccountBalanceRead,\n        activeWalletScope(),\n        providerGrantZone())") != std::string::npos);

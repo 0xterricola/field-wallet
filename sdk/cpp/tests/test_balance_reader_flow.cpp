@@ -44,6 +44,7 @@ struct Wallet {
     std::string provider_propose_public_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
     std::string provider_propose_private_to_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
     std::string provider_propose_private_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
+    std::string provider_propose_foreign_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
 };
 struct Modules { Wallet field_wallet; };
 } // namespace

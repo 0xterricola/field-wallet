@@ -45,6 +45,8 @@ inline const char* capabilityName(Capability capability)
         return "transaction.propose";
     case Capability::PublicProgramPropose:
         return "public_program.propose";
+    case Capability::PrivateAccountAccess:
+        return "account.private.access";
     }
 
     return "";
@@ -62,6 +64,8 @@ inline std::optional<Capability> parseCapability(std::string_view value)
         return Capability::TransactionPropose;
     if (value == "public_program.propose")
         return Capability::PublicProgramPropose;
+    if (value == "account.private.access")
+        return Capability::PrivateAccountAccess;
 
     return std::nullopt;
 }

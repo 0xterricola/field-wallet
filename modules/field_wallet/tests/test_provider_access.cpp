@@ -184,6 +184,7 @@ LOGOS_TEST(provider_access_preserves_private_account_kind) {
     grant.zone_id = kZone;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
+    grant.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     LOGOS_ASSERT_TRUE(store.put(grant));
 

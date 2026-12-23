@@ -74,8 +74,12 @@ def recipient_wallet(state):
     return w
 
 
-def setup(args):
-    lez = args.lez_checkout.resolve()
+def provision(lez_checkout, port, field_private=0, field_extra_public=0):
+    """Build LEZ at the pin, start the disposable sequencer and provision the
+    Field fixture and the recipient's CLI wallet. Returns the state dict
+    (also written to WORK/state.json). Extra Field accounts are created with
+    the official LEZ CLI in the fixture wallet before Field ever opens it."""
+    lez = Path(lez_checkout).resolve()
     fl.require(fl.run(["git", "-C", str(lez), "rev-parse", "HEAD"]).stdout.strip() == fl.LEZ_PIN,
                "LEZ checkout is not at the pinned commit")
     fl.require(fl.run(["git", "-C", str(lez), "status", "--porcelain"]).stdout.strip() == "",
@@ -97,9 +101,9 @@ def setup(args):
             "--funding-public-key", fl.FUNDING_PUBLIC_KEY, "--create-channel"], env=env)
     log = open(work / "sequencer.log", "w")
     seq = subprocess.Popen([str(seq_bin), "start", str(seq_home),
-                            "--rpc-listen-address", f"127.0.0.1:{args.port}"],
+                            "--rpc-listen-address", f"127.0.0.1:{port}"],
                            env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    rpc = fx.loopback_rpc(args.port, timeout=5)
+    rpc = fx.loopback_rpc(port, timeout=5)
     for _ in range(150):
         try:
             if rpc("getBlock", [1]) is not None:
@@ -115,9 +119,10 @@ def setup(args):
              "zoneId": rpc("getZoneId", [])}
     fl.require(ident["zoneId"] == fx.derive_zone(ident["channelId"], ident["genesisHash"]),
                "zone does not match channel and genesis")
-    origin = f"http://127.0.0.1:{args.port}"
+    origin = f"http://127.0.0.1:{port}"
 
-    # Field's fixture: one public test account, a disposable password.
+    # Field's fixture: one funded public test account (and any extra
+    # accounts), a disposable password.
     lee = work / "lee"
     lee.mkdir(mode=0o700)
     cfg = json.loads((lez / "lez/wallet/configs/debug/wallet_config.json").read_text())
@@ -127,13 +132,22 @@ def setup(args):
     os.chmod(lee / "wallet_config.json", 0o600)
     import secrets
     password = secrets.token_hex(24)
+    lee_env = dict(env, LEE_WALLET_HOME_DIR=str(lee), LEE_WALLET_PASSWORD=password)
     out = fl.run([str(wallet_bin), "account", "import", "public", "--secret", fl.TEST_SECRETS[0]],
-                 env=dict(env, LEE_WALLET_HOME_DIR=str(lee), LEE_WALLET_PASSWORD=password)).stdout
+                 env=lee_env).stdout
     sender = fl.ACCOUNT.search(out)
     fl.require(sender and sender.group(1) == "Public", "fixture import failed")
+    field_accounts = {"public": [f"Public/{sender.group(2)}"], "private": []}
+    for kind, count in (("public", field_extra_public), ("private", field_private)):
+        for n in range(count):
+            made = fl.run([str(wallet_bin), "account", "new", kind, "--label", f"f{kind[1]}{n}"],
+                          env=lee_env).stdout
+            m = fl.ACCOUNT.search(made)
+            fl.require(m and m.group(1).lower() == kind, f"fixture {kind} account failed")
+            field_accounts[kind].append(f"{m.group(1)}/{m.group(2)}")
 
     # Recipient: LEZ CLI wallet with the second test account and a private account.
-    recipient = fl.Wallet(wallet_bin, work / "recipient", args.port)
+    recipient = fl.Wallet(wallet_bin, work / "recipient", port)
     foreign_public = recipient.import_public(fl.TEST_SECRETS[1])
     rp = recipient.new("private", "rp")
     keys = recipient("account", "show-keys", "--account-id", rp).stdout
@@ -160,17 +174,23 @@ def setup(args):
         "recipientId": b58_hex(foreign_public.split("/", 1)[1])}, indent=1).encode())
     fx.load_fixture(root)   # the same checks Field's devnet driver applies
 
-    state = {"port": args.port, "seqPid": seq.pid, "walletBin": str(wallet_bin),
+    state = {"work": str(work), "port": port, "seqPid": seq.pid, "walletBin": str(wallet_bin),
              "recipientHome": str(recipient.home), "recipientPrivate": rp,
              "foreignPublic": foreign_public, "fieldSender": f"Public/{sender.group(2)}",
-             "fixture": str(root), **ident}
+             "fieldAccounts": field_accounts, "fixture": str(root), "sequencer": origin, **ident}
     (work / "state.json").write_text(json.dumps(state, indent=1))
+    return state
+
+
+def setup(args):
+    state = provision(args.lez_checkout, args.port)
+    work, root, origin = Path(state["work"]), Path(state["fixture"]), state["sequencer"]
     print(json.dumps({
         "result": "ready", "work": str(work), "evidence": "disposable loopback chain, dev mode",
         "basecampEnvironment": {
             "FIELD_WALLET_DEVNET_SEQUENCER": origin,
-            "FIELD_WALLET_DEVNET_CHANNEL_ID": ident["channelId"],
-            "FIELD_WALLET_DEVNET_GENESIS_HASH": ident["genesisHash"],
+            "FIELD_WALLET_DEVNET_CHANNEL_ID": state["channelId"],
+            "FIELD_WALLET_DEVNET_GENESIS_HASH": state["genesisHash"],
             "FIELD_WALLET_V04_DISPOSABLE_ROOT": str(root),
             "RISC0_DEV_MODE": "1"},
         "fieldWallet": {"config": str(root / "config.json"), "storage": str(root / "storage.json"),
@@ -178,7 +198,7 @@ def setup(args):
         "fieldSenderPublic": state["fieldSender"],
         "recipientReceiveKeysFile": str(work / "recipient-receive-keys.txt"),
         "recipientIncompleteKeysFile": str(work / "recipient-incomplete-keys.txt"),
-        "foreignPublicRecipient": foreign_public}, indent=2))
+        "foreignPublicRecipient": state["foreignPublic"]}, indent=2))
     return 0
 
 

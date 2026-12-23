@@ -919,6 +919,114 @@ private slots:
         st.adoptionReply.clear();
     }
 
+    // CK4: an app's proposal of any supported native route is adopted with
+    // exactly its terms. A foreign private recipient arrives as the
+    // proposal's public receive keys; the core is asked to adopt (never the
+    // wallet's own prepare), and the prepared Send still reports pending
+    // recipient receipt.
+    void appProposalsOfEveryRouteAreAdoptedIntoTheReviewedSend() {
+        auto& st = account_test::state;
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""},
+            {"shieldingSubmissionEnabled", true},
+            {"foreignPrivateSendSubmissionEnabled", true},
+            {"foreignDeshieldingSubmissionEnabled", true}};
+        st.adoptions = 0;
+        st.adoptionReply.clear();
+        const QString npk(64, '4');
+        st.adoptionKind = "public_to_foreign_private_native_transfer";
+        st.statusExtra = QJsonObject{
+            {"recipientReceipt", QJsonObject{{"recipient", "foreign_private"},
+                {"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", false}}},
+            {"recipientKeysFingerprint", "0123456789abcdef"}};
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.refreshExecutionAvailability();
+        const int foreignBefore = st.foreignPrivatePrepares;
+        backend.adoptProviderTransfer("21", publicId, npk + "\n" + validVpkHex() + "\n", "1000");
+        QCOMPARE(st.adoptions, 1);
+        QCOMPARE(st.lastAdoptionSource, qulonglong(21));
+        QCOMPARE(st.foreignPrivatePrepares, foreignBefore);   // adoption, not a new prepare
+        QCOMPARE(st.sendRecipient, npk);
+        account_test::finishSendStatus();
+        auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
+        QCOMPARE(prepared.value("sourceRequestId").toString(), QString("21"));
+        QCOMPARE(prepared.value("recipientReceipt").toObject().value("receipt").toString(),
+                 QString("pending_recipient_receive"));
+
+        // Malformed keys from a proposal never reach the core.
+        FieldWalletBackend bad;
+        bad.refreshWallet();
+        bad.refreshExecutionAvailability();
+        const int adoptions = st.adoptions;
+        bad.adoptProviderTransfer("22", publicId, npk + "\n" + validVpkHex().left(10) + "\n", "1000");
+        QCOMPARE(st.adoptions, adoptions);
+        QVERIFY(!bad.sendRecipientKeysError().isEmpty());
+
+        // Shielding to an owned private account (approved for the app).
+        st.inventories[st.storage].append(account_test::account(QString(64, 'f'), "private"));
+        st.adoptionKind = "public_to_owned_private_native_transfer";
+        st.statusExtra = QJsonObject();
+        FieldWalletBackend shield;
+        shield.refreshWallet();
+        shield.refreshExecutionAvailability();
+        shield.adoptProviderTransfer("23", publicId, QString(64, 'f'), "1000");
+        account_test::finishSendStatus();
+        prepared = QJsonDocument::fromJson(shield.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(), QString("public_to_owned_private_native_transfer"));
+        QCOMPARE(prepared.value("sourceRequestId").toString(), QString("23"));
+
+        // Route refusals are named.
+        FieldWalletBackend refused;
+        refused.refreshWallet();
+        refused.refreshExecutionAvailability();
+        st.adoptionReply = account_test::encode({{"ok", false}, {"code", "private_sync_stale"}});
+        refused.adoptProviderTransfer("24", publicId, QString(64, 'd'), "1000");
+        QVERIFY(refused.sendError().contains("not synchronized"));
+        st.adoptionReply.clear();
+        st.adoptionKind.clear();
+        st.statusExtra = QJsonObject();
+        st.executionStatusOverride = QJsonValue();
+    }
+
+    // CK4 (CLI approve): a saved send to another user's private account can
+    // be resumed; it must still report pending recipient receipt and the
+    // recipient must not be one of this wallet's accounts.
+    void foreignPrivateRequestCanBeResumedOnlyWithPendingReceipt() {
+        auto& st = account_test::state;
+        const QString npk(64, '4');
+        const auto status = [&](const QString& receipt, const QString& recipient) {
+            return account_test::encode({{"ok", true}, {"requestId", 42},
+                {"kind", "public_to_foreign_private_native_transfer"},
+                {"accountId", publicId}, {"destinationAccountId", recipient},
+                {"amountLe16Hex", "e8030000000000000000000000000000"},
+                {"signingSource", "software"}, {"status", "pending"},
+                {"recipientReceipt", QJsonObject{{"receipt", receipt}}},
+                {"recipientKeysFingerprint", "0123456789abcdef"}});
+        };
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        st.sendStatusReply = status("pending_recipient_receive", npk);
+        backend.resumePendingWalletSend(42);
+        account_test::finishSendStatus();
+        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+        QCOMPARE(prepared.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
+        QCOMPARE(prepared.value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
+        QVERIFY(prepared.value("resumed").toBool());
+
+        for (const auto& [receipt, recipient] : {std::pair{QString("owned"), npk},
+                                                 std::pair{QString("pending_recipient_receive"), publicId}}) {
+            FieldWalletBackend refused;
+            refused.refreshWallet();
+            st.sendStatusReply = status(receipt, recipient);
+            refused.resumePendingWalletSend(42);
+            account_test::finishSendStatus();
+            QVERIFY(refused.sendPreparedJson().isEmpty());
+        }
+        st.sendStatusReply.clear();
+    }
+
     static QString validVpkHex() {
         QString hex;
         for (int i = 0; i < 384; ++i)

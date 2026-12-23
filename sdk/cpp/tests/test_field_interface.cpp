@@ -222,6 +222,23 @@ int main()
         {sdk::TransferRoute::PublicToPrivate, "provider_propose_public_to_private_transfer"},
         {sdk::TransferRoute::PrivateToPublic, "provider_propose_private_to_public_transfer"},
         {sdk::TransferRoute::PrivateToPrivate, "provider_propose_private_to_private_transfer"}};
+    // CK4: the foreign private routes reach Field's keys endpoint.
+    {
+        std::string vpk;
+        for (int i = 0; i < 384; ++i)
+            vpk += "011000";
+        vpk += std::string(64, 'a');
+        for (const auto route : {sdk::TransferRoute::PublicToForeignPrivate,
+                                 sdk::TransferRoute::PrivateToForeignPrivate}) {
+            recorder.replies["provider_propose_foreign_private_transfer"] =
+                json{{"ok", true}, {"requestId", 10}}.dump();
+            const auto proposal = client.requestTransfer({route, account, "", "1",
+                std::string(64, 'e'), sdk::RecipientKeys{std::string(64, '4'), vpk}});
+            check(std::holds_alternative<sdk::TransferProposal>(proposal) &&
+                  recorder.method == "provider_propose_foreign_private_transfer",
+                  "foreign private route reaches Field's keys endpoint");
+        }
+    }
     for (const auto& [route, method] : routes) {
         recorder.replies[method] = json{{"ok", true}, {"requestId", 9}}.dump();
         const auto proposal = client.requestTransfer({route, account, other, "1", std::string(64, 'e')});

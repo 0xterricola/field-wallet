@@ -34,3 +34,47 @@ The receipts keep three kinds of evidence apart:
 - the fact that proofs were skipped.
 
 Not yet verified: the `devnet-all-routes-lgx-portable` flake output builds, and Basecamp passes its environment to the Field module host.
+
+## Automated: every native route through the Field CLI (CK4)
+
+`scripts/e2e/field-devnet-all-routes.py` runs the whole lifecycle without
+Basecamp. Field is the sender, through the Field CLI built against the
+devnet-all-routes Core:
+
+```sh
+nix build "path:$PWD?dir=modules/field_wallet_ui#cli-devnet-all-routes" \
+  --override-input field_wallet "path:$PWD?dir=modules/field_wallet" \
+  --no-write-lock-file --no-update-lock-file --print-out-paths --no-link
+python3 scripts/e2e/field-devnet-all-routes.py \
+  --lez-checkout <clean LEZ at 3478211> --cli-devnet-all-routes <out path>
+```
+
+The script provisions a disposable chain and a fixture with Field accounts P1
+and P2 (public) and Q1 and Q2 (private). Accounts are created with the official
+LEZ CLI before Field opens the wallet. The recipient's LEZ CLI wallet holds
+F_pub and F_priv. The script then runs seven routes through Field: R1
+public→public, R2 public→own private, R3 own private→own private, R4 own
+private→own public, R5 own private→admitted foreign public, R6
+public→foreign private and R7 own private→foreign private.
+
+Each route goes through `send`, `approve` once, and `poll` until inclusion. The
+script then checks:
+
+- the recipient's credit equals the amount exactly;
+- the sender's debit is at least the amount, and at most the amount plus the
+  approved maximum (public fee) or the reviewed reserve (private fee);
+- a second `approve` is refused and nothing changes.
+
+For R6 and R7 it also checks:
+
+- one pending message arrives;
+- nothing is credited before the recipient's `pending receive`;
+- the credit is exact after receipt;
+- a second receive is refused.
+
+Incomplete keys must be refused before anything is prepared.
+
+The JSON receipt is labelled REAL EXECUTION (disposable loopback chain,
+RISC0_DEV_MODE, proofs skipped; not public testnet).
+`scripts/e2e/tests/test_field_devnet_all_routes.py` tests only the harness's own
+checks, against a simulated ledger. That is mock evidence.

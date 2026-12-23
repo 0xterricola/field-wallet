@@ -41,18 +41,19 @@ Field.
 | `getConnectionStatus` | `provider_get_connection_status` | Read-only. |
 | `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app in the verified zone. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
-| `requestTransfer` | `provider_propose_public_transfer` (and the three private routes) | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone). Public to public: the user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user sets the maximum fee and sees the maximum debit, and approves; Field signs and submits. The app never executes. The three private routes are proposal-only. |
+| `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
 | `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. Review only: execution is unavailable on official Core 0.8.1 (see below). |
 | `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
 | `requestCapability` | `provider_request_capability` | Retired. Field always answers `connection_required`; use `requestConnection`. |
 
 Capability names are `account.identity.read`, `account.balance.read`,
-`transaction.propose` and `public_program.propose`. A connection always
-carries the first, plus any of the other three. Every grant is bound to the
-wallet's verified zone; grants from older Field versions that had no zone are
-revoked when Field opens and never authorize anything. Connections are limited
-to public accounts. Apps can't disconnect themselves; the user disconnects them
+`transaction.propose`, `public_program.propose` and `account.private.access`.
+A public connection always carries the first, plus any of the next three, and
+is approved for one public account. Private accounts need a separate request
+([Private accounts](#private-accounts)). Every grant is bound to the wallet's
+verified zone; grants from older Field versions that had no zone are revoked
+when Field opens and never authorize anything. Apps can't disconnect themselves; the user disconnects them
 under **Connected apps** in Field, which also closes the app's pending
 proposals (a transfer already submitted is not undone).
 
@@ -90,12 +91,51 @@ auto ack = client.requestConnection({Capability::AccountIdentityRead,
 See [examples/balance-reader](examples/balance-reader/README.md) for a
 complete third-party module flow.
 
+## Native routes
+
+| `TransferRoute` | Recipient | Needs |
+| --- | --- | --- |
+| `PublicToPublic` | public account ID | `transaction.propose` on the public sender |
+| `PublicToPrivate` | one of the wallet's private accounts approved for the app | plus `account.private.access` on that recipient |
+| `PublicToForeignPrivate` | another user's `RecipientKeys` (public keys only) | `transaction.propose` on the public sender |
+| `PrivateToPrivate` | another of the wallet's private accounts approved for the app | `transaction.propose` + `account.private.access` on the private sender; `account.private.access` on the recipient |
+| `PrivateToPublic` | the wallet's own public account, or another user's public account that already exists on chain | `transaction.propose` + `account.private.access` on the private sender |
+| `PrivateToForeignPrivate` | another user's `RecipientKeys` | as `PrivateToPublic` |
+
+For the two foreign private routes set `recipient` to empty and
+`recipientKeys` to the recipient's nullifier public key (64 hex) and ML-KEM-768
+viewing public key (2368 hex); the SDK refuses incomplete or malformed keys
+locally (`invalid_recipient_keys`) and Field checks them again. Field never
+asks an app for, or gives it, a viewing secret. The recipient's wallet must
+receive a foreign private payment; `getTransactionStatus` reports the sender's
+side (submitted, included, unknown), never that the recipient received it.
+
+## Private accounts
+
+An app connected with a public account may ask separately for one private
+account:
+
+```cpp
+auto ack = client.requestConnection({Capability::AccountIdentityRead,
+                                     Capability::PrivateAccountAccess,
+                                     Capability::AccountBalanceRead,
+                                     Capability::TransactionPropose});
+```
+
+The user approves it in **Connected apps** for exactly one private account,
+with an explicit disclosure; the app's public connection is untouched.
+`getAccounts` then lists that private account, `getBalance` reads it only from
+synchronized private state (`private_sync_stale` otherwise), and transfer
+proposals from or to it become possible. It never combines with program
+proposals. Disconnecting, or approving a new public connection, revokes it.
+
 ## Execution boundary
 
-Native public transfers proposed by an app are sent only through Field's own
-reviewed Send, after the user's approval, and only while the app still holds
-its transfer grant for that account in the same wallet and zone (Field checks
-again just before submitting).
+Native transfers proposed by an app, on every route, are sent only through
+Field's own reviewed Send, after the user's approval, and only while the app
+still holds its grants for the accounts involved in the same wallet and zone
+(Field checks again just before submitting). An equivalent transfer that is
+executing, submitted with an unknown outcome or quarantined blocks adoption.
 
 Program calls stay review-only. The stock official Core 0.8.1 generic adapter
 does not preserve the explicit actor authorization these programs need. A

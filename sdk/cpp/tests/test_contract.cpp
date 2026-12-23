@@ -127,6 +127,62 @@ int main()
                                         sender, recipient, "1", zone})),
               "missing or noncanonical zone refused");
 
+    // CK4: foreign private routes name the recipient by its complete PUBLIC
+    // receive keys; every other route names an account and no keys.
+    std::string vpk;
+    for (int i = 0; i < 384; ++i)
+        vpk += "011000";
+    vpk += std::string(64, 'a');
+    const RecipientKeys keys{std::string(64, '4'), vpk};
+    for (const auto route : {TransferRoute::PublicToForeignPrivate,
+                             TransferRoute::PrivateToForeignPrivate}) {
+        NativeTransferIntent intent{route, sender, "", "5", std::string(64, 'e'), keys};
+        const auto result = encodeNativeTransfer(intent);
+        const auto* wire = std::get_if<WireNativeTransfer>(&result);
+        check(wire && wire->method == "provider_propose_foreign_private_transfer",
+              "foreign private route maps to its Field method");
+        check(wire && wire->recipient == keys.nullifierPublicKey + "\n" + vpk + "\n",
+              "receive keys sent as share text");
+        auto bad = intent;
+        bad.recipientKeys = std::nullopt;
+        check(std::holds_alternative<Error>(encodeNativeTransfer(bad)), "keys required");
+        bad = intent;
+        bad.recipientKeys->viewingPublicKey = vpk.substr(2);
+        check(std::holds_alternative<Error>(encodeNativeTransfer(bad)), "truncated key refused");
+        bad = intent;
+        bad.recipientKeys->viewingPublicKey = "010d00" + vpk.substr(6);
+        check(std::holds_alternative<Error>(encodeNativeTransfer(bad)),
+              "out-of-range ML-KEM coefficient refused");
+        bad = intent;
+        bad.recipient = recipient;
+        check(std::holds_alternative<Error>(encodeNativeTransfer(bad)),
+              "an account recipient with keys refused");
+    }
+    {
+        NativeTransferIntent withKeys{TransferRoute::PrivateToPublic, sender, recipient, "5",
+                                      std::string(64, 'e'), keys};
+        check(std::holds_alternative<Error>(encodeNativeTransfer(withKeys)),
+              "keys on an account route refused");
+        check(std::holds_alternative<Error>(encodeNativeTransfer(
+                  {TransferRoute::PrivateToPrivate, sender, sender, "5", std::string(64, 'e')})),
+              "same sender and recipient refused");
+    }
+    // Scopes: a public connection, or a separate private-access request.
+    check(connectionScopesSupported({Capability::AccountIdentityRead,
+                                     Capability::PrivateAccountAccess,
+                                     Capability::AccountBalanceRead,
+                                     Capability::TransactionPropose}),
+          "private-access request supported");
+    check(!connectionScopesSupported({Capability::AccountIdentityRead,
+                                      Capability::PrivateAccountAccess,
+                                      Capability::PublicProgramPropose}),
+          "private access never with program proposals");
+    check(!connectionScopesSupported({Capability::PrivateAccountAccess}),
+          "identity always required");
+    check(capabilityName(Capability::PrivateAccountAccess) ==
+              std::optional<std::string_view>("account.private.access"),
+          "private access scope name");
+
     check(TransactionStatus::Included !=
           TransactionStatus::Succeeded,
           "inclusion distinct from success");

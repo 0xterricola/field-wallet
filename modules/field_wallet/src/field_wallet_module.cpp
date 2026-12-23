@@ -3414,7 +3414,7 @@ std::string FieldWalletModule::provider_request_connection(
 
     if (!parsed.is_array() ||
         parsed.empty() ||
-        parsed.size() > 3)
+        parsed.size() > 4)
         return connectionRefusal("invalid_request");
 
     std::set<field::Capability> capabilities;
@@ -3781,6 +3781,14 @@ std::string FieldWalletModule::provider_get_balance(
     const bool is_public =
         grant->account_kind ==
         field::AccountKind::Public;
+
+    // A private balance (separately approved, provider_permissions.h) only
+    // from synchronized private state; never a stale number.
+    if (!is_public && (sync_incomplete_ || !privateStateSynced())) {
+        out["ok"] = false;
+        out["code"] = "private_sync_stale";
+        return out.dump();
+    }
 
     logos::CallError error;
 
@@ -4557,95 +4565,9 @@ std::string FieldWalletModule::provider_propose_private_to_public_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("provider_propose_private_to_public_transfer");
-
-    nlohmann::json out;
-
-    if (!provider_state_.ready()) {
-        out["ok"] = false;
-        out["code"] = "provider_not_ready";
-        return out.dump();
-    }
-
-    const logos::LogosCaller caller =
-        logos::currentCaller();
-
-    // The app names the zone it built the request for: it must be the
-    // wallet's verified zone, and the grant must be bound to that zone.
-    if (providerGrantZone().empty() || expected_zone != providerGrantZone()) {
-        out["ok"] = false;
-        out["code"] = "transfer_zone_mismatch";
-        return out.dump();
-    }
-
-    const auto grant = field::authorizedGrant(
-        caller,
-        provider_state_.permissions(),
-        account_id,
-        field::Capability::TransactionPropose,
-        activeWalletScope(),
-        providerGrantZone());
-
-    if (!grant.has_value()) {
-        out["ok"] = false;
-        out["code"] = "permission_denied";
-        return out.dump();
-    }
-
-    if (grant->account_kind != field::AccountKind::Private) {
-        out["ok"] = false;
-        out["code"] = "account_kind_mismatch";
-        return out.dump();
-    }
-
-    if (!field::isAccountIdHex(account_id) ||
-        !field::isAccountIdHex(destination_account_id) ||
-        !field::isAmountLe16Hex(amount_le16_hex)) {
-        out["ok"] = false;
-        out["code"] = "invalid_request";
-        return out.dump();
-    }
-
-    const auto signing_source =
-        resolveSigningSource(
-            modules(),
-            account_id,
-            field::AccountKind::Private,
-            keycard_account_id_);
-
-    if (!signing_source.has_value()) {
-        out["ok"] = false;
-        out["code"] = "signing_source_unavailable";
-        return out.dump();
-    }
-
-    // Only public native transfers support Keycard signing.
-    if (*signing_source == field::SigningSource::Keycard) {
-        out["ok"] = false;
-        out["code"] = "keycard_transaction_not_supported";
-        return out.dump();
-    }
-
-    const auto request_id =
-        transaction_state_.createPrivateToPublicTransfer(
-            grant->caller_key,
-            caller.name,
-            caller.instance,
-            account_id,
-            destination_account_id,
-            amount_le16_hex,
-                *signing_source,
-                grant->wallet_storage_path);
-
-    if (!request_id.has_value()) {
-        out["ok"] = false;
-        out["code"] = "request_failed";
-        return out.dump();
-    }
-
-    out["ok"] = true;
-    out["requestId"] = *request_id;
-
-    return out.dump();
+    return proposeAppTransfer("provider_propose_private_to_public_transfer",
+        field::TransactionRequestKind::PrivateToPublicNativeTransfer, account_id, expected_zone,
+        destination_account_id, std::nullopt, amount_le16_hex);
 }
 
 std::string FieldWalletModule::provider_propose_public_to_private_transfer(
@@ -4658,130 +4580,9 @@ std::string FieldWalletModule::provider_propose_public_to_private_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("provider_propose_public_to_private_transfer");
-
-    nlohmann::json out;
-
-    if (!provider_state_.ready()) {
-        out["ok"] = false;
-        out["code"] = "provider_not_ready";
-        return out.dump();
-    }
-
-    const logos::LogosCaller caller =
-        logos::currentCaller();
-
-    // The app names the zone it built the request for: it must be the
-    // wallet's verified zone, and the grant must be bound to that zone.
-    if (providerGrantZone().empty() || expected_zone != providerGrantZone()) {
-        out["ok"] = false;
-        out["code"] = "transfer_zone_mismatch";
-        return out.dump();
-    }
-
-    const auto grant = field::authorizedGrant(
-        caller,
-        provider_state_.permissions(),
-        account_id,
-        field::Capability::TransactionPropose,
-        activeWalletScope(),
-        providerGrantZone());
-
-    if (!grant.has_value()) {
-        out["ok"] = false;
-        out["code"] = "permission_denied";
-        return out.dump();
-    }
-
-    if (grant->account_kind != field::AccountKind::Public) {
-        out["ok"] = false;
-        out["code"] = "account_kind_mismatch";
-        return out.dump();
-    }
-
-    if (!field::isAccountIdHex(account_id) ||
-        !field::isAccountIdHex(destination_account_id) ||
-        !field::isAmountLe16Hex(amount_le16_hex)) {
-        out["ok"] = false;
-        out["code"] = "invalid_request";
-        return out.dump();
-    }
-
-    logos::CallError inventory_error;
-
-    const auto owned_accounts =
-        loadOwnedAccounts(
-            modules(),
-            inventory_error,
-            keycard_account_id_);
-
-    if (!inventory_error.ok()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
-        return out.dump();
-    }
-
-    if (!owned_accounts.has_value()) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
-        return out.dump();
-    }
-
-    const auto destination =
-        field::findOwnedAccount(
-            *owned_accounts,
-            destination_account_id);
-
-    // Keep the dApp-facing failure generic so this
-    // endpoint is not an account-inventory oracle.
-    if (!destination.has_value() ||
-        destination->account_kind !=
-            field::AccountKind::Private) {
-        out["ok"] = false;
-        out["code"] = "invalid_destination";
-        return out.dump();
-    }
-
-    const auto signing_source =
-        resolveSigningSource(
-            modules(),
-            account_id,
-            field::AccountKind::Public,
-            keycard_account_id_);
-
-    if (!signing_source.has_value()) {
-        out["ok"] = false;
-        out["code"] = "signing_source_unavailable";
-        return out.dump();
-    }
-
-    // Only public native transfers support Keycard signing.
-    if (*signing_source == field::SigningSource::Keycard) {
-        out["ok"] = false;
-        out["code"] = "keycard_transaction_not_supported";
-        return out.dump();
-    }
-
-    const auto request_id =
-        transaction_state_.createPublicToOwnedPrivateTransfer(
-            grant->caller_key,
-            caller.name,
-            caller.instance,
-            account_id,
-            destination_account_id,
-            amount_le16_hex,
-                *signing_source,
-                grant->wallet_storage_path);
-
-    if (!request_id.has_value()) {
-        out["ok"] = false;
-        out["code"] = "request_failed";
-        return out.dump();
-    }
-
-    out["ok"] = true;
-    out["requestId"] = *request_id;
-
-    return out.dump();
+    return proposeAppTransfer("provider_propose_public_to_private_transfer",
+        field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer, account_id, expected_zone,
+        destination_account_id, std::nullopt, amount_le16_hex);
 }
 
 std::string FieldWalletModule::provider_propose_private_to_private_transfer(
@@ -4794,140 +4595,109 @@ std::string FieldWalletModule::provider_propose_private_to_private_transfer(
         return *refused;
     if (sync_incomplete_)
         return syncIncompleteRefusal("provider_propose_private_to_private_transfer");
+    return proposeAppTransfer("provider_propose_private_to_private_transfer",
+        field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer, account_id, expected_zone,
+        destination_account_id, std::nullopt, amount_le16_hex);
+}
 
+std::string FieldWalletModule::provider_propose_foreign_private_transfer(
+    const std::string& account_id,
+    const std::string& expected_zone,
+    const std::string& recipient_keys,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational("provider_propose_foreign_private_transfer"))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_propose_foreign_private_transfer");
+    // Public receive keys only (private_recipient_keys.h); parsed before any
+    // state is touched. The sender's kind decides the route.
+    const auto keys = field::parsePrivateRecipientKeys(recipient_keys);
+    if (!keys)
+        return nlohmann::json{{"ok", false}, {"code", "recipient_keys_invalid"}}.dump();
+    const auto grant = provider_state_.ready()
+        ? field::authorizedGrant(logos::currentCaller(), provider_state_.permissions(),
+              account_id, field::Capability::TransactionPropose, activeWalletScope(),
+              providerGrantZone())
+        : std::nullopt;
+    const auto kind = grant && grant->account_kind == field::AccountKind::Private
+        ? field::TransactionRequestKind::PrivateToForeignPrivateNativeTransfer
+        : field::TransactionRequestKind::PublicToForeignPrivateNativeTransfer;
+    return proposeAppTransfer("provider_propose_foreign_private_transfer", kind, account_id,
+        expected_zone, keys->npk_hex, keys, amount_le16_hex);
+}
+
+// One implementation for every app-proposed native route except Public Send
+// (provider_propose_public_transfer, unchanged). Zone-bound, least privilege
+// (app_transfer_authority.h: appRouteAuthorityError), queued only: the user
+// adopts it into a reviewed wallet Send. Failures stay generic so that no
+// endpoint becomes an inventory oracle.
+std::string FieldWalletModule::proposeAppTransfer(
+    const char* op, field::TransactionRequestKind kind,
+    const std::string& account_id, const std::string& expected_zone,
+    const std::string& destination, const std::optional<field::PrivateRecipientKeys>& keys,
+    const std::string& amount_le16_hex)
+{
+    if (auto refused = refuseIfNotOperational(op))
+        return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal(op);
     nlohmann::json out;
-
-    if (!provider_state_.ready()) {
-        out["ok"] = false;
+    out["ok"] = false;
+    if (!provider_state_.ready() || !transaction_state_.ready()) {
         out["code"] = "provider_not_ready";
         return out.dump();
     }
-
-    const logos::LogosCaller caller =
-        logos::currentCaller();
-
-    // The app names the zone it built the request for: it must be the
-    // wallet's verified zone, and the grant must be bound to that zone.
+    const logos::LogosCaller caller = logos::currentCaller();
     if (providerGrantZone().empty() || expected_zone != providerGrantZone()) {
-        out["ok"] = false;
         out["code"] = "transfer_zone_mismatch";
         return out.dump();
     }
-
-    const auto grant =
-        field::authorizedGrant(
-            caller,
-            provider_state_.permissions(),
-            account_id,
-            field::Capability::TransactionPropose,
-            activeWalletScope(),
-            providerGrantZone());
-
-    if (!grant.has_value()) {
-        out["ok"] = false;
-        out["code"] = "permission_denied";
-        return out.dump();
-    }
-
-    if (grant->account_kind !=
-        field::AccountKind::Private) {
-        out["ok"] = false;
-        out["code"] = "account_kind_mismatch";
-        return out.dump();
-    }
-
-    if (!field::isAccountIdHex(account_id) ||
-        !field::isAccountIdHex(
-            destination_account_id) ||
-        !field::isAmountLe16Hex(
-            amount_le16_hex)) {
-        out["ok"] = false;
+    if (!field::isAccountIdHex(account_id) || !field::isAmountLe16Hex(amount_le16_hex) ||
+        amount_le16_hex.find_first_not_of('0') == std::string::npos ||
+        (!keys && (!field::isAccountIdHex(destination) || destination == account_id))) {
         out["code"] = "invalid_request";
         return out.dump();
     }
-
-    logos::CallError inventory_error;
-
-    const auto owned_accounts =
-        loadOwnedAccounts(
-            modules(),
-            inventory_error,
-            keycard_account_id_);
-
-    if (!inventory_error.ok()) {
-        out["ok"] = false;
-        out["code"] = "lez_error";
+    if (const char* error = field::appRouteAuthorityError(caller, provider_state_.permissions(),
+            kind, account_id, destination, activeWalletScope(), providerGrantZone())) {
+        out["code"] = std::string(error) == "app_authority_revoked" ? "permission_denied" : error;
         return out.dump();
     }
-
-    if (!owned_accounts.has_value()) {
-        out["ok"] = false;
-        out["code"] = "lez_result_invalid";
+    const auto grant = field::authorizedGrant(caller, provider_state_.permissions(), account_id,
+        field::Capability::TransactionPropose, activeWalletScope(), providerGrantZone());
+    const auto source_kind = field::appSourceKind(kind);
+    const auto signing = resolveSigningSource(modules(), account_id, source_kind,
+                                              keycard_account_id_);
+    if (!grant || !signing || *signing != field::SigningSource::Software) {
+        out["code"] = "signing_source_unsupported";
         return out.dump();
     }
-
-    const auto destination =
-        field::findOwnedAccount(
-            *owned_accounts,
-            destination_account_id);
-
-    if (!destination.has_value() ||
-        destination->account_kind !=
-            field::AccountKind::Private) {
-        out["ok"] = false;
-        out["code"] = "invalid_destination";
-        return out.dump();
-    }
-
-    const auto signing_source =
-        resolveSigningSource(
-            modules(),
-            account_id,
-            field::AccountKind::Private,
-            keycard_account_id_);
-
-    if (!signing_source.has_value()) {
-        out["ok"] = false;
-        out["code"] = "signing_source_unavailable";
-        return out.dump();
-    }
-
-    // Only public native transfers support Keycard signing.
-    if (*signing_source == field::SigningSource::Keycard) {
-        out["ok"] = false;
-        out["code"] = "keycard_transaction_not_supported";
-        return out.dump();
-    }
-
-    const auto request_id =
-        transaction_state_.
-            createPrivateToOwnedPrivateTransfer(
-                grant->caller_key,
-                caller.name,
-                caller.instance,
-                account_id,
-                destination_account_id,
-                amount_le16_hex,
-                *signing_source,
-                grant->wallet_storage_path);
-
-    if (!request_id.has_value()) {
-        out["ok"] = false;
+    field::TransactionRequest proposal;
+    proposal.origin = field::TransactionOrigin::Provider;
+    proposal.kind = kind;
+    proposal.caller_key = grant->caller_key;
+    proposal.module_name = caller.name;
+    proposal.module_instance = caller.instance;
+    proposal.account_id = account_id;
+    proposal.account_kind = source_kind;
+    proposal.signing_source = *signing;
+    proposal.destination_account_id = keys ? keys->npk_hex : destination;
+    proposal.destination_viewing_key_hex = keys ? keys->vpk_hex : std::string();
+    proposal.amount_le16_hex = amount_le16_hex;
+    proposal.wallet_storage_path = grant->wallet_storage_path;
+    proposal.app_zone_id = providerGrantZone();
+    const auto id = transaction_state_.createAppTransfer(proposal);
+    if (!id) {
         out["code"] = "request_failed";
         return out.dump();
     }
-
     out["ok"] = true;
-    out["requestId"] = *request_id;
-
+    out["requestId"] = *id;
+    out["kind"] = field::transactionKindName(kind);
     return out.dump();
 }
 
-// Adopts one pending app transfer proposal into a wallet-owned Public Send.
-// The user reviewed the proposal's exact terms in the wallet; they are passed
-// back here and must match the journaled proposal byte for byte. The adopted
-// request is then reviewed (user maximum fee, maximum debit), approved and
-// executed through the ordinary wallet Send path; the app never executes it.
 std::string FieldWalletModule::approval_adopt_provider_transfer(
     uint64_t request_id,
     const std::string& account_id,
@@ -4954,40 +4724,83 @@ std::string FieldWalletModule::approval_adopt_provider_transfer(
     if (!request || request->origin != field::TransactionOrigin::Provider ||
         !field::isProviderRequestForStorage(*request, scope))
         return connectionRefusal("request_not_found");
-    if (request->kind != field::TransactionRequestKind::PublicNativeTransfer)
+    if (!field::isAppNativeTransferKind(request->kind) ||
+        !field::isValidAppTransferProposal(*request))
         return connectionRefusal("app_route_unsupported");
     if (request->status != field::TransactionRequestStatus::Pending)
         return connectionRefusal("request_not_pending");
-    // Exactly the terms the user reviewed.
+    // Exactly the terms the user reviewed (for a foreign private recipient,
+    // the destination is its nullifier public key; the viewing key is the
+    // proposal's own and is bound by the identity and the adopted terms).
     if (request->account_id != account_id ||
         request->destination_account_id != destination_account_id ||
         request->amount_le16_hex != amount_le16_hex)
         return connectionRefusal("request_terms_mismatch");
     if (request->app_zone_id != zone)
         return connectionRefusal("app_context_changed");
-    // The app still holds the zone-bound transfer-proposal grant.
+    // The app still holds the zone-bound authority for this route.
     const auto caller = field::proposalCaller(*request);
     if (!caller)
         return connectionRefusal("request_identity_mismatch");
-    const auto grant = field::authorizedGrant(*caller, provider_state_.permissions(),
-        request->account_id, field::Capability::TransactionPropose, scope, zone);
-    if (!grant || grant->account_kind != field::AccountKind::Public)
+    if (field::appRouteAuthorityError(*caller, provider_state_.permissions(), request->kind,
+            request->account_id, request->destination_account_id, scope, zone))
         return connectionRefusal("app_authority_revoked");
-    // A wallet-owned software public account, as for any Public Send.
+    // A wallet-owned software account of the proposal's kind; the wallet's
+    // own inventory decides the route (never the app).
+    const auto source_kind = field::appSourceKind(request->kind);
     const auto signing = resolveSigningSource(modules(), request->account_id,
-        field::AccountKind::Public, keycard_account_id_);
+        source_kind, keycard_account_id_);
     if (!signing || *signing != field::SigningSource::Software ||
         request->signing_source != field::SigningSource::Software)
         return connectionRefusal("keycard_execution_unsupported");
+    logos::CallError inventory_error;
+    const auto owned = loadOwnedAccounts(modules(), inventory_error, keycard_account_id_);
+    if (!inventory_error.ok() || !owned)
+        return connectionRefusal("account_inventory_unavailable");
+    const auto sender = field::findOwnedAccount(*owned, request->account_id);
+    const auto recipient = field::findOwnedAccount(*owned, request->destination_account_id);
+    if (!sender || sender->account_kind != source_kind)
+        return connectionRefusal("app_route_unsupported");
+    auto wallet_kind = request->kind;
+    switch (request->kind) {
+    case field::TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+    case field::TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+        if (!recipient || recipient->account_kind != field::AccountKind::Private)
+            return connectionRefusal("recipient_route_mismatch");
+        break;
+    case field::TransactionRequestKind::PrivateToPublicNativeTransfer:
+        if (recipient && recipient->account_kind != field::AccountKind::Public)
+            return connectionRefusal("recipient_route_mismatch");
+        if (!recipient)
+            wallet_kind = field::TransactionRequestKind::PrivateToForeignPublicNativeTransfer;
+        break;
+    case field::TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+    case field::TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+        if (recipient)
+            return connectionRefusal("recipient_route_mismatch");
+        break;
+    default:
+        break;
+    }
+    if (!field::supportedExecutionRoute(wallet_kind))
+        return connectionRefusal("route_disabled");
+    if (source_kind == field::AccountKind::Private && !privateStateSynced())
+        return connectionRefusal("private_sync_stale");
+    const auto candidate = field::TransactionRequestStore::adoptionCandidate(
+        *request, scope, wallet_kind);
+    if (!candidate)
+        return connectionRefusal("request_not_adoptable");
+    if (field::isWalletDeshieldingRoute(*candidate) && !deshieldingRecipientAdmitted(*candidate))
+        return connectionRefusal("recipient_not_admitted");
 
-    const auto adopted = transaction_state_.adoptProviderTransfer(request_id, scope);
+    const auto adopted = transaction_state_.adoptProviderTransfer(request_id, scope, wallet_kind);
     if (!adopted.id)
         return connectionRefusal(adopted.code ? adopted.code : "request_failed");
-    return nlohmann::json{
+    nlohmann::json out{
         {"ok", true},
         {"requestId", *adopted.id},
         {"sourceRequestId", request_id},
-        {"kind", "public_native_transfer"},
+        {"kind", field::transactionKindName(wallet_kind)},
         {"accountId", request->account_id},
         {"destinationAccountId", request->destination_account_id},
         {"amountLe16Hex", request->amount_le16_hex},
@@ -4996,7 +4809,15 @@ std::string FieldWalletModule::approval_adopt_provider_transfer(
         {"appZoneId", zone},
         {"app", {{"moduleName", request->module_name},
                  {"moduleInstance", request->module_instance}}},
-    }.dump();
+    };
+    if (field::appForeignPrivateKind(request->kind)) {
+        const auto keys = field::makePrivateRecipientKeys(request->destination_account_id,
+                                                          request->destination_viewing_key_hex);
+        if (keys)
+            out["recipientKeysFingerprint"] = field::sha256Hex(
+                field::privateRecipientKeysToShareText(*keys)).substr(0, 16);
+    }
+    return out.dump();
 }
 
 std::string FieldWalletModule::provider_get_transaction_status(
@@ -5280,9 +5101,13 @@ std::string FieldWalletModule::approval_list_transaction_requests()
             type = "public_program_proposal";
             break;
         case field::TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+            type = "public_to_foreign_private_native_transfer";
+            break;
         case field::TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+            type = "private_to_foreign_private_native_transfer";
+            break;
         case field::TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
-            continue;   // wallet-owned only; never a provider request
+            continue;   // a wallet kind only (adoption decides it)
         }
 
         if (request.kind == field::TransactionRequestKind::PublicProgramCallReview) {
@@ -5304,11 +5129,24 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         // Adopted proposals live on as wallet Sends; never listed twice.
         if (request.adopted_request_id != 0)
             continue;
+        // Any supported native route, zone-bound, while the app still holds
+        // its authority; adoption checks everything again.
+        const auto proposer = field::proposalCaller(request);
         const bool adoptable =
-            request.kind == field::TransactionRequestKind::PublicNativeTransfer &&
-            !request.app_zone_id.empty() && request.app_zone_id == providerGrantZone() &&
-            request.signing_source == field::SigningSource::Software;
+            field::isValidAppTransferProposal(request) &&
+            request.app_zone_id == providerGrantZone() &&
+            request.signing_source == field::SigningSource::Software && proposer &&
+            !field::appRouteAuthorityError(*proposer, provider_state_.permissions(), request.kind,
+                request.account_id, request.destination_account_id, activeWalletScope(),
+                providerGrantZone());
+        nlohmann::json foreign_keys = nullptr;
+        if (field::appForeignPrivateKind(request.kind)) {
+            // Public receive keys only, as the app proposed them.
+            foreign_keys = {{"nullifierPublicKey", request.destination_account_id},
+                            {"viewingPublicKey", request.destination_viewing_key_hex}};
+        }
         requests.push_back({
+            {"recipientKeys", foreign_keys},
             {"requestId", request.id},
             {"type", type},
             {"zoneId", request.app_zone_id},
@@ -7274,8 +7112,10 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         }
     } else if (required_origin ==
                field::TransactionOrigin::Wallet) {
+        // Public Send, public -> owned or foreign private (shielding), and
+        // the private-source routes (foreign_transfer.h).
         if (!field::isValidWalletExecutionRequest(*request) &&
-            !field::isValidWalletShieldingRequest(*request) &&
+            !field::isWalletShieldingRoute(*request) &&
             !field::isValidWalletPrivateSourceRequest(*request)) {
             out["ok"] = false;
             out["code"] = "wallet_request_invalid";
@@ -7748,25 +7588,37 @@ std::string FieldWalletModule::approval_approve_connection(
         !provider_state_.ready())
         return connectionRefusal("wallet_context_changed");
     const auto account = field::findOwnedAccount(*owned, account_id);
-    if (!account || account->account_kind != field::AccountKind::Public ||
+    // A private-access request is approved separately, for one of the
+    // wallet's own software PRIVATE accounts, and only for an app that already
+    // holds a public connection here (ProviderState::addPrivateAccess).
+    const bool private_access = field::privateAccessRequest(request->capabilities);
+    const auto wanted_kind = private_access ? field::AccountKind::Private
+                                            : field::AccountKind::Public;
+    if (!account || account->account_kind != wanted_kind ||
         account_id == keycard_account_id_ ||
         resolveSigningSource(modules(), account_id,
-            field::AccountKind::Public, keycard_account_id_) !=
+            wanted_kind, keycard_account_id_) !=
             field::SigningSource::Software)
-        return connectionRefusal("account_not_public_owned");
+        return connectionRefusal(private_access ? "account_not_private_owned"
+                                                : "account_not_public_owned");
     if (connectionContext() != context || zone_bound_pending_reopen_ ||
         !provider_state_.ready())
         return connectionRefusal("wallet_context_changed");
     auto next_requests = connection_requests_;
     if (!next_requests.finish(request_id, context, field::ConnectionStatus::Approved))
         return connectionRefusal("request_not_found");
-    if (!provider_state_.replaceConnection(request->caller_key, account_id,
-            request->capabilities, context.wallet_scope, context.zone_id))
-        return connectionRefusal("permission_update_failed");
+    const bool granted = private_access
+        ? provider_state_.addPrivateAccess(request->caller_key, account_id,
+              request->capabilities, context.wallet_scope, context.zone_id)
+        : provider_state_.replaceConnection(request->caller_key, account_id,
+              request->capabilities, context.wallet_scope, context.zone_id);
+    if (!granted)
+        return connectionRefusal(private_access ? "public_connection_required"
+                                                : "permission_update_failed");
     connection_requests_ = std::move(next_requests);
     return nlohmann::json{{"ok", true}, {"requestId", request_id},
         {"status", "approved"}, {"accountId", account_id},
-        {"accountKind", "public"},
+        {"accountKind", private_access ? "private" : "public"},
         {"capabilities", connectionCapabilities(request->capabilities)}}.dump();
 }
 

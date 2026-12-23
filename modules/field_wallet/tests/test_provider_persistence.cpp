@@ -20,6 +20,7 @@ LOGOS_TEST(permission_store_json_round_trip) {
     second.account_kind = field::AccountKind::Private;
     second.capabilities.insert(
         field::Capability::AccountBalanceRead);
+    second.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     LOGOS_ASSERT_TRUE(store.put(first));
     LOGOS_ASSERT_TRUE(store.put(second));

@@ -424,8 +424,10 @@ LOGOS_TEST(module_routes_foreign_sends_through_the_reviewed_path)
     // Status reports the recipient side; never a confirmed foreign credit.
     const auto status = functionBody("std::string FieldWalletModule::wallet_get_transaction_status(");
     LOGOS_ASSERT_TRUE(status.find("field::recipientReceiptJson(*request)") != std::string::npos);
-    // Providers never see or create foreign kinds.
-    LOGOS_ASSERT_TRUE(kModuleSource.find("continue;   // wallet-owned only; never a provider request") != std::string::npos);
+    // CK4: apps may propose foreign private sends (adopted into a reviewed
+    // Send); deshielding to another user's account stays a wallet kind that
+    // only adoption decides, never listed as a proposal.
+    LOGOS_ASSERT_TRUE(kModuleSource.find("continue;   // a wallet kind only (adoption decides it)") != std::string::npos);
 }
 
 // Token holdings (display only): a private account's holding is read from

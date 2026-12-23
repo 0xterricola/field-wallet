@@ -105,6 +105,7 @@ public:
             case Capability::AccountBalanceRead:
             case Capability::TransactionPropose:
             case Capability::PublicProgramPropose:
+            case Capability::PrivateAccountAccess:
                 break;
             default:
                 return false;

@@ -197,9 +197,9 @@ LOGOS_TEST(every_provider_grant_check_in_the_module_is_zone_bound)
              "std::string FieldWalletModule::provider_get_accounts(",
              "std::string FieldWalletModule::provider_get_balance(",
              "std::string FieldWalletModule::provider_propose_public_transfer(",
-             "std::string FieldWalletModule::provider_propose_private_to_public_transfer(",
-             "std::string FieldWalletModule::provider_propose_public_to_private_transfer(",
-             "std::string FieldWalletModule::provider_propose_private_to_private_transfer("}) {
+             // CK4: every other native route goes through one implementation.
+             "std::string FieldWalletModule::proposeAppTransfer(",
+             "std::string FieldWalletModule::provider_propose_foreign_private_transfer("}) {
         const auto body = functionBody(signature);
         LOGOS_ASSERT_FALSE(body.empty());
         if (body.find("providerGrantZone())") == std::string::npos ||
@@ -208,6 +208,11 @@ LOGOS_TEST(every_provider_grant_check_in_the_module_is_zone_bound)
             LOGOS_ASSERT_TRUE(false);
         }
     }
+    for (const char* signature : {
+             "std::string FieldWalletModule::provider_propose_private_to_public_transfer(",
+             "std::string FieldWalletModule::provider_propose_public_to_private_transfer(",
+             "std::string FieldWalletModule::provider_propose_private_to_private_transfer("})
+        LOGOS_ASSERT_TRUE(functionBody(signature).find("return proposeAppTransfer(") != std::string::npos);
     // No zone-less grant lookup anywhere in the module: every authorizedGrant
     // call names a zone after the wallet scope.
     std::size_t at = 0, calls = 0;

@@ -2887,13 +2887,132 @@ Item {
                 mouseClick(pending)
                 tryVerify(function() { return view.approvalVisible })
                 tryCompare(button, "visible", false)
-                compare(hint.text, "This request cannot be sent: it was made for another network zone or signer.")
+                compare(hint.text, "This request cannot be sent: it was made for another network zone or signer, or the app no longer has permission for these accounts.")
                 verify(!view.reviewAppTransferInSend())
                 compare(fakeBackend.adoptCalls.length, 1)
                 findChild(view, "approvalLaterButton").clicked()
             } finally {
                 fakeBackend.accountId = previousAccount
                 fakeBackend.approvalTransactionsJson = "[]"
+            }
+        }
+
+        // CK4: an app's proposal to another user's private account is
+        // reviewed in Send with exactly the public receive keys it proposed;
+        // the keys are fixed, the recipient selector is hidden, and Continue
+        // asks Field Core to adopt (never a new prepare).
+        function test_appForeignKeysProposalIsReviewedInSendWithItsKeys() {
+            var zone = "ab".repeat(32)
+            var previousAccount = fakeBackend.accountId
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: zone})
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletForeignPrivateSendAvailable = true
+            var payer = "11".repeat(32)
+            var npk = "44".repeat(32)
+            var a = {requestId: "79", accountId: payer, zoneId: zone, adoptable: true,
+                destinationAccountId: npk, amountLe16Hex: "e8030000000000000000000000000000",
+                type: "public_to_foreign_private_native_transfer", accountKind: "public",
+                recipientKeys: {nullifierPublicKey: npk, viewingPublicKey: validVpkHex()},
+                moduleName: "shop", moduleInstance: ""}
+            var send = findChild(view, "sendDialog")
+            try {
+                fakeBackend.adoptCalls = []
+                fakeBackend.foreignPrepareCalls = []
+                fakeBackend.accountId = payer
+                fakeBackend.approvalTransactionsJson = JSON.stringify([a])
+                var pending = findChild(view, "pendingProviderApprovalButton")
+                tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                tryVerify(function() { return view.approvalVisible })
+                verify(view.appTransferForeignKeys)
+                var button = findChild(view, "approvalReviewInSendButton")
+                tryCompare(button, "enabled", true)
+                mouseClick(button)
+                tryCompare(send, "opened", true)
+                verify(send.foreignKeysMode)
+                var keysField = findChild(view, "sendRecipientKeysField")
+                compare(keysField.text, npk + "\n" + validVpkHex() + "\n")
+                verify(keysField.readOnly)
+                verify(!findChild(view, "sendRecipientKindSelector").visible)
+                compare(send.expectedTransferKind, "public_to_foreign_private_native_transfer")
+                clickSendAction(findChild(view, "sendPrepareButton"))
+                compare(fakeBackend.foreignPrepareCalls.length, 0)
+                compare(fakeBackend.adoptCalls.length, 1)
+                compare(fakeBackend.adoptCalls[0], ["79", payer, npk + "\n" + validVpkHex() + "\n", "1000"])
+                send.close()
+                tryCompare(send, "opened", false)
+
+                // A foreign proposal whose keys do not match its recipient is
+                // not adoptable.
+                a.requestId = "80"
+                a.recipientKeys = {nullifierPublicKey: "45".repeat(32), viewingPublicKey: validVpkHex()}
+                fakeBackend.approvalTransactionsJson = JSON.stringify([a])
+                tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                tryVerify(function() { return view.approvalVisible })
+                verify(!view.appTransferAdoptable)
+                tryCompare(button, "visible", false)
+                findChild(view, "approvalLaterButton").clicked()
+
+                // A private-source proposal needs its private account selected.
+                a.requestId = "81"
+                a.type = "private_to_public_native_transfer"
+                a.accountKind = "private"
+                a.destinationAccountId = sendRecipientId
+                a.recipientKeys = null
+                fakeBackend.approvalTransactionsJson = JSON.stringify([a])
+                tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                tryVerify(function() { return view.approvalVisible })
+                verify(view.appTransferAdoptable)
+                tryCompare(button, "visible", true)
+                verify(!button.enabled)   // the selected account is public
+                verify(!view.reviewAppTransferInSend())
+                findChild(view, "approvalLaterButton").clicked()
+            } finally {
+                fakeBackend.accountId = previousAccount
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                fakeBackend.approvalTransactionsJson = "[]"
+                if (send.opened) send.close()
+            }
+        }
+
+        // CK4: a private-access request is approved separately, only for a
+        // private account, with an explicit disclosure.
+        function test_privateAccessRequestIsApprovedOnlyForAPrivateAccount() {
+            var original = fakeBackend.accountsJson
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: "aaaaaaaaaaaaaaaa", accountKind: "public"},
+                {accountId: "bbbbbbbbbbbbbbbb", accountKind: "private"}])
+            try {
+                var panel = openConnectionTestPanel()
+                var snapshot = JSON.parse(fakeBackend.connectionSnapshotJson)
+                snapshot.requests[0].capabilities = ["account.identity.read",
+                    "account.private.access", "account.balance.read"]
+                fakeBackend.connectionSnapshotJson = JSON.stringify(snapshot)
+                tryVerify(function() { return panel.requests.length === 1 &&
+                    panel.requests[0].capabilities.indexOf("account.private.access") >= 0 })
+                panel.reviewRequest(panel.requests[0])
+                verify(panel.privateAccessRequested())
+                compare(panel.requiredAccountKind(), "private")
+                tryCompare(findChild(panel, "privateAccessDisclosure"), "visible", true)
+                verify(panel.capabilityLabel("account.private.access").indexOf("PRIVATE") >= 0)
+                // Selecting the public account does not allow approval.
+                panel.selectedAccount = "aaaaaaaaaaaaaaaa"
+                panel.selectedKind = "public"
+                verify(!panel.accountAvailable())
+                panel.selectedAccount = "bbbbbbbbbbbbbbbb"
+                panel.selectedKind = "private"
+                verify(panel.accountAvailable())
+                var approve = findChild(panel, "approveConnectionButton")
+                tryCompare(approve, "enabled", true)
+                approve.clicked()
+                compare(fakeBackend.lastConnectionArguments[3], "bbbbbbbbbbbbbbbb")
+                compare(fakeBackend.lastConnectionArguments[4], "private")
+            } finally {
+                fakeBackend.accountsJson = original
             }
         }
 

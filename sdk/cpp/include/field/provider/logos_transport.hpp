@@ -117,6 +117,11 @@ public:
                 return wallet.provider_propose_private_to_private_transfer(
                     from, transfer.zoneId, to, amount, error);
 
+            // `to` is the recipient's public receive keys (share text).
+            if (transfer.method == "provider_propose_foreign_private_transfer")
+                return wallet.provider_propose_foreign_private_transfer(
+                    from, transfer.zoneId, to, amount, error);
+
             return {};
         });
     }

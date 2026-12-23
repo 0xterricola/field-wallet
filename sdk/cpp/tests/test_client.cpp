@@ -105,6 +105,7 @@ struct MockWallet {
     MOCK_TRANSFER(provider_propose_public_to_private_transfer)
     MOCK_TRANSFER(provider_propose_private_to_public_transfer)
     MOCK_TRANSFER(provider_propose_private_to_private_transfer)
+    MOCK_TRANSFER(provider_propose_foreign_private_transfer)
 
 #undef MOCK_TRANSFER
 };

@@ -223,6 +223,7 @@ public:
 
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.kind == proposed.kind &&
                 request.account_kind == proposed.account_kind &&
@@ -289,6 +290,7 @@ public:
         }
         for (const auto& request : store_.all())
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.kind == proposed.kind &&
                 request.account_id == proposed.account_id &&
@@ -377,6 +379,7 @@ public:
         // Provider requests and nonpending requests are never reused.
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.account_id == account_id &&
                 request.destination_account_id == destination_account_id &&
@@ -818,8 +821,38 @@ public:
     // the link, the new request and the conflict checks are one durable
     // write. An already adopted proposal returns its wallet request ID
     // (no second request is ever created for it).
+    // An app proposal of any supported native route (zone-bound). An
+    // identical pending proposal from the same app is reused.
+    std::optional<std::uint64_t> createAppTransfer(const TransactionRequest& proposal)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable())
+            return std::nullopt;
+        for (const auto& request : store_.all())
+            if (request.origin == TransactionOrigin::Provider &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.adopted_request_id == 0 &&
+                request.caller_key == proposal.caller_key &&
+                request.kind == proposal.kind &&
+                request.account_id == proposal.account_id &&
+                request.destination_account_id == proposal.destination_account_id &&
+                request.destination_viewing_key_hex == proposal.destination_viewing_key_hex &&
+                request.amount_le16_hex == proposal.amount_le16_hex &&
+                request.wallet_storage_path == proposal.wallet_storage_path &&
+                request.app_zone_id == proposal.app_zone_id)
+                return request.id;
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createAppTransfer(proposal);
+        if (!id || !repository_->save(candidate))
+            return std::nullopt;
+        store_ = std::move(candidate);
+        return id;
+    }
+
     AdoptionResult adoptProviderTransfer(std::uint64_t provider_id,
-                                         const std::string& wallet_storage_path)
+                                         const std::string& wallet_storage_path,
+                                         TransactionRequestKind wallet_kind =
+                                             TransactionRequestKind::PublicNativeTransfer)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!writable())
@@ -836,15 +869,18 @@ public:
         }
         if (quarantined_.contains(provider_id))
             return {std::nullopt, "request_quarantined"};
-        TransactionRequest proposed = *source;
-        proposed.origin = TransactionOrigin::Wallet;
-        proposed.caller_key.clear();
-        proposed.module_name.clear();
-        proposed.module_instance.clear();
-        if (equivalentUnresolvedLocked(store_, proposed, 0, false))
+        const auto proposed = TransactionRequestStore::adoptionCandidate(
+            *source, wallet_storage_path, wallet_kind);
+        if (!proposed)
+            return {std::nullopt, "request_not_adoptable"};
+        // An equivalent executing, submitted, unknown or quarantined wallet
+        // transfer blocks adoption: an app never causes a second payment of
+        // the same terms while the first is unresolved.
+        if (equivalentUnresolvedLocked(store_, *proposed, 0, false))
             return {std::nullopt, "equivalent_transfer_unresolved"};
         TransactionRequestStore candidate = store_;
-        const auto id = candidate.adoptProviderTransfer(provider_id, wallet_storage_path);
+        const auto id = candidate.adoptProviderTransfer(provider_id, wallet_storage_path,
+                                                        wallet_kind);
         if (!id)
             return {std::nullopt, "request_not_adoptable"};
         if (!repository_->save(candidate))
@@ -924,6 +960,7 @@ private:
 
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.kind == proposed.kind &&
                 request.account_kind == proposed.account_kind &&

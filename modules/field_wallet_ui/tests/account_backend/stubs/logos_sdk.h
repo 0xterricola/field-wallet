@@ -136,6 +136,7 @@ struct State {
 
     qulonglong sendRequestId = 42;
     QString sendCancelReply;   // empty: {"ok":true,"status":"rejected"}
+    QString adoptionKind;      // empty: public_native_transfer
 
     QString sendSender;
     QString sendRecipient;
@@ -450,7 +451,9 @@ struct TestFieldWallet {
         // marked as not a maximum; shielding a public, capped fee.
         const bool privateFee =
             st.sendKind == QStringLiteral("private_to_owned_private_native_transfer") ||
-            st.sendKind == QStringLiteral("private_to_public_native_transfer");
+            st.sendKind == QStringLiteral("private_to_public_native_transfer") ||
+            st.sendKind == QStringLiteral("private_to_foreign_private_native_transfer") ||
+            st.sendKind == QStringLiteral("private_to_foreign_public_native_transfer");
         const QString reply = st.reviewReply.isEmpty()
             ? account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
@@ -516,7 +519,8 @@ struct TestFieldWallet {
         st.sendSender = sender;
         st.sendRecipient = recipient;
         st.sendAmount = amount;
-        st.sendKind = "public_native_transfer";
+        st.sendKind = st.adoptionKind.isEmpty() ? QStringLiteral("public_native_transfer")
+                                                : st.adoptionKind;
         const QString reply = st.adoptionReply.isEmpty()
             ? account_test::encode({{"ok", true},
                 {"requestId", static_cast<qint64>(st.sendRequestId)},

@@ -1949,6 +1949,14 @@ QString adoptionRefusalMessage(const QString& code)
         return QStringLiteral("An identical transfer is still unresolved. Check its outcome first.");
     if (code == QStringLiteral("keycard_execution_unsupported"))
         return QStringLiteral("App requests can only be sent from a software account.");
+    if (code == QStringLiteral("private_sync_stale"))
+        return QStringLiteral("This wallet's private state is not synchronized. Refresh balances, then review the request again.");
+    if (code == QStringLiteral("recipient_not_admitted"))
+        return QStringLiteral("The recipient's public account has not received funds on chain yet, so it cannot receive from a private account.");
+    if (code == QStringLiteral("recipient_route_mismatch") || code == QStringLiteral("app_route_unsupported"))
+        return QStringLiteral("The accounts in this request no longer match its route in this wallet.");
+    if (code == QStringLiteral("route_disabled"))
+        return QStringLiteral("This kind of transfer is not available in this build.");
     return QStringLiteral("The app request could not be reviewed.");
 }
 
@@ -2707,12 +2715,9 @@ void FieldWalletBackend::prepareWalletSend(
     // Set only while adoptProviderTransfer() runs this preparation: the app
     // proposal this Send adopts.
     const qulonglong adoptedFrom = m_adoptingProviderRequest.value_or(0);
-    if (adoptedFrom != 0 &&
-        expectedKind != QStringLiteral("public_native_transfer")) {
-        setSendError(QStringLiteral(
-            "An app can only propose a transfer between public accounts."));
-        return;
-    }
+    // CK4: an app may propose any supported native route; Field Core
+    // adopts it only with exactly its terms, and the route it decides from
+    // the wallet's own inventory must be the one verified below.
 
     setSendBusy(true);
 
@@ -2936,7 +2941,11 @@ void FieldWalletBackend::prepareWalletSend(
                         Timeout(30000));
             };
 
-    if (shielding)
+    if (adoptedFrom != 0)
+        m_logos->field_wallet.approval_adopt_provider_transferAsyncResult(
+            adoptedFrom, expectedSender, expectedRecipient, expectedAmount,
+            onPrepared, Timeout(60000));
+    else if (shielding)
         m_logos->field_wallet.wallet_prepare_shielding_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(30000));
@@ -2953,10 +2962,6 @@ void FieldWalletBackend::prepareWalletSend(
         m_logos->field_wallet.wallet_prepare_deshielding_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
             onPrepared, Timeout(60000));
-    else if (adoptedFrom != 0)
-        m_logos->field_wallet.approval_adopt_provider_transferAsyncResult(
-            adoptedFrom, expectedSender, expectedRecipient, expectedAmount,
-            onPrepared, Timeout(30000));
     else
         m_logos->field_wallet.wallet_prepare_public_transferAsyncResult(
             expectedSender, expectedRecipient, expectedAmount,
@@ -2997,9 +3002,21 @@ void FieldWalletBackend::adoptProviderTransfer(
         setSendError(QStringLiteral("Invalid app request."));
         return;
     }
+    // A foreign private recipient arrives as its public receive keys (the
+    // proposal's own); every other route as an account ID.
+    if (recipient.contains(QLatin1Char('\n'))) {
+        const auto keys = field_wallet_ui::parsePrivateReceiveKeys(recipient);
+        if (!keys) {
+            setSendRecipientKeysError(kRecipientKeysInvalidMessage);
+            return;
+        }
+        m_foreignRecipientKeys = *keys;
+        recipient = keys->npkHex;
+    }
     m_adoptingProviderRequest = *parsed;
     prepareWalletSend(sender, recipient, amountBaseUnits);
     m_adoptingProviderRequest.reset();
+    m_foreignRecipientKeys.reset();
 }
 
 namespace {
@@ -3800,9 +3817,26 @@ void FieldWalletBackend::resumePendingWalletSend(
                 };
 
                 const QString kind = status.value(QStringLiteral("kind")).toString();
+                // A send to another user's private account names the
+                // recipient by its nullifier key: no account of this wallet,
+                // and Field Core still reports it as pending recipient receipt.
+                const QJsonObject receipt =
+                    status.value(QStringLiteral("recipientReceipt")).toObject();
+                const QString fingerprint =
+                    status.value(QStringLiteral("recipientKeysFingerprint")).toString();
+                const bool foreignPrivate = isForeignPrivateRoute(kind);
+                const bool foreignOk = foreignPrivate &&
+                    kind == (accountKind() == QStringLiteral("private")
+                        ? QStringLiteral("private_to_foreign_private_native_transfer")
+                        : QStringLiteral("public_to_foreign_private_native_transfer")) &&
+                    ownedAccountKind(accountsJson(), recipient).isEmpty() &&
+                    fingerprint.size() == 16 &&
+                    receipt.value(QStringLiteral("receipt")).toString() ==
+                        QStringLiteral("pending_recipient_receive");
 
                 if (kind.isEmpty() ||
-                    !sendRouteConsistent(kind, accountKind(), accountsJson(), sender, recipient) ||
+                    (foreignPrivate ? !foreignOk
+                        : !sendRouteConsistent(kind, accountKind(), accountsJson(), sender, recipient)) ||
                     !id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||
                     !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
@@ -3823,6 +3857,10 @@ void FieldWalletBackend::resumePendingWalletSend(
                 verified.insert(QStringLiteral("status"), QStringLiteral("pending"));
                 verified.insert(QStringLiteral("kind"), kind);
                 verified.insert(QStringLiteral("resumed"), true);
+                if (foreignPrivate) {
+                    verified.insert(QStringLiteral("recipientReceipt"), receipt);
+                    verified.insert(QStringLiteral("recipientKeysFingerprint"), fingerprint);
+                }
 
                 // The journal shows it Pending: any earlier unanswered
                 // preview of it provably sent nothing.
@@ -5462,7 +5500,8 @@ bool connectionCapsValid(const QJsonValue& value)
             name != QStringLiteral("account.balance.read") &&
             name != QStringLiteral("transaction.propose") &&
             name != QStringLiteral("public_program.propose") &&
-            name != QStringLiteral("program.public.propose"))
+            name != QStringLiteral("program.public.propose") &&
+            name != QStringLiteral("account.private.access"))
             return false;
 
         seen.append(cap);
@@ -5804,9 +5843,11 @@ void FieldWalletBackend::connectionAction(
             }
         }
 
-        // Field Core grants app connections to public accounts only.
+        // A public connection grants one public account; a private-access
+        // request (CK4) is approved separately for one private account.
+        const bool privateAccess = caps.contains(QJsonValue(QStringLiteral("account.private.access")));
         if (!owned || !connectionHex(accountId, 64) ||
-            accountKind != QStringLiteral("public")) {
+            accountKind != (privateAccess ? QStringLiteral("private") : QStringLiteral("public"))) {
             setConnectionError(QStringLiteral("connection_account_unavailable"));
             return;
         }

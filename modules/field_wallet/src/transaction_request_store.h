@@ -230,8 +230,9 @@ inline bool walletOwnedSoftwareSend(const TransactionRequest& request, AccountKi
            request.caller_key.empty() &&
            request.module_name.empty() &&
            request.module_instance.empty() &&
-           request.app_zone_id.empty() &&
-           request.source_request_id == 0 &&
+           // A wallet Send adopted from an app proposal carries the
+           // proposal's zone and ID together; nothing else carries either.
+           request.app_zone_id.empty() == (request.source_request_id == 0) &&
            request.adopted_request_id == 0 &&
            isAccountIdHex(request.account_id) &&
            isAmountLe16Hex(request.amount_le16_hex) &&
@@ -310,6 +311,84 @@ inline bool isValidWalletShieldingRequest(
            isAmountLe16Hex(request.amount_le16_hex) &&
            request.amount_le16_hex.find_first_not_of('0') !=
                std::string::npos;
+}
+
+// ---- App-proposed native transfers (every supported native route) ----
+//
+// An app holding the zone-bound transaction-proposal grant may propose any
+// supported native route. It never executes one: the wallet user adopts the
+// exact proposal into a wallet-owned Send (adoptProviderTransfer), which is
+// reviewed, approved and executed like any Send (app_transfer_authority.h).
+// A private source or an owned private destination additionally needs the
+// separate private-account approval (provider_permissions.h).
+inline bool isAppNativeTransferKind(TransactionRequestKind kind)
+{
+    switch (kind) {
+    case TransactionRequestKind::PublicNativeTransfer:
+    case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToPublicNativeTransfer:
+    case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline AccountKind appSourceKind(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PublicNativeTransfer ||
+                   kind == TransactionRequestKind::PublicToOwnedPrivateNativeTransfer ||
+                   kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer
+        ? AccountKind::Public : AccountKind::Private;
+}
+
+inline bool appForeignPrivateKind(TransactionRequestKind kind)
+{
+    return kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer;
+}
+
+// The shape of an app proposal of any native route. Zone-bound; a foreign
+// private recipient is named by its complete public receive keys only.
+inline bool isValidAppTransferProposal(const TransactionRequest& request)
+{
+    if (request.origin != TransactionOrigin::Provider ||
+        !isAppNativeTransferKind(request.kind) ||
+        request.account_kind != appSourceKind(request.kind) ||
+        request.caller_key.empty() || request.module_name.empty() ||
+        request.wallet_storage_path.empty() ||
+        !isProgramCallId(request.app_zone_id) || request.source_request_id != 0 ||
+        !isAccountIdHex(request.account_id) ||
+        !isAmountLe16Hex(request.amount_le16_hex) ||
+        request.amount_le16_hex.find_first_not_of('0') == std::string::npos)
+        return false;
+    // Keycard signs Public Send only.
+    if (request.signing_source != SigningSource::Software &&
+        !(request.kind == TransactionRequestKind::PublicNativeTransfer &&
+          request.signing_source == SigningSource::Keycard))
+        return false;
+    if (appForeignPrivateKind(request.kind))
+        return makePrivateRecipientKeys(request.destination_account_id,
+                                        request.destination_viewing_key_hex).has_value() &&
+               request.destination_account_id == detail::canonicalHex(
+                   request.destination_account_id, kNullifierPublicKeyHexLength).value_or("") &&
+               request.destination_viewing_key_hex == detail::canonicalHex(
+                   request.destination_viewing_key_hex, kViewingPublicKeyHexLength).value_or("");
+    return request.destination_viewing_key_hex.empty() &&
+           isAccountIdHex(request.destination_account_id) &&
+           request.account_id != request.destination_account_id;
+}
+
+// The wallet kind a proposal is adopted as: the same route, except that an
+// app's private -> public proposal becomes owned deshielding or deshielding
+// to another user's account, as the wallet's own inventory decides.
+inline bool adoptedKindMatches(TransactionRequestKind proposal, TransactionRequestKind wallet)
+{
+    return proposal == wallet ||
+           (proposal == TransactionRequestKind::PrivateToPublicNativeTransfer &&
+            wallet == TransactionRequestKind::PrivateToForeignPublicNativeTransfer);
 }
 
 inline bool isValidWalletExecutionRequest(
@@ -548,33 +627,98 @@ public:
     // wallet-owned Public Send with exactly its terms. The proposal is linked
     // to the new request and can never be adopted again; the new request goes
     // through the ordinary wallet review, approval and execution.
+    // An app proposal of any native route (isValidAppTransferProposal).
+    std::optional<std::uint64_t> createAppTransfer(TransactionRequest proposal)
+    {
+        if (next_id_ == 0)
+            return std::nullopt;
+        proposal.origin = TransactionOrigin::Provider;
+        proposal.id = next_id_;
+        proposal.status = TransactionRequestStatus::Pending;
+        proposal.result.clear();
+        proposal.adopted_request_id = 0;
+        proposal.fee_review.reset();
+        proposal.user_maximum_review.reset();
+        if (!isValidAppTransferProposal(proposal))
+            return std::nullopt;
+        const auto id = proposal.id;
+        if (!requests_.emplace(id, std::move(proposal)).second)
+            return std::nullopt;
+        advanceId(id);
+        return id;
+    }
+
+    // The wallet Send a pending proposal would be adopted as, or nullopt.
+    static std::optional<TransactionRequest> adoptionCandidate(
+        const TransactionRequest& source, const std::string& wallet_storage_path,
+        TransactionRequestKind wallet_kind)
+    {
+        if (!isValidAppTransferProposal(source) ||
+            source.status != TransactionRequestStatus::Pending ||
+            source.adopted_request_id != 0 ||
+            source.wallet_storage_path != wallet_storage_path ||
+            source.signing_source != SigningSource::Software ||
+            !adoptedKindMatches(source.kind, wallet_kind))
+            return std::nullopt;
+        TransactionRequest adopted = source;
+        adopted.origin = TransactionOrigin::Wallet;
+        adopted.kind = wallet_kind;
+        adopted.id = 0;
+        adopted.caller_key.clear();
+        adopted.module_name.clear();
+        adopted.module_instance.clear();
+        adopted.source_request_id = source.id;
+        adopted.adopted_request_id = 0;
+        return adopted;
+    }
+
+    // Adopts one pending app proposal (zone-bound, any supported native route)
+    // into a wallet-owned Send with exactly its terms. The proposal is linked
+    // to the new request and can never be adopted again; the new request goes
+    // through the ordinary wallet review, approval and execution.
     std::optional<std::uint64_t> adoptProviderTransfer(
-        std::uint64_t provider_id, const std::string& wallet_storage_path)
+        std::uint64_t provider_id, const std::string& wallet_storage_path,
+        TransactionRequestKind wallet_kind = TransactionRequestKind::PublicNativeTransfer)
     {
         const auto it = requests_.find(provider_id);
         if (it == requests_.end() || next_id_ == 0)
             return std::nullopt;
-        TransactionRequest& source = it->second;
-        if (source.origin != TransactionOrigin::Provider ||
-            source.kind != TransactionRequestKind::PublicNativeTransfer ||
-            source.status != TransactionRequestStatus::Pending ||
-            source.adopted_request_id != 0 ||
-            !isProgramCallId(source.app_zone_id) ||
-            source.wallet_storage_path.empty() ||
-            source.wallet_storage_path != wallet_storage_path ||
-            source.account_kind != AccountKind::Public ||
-            source.signing_source != SigningSource::Software)
+        auto adopted = adoptionCandidate(it->second, wallet_storage_path, wallet_kind);
+        if (!adopted)
             return std::nullopt;
-        const auto id = createWalletPublicTransfer(source.account_id,
-            source.destination_account_id, source.amount_le16_hex,
-            source.signing_source, source.wallet_storage_path);
-        if (!id)
+        adopted->id = next_id_;
+        if (!validAdoptedWalletRequest(*adopted))
             return std::nullopt;
-        auto& adopted = requests_.at(*id);
-        adopted.app_zone_id = source.app_zone_id;
-        adopted.source_request_id = provider_id;
-        requests_.at(provider_id).adopted_request_id = *id;
+        const auto id = adopted->id;
+        if (!requests_.emplace(id, std::move(*adopted)).second)
+            return std::nullopt;
+        advanceId(id);
+        requests_.at(provider_id).adopted_request_id = id;
         return id;
+    }
+
+    static bool validAdoptedWalletRequest(const TransactionRequest& r)
+    {
+        if (r.origin != TransactionOrigin::Wallet || r.source_request_id == 0 ||
+            !isProgramCallId(r.app_zone_id) || r.signing_source != SigningSource::Software)
+            return false;
+        switch (r.kind) {
+        case TransactionRequestKind::PublicNativeTransfer:
+            return isValidWalletExecutionRequest(r) && r.destination_viewing_key_hex.empty() &&
+                   r.account_id != r.destination_account_id;
+        case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
+            return isValidWalletShieldingRequest(r) && r.destination_viewing_key_hex.empty();
+        case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
+        case TransactionRequestKind::PrivateToPublicNativeTransfer:
+            return isValidWalletPrivateSourceRequest(r) && r.destination_viewing_key_hex.empty();
+        case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+        case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+            return isValidWalletForeignPrivateRequest(r);
+        case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
+            return isValidWalletForeignDeshieldingRequest(r);
+        default:
+            return false;
+        }
     }
 
     // An adopted wallet request and its app proposal close together while
@@ -618,11 +762,12 @@ public:
     static bool sameAdoptedTerms(const TransactionRequest& source,
                                  const TransactionRequest& adopted)
     {
-        return source.kind == TransactionRequestKind::PublicNativeTransfer &&
-               adopted.kind == TransactionRequestKind::PublicNativeTransfer &&
+        return isAppNativeTransferKind(source.kind) &&
+               adoptedKindMatches(source.kind, adopted.kind) &&
                source.account_id == adopted.account_id &&
                source.account_kind == adopted.account_kind &&
                source.destination_account_id == adopted.destination_account_id &&
+               source.destination_viewing_key_hex == adopted.destination_viewing_key_hex &&
                source.amount_le16_hex == adopted.amount_le16_hex &&
                source.signing_source == adopted.signing_source &&
                source.wallet_storage_path == adopted.wallet_storage_path &&
@@ -630,6 +775,10 @@ public:
                source.app_zone_id == adopted.app_zone_id;
     }
 
+    // Earlier zone-less private-route proposal creators: kept so that
+    // journals written by earlier versions restore. They can never be
+    // adopted (adoptionCandidate needs a zone-bound proposal); new proposals
+    // use createAppTransfer.
     std::optional<std::uint64_t> createPrivateToPublicTransfer(
         const std::string& caller_key,
         const std::string& module_name,
@@ -1085,9 +1234,15 @@ public:
         // Foreign sends: wallet-owned only, each with its exact recipient
         // shape; the viewing key appears on the private-recipient kinds only.
         if (isForeignTransferKind(request.kind)) {
-            if (request.id == 0 ||
-                !(isValidWalletForeignPrivateRequest(request) ||
-                  isValidWalletForeignDeshieldingRequest(request)))
+            const bool wallet = request.origin == TransactionOrigin::Wallet &&
+                (isValidWalletForeignPrivateRequest(request) ||
+                 isValidWalletForeignDeshieldingRequest(request));
+            // An app proposal to a foreign private recipient (zone-bound).
+            const bool proposal = request.origin == TransactionOrigin::Provider &&
+                isValidAppTransferProposal(request);
+            if (request.id == 0 || !(wallet || proposal) ||
+                (request.source_request_id != 0 && request.source_request_id == request.id) ||
+                (request.adopted_request_id != 0 && request.adopted_request_id == request.id))
                 return false;
             const auto [it, inserted] = requests_.emplace(request.id, request);
             if (!inserted)
@@ -1097,12 +1252,14 @@ public:
         }
         if (!request.destination_viewing_key_hex.empty())
             return false;
-        // App transfer binding: only public -> public; a source link only on
+        // App transfer binding: any supported native route; a source link only on
         // a wallet request and an adoption link only on an app proposal, each
         // with the zone. Cross-record links are checked by linksConsistent().
         if (!request.app_zone_id.empty() &&
-            (request.kind != TransactionRequestKind::PublicNativeTransfer ||
-             !isProgramCallId(request.app_zone_id)))
+            (!isAppNativeTransferKind(request.kind) ||
+             !isProgramCallId(request.app_zone_id) ||
+             (request.origin == TransactionOrigin::Provider &&
+              !isValidAppTransferProposal(request))))
             return false;
         if (request.source_request_id != 0 &&
             (request.origin != TransactionOrigin::Wallet || request.app_zone_id.empty() ||

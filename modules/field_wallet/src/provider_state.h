@@ -145,7 +145,8 @@ public:
         const std::string& wallet_scope, const std::string& zone_id)
     {
         if (!ready() || !repository_ || !validPermissionZone(zone_id) ||
-            !connectionCapabilitiesAllowed(capabilities))
+            !connectionCapabilitiesAllowed(capabilities) ||
+            privateAccessRequest(capabilities))
             return false;
         PermissionStore candidate = store_;
         for (const auto& grant : candidate.all())
@@ -155,6 +156,40 @@ public:
                                  wallet_scope, grant.zone_id);
         if (!candidate.replaceCapabilities(caller_key, account_id,
                 AccountKind::Public, capabilities, wallet_scope, zone_id))
+            return false;
+        if (!repository_->save(candidate)) {
+            status_ = ProviderStateStatus::IoError;
+            return false;
+        }
+        store_ = std::move(candidate);
+        return true;
+    }
+
+    // Separate private-account approval: grants one PRIVATE account to an app
+    // that already holds a live public connection in this wallet and zone.
+    // It adds (or narrows/replaces) only that account's grant; the app's
+    // public connection and other private grants are untouched. Disconnect
+    // revokes them all together.
+    bool addPrivateAccess(const std::string& caller_key,
+        const std::string& account_id, const std::set<Capability>& capabilities,
+        const std::string& wallet_scope, const std::string& zone_id)
+    {
+        if (!ready() || !repository_ || !validPermissionZone(zone_id) ||
+            !privateAccessRequest(capabilities) ||
+            !connectionCapabilitiesAllowed(capabilities))
+            return false;
+        bool connected = false;
+        for (const auto& grant : store_.all())
+            if (grant.caller_key == caller_key && grant.wallet_storage_path == wallet_scope &&
+                grant.zone_id == zone_id && !grant.revoked &&
+                grant.account_kind == AccountKind::Public &&
+                grant.capabilities.contains(Capability::AccountIdentityRead))
+                connected = true;
+        if (!connected)
+            return false;
+        PermissionStore candidate = store_;
+        if (!candidate.replaceCapabilities(caller_key, account_id,
+                AccountKind::Private, capabilities, wallet_scope, zone_id))
             return false;
         if (!repository_->save(candidate)) {
             status_ = ProviderStateStatus::IoError;

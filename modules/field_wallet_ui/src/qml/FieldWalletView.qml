@@ -2711,11 +2711,31 @@ Rectangle {
         && activeApproval.accountKind === "public"
         && !approvalIsKeycard
 
+    // Every native route an app may propose (CK4). Private sources and owned
+    // private recipients were separately approved for the app; foreign
+    // private recipients are named by public receive keys only.
+    readonly property var appNativeTransferTypes: [
+        "public_native_transfer", "public_to_private_native_transfer",
+        "private_to_private_native_transfer", "private_to_public_native_transfer",
+        "public_to_foreign_private_native_transfer",
+        "private_to_foreign_private_native_transfer"]
+    readonly property bool appTransferCandidate:
+        !!activeApproval && appNativeTransferTypes.indexOf(String(activeApproval.type)) >= 0
+        && !approvalIsKeycard
+    readonly property bool appTransferForeignKeys:
+        appTransferCandidate && /_foreign_private_/.test(String(activeApproval.type))
+        && !!activeApproval.recipientKeys
+        && /^[0-9a-f]{64}$/.test(String(activeApproval.recipientKeys.nullifierPublicKey))
+        && /^[0-9a-f]{2368}$/.test(String(activeApproval.recipientKeys.viewingPublicKey))
+        && String(activeApproval.recipientKeys.nullifierPublicKey)
+            === String(activeApproval.destinationAccountId)
+
     // An app's transfer proposal is reviewed and sent in Send, by the wallet
     // user, from the requested account: Field adopts the exact proposal into
     // a wallet Send. The app never sends it.
     readonly property bool appTransferAdoptable:
-        providerReviewCandidate && activeApproval.adoptable === true
+        appTransferCandidate && activeApproval.adoptable === true
+        && (!/_foreign_private_/.test(String(activeApproval.type)) || appTransferForeignKeys)
     readonly property bool appTransferAccountSelected:
         appTransferAdoptable && !!liveAccountId &&
         String(activeApproval.accountId).toLowerCase() === liveAccountId.toLowerCase()
@@ -2727,19 +2747,30 @@ Rectangle {
         var a = activeApproval
         var baseUnits = stripLeadingZeros(le16ToDecimal(a.amountLe16Hex))
         var text = baseUnitsToTokenText(baseUnits)
-        // The amount shown must be exactly the proposed amount.
+        var keys = appTransferForeignKeys
+        var destination = String(a.destinationAccountId).toLowerCase()
+        // The amount and recipient shown must be exactly the proposed ones.
         if (!text || tokensToBaseUnits(text) !== baseUnits ||
-                accountIdFromAddress(publicAddress(a.destinationAccountId)) !==
-                    String(a.destinationAccountId).toLowerCase())
+                (!keys && accountIdFromAddress(publicAddress(destination)) !== destination) ||
+                String(a.accountKind) !== String(liveAccountKind))
             return false
         openedProviderApprovalKey = ""
         sendDialog.accountId = liveAccountId
-        sendDialog.accountKind = "public"
+        sendDialog.accountKind = String(a.accountKind)
         sendDialog.adoptedFromRequest = String(a.requestId)
         sendDialog.adoptedFromApp = String(a.moduleName) +
             (a.moduleInstance ? " / " + String(a.moduleInstance) : "")
         sendDialog.open()
-        sendRecipient.text = publicAddress(a.destinationAccountId)
+        if (keys) {
+            sendDialog.foreignKeysMode = true
+            sendRecipientKeys.text = a.recipientKeys.nullifierPublicKey + "\n"
+                + a.recipientKeys.viewingPublicKey + "\n"
+        } else {
+            // Public recipients as their address; the wallet's own private
+            // recipients as their account ID.
+            sendRecipient.text = /_to_public_|^public_native/.test(String(a.type))
+                ? publicAddress(destination) : destination
+        }
         sendAmount.text = text
         return true
     }
@@ -9496,7 +9527,7 @@ Rectangle {
                         TextArea {
                             id: sendRecipientKeys
                             objectName: "sendRecipientKeysField"
-                            readOnly: sendDialog.reviewing
+                            readOnly: sendDialog.reviewing || sendDialog.adoptedFromRequest !== ""
                             wrapMode: TextEdit.WrapAnywhere
                             placeholderText: "Nullifier public key (64 hex)\nViewing public key (2368 hex)"
                             color: root.primary
@@ -9696,17 +9727,23 @@ Rectangle {
                             // dialog validated and shows, whether the
                             // recipient was typed as Base58, Public/<Base58>
                             // or hex: never the raw text.
-                            if (sendDialog.foreignKeysMode)
+                            // An app's proposal is adopted with exactly its terms,
+                            // whatever the route (for a foreign private recipient,
+                            // its public receive keys as the app proposed them).
+                            if (sendDialog.adoptedFromRequest !== "")
+                                root.backend.adoptProviderTransfer(
+                                    sendDialog.adoptedFromRequest,
+                                    sendDialog.accountId,
+                                    sendDialog.foreignKeysMode
+                                        ? sendDialog.recipientKeys.npk + "\n"
+                                            + sendDialog.recipientKeys.vpk + "\n"
+                                        : sendDialog.recipientAccountId,
+                                    sendDialog.amountBaseUnits)
+                            else if (sendDialog.foreignKeysMode)
                                 root.backend.prepareForeignPrivateSend(
                                     sendDialog.accountId,
                                     sendDialog.recipientKeys.npk + "\n"
                                         + sendDialog.recipientKeys.vpk + "\n",
-                                    sendDialog.amountBaseUnits)
-                            else if (sendDialog.adoptedFromRequest !== "")
-                                root.backend.adoptProviderTransfer(
-                                    sendDialog.adoptedFromRequest,
-                                    sendDialog.accountId,
-                                    sendDialog.recipientAccountId,
                                     sendDialog.amountBaseUnits)
                             else if (sendDialog.initialKeyText.length)
                                 root.backend.prepareWalletSendWithInitialKey(
@@ -12114,6 +12151,9 @@ Rectangle {
                         wrapMode: Text.WrapAnywhere
                         text: root.publicProgramApproval
                             ? "Program  " + String(root.activeApproval.publicProgramId)
+                            : root.appTransferForeignKeys
+                            ? "To       another user's private account (receive keys "
+                                + String(root.activeApproval.destinationAccountId).slice(0, 12) + "…)"
                             : root.activeApproval
                             ? "To       "
                                 + root.shortAccount(root.accountAddress(
@@ -12185,6 +12225,7 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: root.appTransferAdoptable
                         enabled: root.appTransferAccountSelected && !root.approvalBusy
+                            && String(root.activeApproval.accountKind) === String(root.liveAccountKind)
                         text: "Review in Send"
                         onClicked: root.reviewAppTransferInSend()
                     }
@@ -12192,10 +12233,10 @@ Rectangle {
                     Text {
                         objectName: "approvalReviewInSendHint"
                         Layout.fillWidth: true
-                        visible: root.providerReviewCandidate &&
+                        visible: root.appTransferCandidate &&
                             (!root.appTransferAdoptable || !root.appTransferAccountSelected)
                         text: !root.appTransferAdoptable
-                            ? "This request cannot be sent: it was made for another network zone or signer."
+                            ? "This request cannot be sent: it was made for another network zone or signer, or the app no longer has permission for these accounts."
                             : "Switch to the requested account to review and send this request."
                         color: root.secondary
                         font.pixelSize: 11
@@ -12764,6 +12805,8 @@ Rectangle {
                 return "Read this account's balance"
             case "transaction.propose":
                 return "Propose transfers for you to review and send"
+            case "account.private.access":
+                return "See one of your PRIVATE accounts (its address, and its balance or transfer proposals only if listed). Approved separately; disconnect revokes it."
             case "program.public.propose":
             case "public_program.propose":
                 return "Propose public program calls (execution unavailable)"
@@ -12883,7 +12926,16 @@ Rectangle {
             return null
         }
 
-        // Program and transfer proposals are granted for public accounts only.
+        // A public connection is granted for one public account; a
+        // private-access request (CK4) only for one private account, chosen
+        // here explicitly and separately.
+        function privateAccessRequested() {
+            return !!reviewedRequest &&
+                reviewedRequest.capabilities.indexOf("account.private.access") >= 0
+        }
+        function requiredAccountKind() {
+            return privateAccessRequested() ? "private" : "public"
+        }
         function programPermissionRequested() {
             return !!reviewedRequest && (reviewedRequest.capabilities.indexOf("public_program.propose") >= 0 ||
                 reviewedRequest.capabilities.indexOf("program.public.propose") >= 0 ||
@@ -12891,7 +12943,7 @@ Rectangle {
         }
 
         function accountAvailable() {
-            if (programPermissionRequested() && selectedKind !== "public")
+            if (selectedKind !== requiredAccountKind())
                 return false
             if (!selectedAccount || !backend || !backend.accountsLoaded)
                 return false
@@ -13275,14 +13327,25 @@ Rectangle {
                                         text: connectedAppsPanel.selectedAccount === accountChoice.modelData.accountId
                                               ? "Selected" : "Select"
                                         enabled: connectedAppsPanel.reviewCurrent &&
-                                            (!connectedAppsPanel.programPermissionRequested() ||
-                                             accountChoice.modelData.accountKind === "public")
+                                            accountChoice.modelData.accountKind ===
+                                                connectedAppsPanel.requiredAccountKind()
                                         onClicked: {
                                             connectedAppsPanel.selectedAccount = accountChoice.modelData.accountId
                                             connectedAppsPanel.selectedKind = accountChoice.modelData.accountKind
                                         }
                                     }
                                 }
+                            }
+
+                            ConnectionText {
+                                objectName: "privateAccessDisclosure"
+                                Layout.fillWidth: true
+                                visible: connectedAppsPanel.privateAccessRequested()
+                                text: "This app asks for access to one of your private accounts. If you"
+                                    + " approve, it can see that account's address, and its balance or"
+                                    + " propose transfers from or to it only if listed above. Every"
+                                    + " transfer still needs your review and approval in Send."
+                                color: fieldTheme.warning
                             }
 
                             RowLayout {

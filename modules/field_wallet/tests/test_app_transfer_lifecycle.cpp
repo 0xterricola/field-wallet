@@ -434,7 +434,10 @@ LOGOS_TEST(sdk_t08_no_direct_app_signing_or_submission)
         at = end;
     }
     const auto adopt = functionBody("std::string FieldWalletModule::approval_adopt_provider_transfer(");
-    for (const char* secret : {"private", "mnemonic", "secret", "pin"})
+    // No key material is asked for or returned (CK4: "private_sync_stale" is
+    // a refusal code, not key material).
+    for (const char* secret : {"private_key", "spending", "viewing_secret", "mnemonic",
+                               "secret", "pin"})
         LOGOS_ASSERT_TRUE(adopt.find(std::string("\"") + secret) == std::string::npos);
 }
 
@@ -453,9 +456,11 @@ LOGOS_TEST(sdk_t09_transfer_scope_never_authorizes_generic_calls)
     LOGOS_ASSERT_FALSE(authorizedGrant(app(), provider.permissions(), kPayer,
         Capability::TransactionPropose, kWallet, kZone).has_value());
     LOGOS_ASSERT_FALSE(supportedExecutionRoute(TransactionRequestKind::PublicProgramCallReview));
-    // Adoption is for native public transfers only.
+    // Adoption is for native transfers only (CK4: every supported native
+    // route), never a program call.
     const auto adopt = functionBody("std::string FieldWalletModule::approval_adopt_provider_transfer(");
-    LOGOS_ASSERT_TRUE(adopt.find("request->kind != field::TransactionRequestKind::PublicNativeTransfer") != std::string::npos);
+    LOGOS_ASSERT_TRUE(adopt.find("!field::isAppNativeTransferKind(request->kind)") != std::string::npos);
+    LOGOS_ASSERT_FALSE(isAppNativeTransferKind(TransactionRequestKind::PublicProgramCallReview));
     LOGOS_ASSERT_TRUE(adopt.find("\"app_route_unsupported\"") != std::string::npos);
     const auto call = functionBody("std::string FieldWalletModule::provider_propose_program_call(");
     LOGOS_ASSERT_TRUE(call.find("Capability::TransactionPropose") == std::string::npos);
