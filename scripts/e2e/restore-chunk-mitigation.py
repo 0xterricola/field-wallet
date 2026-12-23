@@ -45,7 +45,7 @@ def main():
     ap.add_argument("--wallet-bin", required=True, type=Path)
     ap.add_argument("--sequencer", required=True)
     ap.add_argument("--chunks", default="100,25,10,5")
-    ap.add_argument("--field-restore-batch", type=int, default=5,
+    ap.add_argument("--field-restore-batch", type=int, default=10,
                     help="the batch Field writes for a new restore (kRestoreBlockPollMaxAmount)")
     ap.add_argument("--depth", type=int, default=5)
     ap.add_argument("--timeout-minutes", type=int, default=120)

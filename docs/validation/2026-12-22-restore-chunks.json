@@ -1,0 +1,37 @@
+{
+  "evidence": "read-only restore of a throwaway wallet; nothing signed or sent; one run per chunk size, no retry, no limit change",
+  "sequencer": "https://testnet.lez.logos.co",
+  "depth": 5,
+  "results": [
+    {
+      "chunk": 100,
+      "exit": 1,
+      "seconds": 230.0,
+      "oversizedResponse": true
+    },
+    {
+      "chunk": 25,
+      "exit": 1,
+      "seconds": 321.3,
+      "oversizedResponse": true
+    },
+    {
+      "chunk": 10,
+      "exit": 0,
+      "seconds": 1268.4,
+      "oversizedResponse": false
+    },
+    {
+      "chunk": 5,
+      "exit": 1,
+      "seconds": 1278.4,
+      "oversizedResponse": false
+    }
+  ],
+  "fieldRestoreBatch": 5,
+  "verdict": "field_batch_failed",
+  "sourceHead": "8dc4b8f5bdedd9e3e65f8a0353766b46eeb92f25",
+  "lezPin": "347821138182b9daf09b5a8472ef003d959f51b2",
+  "note": "Historical run used Field batch 5, so its original aggregate verdict failed. A subsequent correction selects the successful 10-block setting; not a Field GUI restore.",
+  "fiveBlockFailure": "connection reset (redacted log category)"
+}

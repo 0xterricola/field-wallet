@@ -165,7 +165,7 @@ LOGOS_TEST(restore_config_uses_small_batches_and_is_written_before_the_handle_op
     LOGOS_ASSERT_EQ(fresh["seq_block_poll_max_amount"].get<int>(), field::kDefaultBlockPollMaxAmount);
     const auto restore = field::walletConfigForNewRestore("https://s");
     LOGOS_ASSERT_EQ(restore["seq_block_poll_max_amount"].get<int>(), field::kRestoreBlockPollMaxAmount);
-    LOGOS_ASSERT(field::kRestoreBlockPollMaxAmount >= 1 && field::kRestoreBlockPollMaxAmount <= 10);
+    LOGOS_ASSERT_EQ(field::kRestoreBlockPollMaxAmount, 10);
     LOGOS_ASSERT_EQ(restore["sequencer"]["sequencer_addr"].get<std::string>(), std::string("https://s"));
 
     // The procedure runs writeConfig before createVault (the handle open):

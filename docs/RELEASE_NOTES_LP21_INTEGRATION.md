@@ -38,8 +38,8 @@ until feature completion and licensing clearance.
   it. Field syncs in the background in bounded, serialized steps that back off on failure.
 - **Activity:** scoped to the selected account (with Show all accounts); Copy hash, and Copy
   explorer link for the verified official testnet zone only.
-- **Restore:** new restores scan in 5-block batches against the 10 MiB response limit
-  (unverified until the restore-chunk test passes).
+- **Restore:** new restores scan in 10-block batches against the 10 MiB response limit.
+  The pinned LEZ CLI read-only testnet restore succeeded with 10 blocks; Field GUI acceptance remains pending.
 - **Docs:** sending to another wallet's private account works on stock 0.8.1; only receiving and
   receive-key export wait for #101.
 

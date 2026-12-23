@@ -18,12 +18,11 @@ namespace field {
 // getBlockRange RPC while a wallet scans the chain. 100 is LEZ's default and
 // stays for new wallets. A restore scans from genesis, where a 100-block
 // window can exceed the sequencer's 10 MiB response limit (-32008), so a new
-// restore is configured with smaller batches, as the official LEZ wallet
-// troubleshooting recommends. Bounded mitigation only, unverified until the
-// restore-chunk test (scripts/e2e/restore-chunk-mitigation.py) passes on the
-// target sequencer; it is not adaptive or resumable restore.
+// restore uses the 10-block batch that completed the Dec 22 read-only
+// testnet CLI restore at the pinned LEZ revision. Bounded mitigation only,
+// not adaptive or resumable restore; Field GUI restore still requires acceptance.
 inline constexpr int kDefaultBlockPollMaxAmount = 100;
-inline constexpr int kRestoreBlockPollMaxAmount = 5;
+inline constexpr int kRestoreBlockPollMaxAmount = 10;
 
 // A LEZ 0.3 wallet config carries the `sequencers` array and no v0.4.1
 // `sequencer` object. Opening such a wallet with the v0.4 runtime is not a
