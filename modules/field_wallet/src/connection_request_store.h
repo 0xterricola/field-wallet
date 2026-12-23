@@ -102,6 +102,7 @@ inline bool validConnectionCapability(Capability capability)
     case Capability::AccountBalanceRead:
     case Capability::TransactionPropose:
     case Capability::PublicProgramPropose:
+    case Capability::PrivateAccountAccess:
         return true;
     }
 

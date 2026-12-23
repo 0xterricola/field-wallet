@@ -1,4 +1,5 @@
 #include "../examples/testimonial-demo/src/testimonial_flow.hpp"
+#include "../examples/testimonial-demo/src/testimonial_encoding.hpp"
 
 #include <iostream>
 
@@ -26,7 +27,8 @@ const std::string kZone(64, 'd');
 struct FakeClient {
     int connections = 0, proposals = 0, statusReads = 0;
     std::vector<Capability> requested;
-    TestimonialIntent lastIntent;
+    ProgramIntent lastIntent;
+    std::string pendingProgram;
     Result<ConnectionAcknowledgement> ack =
         ConnectionAcknowledgement{std::string(32, '1'), {}, ConnectionStatus::Pending};
     Result<ConnectionOutcome> connection =
@@ -41,11 +43,12 @@ struct FakeClient {
     { ++connections; requested = c; return ack; }
     Result<ConnectionOutcome> getConnectionStatus(std::string_view) { return connection; }
     Result<std::vector<Account>> getAccounts() { return accounts; }
-    Result<PublicProgramProposal> requestTestimonial(const TestimonialIntent& intent)
+    Result<PublicProgramProposal> requestProgramCall(const ProgramIntent& intent)
     { ++proposals; lastIntent = intent; return proposal; }
     Result<TransactionOutcome> getTransactionStatus(std::string_view)
     { ++statusReads; return status; }
-    Result<std::optional<std::string>> getPendingTestimonial() { return pending; }
+    Result<std::optional<std::string>> getPendingProgramCall(std::string_view program)
+    { pendingProgram = std::string(program); return pending; }
 };
 
 void setStatus(FakeClient& c, TransactionStatus s) { c.status = TransactionOutcome{"21", s}; }
@@ -56,7 +59,7 @@ int main()
 {
     {   // Happy path: connect, approve, select, propose, follow status.
         FakeClient client;
-        TestimonialFlow flow(client);
+        TestimonialFlow flow(client, [] { return std::uint64_t{1766400000000}; });
         check(!flow.propose(kZone, "Field works", ""), "no proposal before connecting");
         check(flow.connect() && flow.stage() == Stage::AwaitingConnection, "connection requested");
         check(client.requested == std::vector<Capability>{Capability::AccountIdentityRead,
@@ -73,9 +76,11 @@ int main()
         check(flow.selectAccount(kPublic), "authorized public account selected");
         check(flow.propose(kZone, "Field works", "terricola") &&
               flow.stage() == Stage::AwaitingApproval && flow.requestId() == "21", "proposal queued");
-        check(client.lastIntent.selectedAccount == kPublic && client.lastIntent.text == "Field works" &&
-              client.lastIntent.username == "terricola" && client.lastIntent.zoneId == kZone,
-              "intent carries only account, zone, text and username");
+        check(client.lastIntent.selectedAccount == kPublic && client.lastIntent.zoneId == kZone &&
+              client.lastIntent.programId == field::testimonial::kProgramId &&
+              client.lastIntent.instructionHex ==
+                  *field::testimonial::encodeInstruction("Field works", "terricola", 1766400000000),
+              "the app encodes its own instruction and proposes it as a generic program call");
         // Duplicate approval/proposal from the app: refused locally.
         check(!flow.propose(kZone, "Field works", "terricola") &&
               flow.lastError() == "proposal_in_progress" && client.proposals == 1,
@@ -120,8 +125,9 @@ int main()
         TestimonialFlow restarted(client);
         check(restarted.connect() && restarted.refreshConnection() &&
               restarted.stage() == Stage::AwaitingApproval &&
-              restarted.requestId() == "21" && client.proposals == 0,
-              "restart recovers the same pending request without proposing");
+              restarted.requestId() == "21" && client.proposals == 0 &&
+              client.pendingProgram == field::testimonial::kProgramId,
+              "restart recovers the same pending request for its program without proposing");
         check(restarted.refreshStatus() && restarted.stage() == Stage::AwaitingApproval &&
               client.statusReads == 1 && client.proposals == 0,
               "restart refreshes the same request without resending");
@@ -153,6 +159,14 @@ int main()
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
         TestimonialFlow flow(client);
         flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        {
+            const auto calls = client.proposals;
+            check(!flow.propose(kZone, "", "") && flow.lastError() == "testimonial_text_empty" &&
+                  !flow.propose(kZone, "x\x01", "") && flow.lastError() == "testimonial_text_invalid" &&
+                  !flow.propose(kZone, std::string(513, 'x'), "") &&
+                  flow.lastError() == "testimonial_text_too_long" && client.proposals == calls,
+                  "the app's own encoder refuses bad text before anything reaches Field");
+        }
         client.proposal = Error{ErrorKind::WalletRefusal, "permission_denied"};
         check(!flow.propose(kZone, "x", "") && flow.stage() == Stage::Connected &&
               flow.lastError() == "permission_denied", "permission refusal keeps the app connected");

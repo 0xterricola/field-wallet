@@ -52,6 +52,20 @@
         }))
         // { lgxAssets = drv.lgxAssets or { }; };
 
+      # Loopback devnet acceptance Core: the devnet Core with every
+      # wallet-owned native route, for disposable-sequencer end-to-end tests.
+      # Never release or catalog it.
+      localDevnetAllRoutesFlag = "-DFIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES=ON";
+      withLocalDevnetAllRoutes = drv:
+        (drv.overrideAttrs (old: {
+          cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+            localDevnetFlag
+            localDevnetAllRoutesFlag
+            disableReleaseFlag
+          ];
+        }))
+        // { lgxAssets = drv.lgxAssets or { }; };
+
       # Same bundler the builder uses for lgx-portable.
       lgxBundlers = logos-module-builder.inputs.nix-bundle-lgx.bundlers;
     in
@@ -60,6 +74,8 @@
         let
           testnetLib = withTestnetSubmission (pkgs.lib-portable or pkgs.lib);
           devnetLib = withLocalDevnet (pkgs.lib-portable or pkgs.lib);
+          devnetAllRoutesLib = withLocalDevnetAllRoutes (pkgs.lib-portable or pkgs.lib);
+          carriesAllRoutes = drv: builtins.elem localDevnetAllRoutesFlag (drv.cmakeFlags or [ ]);
           carriesFlag = drv: builtins.elem testnetSubmissionFlag (drv.cmakeFlags or [ ]);
           carriesDevnet = drv: builtins.elem localDevnetFlag (drv.cmakeFlags or [ ]);
         in
@@ -76,11 +92,20 @@
         assert carriesDevnet devnetLib;
         assert !(carriesFlag devnetLib);
         assert builtins.elem disableReleaseFlag (devnetLib.cmakeFlags or [ ]);
+        # The all-routes variant only on top of the devnet flag, never ordinary.
+        assert !(carriesAllRoutes pkgs.lib);
+        assert !(pkgs ? lib-portable) || !(carriesAllRoutes pkgs.lib-portable);
+        assert !(carriesAllRoutes devnetLib);
+        assert carriesDevnet devnetAllRoutesLib && carriesAllRoutes devnetAllRoutesLib;
+        assert !(carriesFlag devnetAllRoutesLib);
+        assert builtins.elem disableReleaseFlag (devnetAllRoutesLib.cmakeFlags or [ ]);
         pkgs // {
           testnet-submission-lib = testnetLib;
           testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
           devnet-lib = devnetLib;
           devnet-lgx-portable = lgxBundlers.${system}.portable devnetLib;
+          devnet-all-routes-lib = devnetAllRoutesLib;
+          devnet-all-routes-lgx-portable = lgxBundlers.${system}.portable devnetAllRoutesLib;
         }) module.packages;
     };
 }

@@ -27,7 +27,7 @@ target_link_libraries(field_provider INTERFACE
 )
 
 if(BUILD_TESTING)
-    foreach(suite types contract response client connection testimonial_flow balance_reader_flow)
+    foreach(suite types contract response client connection testimonial_flow balance_reader_flow poll_vote_flow native_routes_flow)
         add_executable(test_${suite} tests/test_${suite}.cpp)
         target_link_libraries(test_${suite} PRIVATE Field::Provider)
 
@@ -39,6 +39,17 @@ if(BUILD_TESTING)
 
         add_test(NAME ${suite} COMMAND test_${suite})
     endforeach()
+
+    # The installable Native Routes probe module against a recording
+    # stand-in for Field's generated bindings (tests/probe_stubs).
+    add_executable(test_native_routes_probe tests/test_native_routes_probe.cpp)
+    target_include_directories(test_native_routes_probe PRIVATE
+        tests/probe_stubs examples/native-routes)
+    target_link_libraries(test_native_routes_probe PRIVATE Field::Provider)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(test_native_routes_probe PRIVATE -Wall -Wextra -Werror -pedantic)
+    endif()
+    add_test(NAME native_routes_probe COMMAND test_native_routes_probe)
 
     # The SDK against Field's real provider interface. The mirror is generated
     # from Field's module header, so a removed, renamed or re-argued Field
@@ -87,6 +98,18 @@ if(BUILD_TESTING)
             target_compile_options(test_testimonial_effect PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
         add_test(NAME testimonial_effect COMMAND test_testimonial_effect)
+    endif()
+    # The Testimonial app's own encoder against Field's reference evidence
+    # adapter for that program (source tree only).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/program_review_adapters.h")
+        add_executable(test_testimonial_encoding tests/test_testimonial_encoding.cpp)
+        target_link_libraries(test_testimonial_encoding PRIVATE Field::Provider)
+        target_include_directories(test_testimonial_encoding PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(test_testimonial_encoding PRIVATE -Wall -Wextra -Werror -pedantic)
+        endif()
+        add_test(NAME testimonial_encoding COMMAND test_testimonial_encoding)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_simulation.h" AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_testimonial_simulation.cpp")

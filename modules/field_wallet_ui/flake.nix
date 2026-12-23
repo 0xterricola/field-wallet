@@ -99,7 +99,24 @@
       # exactly the reviewed ones.
       reviewedCoreRev = "6f12c2528ac9c113fbc40853dcde10f4eb12dbb2";
       reviewedLezRev = "347821138182b9daf09b5a8472ef003d959f51b2";
-      cliDevnetFor = system:
+      cliDevnetFor = system: cliDevnetVariant system {
+        name = "field-wallet-cli-devnet";
+        portableField = inputs.field_wallet.packages.${system}.devnet-lgx-portable;
+        marker = "";
+      };
+      # Acceptance only (CK4): the same loopback-only CLI with the
+      # devnet-all-routes Field Core, for the Field-level disposable
+      # lifecycle of every supported native route
+      # (scripts/e2e/field-devnet-all-routes.py). Never released or
+      # catalogued; check-lgx refuses its plugin like every devnet plugin.
+      cliDevnetAllRoutesFor = system: cliDevnetVariant system {
+        name = "field-wallet-cli-devnet-all-routes";
+        portableField = inputs.field_wallet.packages.${system}.devnet-all-routes-lgx-portable;
+        marker = "\n" + ''
+          printf 'all-routes\n' > $out/share/FIELD_WALLET_DEVNET_ALL_ROUTES
+          chmod 0444 $out/share/FIELD_WALLET_DEVNET_ALL_ROUTES'';
+      };
+      cliDevnetVariant = system: { name, portableField, marker }:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           coreRev = inputs.field_wallet.inputs.lez_core.rev;
@@ -110,12 +127,11 @@
         assert coreRev == reviewedCoreRev;
         assert lezRev == reviewedLezRev;
         cliWith system {
-          name = "field-wallet-cli-devnet";
-          portableField = inputs.field_wallet.packages.${system}.devnet-lgx-portable;
+          inherit name portableField;
           extra = "\n" + ''
           printf 'devnet\n' > $out/share/FIELD_WALLET_LOCAL_DEVNET
           cp ${pins} $out/share/FIELD_WALLET_DEVNET_PINS.json
-          chmod 0444 $out/share/FIELD_WALLET_LOCAL_DEVNET $out/share/FIELD_WALLET_DEVNET_PINS.json'';
+          chmod 0444 $out/share/FIELD_WALLET_LOCAL_DEVNET $out/share/FIELD_WALLET_DEVNET_PINS.json'' + marker;
         };
       # Systems with a CLI package, and the .lgx variant each one installs.
       cliVariants = { aarch64-darwin = "darwin-arm64"; x86_64-linux = "linux-amd64"; };
@@ -173,6 +189,7 @@
           } // lib.optionalAttrs (cliSystem system && releaseFor system != null) {
             cli = cliFor system;
             cli-devnet = cliDevnetFor system;
+            cli-devnet-all-routes = cliDevnetAllRoutesFor system;
           })
         base.packages;
 

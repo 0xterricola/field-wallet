@@ -1,0 +1,30 @@
+{
+  "name": "native_routes_probe_ui",
+  "display_name": "Native Routes probe",
+  "version": "0.1.0-sandbox",
+  "type": "ui_qml",
+  "category": "example",
+  "description": "Acceptance probe: proposes native transfers through Field Wallet for review and approval in Field. Disposable sandboxes only; never catalogued.",
+  "author": "0xterricola",
+  "main": "native_routes_probe_ui_plugin",
+  "view": "qml/NativeRoutesProbeView.qml",
+  "dependencies": [
+    "native_routes_probe"
+  ],
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": [
+        "qt6.qtdeclarative"
+      ]
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  },
+  "icon": "icon.png"
+}

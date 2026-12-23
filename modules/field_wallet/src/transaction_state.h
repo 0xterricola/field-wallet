@@ -26,24 +26,27 @@ enum class TransactionStateStatus {
 
 class TransactionState {
 public:
-    struct TestimonialCreateResult {
+    struct ProgramCallCreateResult {
         std::optional<std::uint64_t> id;
         const char* code = nullptr;
     };
 
-    TestimonialCreateResult createTestimonialReview(const TransactionRequest& request)
+    // One open (non-rejected) review per app, wallet and program: the app
+    // waits for the user's decision before proposing another call to it.
+    ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!writable())
             return {std::nullopt, "request_failed"};
         for (const auto& existing : store_.all())
-            if (existing.kind == TransactionRequestKind::TestimonialReview &&
+            if (existing.kind == TransactionRequestKind::PublicProgramCallReview &&
                 existing.wallet_storage_path == request.wallet_storage_path &&
                 existing.caller_key == request.caller_key &&
+                existing.program_id == request.program_id &&
                 existing.status != TransactionRequestStatus::Rejected)
-                return {std::nullopt, "testimonial_proposal_pending"};
+                return {std::nullopt, "program_proposal_pending"};
         TransactionRequestStore candidate = store_;
-        const auto id = candidate.createTestimonialReview(request);
+        const auto id = candidate.createProgramCallReview(request);
         if (!id || !repository_->save(candidate))
             return {std::nullopt, "request_failed"};
         store_ = std::move(candidate);
@@ -220,6 +223,7 @@ public:
 
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.kind == proposed.kind &&
                 request.account_kind == proposed.account_kind &&
@@ -240,6 +244,67 @@ public:
         if (!id.has_value() || !repository_->save(candidate))
             return std::nullopt;
 
+        store_ = std::move(candidate);
+        return id;
+    }
+
+    // The three foreign sends (foreign_transfer.h): same rules as the owned
+    // routes. An equivalent unresolved transfer blocks the new one, and an
+    // identical pending one (same kind, sender, recipient keys or account
+    // and amount) is reused.
+    std::optional<std::uint64_t>
+    createWalletForeignTransfer(
+        TransactionRequestKind kind,
+        const std::string& account_id,
+        const std::string& destination_account_id,
+        const std::optional<PrivateRecipientKeys>& recipient,
+        const std::string& amount_le16_hex,
+        const std::string& wallet_storage_path,
+        std::optional<std::uint64_t>* equivalent_unresolved = nullptr,
+        bool allow_wallet_repeat = false)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable() || !isForeignTransferKind(kind))
+            return std::nullopt;
+
+        TransactionRequest proposed;
+        proposed.origin = TransactionOrigin::Wallet;
+        proposed.wallet_storage_path = wallet_storage_path;
+        proposed.kind = kind;
+        proposed.account_kind = kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer
+            ? AccountKind::Public : AccountKind::Private;
+        proposed.signing_source = SigningSource::Software;
+        proposed.account_id = account_id;
+        proposed.destination_account_id = recipient ? recipient->npk_hex : destination_account_id;
+        proposed.destination_viewing_key_hex = recipient ? recipient->vpk_hex : std::string();
+        proposed.amount_le16_hex = amount_le16_hex;
+        if (!(isValidWalletForeignPrivateRequest(proposed) ||
+              isValidWalletForeignDeshieldingRequest(proposed)))
+            return std::nullopt;
+
+        if (const auto blocking =
+                equivalentUnresolvedLocked(store_, proposed, 0, allow_wallet_repeat)) {
+            if (equivalent_unresolved)
+                *equivalent_unresolved = blocking;
+            return std::nullopt;
+        }
+        for (const auto& request : store_.all())
+            if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
+                request.status == TransactionRequestStatus::Pending &&
+                request.kind == proposed.kind &&
+                request.account_id == proposed.account_id &&
+                request.destination_account_id == proposed.destination_account_id &&
+                request.destination_viewing_key_hex == proposed.destination_viewing_key_hex &&
+                request.amount_le16_hex == proposed.amount_le16_hex &&
+                request.wallet_storage_path == wallet_storage_path)
+                return request.id;
+
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createWalletForeignTransfer(kind, account_id,
+            destination_account_id, recipient, amount_le16_hex, wallet_storage_path);
+        if (!id || !repository_->save(candidate))
+            return std::nullopt;
         store_ = std::move(candidate);
         return id;
     }
@@ -314,6 +379,7 @@ public:
         // Provider requests and nonpending requests are never reused.
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.account_id == account_id &&
                 request.destination_account_id == destination_account_id &&
@@ -351,7 +417,8 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex,
         SigningSource signing_source,
-        const std::string& wallet_storage_path = {})
+        const std::string& wallet_storage_path = {},
+        const std::string& app_zone_id = {})
     {
         std::lock_guard<std::mutex> lock(
             mutex_);
@@ -371,7 +438,8 @@ public:
                 destination_account_id,
                 amount_le16_hex,
                 signing_source,
-                wallet_storage_path);
+                wallet_storage_path,
+                app_zone_id);
 
         if (!id.has_value() ||
             !repository_->save(candidate)) {
@@ -744,6 +812,101 @@ public:
             });
     }
 
+    struct AdoptionResult {
+        std::optional<std::uint64_t> id;
+        const char* code = nullptr;
+    };
+
+    // Adopts one pending app proposal into a wallet Public Send, atomically:
+    // the link, the new request and the conflict checks are one durable
+    // write. An already adopted proposal returns its wallet request ID
+    // (no second request is ever created for it).
+    // An app proposal of any supported native route (zone-bound). An
+    // identical pending proposal from the same app is reused.
+    std::optional<std::uint64_t> createAppTransfer(const TransactionRequest& proposal)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable())
+            return std::nullopt;
+        for (const auto& request : store_.all())
+            if (request.origin == TransactionOrigin::Provider &&
+                request.status == TransactionRequestStatus::Pending &&
+                request.adopted_request_id == 0 &&
+                request.caller_key == proposal.caller_key &&
+                request.kind == proposal.kind &&
+                request.account_id == proposal.account_id &&
+                request.destination_account_id == proposal.destination_account_id &&
+                request.destination_viewing_key_hex == proposal.destination_viewing_key_hex &&
+                request.amount_le16_hex == proposal.amount_le16_hex &&
+                request.wallet_storage_path == proposal.wallet_storage_path &&
+                request.app_zone_id == proposal.app_zone_id)
+                return request.id;
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.createAppTransfer(proposal);
+        if (!id || !repository_->save(candidate))
+            return std::nullopt;
+        store_ = std::move(candidate);
+        return id;
+    }
+
+    AdoptionResult adoptProviderTransfer(std::uint64_t provider_id,
+                                         const std::string& wallet_storage_path,
+                                         TransactionRequestKind wallet_kind =
+                                             TransactionRequestKind::PublicNativeTransfer)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable())
+            return {std::nullopt, "request_failed"};
+        const auto source = store_.find(provider_id);
+        if (!source)
+            return {std::nullopt, "request_not_found"};
+        if (source->adopted_request_id != 0) {
+            const auto adopted = store_.find(source->adopted_request_id);
+            if (adopted && adopted->status == TransactionRequestStatus::Pending &&
+                source->status == TransactionRequestStatus::Pending)
+                return {source->adopted_request_id, nullptr};
+            return {std::nullopt, "request_not_pending"};
+        }
+        if (quarantined_.contains(provider_id))
+            return {std::nullopt, "request_quarantined"};
+        const auto proposed = TransactionRequestStore::adoptionCandidate(
+            *source, wallet_storage_path, wallet_kind);
+        if (!proposed)
+            return {std::nullopt, "request_not_adoptable"};
+        // An equivalent executing, submitted, unknown or quarantined wallet
+        // transfer blocks adoption: an app never causes a second payment of
+        // the same terms while the first is unresolved.
+        if (equivalentUnresolvedLocked(store_, *proposed, 0, false))
+            return {std::nullopt, "equivalent_transfer_unresolved"};
+        TransactionRequestStore candidate = store_;
+        const auto id = candidate.adoptProviderTransfer(provider_id, wallet_storage_path,
+                                                        wallet_kind);
+        if (!id)
+            return {std::nullopt, "request_not_adoptable"};
+        if (!repository_->save(candidate))
+            return {std::nullopt, "request_failed"};
+        store_ = std::move(candidate);
+        return {id, nullptr};
+    }
+
+    // Disconnect: closes one app's pending proposals in one wallet. nullopt
+    // when the change could not be saved (nothing changed).
+    std::optional<std::size_t> rejectCallerProposals(const std::string& caller_key,
+                                                     const std::string& wallet_storage_path)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writable())
+            return std::nullopt;
+        TransactionRequestStore candidate = store_;
+        const auto rejected = candidate.rejectCallerProposals(caller_key, wallet_storage_path);
+        if (rejected == 0)
+            return std::size_t{0};
+        if (!repository_->save(candidate))
+            return std::nullopt;
+        store_ = std::move(candidate);
+        return rejected;
+    }
+
     bool reject(std::uint64_t id)
     {
         // A quarantined request must stay visible as possibly sent.
@@ -797,6 +960,7 @@ private:
 
         for (const auto& request : store_.all()) {
             if (request.origin == TransactionOrigin::Wallet &&
+                request.source_request_id == 0 &&   // never an app-adopted Send
                 request.status == TransactionRequestStatus::Pending &&
                 request.kind == proposed.kind &&
                 request.account_kind == proposed.account_kind &&

@@ -43,6 +43,20 @@ inline constexpr bool kReleasePrivateTransfer = true;
 // them). A Field recipient could not see or receive the payment. The
 // receive-keys export stays closed with it.
 inline constexpr bool kReleaseForeignPrivateTransfer = false;
+// Sending to another user's private account by its public receive keys
+// (transfer_shielded from public, transfer_private from owned private).
+// Enabled on the sender side: both keys required and checked, reviewed fee,
+// one explicit approval, unknown outcomes never resent. The credit is a
+// pending message the recipient's wallet must receive (LEZ CLI `wallet
+// pending receive`); Field shows it as pending recipient receipt and never as
+// confirmed credit. A Field recipient still cannot receive it (the export
+// above stays closed). Live disposable-sequencer proof is still required
+// before catalog release.
+inline constexpr bool kReleaseForeignPrivateSend = true;
+// Deshielding to another user's public account already in the public state
+// (transfer_deshielded), with admission checked at preparation, review and
+// execution.
+inline constexpr bool kReleaseForeignDeshielding = true;
 // Token holding initialization and transfers. Closed: both need the
 // holder's authorization, which official lez_core 0.8.1 drops (as above),
 // and the deployed token program's mutable loader header has not been
@@ -60,6 +74,8 @@ inline QString releaseRoutesJson()
         {QStringLiteral("deshielding"), kReleaseDeshielding},
         {QStringLiteral("privateTransfer"), kReleasePrivateTransfer},
         {QStringLiteral("foreignPrivateTransfer"), kReleaseForeignPrivateTransfer},
+        {QStringLiteral("foreignPrivateSend"), kReleaseForeignPrivateSend},
+        {QStringLiteral("foreignDeshielding"), kReleaseForeignDeshielding},
         {QStringLiteral("tokenInitialization"), kReleaseTokenInitialization},
         {QStringLiteral("tokenTransfer"), kReleaseTokenTransfer},
         {QStringLiteral("walletTestimonial"), kReleaseWalletTestimonial},

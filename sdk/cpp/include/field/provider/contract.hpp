@@ -13,6 +13,9 @@ enum class Capability {
     AccountBalanceRead,
     TransactionPropose,
     PublicProgramPropose,
+    // Separate, explicit user approval for one of the wallet's private
+    // accounts (requested on its own, after a public connection).
+    PrivateAccountAccess,
 };
 
 enum class AccountKind {
@@ -20,11 +23,26 @@ enum class AccountKind {
     Private
 };
 
+// Every native route Field supports on official Core 0.8.1. "Private"
+// recipients of PublicToPrivate / PrivateToPrivate are the wallet's own
+// private accounts approved for this app; foreign private recipients are
+// named by their public receive keys. PrivateToPublic covers the wallet's
+// own public accounts and other users' admitted public accounts.
 enum class TransferRoute {
     PublicToPublic,
     PublicToPrivate,
     PrivateToPublic,
-    PrivateToPrivate
+    PrivateToPrivate,
+    PublicToForeignPrivate,
+    PrivateToForeignPrivate
+};
+
+// Another user's PUBLIC receive keys (never a secret): the nullifier public
+// key (64 lowercase hex) and the ML-KEM-768 viewing public key (2368
+// lowercase hex).
+struct RecipientKeys {
+    std::string nullifierPublicKey;
+    std::string viewingPublicKey;
 };
 
 enum class ConnectionStatus {
@@ -36,6 +54,9 @@ enum class ConnectionStatus {
 
 enum class TransactionStatus {
     Pending,
+    // Adopted by the wallet user into a Send that is being reviewed; the app
+    // cannot advance it.
+    InWalletReview,
     Executing,
     Submitted,
     Included,
@@ -73,15 +94,24 @@ struct NativeBalance {
     std::string amountBaseUnits;
 };
 
-// A Testimonial (testnet v1) for Field to compose, review and publish. The app
-// supplies text and an optional username; Field encodes the instruction,
-// sets the timestamp, and publishes only after the user approves it in Field.
-struct TestimonialIntent {
+// One call to a public program, for Field to review. App-neutral: the app
+// names the account Field authorized for it, the zone it built the call for,
+// the program, and the exact instruction bytes it encoded (lowercase hex).
+// Field binds the request to the app, wallet, account and verified zone,
+// keeps it durably, and shows the user those exact bytes; it never rewrites
+// them. Field decodes only programs it ships a reference evidence adapter for
+// and otherwise shows the raw bytes. Review only in this release: official
+// LEZ Core 0.8.1 cannot carry the signer's authorization for a program call,
+// so Field does not execute it.
+struct ProgramIntent {
     std::string selectedAccount;
     std::string zoneId;
-    std::string text;
-    std::string username;   // empty: anonymous
+    std::string programId;
+    std::string instructionHex;
 };
+
+// Field's bound for one reviewed instruction, in bytes.
+inline constexpr std::size_t kProgramInstructionMaxBytes = 2048;
 
 struct CapabilityRequest {
     Capability capability;
@@ -110,6 +140,13 @@ struct NativeTransferIntent {
     std::string sender;
     std::string recipient;
     std::string amountBaseUnits;
+    // The zone the app built the request for (64 lowercase hex): it must be
+    // the wallet's verified zone, the one the app's transfer-proposal grant
+    // is bound to. Field refuses any other zone (transfer_zone_mismatch).
+    std::string zoneId;
+    // Foreign private routes only, with `recipient` empty (appended last so
+    // existing positional initializers keep compiling).
+    std::optional<RecipientKeys> recipientKeys = std::nullopt;
 };
 
 struct PublicProgramProposal {
@@ -123,6 +160,8 @@ struct TransferProposal {
 struct TransactionOutcome {
     std::string requestId;
     TransactionStatus status;
+    // Known once Field submitted the adopted Send (64 lowercase hex).
+    std::optional<std::string> txHash = std::nullopt;
 };
 
 struct WireNativeTransfer {
@@ -130,6 +169,7 @@ struct WireNativeTransfer {
     std::string sender;
     std::string recipient;
     std::string amountLe16Hex;
+    std::string zoneId;
 };
 
 inline std::optional<std::string_view>
@@ -144,6 +184,8 @@ capabilityName(Capability capability)
         return "transaction.propose";
     case Capability::PublicProgramPropose:
         return "public_program.propose";   // Field's own name (provider_persistence.h)
+    case Capability::PrivateAccountAccess:
+        return "account.private.access";
     }
 
     return std::nullopt;
@@ -187,30 +229,40 @@ canonicalCapabilities(
         seen.begin(), seen.end());
 }
 
-// The scopes Field accepts in one connection (Field's
-// connectionCapabilitiesAllowed): account identity, plus balance reads and/or
-// public program proposals, each only if the app asks for it. Native transfer
-// proposals are not a connection scope.
+// The scopes Field accepts in one request (Field's
+// connectionCapabilitiesAllowed):
+// - a public connection: account identity, plus balance reads, native
+//   transfer proposals and/or public program proposals, each only if asked;
+// - a private-access request: identity and PrivateAccountAccess, plus balance
+//   reads and/or native transfer proposals (never program proposals). The
+//   user approves it separately for one private account, after the app's
+//   public connection.
 inline bool connectionScopesSupported(
     const std::vector<Capability>& capabilities)
 {
     const auto normalized = canonicalCapabilities(capabilities);
     if (!normalized)
         return false;
-    bool identity = false;
+    bool identity = false, privateAccess = false, program = false;
     for (const auto capability : *normalized) {
         switch (capability) {
         case Capability::AccountIdentityRead:
             identity = true;
             break;
         case Capability::AccountBalanceRead:
+        case Capability::TransactionPropose:
+            break;
         case Capability::PublicProgramPropose:
+            program = true;
+            break;
+        case Capability::PrivateAccountAccess:
+            privateAccess = true;
             break;
         default:
             return false;
         }
     }
-    return identity;
+    return identity && !(privateAccess && program);
 }
 
 inline std::optional<std::string_view>
@@ -225,6 +277,9 @@ transferMethod(TransferRoute route)
         return "provider_propose_private_to_public_transfer";
     case TransferRoute::PrivateToPrivate:
         return "provider_propose_private_to_private_transfer";
+    case TransferRoute::PublicToForeignPrivate:
+    case TransferRoute::PrivateToForeignPrivate:
+        return "provider_propose_foreign_private_transfer";
     }
 
     return std::nullopt;
@@ -244,16 +299,58 @@ inline bool canonicalAccountId(std::string_view value)
     return true;
 }
 
-// Local shape checks only; Field applies the full text rules (UTF-8, no
-// control or bidi characters, non-blank) and refuses with a named code.
-inline bool validTestimonialIntent(const TestimonialIntent& intent)
+inline bool canonicalProgramId(std::string_view value)
 {
-    return canonicalAccountId(intent.selectedAccount) &&
-        canonicalAccountId(intent.zoneId) &&
-        !intent.text.empty() && intent.text.size() <= 512 &&
-        intent.username.size() <= 64 &&
-        intent.text.find('\0') == std::string::npos &&
-        intent.username.find('\0') == std::string::npos;
+    return canonicalAccountId(value) &&
+        value.find_first_not_of('0') != std::string_view::npos;
+}
+
+// Local shape checks, the same Field applies before anything is journaled.
+inline bool validProgramIntent(const ProgramIntent& intent)
+{
+    const auto& hex = intent.instructionHex;
+    if (!canonicalAccountId(intent.selectedAccount) ||
+        !canonicalProgramId(intent.zoneId) ||
+        !canonicalProgramId(intent.programId) ||
+        hex.empty() || hex.size() % 2 != 0 ||
+        hex.size() > 2 * kProgramInstructionMaxBytes)
+        return false;
+    for (const char c : hex)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    return true;
+}
+
+inline bool foreignPrivateRoute(TransferRoute route)
+{
+    return route == TransferRoute::PublicToForeignPrivate ||
+           route == TransferRoute::PrivateToForeignPrivate;
+}
+
+// The same check Field makes (private_recipient_keys.h): exact lengths,
+// lowercase hex, not all zero, and every ML-KEM-768 12-bit coefficient below
+// 3329. Field checks again; this only refuses obvious mistakes locally.
+inline bool wellFormedRecipientKeys(const RecipientKeys& keys)
+{
+    auto hex = [](const std::string& value, std::size_t size) {
+        if (value.size() != size || value.find_first_not_of('0') == std::string::npos)
+            return false;
+        for (const char c : value)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        return true;
+    };
+    if (!hex(keys.nullifierPublicKey, 64) || !hex(keys.viewingPublicKey, 2368))
+        return false;
+    auto byte = [&](std::size_t i) {
+        return std::stoi(keys.viewingPublicKey.substr(2 * i, 2), nullptr, 16);
+    };
+    for (std::size_t i = 0; i < 1152; i += 3) {
+        const int b0 = byte(i), b1 = byte(i + 1), b2 = byte(i + 2);
+        if ((b0 | ((b1 & 0x0f) << 8)) >= 3329 || ((b1 >> 4) | (b2 << 4)) >= 3329)
+            return false;
+    }
+    return true;
 }
 
 inline Result<WireNativeTransfer>
@@ -267,11 +364,28 @@ encodeNativeTransfer(const NativeTransferIntent& intent)
             "unsupported_transfer_route"
         };
 
+    const bool foreign = foreignPrivateRoute(intent.route);
     if (!canonicalAccountId(intent.sender) ||
-        !canonicalAccountId(intent.recipient))
+        (!foreign && (!canonicalAccountId(intent.recipient) ||
+                      intent.recipient == intent.sender)))
         return Error{
             ErrorKind::InvalidInput,
             "invalid_account_id"
+        };
+    // A foreign private recipient is named only by its complete public
+    // receive keys; every other route names an account and no keys.
+    if (foreign != intent.recipientKeys.has_value() ||
+        (foreign && (!intent.recipient.empty() ||
+                     !wellFormedRecipientKeys(*intent.recipientKeys))))
+        return Error{
+            ErrorKind::InvalidInput,
+            "invalid_recipient_keys"
+        };
+
+    if (!canonicalProgramId(intent.zoneId))
+        return Error{
+            ErrorKind::InvalidInput,
+            "invalid_zone_id"
         };
 
     const auto amount =
@@ -286,8 +400,11 @@ encodeNativeTransfer(const NativeTransferIntent& intent)
     return WireNativeTransfer{
         *method,
         intent.sender,
-        intent.recipient,
-        *amount
+        foreign ? intent.recipientKeys->nullifierPublicKey + "\n" +
+                      intent.recipientKeys->viewingPublicKey + "\n"
+                : intent.recipient,
+        *amount,
+        intent.zoneId
     };
 }
 

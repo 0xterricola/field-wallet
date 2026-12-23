@@ -30,6 +30,7 @@ struct MockWallet {
     std::uint64_t observedId = 0;
     std::string observedMethod;
     std::string observedAmount;
+    std::string observedZone;
     std::string response;
     bool fail = false;
     bool throwException = false;
@@ -62,13 +63,20 @@ struct MockWallet {
     }
 
     std::string observedAccount;
-    TestimonialIntent observedTestimonial;
-    std::string provider_propose_testimonial(const std::string& account,
-        const std::string& zone, const std::string& text, const std::string& username,
+    ProgramIntent observedProgramCall;
+    std::string provider_propose_program_call(const std::string& account,
+        const std::string& zone, const std::string& program, const std::string& instruction,
         MockCallError* error)
     {
-        observedTestimonial = {account, zone, text, username};
-        return invoke("testimonial", error);
+        observedProgramCall = {account, zone, program, instruction};
+        return invoke("program_call", error);
+    }
+    std::string observedPendingProgram;
+    std::string provider_get_my_pending_program_call(const std::string& program,
+        MockCallError* error)
+    {
+        observedPendingProgram = program;
+        return invoke("pending_program_call", error);
     }
 
     std::string provider_get_accounts(MockCallError* error)
@@ -85,10 +93,11 @@ struct MockWallet {
 
 #define MOCK_TRANSFER(name) \
     std::string name( \
-        const std::string&, const std::string&, \
+        const std::string&, const std::string& zone, const std::string&, \
         const std::string& amount, MockCallError* error) \
     { \
         observedAmount = amount; \
+        observedZone = zone; \
         return invoke(#name, error); \
     }
 
@@ -96,6 +105,7 @@ struct MockWallet {
     MOCK_TRANSFER(provider_propose_public_to_private_transfer)
     MOCK_TRANSFER(provider_propose_private_to_public_transfer)
     MOCK_TRANSFER(provider_propose_private_to_private_transfer)
+    MOCK_TRANSFER(provider_propose_foreign_private_transfer)
 
 #undef MOCK_TRANSFER
 };
@@ -137,7 +147,8 @@ int main()
         TransferRoute::PublicToPublic,
         std::string(64, 'a'),
         std::string(64, 'b'),
-        "340282366920938463463374607431768211455"
+        "340282366920938463463374607431768211455",
+        std::string(64, 'e')
     };
 
     wallet.response =
@@ -166,6 +177,9 @@ int main()
 
         check(wallet.observedAmount == std::string(32, 'f'),
               "exact amount reaches transport");
+
+        check(wallet.observedZone == std::string(64, 'e'),
+              "the expected zone reaches transport");
     }
 
     wallet.response =
@@ -187,6 +201,20 @@ int main()
 
     check(hasError(client.requestTransfer(intent),
           ErrorKind::InvalidInput), "invalid amount rejected locally");
+
+    intent.amountBaseUnits = "1";
+    for (const auto& zone : {std::string(), std::string(63, 'e'), std::string(64, 'E')}) {
+        intent.zoneId = zone;
+        check(hasError(client.requestTransfer(intent),
+              ErrorKind::InvalidInput), "missing or noncanonical zone rejected locally");
+    }
+    intent.zoneId = std::string(64, 'e');
+
+    wallet.response = R"({"ok":false,"code":"transfer_zone_mismatch"})";
+    check(hasError(client.requestTransfer(intent),
+          ErrorKind::WalletRefusal), "zone mismatch is a named pre-proposal refusal");
+    before = wallet.calls;
+    intent.amountBaseUnits = "0";
 
     check(wallet.calls == before,
           "invalid inputs never reach transport");
@@ -311,50 +339,74 @@ int main()
     check(wallet.calls == before,
           "invalid balance request never dispatched");
 
-    TestimonialIntent testimonial{std::string(64, 'a'), std::string(64, 'c'),
-        "Field works", "terricola"};
+    // App-neutral program call: the app's exact bytes, any program.
+    ProgramIntent call{std::string(64, 'a'), std::string(64, 'c'), std::string(64, 'e'),
+        "01deadbeef"};
     wallet.response = R"({"ok":true,"requestId":21})";
     before = wallet.calls;
-    const auto queued = client.requestTestimonial(testimonial);
+    const auto queued = client.requestProgramCall(call);
     check(std::holds_alternative<PublicProgramProposal>(queued) &&
-        std::get<PublicProgramProposal>(queued).requestId == "21", "testimonial proposal queued");
-    check(wallet.calls == before + 1 && wallet.observedTestimonial.text == "Field works" &&
-        wallet.observedTestimonial.username == "terricola" &&
-        wallet.observedTestimonial.selectedAccount == testimonial.selectedAccount &&
-        wallet.observedTestimonial.zoneId == testimonial.zoneId, "testimonial inputs preserved");
+        std::get<PublicProgramProposal>(queued).requestId == "21", "program call queued");
+    check(wallet.calls == before + 1 && wallet.observedMethod == "program_call" &&
+        wallet.observedProgramCall.selectedAccount == call.selectedAccount &&
+        wallet.observedProgramCall.zoneId == call.zoneId &&
+        wallet.observedProgramCall.programId == call.programId &&
+        wallet.observedProgramCall.instructionHex == "01deadbeef",
+        "program call reaches Field with the exact bytes, unchanged");
     wallet.response = R"({"ok":false,"code":"permission_denied"})";
-    check(hasError(client.requestTestimonial(testimonial), ErrorKind::WalletRefusal),
-        "testimonial permission denial preserved");
-    wallet.response = R"({"ok":false,"code":"testimonial_proposal_pending"})";
-    {
-        const auto duplicate = client.requestTestimonial(testimonial);
-        check(hasError(duplicate, ErrorKind::WalletRefusal) &&
-            std::get<Error>(duplicate).code == "testimonial_proposal_pending",
-            "duplicate testimonial proposal refused by Field");
+    check(hasError(client.requestProgramCall(call), ErrorKind::WalletRefusal),
+        "program call permission denial preserved");
+    for (const char* code : {"program_proposal_pending", "program_zone_mismatch",
+                             "program_handled_by_wallet", "program_instruction_too_long"}) {
+        wallet.response = std::string(R"({"ok":false,"code":")") + code + "\"}";
+        const auto refused = client.requestProgramCall(call);
+        check(hasError(refused, ErrorKind::WalletRefusal) &&
+            std::get<Error>(refused).code == code, "named program call refusal preserved");
     }
     wallet.response = R"({"ok":false,"code":"request_failed"})";
-    check(hasError(client.requestTestimonial(testimonial), ErrorKind::UnknownOutcome),
-        "testimonial journal failure is an unknown outcome");
+    check(hasError(client.requestProgramCall(call), ErrorKind::UnknownOutcome),
+        "program call journal failure is an unknown outcome");
+    wallet.response = R"({"ok":false,"code":"program_proposal_pending","requestId":3})";
+    check(hasError(client.requestProgramCall(call), ErrorKind::UnknownOutcome),
+        "a refusal carrying a request ID is an unknown outcome");
     wallet.response = "bad";
     before = wallet.calls;
-    check(hasError(client.requestTestimonial(testimonial), ErrorKind::UnknownOutcome) &&
-        wallet.calls == before + 1, "unknown testimonial outcome not retried");
+    check(hasError(client.requestProgramCall(call), ErrorKind::UnknownOutcome) &&
+        wallet.calls == before + 1, "unknown program call outcome not retried");
     wallet.fail = true;
     before = wallet.calls;
-    check(hasError(client.requestTestimonial(testimonial), ErrorKind::UnknownOutcome) &&
-        wallet.calls == before + 1, "testimonial transport failure is an unknown outcome");
+    check(hasError(client.requestProgramCall(call), ErrorKind::UnknownOutcome) &&
+        wallet.calls == before + 1, "program call transport failure is an unknown outcome");
     wallet.fail = false;
-    for (auto bad : {TestimonialIntent{"x", testimonial.zoneId, "t", ""},
-                     TestimonialIntent{testimonial.selectedAccount, "x", "t", ""},
-                     TestimonialIntent{testimonial.selectedAccount, testimonial.zoneId, "", ""},
-                     TestimonialIntent{testimonial.selectedAccount, testimonial.zoneId,
-                                       std::string(513, 'x'), ""},
-                     TestimonialIntent{testimonial.selectedAccount, testimonial.zoneId, "t",
-                                       std::string(65, 'u')}}) {
+    const std::string maxHex(2 * kProgramInstructionMaxBytes, 'a');
+    wallet.response = R"({"ok":true,"requestId":22})";
+    check(std::holds_alternative<PublicProgramProposal>(client.requestProgramCall(
+              ProgramIntent{call.selectedAccount, call.zoneId, call.programId, maxHex})),
+          "an instruction at the bound is accepted");
+    for (auto bad : {ProgramIntent{"x", call.zoneId, call.programId, "01"},
+                     ProgramIntent{call.selectedAccount, "x", call.programId, "01"},
+                     ProgramIntent{call.selectedAccount, std::string(64, '0'), call.programId, "01"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, std::string(64, '0'), "01"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, std::string(64, 'E'), "01"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, call.programId, ""},
+                     ProgramIntent{call.selectedAccount, call.zoneId, call.programId, "0"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, call.programId, "0G"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, call.programId, "AB"},
+                     ProgramIntent{call.selectedAccount, call.zoneId, call.programId, maxHex + "aa"}}) {
         before = wallet.calls;
-        check(hasError(client.requestTestimonial(bad), ErrorKind::InvalidInput) &&
-            wallet.calls == before, "invalid testimonial proposal not dispatched");
+        check(hasError(client.requestProgramCall(bad), ErrorKind::InvalidInput) &&
+            wallet.calls == before, "invalid program call not dispatched");
     }
+    wallet.response = R"({"ok":true,"requestId":21})";
+    {
+        const auto pending = client.getPendingProgramCall(call.programId);
+        const auto* value = std::get_if<std::optional<std::string>>(&pending);
+        check(value && *value == "21" && wallet.observedPendingProgram == call.programId,
+            "pending program call recovered for that program");
+    }
+    before = wallet.calls;
+    check(hasError(client.getPendingProgramCall("x"), ErrorKind::InvalidInput) &&
+        wallet.calls == before, "invalid pending program ID not dispatched");
 
     std::cout << "PASS: " << passed << '/'
               << passed << " assertions\n";

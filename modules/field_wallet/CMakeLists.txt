@@ -56,6 +56,22 @@ if(FIELD_WALLET_LOCAL_DEVNET)
     add_compile_definitions(FIELD_WALLET_LOCAL_DEVNET_BUILD=1)
 endif()
 
+# Loopback devnet acceptance variant: the same loopback-only, disposable-root
+# rules (src/local_devnet.h), with every wallet-owned native route the
+# release build has (shielding, owned private, deshielding, and the sends to
+# another user's account) instead of Public Send only. For end-to-end tests
+# against a disposable local sequencer. Requires FIELD_WALLET_LOCAL_DEVNET.
+# Never release or catalog it.
+option(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES
+       "Local devnet acceptance build: every wallet-owned native route" OFF)
+if(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
+    if(NOT FIELD_WALLET_LOCAL_DEVNET)
+        message(FATAL_ERROR "FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES requires FIELD_WALLET_LOCAL_DEVNET")
+    endif()
+    message(WARNING "Field Wallet: LOCAL DEVNET ALL-ROUTES acceptance build. Not for release.")
+    add_compile_definitions(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES=1)
+endif()
+
 logos_module(
     NAME field_wallet
     SOURCES

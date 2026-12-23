@@ -15,6 +15,7 @@
 #include "transaction_state.h"
 #include "account_persistence.h"
 #include "restore_guard.h"
+#include "sync_freshness.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -67,6 +68,8 @@ public:
 
     /// Sync the open wallet's private state to the current chain height.
     std::string wallet_sync(const std::string& expected_storage_path);
+    /// Bounded background sync of the open wallet (about 90 s per call).
+    std::string wallet_auto_sync(const std::string& expected_storage_path);
 
     /// Read the balance of one account owned by this wallet for Field Wallet UI.
     std::string wallet_get_balance(
@@ -112,7 +115,8 @@ public:
         const std::string& wallet_scope,
         const std::string& zone_id);
 
-    /// Request one wallet capability for the authenticated dApp caller.
+    /// Retired: always refuses with connection_required (use
+    /// provider_request_connection). Records nothing.
     std::string provider_request_capability(const std::string& capability);
 
     /// Return account identities explicitly approved for the authenticated dApp.
@@ -121,11 +125,13 @@ public:
     /// Read an approved account balance for the authenticated dApp caller.
     std::string provider_get_balance(const std::string& account_id);
 
-    /// Compose and persist one app-origin Testimonial for review only.
-    std::string provider_propose_testimonial(const std::string& account_id,
-        const std::string& expected_zone, const std::string& text,
-        const std::string& username);
-    std::string approval_verify_testimonial_source(uint64_t request_id);
+    /// Persist one app-origin public program call (the app's exact
+    /// instruction bytes) for review only. App-neutral; never executed here.
+    std::string provider_propose_program_call(const std::string& account_id,
+        const std::string& expected_zone, const std::string& program_id,
+        const std::string& instruction_hex);
+    /// Read-only review evidence for one app-origin program call (trusted UI).
+    std::string approval_verify_program_source(uint64_t request_id);
 
     /// Prepare a wallet-owned public native transfer without executing it.
     // Prepare a public-to-owned-private native transfer without submission.
@@ -155,26 +161,65 @@ public:
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
-    /// Propose a public native transfer for later wallet approval.
+    /// Prepare a send to another user's private account by its public
+    /// receive keys (LEZ CLI share text or LEZ Core keys JSON; both keys
+    /// required). From a public account: transfer_shielded; from an owned
+    /// private account: transfer_private. The recipient's wallet must
+    /// receive the credit; the sender never sees it confirmed.
+    std::string wallet_prepare_foreign_private_transfer(
+        const std::string& account_id,
+        const std::string& recipient_keys,
+        const std::string& amount_le16_hex);
+
+    /// Propose a public native transfer for wallet review. The app names the
+    /// zone it built the request for; it must be the wallet's verified zone,
+    /// matching the app's transaction-proposal grant. Field adopts it into a
+    /// wallet-reviewed Send (approval_adopt_provider_transfer); the app never
+    /// executes it.
     std::string provider_propose_public_transfer(
         const std::string& account_id,
+        const std::string& expected_zone,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
     /// Propose a private-to-public native transfer for later wallet approval.
     std::string provider_propose_private_to_public_transfer(
         const std::string& account_id,
+        const std::string& expected_zone,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
     /// Propose a public-to-owned-private native transfer for later wallet approval.
     std::string provider_propose_public_to_private_transfer(
         const std::string& account_id,
+        const std::string& expected_zone,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
 
     /// Propose a private-to-owned-private native transfer for later wallet approval.
     std::string provider_propose_private_to_private_transfer(
+        const std::string& account_id,
+        const std::string& expected_zone,
+        const std::string& destination_account_id,
+        const std::string& amount_le16_hex);
+
+    /// Propose a native transfer to another user's private account by its
+    /// public receive keys (both keys; never a viewing secret), from a
+    /// granted public account, or from a private account the user approved
+    /// separately for this app. Queued for wallet review only.
+    std::string provider_propose_foreign_private_transfer(
+        const std::string& account_id,
+        const std::string& expected_zone,
+        const std::string& recipient_keys,
+        const std::string& amount_le16_hex);
+
+    /// Adopt one pending app transfer proposal (any supported native route) into a
+    /// wallet-owned Public Send with exactly the terms the user reviewed.
+    /// Trusted wallet UI only. The returned wallet request is reviewed and
+    /// executed like any Send; the app's authority is checked again before
+    /// execution.
+    std::string approval_adopt_provider_transfer(
+        uint64_t request_id,
         const std::string& account_id,
         const std::string& destination_account_id,
         const std::string& amount_le16_hex);
@@ -183,8 +228,8 @@ public:
     std::string provider_get_transaction_status(
         uint64_t request_id);
 
-    /// Recover this app's pending Testimonial request after an app restart.
-    std::string provider_get_my_pending_testimonial();
+    /// Recover this app's pending review for one program after an app restart.
+    std::string provider_get_my_pending_program_call(const std::string& program_id);
 
     /// List pending dApp capability requests for Field Wallet UI.
     std::string approval_list_requests();
@@ -282,7 +327,8 @@ public:
     /// Execute one approved public transfer using the connected Keycard.
     std::string approval_execute_transaction_keycard(uint64_t request_id, const std::string& pin);
 
-    /// Grant one capability from an authenticated pending dApp request.
+    /// Retired: always refuses with legacy_grant_retired. It created grants
+    /// without a zone; approvals go through approval_approve_connection.
     std::string approval_grant_request(
         const std::string& caller_key,
         const std::string& account_id,
@@ -302,8 +348,11 @@ protected:
 private:
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
-    const char* testimonialSourceStatus(const field::TransactionRequest& request);
-    nlohmann::json testimonialRegistryEvidence(const field::TransactionRequest& request);
+    // The zone a provider grant must be bound to: the wallet's verified zone,
+    // or none (no access at all) while the zone binding awaits reopen.
+    std::string providerGrantZone() const;
+    const char* programSourceStatus(const field::TransactionRequest& request);
+    nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.
@@ -327,6 +376,11 @@ private:
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
     bool privateStateSynced();
     bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
+    std::string proposeAppTransfer(const char* op, field::TransactionRequestKind kind,
+        const std::string& account_id, const std::string& expected_zone,
+        const std::string& destination,
+        const std::optional<field::PrivateRecipientKeys>& keys,
+        const std::string& amount_le16_hex);
     // Retries the chain sync of a wallet marked sync-incomplete; clears the
     // marker only after sync, save and storage sync all succeed.
     bool retryIncompleteSync(const std::string& storage_path);
@@ -358,6 +412,8 @@ private:
     field::AccessRequestStore access_requests_;
     field::ConnectionRequestStore connection_requests_;
     field::TransactionState transaction_state_;
+    // Last verified private sync per wallet and zone (sync_freshness.h).
+    field::SyncFreshnessStore sync_freshness_;
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
     field::ExclusiveLock instance_lock_;

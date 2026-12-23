@@ -18,56 +18,66 @@ or make synchronous calls on the UI thread.
 
 ## Main-branch integration boundary
 
-The SDK contract is Field's provider interface and nothing more: scoped
-connection (least-privilege scopes, below) and its status, the legacy
-capability request, authorized account discovery and balances, Testimonial proposals and pending-request recovery,
-native transfer proposals and read-only request status. It has no disconnect,
-public actor reads, source verification or generic program proposals,
-because Field does not offer those to apps; source review happens in Field's
-own approval view. Two checks hold the SDK to Field's real interface:
-`test_field_interface` compiles every transport member against a mirror
-generated from `field_wallet_module.h` and decodes Field-shaped replies, and
-the Testimonial example instantiates the whole transport against the
-bindings generated from Field.
+The SDK contract is Field's provider interface and nothing more: scoped,
+zone-bound connection (least-privilege scopes, below) and its status,
+authorized account discovery and balances, native transfer proposals, generic
+public program proposals with pending-request recovery, and read-only request
+status. It names no application: an app owns its own instruction encoding
+(the Testimonial and poll-vote examples each do), and Field derives what a
+call does only through an explicit review adapter bound to a verified program.
+It has no disconnect, public actor reads or source verification, because Field
+does not offer those to apps; source review happens in Field's own approval
+view. Two checks hold the SDK to Field's real interface: `test_field_interface`
+compiles every transport member against a mirror generated from
+`field_wallet_module.h` and decodes Field-shaped replies, and the Testimonial
+example instantiates the whole transport against the bindings generated from
+Field.
 
 ## Calls and the Field endpoints they use
 
 | `Client` method | Field endpoint | What Field does on official Core 0.8.1 |
 |---|---|---|
-| `requestCapability` | `provider_request_capability` | Legacy capability request. |
-| `requestConnection` | `provider_request_connection` | Queues a session-bound connection request for identity, plus balance reads and/or program proposals only if asked ([Connection scopes](#connection-scopes)). The user approves it in Field's **Connected apps**, with one public account. |
+| `requestConnection` | `provider_request_connection` | Queues a session-bound connection request for identity, plus balance reads, transfer proposals and/or program proposals only if asked ([Connection scopes](#connection-scopes)). The user approves it in Field's **Connected apps**, with one public account, in the wallet's verified zone. |
 | `getConnectionStatus` | `provider_get_connection_status` | Read-only. |
-| `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app. |
+| `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app in the verified zone. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
-| `requestTestimonial` | `provider_propose_testimonial` | Field composes the Testimonial v1 instruction and queues it for review. The acknowledgment means queued. Publication is disabled (see below). |
-| `getPendingTestimonial` | `provider_get_my_pending_testimonial` | Recovers this app's pending request ID after a restart. |
-| `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_private_to_private_transfer` | You can review and reject the proposal in Field, but Field does not send app transfers in this release: official Core has no way to review them at a user-chosen maximum fee without signing. |
-| `getTransactionStatus` | `provider_get_transaction_status` | Read-only request status. |
+| `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
+| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. Review only: execution is unavailable on official Core 0.8.1 (see below). |
+| `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
+| `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
+| `requestCapability` | `provider_request_capability` | Retired. Field always answers `connection_required`; use `requestConnection`. |
 
-Capability names are `account.identity.read`, `account.balance.read`, `transaction.propose`
-and `public_program.propose`. A connection may carry only the first, plus either or both of
-`account.balance.read` and `public_program.propose`; `transaction.propose` is not a
-connection scope. Connections are limited to public accounts. Apps can't disconnect
-themselves; the user disconnects them under **Connected apps** in Field.
+Capability names are `account.identity.read`, `account.balance.read`,
+`transaction.propose`, `public_program.propose` and `account.private.access`.
+A public connection always carries the first, plus any of the next three, and
+is approved for one public account. Private accounts need a separate request
+([Private accounts](#private-accounts)). Every grant is bound to the wallet's
+verified zone; grants from older Field versions that had no zone are revoked
+when Field opens and never authorize anything. Apps can't disconnect themselves; the user disconnects them
+under **Connected apps** in Field, which also closes the app's pending
+proposals (a transfer already submitted is not undone).
 
-The SDK and example tests run without a live Field module. They are not evidence of a live
-Basecamp connection. The steps a user follows are in
+A proposal acknowledgment means queued. A missing or ambiguous proposal
+response is reported as an unknown outcome and must not cause an automatic
+retry; recover with `getPendingProgramCall` or `getTransactionStatus`.
+
+The SDK and example tests run without a live Field module. They are not
+evidence of a live Basecamp connection. The steps a user follows are in
 [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md).
 
 The separate [Testimonial example](examples/testimonial-demo/README.md) writes
-text in its own app and asks Field to review it. The app never constructs the
-program instruction or chooses a fee. Its proposal acknowledgment means
-queued, not approved or published. An `operation_in_progress` status refusal
-keeps the same request for later read-only reconciliation. A missing or
-ambiguous proposal response must not cause an automatic retry.
+text in its own app, encodes the Testimonial v1 instruction itself
+(`testimonial_encoding.hpp`) and asks Field to review it as a generic program
+call. [examples/poll-vote](examples/poll-vote/poll_vote_flow.hpp) is a second,
+unrelated consumer of the same API.
 
 ## Connection scopes
 
-`requestConnection` takes identity alone, or identity with
-`AccountBalanceRead` and/or `PublicProgramPropose`. The SDK refuses any other
-set locally with `unsupported_connection_scopes` before calling Field;
-`connectionScopesSupported` makes the same check. An app that only shows an
-address and balance asks for:
+`requestConnection` takes identity alone, or identity with any of
+`AccountBalanceRead`, `TransactionPropose` and `PublicProgramPropose`. The SDK
+refuses any other set locally with `unsupported_connection_scopes` before
+calling Field; `connectionScopesSupported` makes the same check. An app that
+only shows an address and balance asks for:
 
 ```cpp
 using field::provider::Capability;
@@ -75,21 +85,67 @@ auto ack = client.requestConnection({Capability::AccountIdentityRead,
                                      Capability::AccountBalanceRead});
 // Pending until the user approves in Field's Connected apps; then
 // getAccounts() lists the one public account they chose, and
-// getBalance(id) reads it. A Testimonial proposal from this app is refused.
+// getBalance(id) reads it. Transfer and program proposals are refused.
 ```
 
 See [examples/balance-reader](examples/balance-reader/README.md) for a
 complete third-party module flow.
 
-## Publication boundary
+## Native routes
 
-The stock official Core 0.8.1 generic adapter does not preserve the explicit
-actor authorization needed by this Testimonial program. Publication through
-Field remains disabled on this base. A local fixture proved the path with the
-exact upstream correction `c4a403de` over pinned LEZ `3478211`; this branch
-does not change Field's Core or LEZ dependency pins. A fixed official Core
-package, integration of Field's source verification and Requests approval
-machinery, and separate Basecamp acceptance are still required.
+[examples/native-routes](examples/native-routes/README.md) is the worked
+example for every route below, including the separate private-account
+request, Review in Send and status handling.
+
+| `TransferRoute` | Recipient | Needs |
+| --- | --- | --- |
+| `PublicToPublic` | public account ID | `transaction.propose` on the public sender |
+| `PublicToPrivate` | one of the wallet's private accounts approved for the app | plus `account.private.access` on that recipient |
+| `PublicToForeignPrivate` | another user's `RecipientKeys` (public keys only) | `transaction.propose` on the public sender |
+| `PrivateToPrivate` | another of the wallet's private accounts approved for the app | `transaction.propose` + `account.private.access` on the private sender; `account.private.access` on the recipient |
+| `PrivateToPublic` | the wallet's own public account, or another user's public account that already exists on chain | `transaction.propose` + `account.private.access` on the private sender |
+| `PrivateToForeignPrivate` | another user's `RecipientKeys` | as `PrivateToPublic` |
+
+For the two foreign private routes set `recipient` to empty and
+`recipientKeys` to the recipient's nullifier public key (64 hex) and ML-KEM-768
+viewing public key (2368 hex); the SDK refuses incomplete or malformed keys
+locally (`invalid_recipient_keys`) and Field checks them again. Field never
+asks an app for, or gives it, a viewing secret. The recipient's wallet must
+receive a foreign private payment; `getTransactionStatus` reports the sender's
+side (submitted, included, unknown), never that the recipient received it.
+
+## Private accounts
+
+An app connected with a public account may ask separately for one private
+account:
+
+```cpp
+auto ack = client.requestConnection({Capability::AccountIdentityRead,
+                                     Capability::PrivateAccountAccess,
+                                     Capability::AccountBalanceRead,
+                                     Capability::TransactionPropose});
+```
+
+The user approves it in **Connected apps** for exactly one private account,
+with an explicit disclosure; the app's public connection is untouched.
+`getAccounts` then lists that private account, `getBalance` reads it only from
+synchronized private state (`private_sync_stale` otherwise), and transfer
+proposals from or to it become possible. It never combines with program
+proposals. Disconnecting, or approving a new public connection, revokes it.
+
+## Execution boundary
+
+Native transfers proposed by an app, on every route, are sent only through
+Field's own reviewed Send, after the user's approval, and only while the app
+still holds its grants for the accounts involved in the same wallet and zone
+(Field checks again just before submitting). An equivalent transfer that is
+executing, submitted with an unknown outcome or quarantined blocks adoption.
+
+Program calls stay review-only. The stock official Core 0.8.1 generic adapter
+does not preserve the explicit actor authorization these programs need. A
+local fixture proved the path with the exact upstream correction `c4a403de`
+over pinned LEZ `3478211`; this branch does not change Field's Core or LEZ
+dependency pins. Token writes stay closed for the same class of reason.
 
 Transaction inclusion is not proof of successful execution or the on-chain
-effect. The example's status text preserves this distinction.
+effect. The examples' status text preserves this distinction.

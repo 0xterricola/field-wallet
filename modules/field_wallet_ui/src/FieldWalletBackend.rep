@@ -34,6 +34,16 @@ class FieldWalletBackend
     PROP(QString walletOpenOutcome READONLY)
     // The open wallet's chain sync after a restore is not proven.
     PROP(bool syncIncomplete READONLY)
+    // Last verified private sync of the open wallet in its zone (Core
+    // sync_freshness.h): "" (no wallet), never, syncing, synced, stale or
+    // failed. A balance read never changes it. Not a spendability signal:
+    // Core rechecks private sync before every private route.
+    PROP(QString privateSyncState READONLY)
+    PROP(double privateLastSyncedMs READONLY)
+    PROP(QString privateSyncFailureCode READONLY)
+    // The reviewed explorer for the verified official testnet zone, or ""
+    // (Core explorer_link.h). Links are only copied, never opened or fetched.
+    PROP(QString explorerTransactionPrefix READONLY)
 
     PROP(bool keycardAvailable READONLY)
     PROP(bool keycardBusy READONLY)
@@ -42,6 +52,9 @@ class FieldWalletBackend
 
     PROP(bool sendBusy READONLY)
     PROP(QString sendError READONLY)
+    // A refusal of the recipient's receive keys (local parse or Field Core's
+    // recipient_keys_invalid), shown at the key input; never a review failure.
+    PROP(QString sendRecipientKeysError READONLY)
     PROP(QString sendPreparedJson READONLY)
     PROP(bool sendCancelBusy READONLY)
     PROP(QString sendCancelError READONLY)
@@ -70,6 +83,10 @@ class FieldWalletBackend
     PROP(bool walletShieldingAvailable READONLY)
     PROP(bool walletPrivateTransferAvailable READONLY)
     PROP(bool walletDeshieldingAvailable READONLY)
+    // Sends to another user's account: by private receive keys, and
+    // deshielding to an admitted foreign public account.
+    PROP(bool walletForeignPrivateSendAvailable READONLY)
+    PROP(bool walletForeignDeshieldingAvailable READONLY)
     PROP(QString remoteActivityJson READONLY)
     PROP(QString remoteActivityError READONLY)
     PROP(QString remoteActivitySyncStatus READONLY)
@@ -146,8 +163,6 @@ class FieldWalletBackend
     // zone, as compact JSON {"walletScope","zoneId","apps":[{"moduleName",
     // "moduleInstance","grants":[{"accountId","accountKind","capabilities"}]}]}.
     // Cleared on every wallet or account change.
-    PROP(QString testimonialSourceJson READONLY)
-    PROP(bool testimonialSourceBusy READONLY)
 
     SLOT(QString ping())
     SLOT(void refreshWallet())
@@ -209,6 +224,11 @@ class FieldWalletBackend
         QString sender,
         QString recipient,
         QString amountBaseUnits))
+    SLOT(void adoptProviderTransfer(QString requestId, QString sender,
+        QString recipient, QString amountBaseUnits))
+    SLOT(void clearRecipientKeysError())
+    SLOT(void prepareForeignPrivateSend(QString sender, QString recipientKeys,
+        QString amountBaseUnits))
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
@@ -232,7 +252,6 @@ class FieldWalletBackend
     SLOT(void rejectConnection(QString reviewedSnapshot, QString requestId))
     // Revokes every grant the app holds in the listed wallet and zone.
     SLOT(void disconnectApp(QString reviewedSnapshot, QString moduleName, QString moduleInstance))
-    SLOT(void verifyTestimonialSource(qulonglong requestId))
     SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(QString requestId))
     SLOT(void executeTransaction(QString requestId, QString confirmationToken))

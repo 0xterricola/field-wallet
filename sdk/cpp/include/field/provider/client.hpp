@@ -10,6 +10,9 @@ public:
     explicit Client(Transport& transport)
         : transport_(transport) {}
 
+    // Retired in Field: zone-less capability requests are refused with
+    // connection_required. Kept for interface stability; use
+    // requestConnection.
     Result<CapabilityAcknowledgement>
     requestCapability(Capability capability)
     {
@@ -110,18 +113,19 @@ public:
         return decodeBalance(*wire, accountId);
     }
 
-    // Queues a Testimonial for review in Field. Acknowledgement means
-    // queued, not approved or published: poll getTransactionStatus. Exactly
-    // one invocation; an unclear reply is an unknown outcome, never retried.
-    Result<PublicProgramProposal> requestTestimonial(const TestimonialIntent& intent)
+    // Queues one public program call (the app's exact instruction bytes) for
+    // review in Field. Acknowledgement means queued, not approved or sent:
+    // poll getTransactionStatus. Exactly one invocation; an unclear reply is
+    // an unknown outcome and is never retried.
+    Result<PublicProgramProposal> requestProgramCall(const ProgramIntent& intent)
     {
-        if (!validTestimonialIntent(intent))
+        if (!validProgramIntent(intent))
             return Error{ErrorKind::InvalidInput, "invalid_request"};
         const auto wire = connectionCall([&] {
-            return transport_.proposeTestimonial(intent);
+            return transport_.proposeProgramCall(intent);
         });
         if (!wire) return detail::unknownProposalOutcome();
-        const auto decoded = decodeTestimonialProposal(*wire);
+        const auto decoded = decodeProgramCallProposal(*wire);
         if (const auto* error = std::get_if<Error>(&decoded)) return *error;
         return PublicProgramProposal{std::get<TransferProposal>(decoded).requestId};
     }
@@ -162,12 +166,16 @@ public:
         return decodeTransactionOutcome(*wire, requestId);
     }
 
-    Result<std::optional<std::string>> getPendingTestimonial()
+    // This app's pending review for one program, if any (read-only), so an
+    // app can recover after a restart instead of proposing again.
+    Result<std::optional<std::string>> getPendingProgramCall(std::string_view programId)
     {
-        const auto wire = transport_.getPendingTestimonial();
+        if (!canonicalProgramId(programId))
+            return Error{ErrorKind::InvalidInput, "invalid_program_id"};
+        const auto wire = transport_.getPendingProgramCall(programId);
         if (!wire)
             return transportFailure();
-        return decodePendingTestimonial(*wire);
+        return decodePendingProgramCall(*wire);
     }
 
 private:

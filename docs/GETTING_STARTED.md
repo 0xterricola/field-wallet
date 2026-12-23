@@ -69,7 +69,11 @@ Anything published on chain is public.
 The recipient must be an account that already exists on chain, or another account in your own
 wallet.
 
-1. Open **Send** and enter the recipient and a small amount, then choose **Continue**.
+1. Open **Send**. Choose **Public** or **Private** for the recipient, then **My account** (pick one
+   of your accounts from the list) or **Another wallet** (paste a public address, or, for Private,
+   the recipient's two public receive keys). The dialog names the route it will use, such as
+   **Public send**, **Shield**, **Private transfer**, **Private payment** or **Deshield**, and never switches it
+   silently. Enter a small amount, then choose **Continue**.
 2. Enter the **Maximum fee you approve (TestToken)** and choose **Review fee**. Field reviews the
    transfer without signing. The maximum you enter is the only fee limit; Field adds no cap of
    its own. Official Core cannot produce an estimate without signing, so the review shows:
@@ -78,15 +82,32 @@ wallet.
    - **Fee limit (enforced)**: your maximum
    - **Maximum debit**
    - **Available balance**
-3. Check the recipient, amount and fee terms, then choose **Confirm and send**. If the network
+3. Check the recipient, amount and fee terms, then choose the confirm button, which names the
+   route (for example **Confirm public send**). If the network
    needs more than your maximum, nothing is sent and Field asks you to review again. Changing the
    maximum cancels the review.
 4. Check that the recipient's balance actually changes. If the outcome is unknown, use
    **Check status** on the request in Activity. Do not send again.
 
-Optional: shielding (public to your own private account), transfers between your own private
-accounts, and deshielding (private to your own public account) use the same review-then-confirm
-flow.
+Other routes use the same review-then-confirm flow: **Shield** (public to your own private
+account), **Private transfer** (between your own private accounts), **Private payment** (to
+another wallet's private account) and **Deshield** (private to a public account). A
+private sender's fee is a reviewed **reserve**, not a maximum: LEZ re-prices it at submission and
+refunds any surplus privately. For a payment to another wallet's private account, Activity says
+the recipient's wallet must still receive it; Field never shows that as received.
+
+**Activity** shows the selected account's requests; **Show all accounts** lists the whole
+wallet. For a request with a transaction hash, **Copy hash** copies it, and on the official
+testnet **Copy explorer link** copies its explorer address to paste into a browser (Basecamp may
+not open links itself). A hash in a block is not proof the transfer took effect.
+
+**Private balances:** Assets shows when the private state was last synced successfully. Field
+syncs in the background while the wallet is open; **Refresh assets** syncs now. If it says
+**Sync failed** or **out of date**, the balance may be wrong; Field refuses private sends until the
+private state is current.
+
+**Save for later** keeps a reviewed request; **Requests** on the dashboard lists saved requests
+and app requests. **Cancel request** closes one durably; it is never sent afterwards.
 
 ## Quest 5 · Connect the Testimonial app and review a post
 
@@ -144,12 +165,10 @@ Each of these is closed in Field, which says why. Details:
 | Feature | Why it is unavailable |
 |---|---|
 | Publishing a Testimonial | Core 0.8.1 drops the signer's authorization on generic public transactions. Needs an official backport of `c4a403de`. |
-| Sending a transfer an app proposed | Core has no way to review an app transfer at your maximum without signing. You can review and reject these requests. |
 | Token initialization and transfers | Needs a live read-only check of the token program's loader, plus the same authorization fix. Token balances and tracking are read-only. |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
-| Sending to or receiving from another wallet's private account | Core has no call to list or receive pending messages. Receive keys stay closed. |
+| Receiving a payment to your private account from another wallet | Core has no call to list or receive pending messages (LEZ module PR #101). Sending to another wallet's private account works; your receive keys stay closed. |
 | Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
-| Connecting a private account to an app | Core approves connections for public accounts only. |
 
 ## Builder quest · Make something of your own
 

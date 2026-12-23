@@ -6,7 +6,12 @@
 // In this mode Field submits only to an explicit http://127.0.0.1:PORT
 // sequencer whose chain identity it observes itself, only from a fresh
 // owner-only disposable root, and only Public Send (submission_gate.h,
-// execution_eligibility.h). Every rule below fails closed:
+// execution_eligibility.h); the acceptance variant
+// FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES enables every wallet-owned native route
+// under the same loopback rules, including the shielding preparation and the
+// unproven dry-run fee review those routes need (wallet create, restore,
+// switch and zone binding stay refused; it is never packaged: check-lgx
+// refuses every devnet plugin). Every rule below fails closed:
 //   - The expected chain (sequencer origin, channel id, genesis hash) comes
 //     from the operator's environment. That is an expectation, never
 //     evidence: Field reads getChannelId, getBlock(1) and getZoneId from the

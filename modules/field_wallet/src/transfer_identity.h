@@ -68,8 +68,14 @@ inline const char* transferRouteName(TransactionRequestKind kind)
         return "public_to_owned_private";
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return "private_to_owned_private";
-    case TransactionRequestKind::TestimonialReview:
+    case TransactionRequestKind::PublicProgramCallReview:
         return "";
+    case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+        return "public_to_foreign_private";
+    case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+        return "private_to_foreign_private";
+    case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
+        return "private_to_foreign_public";
     }
     return "";
 }
@@ -90,7 +96,11 @@ inline std::optional<TransferIdentity> transferIdentity(
     identity.wallet_scope = request.wallet_storage_path;
     identity.zone_id = detail::lowerAscii(scope_zone_id);
     identity.sender = detail::lowerAscii(request.account_id);
-    identity.recipient = detail::lowerAscii(request.destination_account_id);
+    // A foreign private recipient is its pair of receive keys: the same npk
+    // with another viewing key is another recipient.
+    identity.recipient = detail::lowerAscii(request.destination_account_id) +
+        (request.destination_viewing_key_hex.empty()
+             ? std::string() : ":" + detail::lowerAscii(request.destination_viewing_key_hex));
     identity.asset = "native";
     identity.route = detail::transferRouteName(request.kind);
     identity.amount_le16_hex = detail::lowerAscii(request.amount_le16_hex);

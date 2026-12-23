@@ -14,6 +14,16 @@
 
 namespace field {
 
+// LEZ 3478211 WalletConfig.seq_block_poll_max_amount: blocks per
+// getBlockRange RPC while a wallet scans the chain. 100 is LEZ's default and
+// stays for new wallets. A restore scans from genesis, where a 100-block
+// window can exceed the sequencer's 10 MiB response limit (-32008), so a new
+// restore uses the 10-block batch that completed the Dec 22 read-only
+// testnet CLI restore at the pinned LEZ revision. Bounded mitigation only,
+// not adaptive or resumable restore; Field GUI restore still requires acceptance.
+inline constexpr int kDefaultBlockPollMaxAmount = 100;
+inline constexpr int kRestoreBlockPollMaxAmount = 10;
+
 // A LEZ 0.3 wallet config carries the `sequencers` array and no v0.4.1
 // `sequencer` object. Opening such a wallet with the v0.4 runtime is not a
 // validated migration path, so Field refuses it explicitly.
@@ -36,7 +46,7 @@ inline nlohmann::json walletConfigForV04(
         config["seq_poll_timeout"] = "30s";
         config["seq_tx_poll_max_blocks"] = 15;
         config["seq_poll_max_retries"] = 10;
-        config["seq_block_poll_max_amount"] = 100;
+        config["seq_block_poll_max_amount"] = kDefaultBlockPollMaxAmount;
     }
 
     // Carry credentials forward only when they were already configured for
@@ -69,6 +79,16 @@ inline nlohmann::json walletConfigForV04(
 
     config["sequencer"] = sequencer;
 
+    return config;
+}
+
+// The config written for a NEW restore, before its wallet handle is opened
+// (restore_guard.h writeConfig runs before createVault). Existing configs are
+// never rewritten.
+inline nlohmann::json walletConfigForNewRestore(const std::string& sequencer_addr)
+{
+    nlohmann::json config = walletConfigForV04(nlohmann::json::object(), sequencer_addr);
+    config["seq_block_poll_max_amount"] = kRestoreBlockPollMaxAmount;
     return config;
 }
 

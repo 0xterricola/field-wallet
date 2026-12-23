@@ -47,6 +47,11 @@ LOGOS_TEST(private_account_does_not_imply_balance_permission) {
     field::PermissionGrant grant;
     grant.account_kind = field::AccountKind::Private;
     grant.capabilities.insert(field::Capability::AccountIdentityRead);
+    // CK4: a private account's grant authorizes nothing without the separate
+    // private-account approval (an earlier grant must be approved again).
+    LOGOS_ASSERT_FALSE(
+        grant.allows(field::Capability::AccountIdentityRead));
+    grant.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     LOGOS_ASSERT_TRUE(
         grant.allows(field::Capability::AccountIdentityRead));

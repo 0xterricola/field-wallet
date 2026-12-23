@@ -9,7 +9,8 @@
 #include "transaction_signing_policy.h"
 #include "builtin_program_artifacts.h"
 #include "builtin_program_reference.h"
-#include "testimonial_review.h"
+#include "program_call_review.h"
+#include "../../../sdk/cpp/examples/testimonial-demo/src/testimonial_encoding.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -157,53 +158,147 @@ LOGOS_TEST(transaction_state_persists_requests_and_ids) {
     std::filesystem::remove_all(dir, ec);
 }
 
-LOGOS_TEST(testimonial_review_survives_restart_and_blocks_duplicate)
+namespace {
+field::TransactionRequest programCall(const std::string& caller, const std::string& program,
+                                      const std::string& instruction)
 {
-    const auto dir = cleanDir("field_testimonial_review_restart");
     field::TransactionRequest request;
-    request.kind = field::TransactionRequestKind::TestimonialReview;
-    request.caller_key = "module|11:Testimonial|0:";
-    request.module_name = "Testimonial";
-    request.wallet_storage_path = "/disposable/testimonial/wallet.json";
+    request.kind = field::TransactionRequestKind::PublicProgramCallReview;
+    request.caller_key = "module|" + std::to_string(caller.size()) + ":" + caller + "|0:";
+    request.module_name = caller;
+    request.wallet_storage_path = "/disposable/apps/wallet.json";
     request.account_id = std::string(64, 'a');
     request.account_kind = field::AccountKind::Public;
     request.signing_source = field::SigningSource::Software;
-    request.testimonial_zone_id = std::string(field::kTestimonialTestnetV1.zone);
-    request.testimonial_program_id = std::string(field::kTestimonialTestnetV1.program);
-    request.testimonial_instruction_hex =
-        *field::encodeTestimonialInstruction("a test post", "test", 123);
+    request.program_zone_id = std::string(field::kTestimonialTestnetV1.zone);
+    request.program_id = program;
+    request.program_instruction_hex = instruction;
+    return request;
+}
+} // namespace
+
+// App-neutral: the Testimonial app and an unrelated app each queue one call to
+// their own program; both survive a restart byte for byte, each blocks only
+// its own duplicate, and neither can enter execution.
+LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplicate)
+{
+    const auto dir = cleanDir("field_program_call_restart");
+    const auto testimonial = programCall("testimonial", std::string(field::kTestimonialTestnetV1.program),
+        *field::testimonial::encodeInstruction("a test post", "test", 123));
+    const auto poll = programCall("poll_vote", std::string(64, '9'), "01" + std::string(64, '5') + "02");
 
     field::TransactionState first;
     first.initialize(dir);
-    const auto created = first.createTestimonialReview(request);
-    LOGOS_ASSERT_TRUE(created.id.has_value());
-    LOGOS_ASSERT_FALSE(first.createTestimonialReview(request).id.has_value());
-    auto differentAccount = request;
+    const auto a = first.createProgramCallReview(testimonial);
+    const auto b = first.createProgramCallReview(poll);
+    LOGOS_ASSERT_TRUE(a.id.has_value() && b.id.has_value() && *a.id != *b.id);
+    const auto duplicate = first.createProgramCallReview(testimonial);
+    LOGOS_ASSERT_FALSE(duplicate.id.has_value());
+    LOGOS_ASSERT_EQ(std::string(duplicate.code), std::string("program_proposal_pending"));
+    auto differentAccount = testimonial;
     differentAccount.account_id = std::string(64, 'b');
-    LOGOS_ASSERT_FALSE(first.createTestimonialReview(differentAccount).id.has_value());
+    LOGOS_ASSERT_FALSE(first.createProgramCallReview(differentAccount).id.has_value());
+    // The same app may have open reviews for different programs.
+    auto secondProgram = poll;
+    secondProgram.program_id = std::string(64, '8');
+    LOGOS_ASSERT_TRUE(first.createProgramCallReview(secondProgram).id.has_value());
 
     field::TransactionState restarted;
     restarted.initialize(dir);
     LOGOS_ASSERT_TRUE(restarted.ready());
-    const auto restored = restarted.find(*created.id);
-    LOGOS_ASSERT_TRUE(restored.has_value());
-    LOGOS_ASSERT_EQ(restored->testimonial_instruction_hex,
-                    request.testimonial_instruction_hex);
-    LOGOS_ASSERT_FALSE(restarted.createTestimonialReview(request).id.has_value());
-    LOGOS_ASSERT_FALSE(restarted.beginExecution(*created.id));
+    for (const auto& [id, original] : {std::pair{*a.id, testimonial}, std::pair{*b.id, poll}}) {
+        const auto restored = restarted.find(id);
+        LOGOS_ASSERT_TRUE(restored.has_value());
+        LOGOS_ASSERT_TRUE(restored->kind == field::TransactionRequestKind::PublicProgramCallReview);
+        LOGOS_ASSERT_EQ(restored->program_id, original.program_id);
+        LOGOS_ASSERT_EQ(restored->program_zone_id, original.program_zone_id);
+        LOGOS_ASSERT_EQ(restored->program_instruction_hex, original.program_instruction_hex);
+        LOGOS_ASSERT_EQ(restored->caller_key, original.caller_key);
+        LOGOS_ASSERT_FALSE(restarted.beginExecution(id));
+    }
+    LOGOS_ASSERT_FALSE(restarted.createProgramCallReview(testimonial).id.has_value());
 
     std::ifstream in(dir / "transactions.json");
     const std::string raw(std::istreambuf_iterator<char>{in},
                           std::istreambuf_iterator<char>{});
-    auto tampered = nlohmann::json::parse(raw);
-    tampered["requests"][0]["testimonialZoneId"] = std::string(64, 'f');
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
-    tampered = nlohmann::json::parse(raw);
-    tampered["requests"][0]["testimonialInstructionHex"] = "deadbeef";
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    const auto saved = nlohmann::json::parse(raw);
+    LOGOS_ASSERT_EQ(saved["version"].get<int>(), 8);
+    LOGOS_ASSERT_EQ(saved["requests"][0]["kind"].get<std::string>(), std::string("public_program_call_review"));
+    // Malformed generic records are refused on load.
+    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+             {"programZoneId", std::string(64, '0')}, {"programZoneId", "abc"},
+             {"programId", std::string(64, '0')}, {"programId", std::string(64, 'A')},
+             {"programInstructionHex", ""}, {"programInstructionHex", "abc"},
+             {"programInstructionHex", "ZZ"},
+             {"programInstructionHex", std::string(2 * field::kProgramInstructionMaxBytes + 2, 'a')}}) {
+        auto tampered = saved;
+        tampered["requests"][0][key] = value;
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    }
+    {   // A v8 record may not carry the v7 keys, nor a program call with amounts.
+        auto tampered = saved;
+        tampered["requests"][0]["testimonialZoneId"] = tampered["requests"][0]["programZoneId"];
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+        tampered = saved;
+        tampered["requests"][0]["amountLe16Hex"] = std::string(32, '1');
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+        tampered = saved;
+        tampered["requests"][0]["status"] = "executing";
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+        tampered = saved;
+        tampered["requests"][0]["origin"] = "wallet";
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    }
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+// A v7 journal's Testimonial review (the only app-origin program call then)
+// loads losslessly as the generic kind and is rewritten as v8; the v7 names
+// are accepted only in a v7 journal and the v8 names only from v8.
+LOGOS_TEST(v7_testimonial_review_migrates_losslessly_to_the_generic_kind)
+{
+    const auto instruction = *field::testimonial::encodeInstruction("legacy post", "", 99);
+    const auto request = programCall("testimonial", std::string(field::kTestimonialTestnetV1.program),
+                                     instruction);
+    field::TransactionRequestStore store;
+    LOGOS_ASSERT_TRUE(store.createProgramCallReview(request).has_value());
+    auto v8 = nlohmann::json::parse(field::transactionStoreToJsonString(store));
+    auto v7 = v8;
+    v7["version"] = 7;
+    auto& record = v7["requests"][0];
+    record["kind"] = "testimonial_review";
+    record["testimonialZoneId"] = record["programZoneId"];
+    record["testimonialProgramId"] = record["programId"];
+    record["testimonialInstructionHex"] = record["programInstructionHex"];
+    record.erase("programZoneId");
+    record.erase("programId");
+    record.erase("programInstructionHex");
+
+    const auto migrated = field::transactionStoreFromJsonString(v7.dump());
+    LOGOS_ASSERT_TRUE(migrated.has_value());
+    const auto all = migrated->all();
+    LOGOS_ASSERT_EQ(all.size(), std::size_t(1));
+    LOGOS_ASSERT_TRUE(all[0].kind == field::TransactionRequestKind::PublicProgramCallReview);
+    LOGOS_ASSERT_EQ(all[0].program_instruction_hex, instruction);
+    LOGOS_ASSERT_EQ(all[0].program_id, std::string(field::kTestimonialTestnetV1.program));
+    LOGOS_ASSERT_EQ(all[0].caller_key, request.caller_key);
+    // Rewritten as v8 with the generic names.
+    const auto rewritten = nlohmann::json::parse(field::transactionStoreToJsonString(*migrated));
+    LOGOS_ASSERT_EQ(rewritten["version"].get<int>(), 8);
+    LOGOS_ASSERT_EQ(rewritten["requests"][0]["programInstructionHex"].get<std::string>(), instruction);
+    LOGOS_ASSERT_FALSE(rewritten["requests"][0].contains("testimonialInstructionHex"));
+
+    auto mixed = v7;   // v7 kind name with the v8 field names
+    mixed["requests"][0]["programZoneId"] = mixed["requests"][0]["testimonialZoneId"];
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(mixed.dump()).has_value());
+    auto oldNameInV8 = v8;   // the v7 kind name in a v8 journal
+    oldNameInV8["requests"][0]["kind"] = "testimonial_review";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(oldNameInV8.dump()).has_value());
+    auto newNameInV7 = v7;   // the v8 kind name in a v7 journal
+    newNameInV7["requests"][0]["kind"] = "public_program_call_review";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(newNameInV7.dump()).has_value());
 }
 
 LOGOS_TEST(testimonial_source_refuses_wrong_zone_and_mismatched_chain_header)
@@ -347,7 +442,7 @@ LOGOS_TEST(transaction_signing_source_keycard_round_trip) {
     const auto raw = field::transactionStoreToJsonString(store);
     const auto json = nlohmann::json::parse(raw);
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 7);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 8);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["signingSource"].get<std::string>(),
         std::string("keycard"));
@@ -545,7 +640,7 @@ LOGOS_TEST(transaction_origin_v3_defaults_to_provider) {
     auto json = nlohmann::json::parse(
         field::transactionStoreToJsonString(store));
 
-    LOGOS_ASSERT_EQ(json["version"].get<int>(), 7);
+    LOGOS_ASSERT_EQ(json["version"].get<int>(), 8);
     LOGOS_ASSERT_EQ(
         json["requests"][0]["origin"].get<std::string>(),
         std::string("provider"));

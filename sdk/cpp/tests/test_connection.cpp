@@ -159,10 +159,16 @@ int main()
 
     check(wallet.calls == before, "invalid input not sent");
 
-    // Least privilege: identity alone, or with balance and/or program
-    // proposals, is sent; nothing without identity, and no transfer scope.
+    // Least privilege: identity alone, or with balance, transfer proposals
+    // and/or program proposals, is sent; nothing without identity.
     for (const auto& scopes : std::vector<std::vector<Capability>>{
-             {identity}, {identity, balance}, {propose, identity}}) {
+             {identity}, {identity, balance}, {propose, identity},
+             {identity, Capability::TransactionPropose},
+             {identity, balance, Capability::TransactionPropose},
+             // The separate private-access request must decode too.
+             {identity, Capability::PrivateAccountAccess},
+             {identity, Capability::PrivateAccountAccess, balance,
+              Capability::TransactionPropose}}) {
         Json reply{{"ok", true}, {"requestId", id}, {"status", "pending"},
                    {"capabilities", Json::array()}};
         const auto canonical = canonicalCapabilities(scopes);
@@ -180,7 +186,7 @@ int main()
     before = wallet.calls;
     for (const auto& unsupported : std::vector<std::vector<Capability>>{
              {balance}, {propose}, {balance, propose},
-             {identity, Capability::TransactionPropose}}) {
+             {Capability::TransactionPropose}, {balance, Capability::TransactionPropose}}) {
         const auto refused = client.requestConnection(unsupported);
         check(hasError(refused, ErrorKind::InvalidInput) &&
               std::get<Error>(refused).code == "unsupported_connection_scopes",

@@ -105,7 +105,7 @@ int main()
         "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
     const std::string connectionId = "1234567890abcdef1234567890abcdef";
 
-    // provider_request_connection: the Testimonial app's scoped request.
+    // provider_request_connection: an app's scoped request (identity + program proposals).
     recorder.replies["provider_request_connection"] = json{
         {"ok", true}, {"requestId", connectionId}, {"status", "pending"},
         {"capabilities", {
@@ -166,33 +166,44 @@ int main()
     check(std::holds_alternative<sdk::NativeBalance>(client.getBalance(account)),
           "balance decodes Field's reply");
 
-    // provider_propose_testimonial: persisted for review, never executed here.
-    recorder.replies["provider_propose_testimonial"] =
+    // provider_propose_program_call: an app's exact bytes for any public
+    // program, persisted for review, never executed here. Two different apps:
+    // the Testimonial reference app and a second, unrelated program.
+    recorder.replies["provider_propose_program_call"] =
         json{{"ok", true}, {"requestId", 21}}.dump();
     {
-        const auto proposal = client.requestTestimonial(
-            {account, zone, "Field works", "terricola"});
+        const std::string testimonialProgram =
+            "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779";
+        const auto proposal = client.requestProgramCall(
+            {account, zone, testimonialProgram, "01f0b5"});
         const auto* value = std::get_if<sdk::PublicProgramProposal>(&proposal);
         check(value && value->requestId == "21",
-              "Testimonial proposal decodes Field's reply");
+              "program call proposal decodes Field's reply");
         check(recorder.args == std::vector<std::string>{
-                  account, zone, "Field works", "terricola"},
-              "Testimonial arguments reach Field in its declared order");
+                  account, zone, testimonialProgram, "01f0b5"},
+              "program call arguments reach Field in its declared order");
+        const std::string otherProgram(64, '7');
+        const auto second = client.requestProgramCall({account, zone, otherProgram, "02aa55"});
+        check(std::holds_alternative<sdk::PublicProgramProposal>(second) &&
+                  recorder.args == std::vector<std::string>{account, zone, otherProgram, "02aa55"},
+              "a second, unrelated program uses the same app-neutral call");
     }
 
-    recorder.replies["provider_get_my_pending_testimonial"] =
+    recorder.replies["provider_get_my_pending_program_call"] =
         json{{"ok", true}, {"requestId", 21}}.dump();
     {
-        const auto pending = client.getPendingTestimonial();
+        const auto pending = client.getPendingProgramCall(std::string(64, '7'));
         const auto* value = std::get_if<std::optional<std::string>>(&pending);
-        check(value && *value == "21", "pending Testimonial recovered");
+        check(value && *value == "21" &&
+                  recorder.args == std::vector<std::string>{std::string(64, '7')},
+              "pending program call recovered for the named program");
     }
-    recorder.replies["provider_get_my_pending_testimonial"] =
+    recorder.replies["provider_get_my_pending_program_call"] =
         json{{"ok", true}, {"requestId", nullptr}}.dump();
     {
-        const auto pending = client.getPendingTestimonial();
+        const auto pending = client.getPendingProgramCall(std::string(64, '7'));
         const auto* value = std::get_if<std::optional<std::string>>(&pending);
-        check(value && !value->has_value(), "no pending Testimonial");
+        check(value && !value->has_value(), "no pending program call");
     }
 
     recorder.replies["provider_get_transaction_status"] =
@@ -211,9 +222,26 @@ int main()
         {sdk::TransferRoute::PublicToPrivate, "provider_propose_public_to_private_transfer"},
         {sdk::TransferRoute::PrivateToPublic, "provider_propose_private_to_public_transfer"},
         {sdk::TransferRoute::PrivateToPrivate, "provider_propose_private_to_private_transfer"}};
+    // CK4: the foreign private routes reach Field's keys endpoint.
+    {
+        std::string vpk;
+        for (int i = 0; i < 384; ++i)
+            vpk += "011000";
+        vpk += std::string(64, 'a');
+        for (const auto route : {sdk::TransferRoute::PublicToForeignPrivate,
+                                 sdk::TransferRoute::PrivateToForeignPrivate}) {
+            recorder.replies["provider_propose_foreign_private_transfer"] =
+                json{{"ok", true}, {"requestId", 10}}.dump();
+            const auto proposal = client.requestTransfer({route, account, "", "1",
+                std::string(64, 'e'), sdk::RecipientKeys{std::string(64, '4'), vpk}});
+            check(std::holds_alternative<sdk::TransferProposal>(proposal) &&
+                  recorder.method == "provider_propose_foreign_private_transfer",
+                  "foreign private route reaches Field's keys endpoint");
+        }
+    }
     for (const auto& [route, method] : routes) {
         recorder.replies[method] = json{{"ok", true}, {"requestId", 9}}.dump();
-        const auto proposal = client.requestTransfer({route, account, other, "1"});
+        const auto proposal = client.requestTransfer({route, account, other, "1", std::string(64, 'e')});
         check(std::holds_alternative<sdk::TransferProposal>(proposal) &&
               recorder.method == method,
               "transfer route reaches its Field method");

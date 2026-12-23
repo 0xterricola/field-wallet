@@ -39,8 +39,8 @@ Link `Field::Provider` (CMake) and `nlohmann_json` 3.11 or newer.
 
 ## What Field enforces
 
-- **Scopes:** identity is required. Balance reads and public program proposals
-  are optional and independent, and transfers are not a connection scope. The
+- **Scopes:** identity is required. Balance reads, transfer proposals and
+  public program proposals are optional and independent. The
   SDK refuses other sets locally (`unsupported_connection_scopes`); Field
   refuses them with `invalid_capability`.
 - **Accounts:** the grant covers one wallet-owned, software-signed public

@@ -35,6 +35,8 @@ field::PermissionGrant exampleGrant()
     grant.account_kind = field::AccountKind::Private;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
+    // CK4: a private grant needs its separate private-account approval.
+    grant.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     return grant;
 }

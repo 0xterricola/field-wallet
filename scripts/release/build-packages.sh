@@ -11,6 +11,11 @@
 #                                                    installed from files, never
 #                                                    catalogued)
 #   field-wallet-cli                                 --with-cli: Nix out path
+#   native_routes_probe.lgx, native_routes_probe_ui.lgx
+#                                                    --with-probe: the Native Routes
+#                                                    acceptance probe (SDK example;
+#                                                    disposable sandboxes only, never
+#                                                    catalogued)
 #
 # Everything is built from HEAD: the release pair by package.sh (a pinned
 # git revision), the Testimonial app and the CLI from a temporary worktree of
@@ -22,15 +27,16 @@
 # Exit status: 0 only when every package was built and checked.
 set -euo pipefail
 
-usage() { echo "usage: $0 OUT_DIR [--with-testimonial] [--with-cli]" >&2; exit 2; }
+usage() { echo "usage: $0 OUT_DIR [--with-testimonial] [--with-cli] [--with-probe]" >&2; exit 2; }
 [ "$#" -ge 1 ] || usage
 OUT="$1"; shift
 case "$OUT" in -*|"") usage ;; esac
-WITH_TESTIMONIAL=0; WITH_CLI=0
+WITH_TESTIMONIAL=0; WITH_CLI=0; WITH_PROBE=0
 for a in "$@"; do
   case "$a" in
     --with-testimonial) WITH_TESTIMONIAL=1 ;;
     --with-cli) WITH_CLI=1 ;;
+    --with-probe) WITH_PROBE=1 ;;
     *) echo "unknown option $a" >&2; usage ;;
   esac
 done
@@ -60,6 +66,7 @@ sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256
   || stop 1 'untracked files under modules/, sdk/ or scripts/; remove them first'
 LOCKS=(modules/field_wallet/flake.lock modules/field_wallet_ui/flake.lock)
 [ "$WITH_TESTIMONIAL" = 1 ] && LOCKS+=(sdk/cpp/examples/testimonial-demo/flake.lock sdk/cpp/examples/testimonial-demo/ui/flake.lock)
+[ "$WITH_PROBE" = 1 ] && LOCKS+=(sdk/cpp/examples/native-routes-probe/flake.lock sdk/cpp/examples/native-routes-probe/ui/flake.lock)
 for lock in "${LOCKS[@]}"; do
   grep -q "$CORE_REV" "$ROOT/$lock" || stop 1 "$lock does not pin official Core $CORE_REV"
   grep -q "$LEZ_REV" "$ROOT/$lock" || stop 1 "$lock does not pin LEZ $LEZ_REV"
@@ -80,7 +87,7 @@ echo "Source revision: $REV"
 WT=""
 cleanup() { [ -z "$WT" ] || git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-if [ "$WITH_TESTIMONIAL" = 1 ] || [ "$WITH_CLI" = 1 ]; then
+if [ "$WITH_TESTIMONIAL" = 1 ] || [ "$WITH_CLI" = 1 ] || [ "$WITH_PROBE" = 1 ]; then
   WT="$(mktemp -d "${TMPDIR:-/tmp}/field-release-wt.XXXXXX")"
   rmdir "$WT"
   git -C "$ROOT" worktree add --quiet --detach "$WT" "$REV" || stop 1 'could not create the release worktree'
@@ -108,6 +115,20 @@ if [ "$WITH_TESTIMONIAL" = 1 ]; then
   for part in "" "ui/"; do
     name="testimonial"; [ -z "$part" ] || name="testimonial_ui"
     if bash "$WT/sdk/cpp/examples/testimonial-demo/${part}build.sh" --package "$OUT" > "$OUT/$name.build.log" 2>&1; then
+      sanitize_file "$OUT/$name.build.log"
+    else
+      stop "$?" "$name build failed" "$OUT/$name.build.log"
+    fi
+    [ -f "$OUT/$name.lgx" ] || stop 1 "no $name.lgx"
+    PKGS+=("$name")
+  done
+fi
+
+# --- the Native Routes acceptance probe (never catalogued) ---------------------
+if [ "$WITH_PROBE" = 1 ]; then
+  for part in "" "ui/"; do
+    name="native_routes_probe"; [ -z "$part" ] || name="native_routes_probe_ui"
+    if bash "$WT/sdk/cpp/examples/native-routes-probe/${part}build.sh" --package "$OUT" > "$OUT/$name.build.log" 2>&1; then
       sanitize_file "$OUT/$name.build.log"
     else
       stop "$?" "$name build failed" "$OUT/$name.build.log"

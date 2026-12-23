@@ -3,8 +3,10 @@
 The Apple-silicon macOS CLI is a headless host for the same Field Wallet UI
 backend. It uses the existing module credential and official LEZ Core pin.
 It exposes wallet status, wallet listing, accounts, balance, public receive address, request journal and zone
-inspection plus approval-gated public TestToken sends. It does not create
-wallets or accounts or change the zone binding.
+inspection plus approval-gated TestToken sends on every supported native route
+(public, shielding, private, deshielding and foreign private by receive keys).
+It does not create wallets or accounts, receive private payments, or change the
+zone binding.
 
 From the repository root, build and show help:
 
@@ -74,6 +76,45 @@ amounts.
 - `poll` only checks status. An unknown outcome is not permission to resend.
   Keep the session and use the original request ID to reconcile.
 
-Private routes, public tokens and Testimonial are outside this CLI flow.
-Focused mock-IPC tests cover the approval path. A real disposable-sequencer
-acceptance run is separate.
+## Every other supported native route (CK4)
+
+```text
+send --from ACCOUNT_ID --to ACCOUNT_ID --amount BASE_UNITS
+send --from ACCOUNT_ID --to-keys FILE --amount BASE_UNITS
+approve REQUEST_ID --accept-max-charge BASE_UNITS   (public fee)
+approve REQUEST_ID --accept-reserve BASE_UNITS      (private sender)
+```
+
+| From | To | Route | Fee you accept |
+| --- | --- | --- | --- |
+| public | your private account | shielding | `--accept-max-charge` (public maximum) |
+| public | `--to-keys` another user's private account | foreign shielding | `--accept-max-charge` |
+| your private | your private account | private transfer | `--accept-reserve` |
+| your private | your or another user's admitted public account | deshielding | `--accept-reserve` |
+| your private | `--to-keys` another user's private account | foreign private | `--accept-reserve` |
+
+- `send` without `--max-fee` runs Field's unsigned, unproven dry-run fee review
+  of the prepared request and writes a local review receipt (exit 2,
+  `approval_required`, with `approveWith`). A public sender to a public account
+  is a Public Send and needs `--max-fee` (`public_send_requires_max_fee`).
+- `--to-keys FILE`: a small regular file with the recipient's PUBLIC receive
+  keys, two lines (nullifier public key, then viewing public key). Incomplete
+  or malformed keys are refused (`recipient_keys_invalid`) before anything is
+  prepared. The result reports `recipientReceipt: pending_recipient_receive`:
+  the recipient's wallet must receive the payment; submission is not receipt.
+  This CLI cannot receive private payments (official Core 0.8.1 has no
+  pending-receive call).
+- `approve` takes the flag that names what you accept: a public maximum, or a
+  private fee reserve (LEZ re-prices it at submission and refunds any surplus
+  privately; it is not a maximum). It must equal the recorded review. Approval
+  runs a fresh dry run first; if the fee changed, nothing is sent
+  (`fee_changed_review_again`) and the new terms are recorded for an explicit
+  new approval. One dispatch per request: a second `approve` is refused
+  (`approval_already_attempted`); an unknown outcome is never resent.
+- A private sender's state is synchronized before preparation, approval and
+  `balance` (which reports `privateStateSynced`).
+
+Tokens, program calls and Testimonial are outside this CLI. Focused mock-IPC
+tests cover every route; the real Field-level lifecycle of every route on a
+disposable sequencer is `scripts/e2e/field-devnet-all-routes.py` with the
+`cli-devnet-all-routes` package (`docs/FIELD_DEVNET_LIFECYCLE.md`).

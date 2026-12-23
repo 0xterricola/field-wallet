@@ -1,6 +1,7 @@
 #ifndef FIELD_WALLET_BACKEND_H
 #define FIELD_WALLET_BACKEND_H
 
+#include <optional>
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
@@ -8,9 +9,11 @@
 #include <QObject>
 #include <QJsonObject>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 
+#include "PrivateReceiveKeysCodec.h"
 #include "rep_FieldWalletBackend_source.h"
 
 class LogosAPI;
@@ -84,6 +87,11 @@ public slots:
         QString sender,
         QString recipient,
         QString amountBaseUnits) override;
+    void adoptProviderTransfer(QString requestId, QString sender,
+        QString recipient, QString amountBaseUnits) override;
+    void clearRecipientKeysError() override;
+    void prepareForeignPrivateSend(QString sender, QString recipientKeys,
+        QString amountBaseUnits) override;
 
     void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
@@ -155,17 +163,36 @@ public slots:
     void rejectConnection(QString reviewedSnapshot, QString requestId) override;
     void disconnectApp(QString reviewedSnapshot, QString moduleName,
                        QString moduleInstance) override;
-    void verifyTestimonialSource(qulonglong requestId) override;
     void refreshExecutionAvailability() override;
     void rejectTransaction(QString requestId) override;
     void executeTransaction(QString requestId, QString confirmationToken) override;
     void executeKeycardTransaction(QString requestId, QString pin) override;
 
+    // Bounded background sync of the open wallet (wallet_auto_sync). Public
+    // for tests; normally run by the auto-sync timer.
+    void runAutoSync();
+
 private:
+    void resetAutoSync();
+    void scheduleAutoSync(int delay_ms);
+    void applyPrivateSync(const QJsonValue& value);
+    bool autoSyncAllowed() const;
+    QTimer* m_autoSyncTimer = nullptr;
+    quint64 m_autoSyncGeneration = 0;
+    int m_autoSyncFailures = 0;
+    bool m_autoSyncInFlight = false;
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
     quint64 m_connectionGeneration = 0;
     quint64 m_connectionInventory = 0;
+    // The app proposal being adopted while adoptProviderTransfer() runs.
+    std::optional<qulonglong> m_adoptingProviderRequest;
+    // The foreign recipient's receive keys while prepareForeignPrivateSend() runs.
+    std::optional<field_wallet_ui::PrivateReceiveKeys> m_foreignRecipientKeys;
+    // The last published inventory: its content without the generation, and
+    // the exact snapshot text it was published as.
+    QString m_connectionInventoryContent;
+    QString m_connectionInventorySnapshot;
     QString m_connectionSession;
     void invalidateConnections();
     bool connectionContextAvailable() const;
@@ -227,6 +254,7 @@ private:
                              QString account, int index);
 
     quint64 m_sendContextGeneration = 0;
+    void clearCanceledPreparation(qulonglong requestId);
     bool m_sendPreparedForContext = false;
 
     void invalidateSendPreparation();

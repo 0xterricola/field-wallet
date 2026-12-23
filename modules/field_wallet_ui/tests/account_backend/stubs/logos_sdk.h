@@ -105,7 +105,15 @@ struct State {
     int disconnects = 0;
     QStringList lastDisconnect;
     QString connectionApprovalReply;
-    QString testimonialSourceReply;
+    QString programSourceReply;
+    int foreignPrivatePrepares = 0;
+    QString lastForeignKeys;
+    bool foreignSenderPrivate = false;
+    QString foreignKindOverride;
+    QJsonObject statusExtra;   // merged into wallet_get_transaction_status replies
+    int adoptions = 0;
+    qulonglong lastAdoptionSource = 0;
+    QString adoptionReply;
     int connectionApprovals = 0;
     int connectionRejections = 0;
     int sourceVerifications = 0;
@@ -127,6 +135,8 @@ struct State {
     int sendStatusQueries = 0;
 
     qulonglong sendRequestId = 42;
+    QString sendCancelReply;   // empty: {"ok":true,"status":"rejected"}
+    QString adoptionKind;      // empty: public_native_transfer
 
     QString sendSender;
     QString sendRecipient;
@@ -137,6 +147,12 @@ struct State {
     int deshieldingPrepares = 0;
     int walletSyncs = 0;
     QString walletSyncReply;
+    int autoSyncs = 0;
+    QString autoSyncReply;                       // empty: complete success
+    bool deferAutoSync = false;                  // hold the reply until runPendingAutoSync
+    std::function<void()> pendingAutoSync;
+    QJsonValue privateSyncStatus{QJsonValue::Undefined};// wallet_status privateSync (Undefined: omitted)
+    QString explorerPrefixStatus;                // wallet_status explorerTransactionPrefix
 
     QString sendPrepareReply;
     QString sendStatusReply;
@@ -441,7 +457,9 @@ struct TestFieldWallet {
         // marked as not a maximum; shielding a public, capped fee.
         const bool privateFee =
             st.sendKind == QStringLiteral("private_to_owned_private_native_transfer") ||
-            st.sendKind == QStringLiteral("private_to_public_native_transfer");
+            st.sendKind == QStringLiteral("private_to_public_native_transfer") ||
+            st.sendKind == QStringLiteral("private_to_foreign_private_native_transfer") ||
+            st.sendKind == QStringLiteral("private_to_foreign_public_native_transfer");
         const QString reply = st.reviewReply.isEmpty()
             ? account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
@@ -497,6 +515,27 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void approval_adopt_provider_transferAsyncResult(
+        qulonglong sourceId, const QString& sender, const QString& recipient,
+        const QString& amount, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.adoptions;
+        st.lastAdoptionSource = sourceId;
+        st.sendSender = sender;
+        st.sendRecipient = recipient;
+        st.sendAmount = amount;
+        st.sendKind = st.adoptionKind.isEmpty() ? QStringLiteral("public_native_transfer")
+                                                : st.adoptionKind;
+        const QString reply = st.adoptionReply.isEmpty()
+            ? account_test::encode({{"ok", true},
+                {"requestId", static_cast<qint64>(st.sendRequestId)},
+                {"sourceRequestId", static_cast<qint64>(sourceId)}})
+            : st.adoptionReply;
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
     void wallet_prepare_shielding_transferAsyncResult(
         const QString& sender, const QString& recipient,
         const QString& amount, Callback cb, Timeout t)
@@ -533,6 +572,39 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_prepare_foreign_private_transferAsyncResult(
+        const QString& sender, const QString& keys,
+        const QString& amount, Callback cb, Timeout t)
+    {
+        auto& st = account_test::state;
+        ++st.foreignPrivatePrepares;
+        st.lastForeignKeys = keys;
+        const QString npk = keys.section(QLatin1Char('\n'), 0, 0);
+        wallet_prepare_public_transferAsyncResult(sender, npk, amount, cb, t);
+        st.sendKind = st.foreignKindOverride.isEmpty()
+            ? (st.foreignSenderPrivate ? "private_to_foreign_private_native_transfer"
+                                       : "public_to_foreign_private_native_transfer")
+            : st.foreignKindOverride;
+    }
+
+    template<class Callback>
+    void wallet_auto_syncAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.autoSyncs;
+        const QString reply = st.autoSyncReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"syncComplete", true},
+                  {"privateSync", QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1700000000000.0},
+                                              {"lastSyncedBlock", 42}}}})
+            : st.autoSyncReply;
+        if (st.deferAutoSync) {
+            st.pendingAutoSync = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+            return;
+        }
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
     void wallet_syncAsyncResult(const QString&, Callback cb, Timeout)
     {
         auto& st = account_test::state;
@@ -566,6 +638,10 @@ struct TestFieldWallet {
         ++account_test::state.sendCancellations;
         account_test::state.lastSendCancellationId = requestId;
 
+        if (!account_test::state.sendCancelReply.isEmpty()) {
+            cb(logos::AsyncResult<QString>{account_test::state.sendCancelReply, {}});
+            return;
+        }
         cb(logos::AsyncResult<QString>{
             account_test::encode({
                 {"ok", true},
@@ -598,16 +674,23 @@ struct TestFieldWallet {
                 {"status", "pending"}
             })
             : st.sendStatusReply;
+        QString merged = reply;
+        if (!st.statusExtra.isEmpty() && st.sendStatusReply.isEmpty()) {
+            QJsonObject object = QJsonDocument::fromJson(reply.toUtf8()).object();
+            for (auto it = st.statusExtra.begin(); it != st.statusExtra.end(); ++it)
+                object.insert(it.key(), it.value());
+            merged = account_test::encode(object);
+        }
 
         const bool fail = st.sendStatusTransportFailure;
 
-        st.pendingSendStatus = [cb, reply, fail]() {
+        st.pendingSendStatus = [cb, merged, fail]() {
             if (fail) {
                 cb(logos::AsyncResult<QString>{{}, {"timeout"}});
                 return;
             }
 
-            cb(logos::AsyncResult<QString>{reply, {}});
+            cb(logos::AsyncResult<QString>{merged, {}});
         };
     }
 
@@ -618,6 +701,10 @@ struct TestFieldWallet {
         QJsonObject status{{"ok", true}, {"state", "open"},
             {"configPath", st.storage + ".config"},
             {"storagePath", st.storage}, {"syncComplete", true}};
+        if (!st.privateSyncStatus.isUndefined())
+            status.insert("privateSync", st.privateSyncStatus);
+        status.insert("explorerTransactionPrefix",
+            st.explorerPrefixStatus.isEmpty() ? QJsonValue() : QJsonValue(st.explorerPrefixStatus));
         // Mirrors the core: both gates closed unless a test opens them.
         if (st.executionStatusOverride.isUndefined()) {
             // Field omitted entirely.
@@ -877,16 +964,16 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
-    void approval_verify_testimonial_sourceAsyncResult(qulonglong requestId,
+    void approval_verify_program_sourceAsyncResult(qulonglong requestId,
                                                         Callback cb, Timeout)
     {
         ++account_test::state.sourceVerifications;
-        const auto reply = account_test::state.testimonialSourceReply.isEmpty()
+        const auto reply = account_test::state.programSourceReply.isEmpty()
             ? account_test::encode({{"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"artifactStatus", "artifact_match_immutable"},
                 {"executionAuthorized", false}})
-            : account_test::state.testimonialSourceReply;
+            : account_test::state.programSourceReply;
         cb(logos::AsyncResult<QString>{reply, {}});
     }
 

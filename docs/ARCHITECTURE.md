@@ -246,3 +246,19 @@ Field will not initially implement:
 - multi-zone management
 - fiat on/off ramps
 - portfolio price infrastructure
+
+## LP-0021 integration additions
+
+- **App transfers:** `transaction_request_store.h` stores app proposals for
+  all seven native routes; `app_transfer_authority.h` decides whether an app
+  may propose (TransactionPropose on the sender; PrivateAccountAccess for a
+  private sender or owned private recipient) and rechecks before submission.
+  Adoption turns a proposal into an ordinary wallet Send.
+- **Readiness headers (no upstream calls on 0.8.1):**
+  `private_inbox.h` (PR #101 inbox model and receipt state machine),
+  `generic_execution_gate.h` (closed capability gate),
+  `token_effect_preview.h` (human-readable token effects).
+- **SDK:** header-only `sdk/cpp`, generated-binding transport
+  (`LogosTransport`), worked examples under `sdk/cpp/examples`.
+- **Acceptance:** `scripts/e2e/field-devnet-all-routes.py`,
+  `ci/linux-all-routes-e2e.sh` and its automatic workflow.

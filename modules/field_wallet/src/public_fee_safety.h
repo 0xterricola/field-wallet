@@ -52,6 +52,9 @@ inline FeeSafetyPolicy executionFeeSafetyPolicy(TransactionRequestKind kind)
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToPublicNativeTransfer:
+    case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
         return userApprovedFeePolicy();
 
     default:
@@ -80,7 +83,9 @@ inline bool feeSafetyPolicyApproved(const FeeSafetyPolicy& policy)
 inline bool usesPrivateSenderFee(TransactionRequestKind kind)
 {
     return kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer ||
-           kind == TransactionRequestKind::PrivateToPublicNativeTransfer;
+           kind == TransactionRequestKind::PrivateToPublicNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer ||
+           kind == TransactionRequestKind::PrivateToForeignPublicNativeTransfer;
 }
 
 namespace detail {

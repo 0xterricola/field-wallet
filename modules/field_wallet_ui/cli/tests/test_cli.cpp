@@ -245,6 +245,34 @@ private slots:
         QVERIFY(!stale.json.contains("requests"));
     }
 
+    // Parity, read-only: history shows a foreign private send's recipient side
+    // apart from the sender outcome. The CLI still has no private send command.
+    void historyKeepsRecipientReceiptApartFromInclusion() {
+        auto& st = account_test::state;
+        CliSession cli(replica.get(), 1000);
+        QCOMPARE(run(cli, "accounts").code, 0);
+        st.transactionsReply = account_test::encode({{"ok", true}, {"requests",
+            QJsonArray{QJsonObject{{"requestId", 42}, {"accountId", publicId},
+                {"destinationAccountId", QString(64, '4')},
+                {"amountLe16Hex", "00010000000000000000000000000000"},
+                {"outcome", "included"}, {"txHash", QString(64, 'c')}, {"pollable", false},
+                {"feeReviewed", true}, {"kind", "public_to_foreign_private_native_transfer"},
+                {"recipientReceipt", QJsonObject{{"receipt", "pending_recipient_receive"},
+                    {"senderCanConfirmCredit", false}, {"recipientActionRequired", true}}}}}}});
+        const auto listed = run(cli, "history");
+        QCOMPARE(listed.code, 0);
+        const auto row = listed.json.value("requests").toArray().at(0).toObject();
+        QCOMPARE(row.value("outcome").toString(), QString("included"));
+        QCOMPARE(row.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
+        QCOMPARE(row.value("recipientReceipt").toObject().value("receipt").toString(),
+                 QString("pending_recipient_receive"));
+        QVERIFY(row.value("recipientReceipt").toObject().value("recipientActionRequired").toBool());
+        // CK4: the CLI sends every supported native route (below); it still
+        // never receives a private payment.
+        QVERIFY(CliSession::usage().contains("--to-keys"));
+        QVERIFY(CliSession::usage().contains("no receive"));
+    }
+
     void cleanup() {
         replica.reset();
         node.reset();
@@ -408,6 +436,130 @@ private slots:
         QCOMPARE(refused.json.value("error").toString(), QString("public_recipient_required"));
         QCOMPARE(account_test::state.sendPrepares, 0);
         QCOMPARE(account_test::state.walletExecutes, 0);
+    }
+
+    void dryRunReply(const QString& kind, const QString& charge) {
+        account_test::state.reviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"feeReview", QJsonObject{{"kind", kind}, {"maxCharge", charge}, {"tip", "0"},
+                {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
+                {"chargeIsMaximum", kind == "public"}}}});
+    }
+
+    static QString vpkHex() {
+        QString hex;
+        for (int i = 0; i < 384; ++i)
+            hex += QStringLiteral("011000");
+        return hex + QString(64, 'a');
+    }
+
+    // CK4: public -> owned private (shielding) from the CLI: dry-run review,
+    // receipt, explicit approval of exactly the reviewed public maximum.
+    void shieldingSendNeedsExactApprovalOfTheReviewedMaximum() {
+        QTemporaryDir session;
+        auto& st = account_test::state;
+        const QString privateId(64, 'b');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""}, {"shieldingSubmissionEnabled", true}};
+        dryRunReply("public", "1200");
+        restartBackend();
+        CliSession cli(replica.get(), 5000, session.path());
+        const auto review = run(cli, "send --from " + publicId + " --to " + privateId + " --amount 256");
+        QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
+        QCOMPARE(review.json.value("kind").toString(), QString("public_to_owned_private_native_transfer"));
+        QCOMPARE(review.json.value("approveWith").toString(), QString("--accept-max-charge"));
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(run(cli, "approve 42 --accept-reserve 1200").json.value("error").toString(),
+                 QString("approval_flag_does_not_match_fee_kind"));
+        QCOMPARE(run(cli, "approve 42 --accept-max-charge 1201").json.value("error").toString(),
+                 QString("accepted_charge_differs_from_review"));
+        QCOMPARE(st.walletExecutes, 0);
+        restartBackend();
+        CliSession confirm(replica.get(), 5000, session.path());
+        const auto sent = run(confirm, "approve 42 --accept-max-charge 1200");
+        QCOMPARE(sent.code, int(field_cli::kOk));
+        QCOMPARE(sent.json.value("state").toString(), QString("submitted"));
+        QCOMPARE(st.walletExecutes, 1);
+        // Never a second submission of the same request.
+        const auto again = run(confirm, "approve 42 --accept-max-charge 1200");
+        QCOMPARE(again.json.value("code").toString(), QString("approval_already_attempted"));
+        QCOMPARE(st.walletExecutes, 1);
+    }
+
+    // CK4: private -> another user's private account by public receive keys:
+    // the reviewed private reserve is approved with --accept-reserve; a
+    // changed reserve sends nothing and must be approved again; the result
+    // reports pending recipient receipt, never credit.
+    void foreignPrivateSendFromAPrivateAccountByReceiveKeys() {
+        QTemporaryDir session;
+        auto& st = account_test::state;
+        const QString privateId(64, 'b');
+        const QString npk(64, '4');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""},
+            {"foreignPrivateSendSubmissionEnabled", true}};
+        st.foreignSenderPrivate = true;
+        st.statusExtra = QJsonObject{
+            {"recipientReceipt", QJsonObject{{"recipient", "foreign_private"},
+                {"receipt", "pending_recipient_receive"}, {"senderCanConfirmCredit", false}}},
+            {"recipientKeysFingerprint", "0123456789abcdef"}};
+        dryRunReply("private", "1200");
+        restartBackend();
+        const QString keysPath = QDir(session.path()).filePath("recipient.keys");
+        {
+            QFile f(keysPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write((npk + "\n" + vpkHex() + "\n").toUtf8());
+        }
+        CliSession cli(replica.get(), 5000, session.path());
+        const auto review = run(cli, "send --from " + privateId + " --to-keys " + keysPath + " --amount 256");
+        QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
+        QCOMPARE(review.json.value("kind").toString(), QString("private_to_foreign_private_native_transfer"));
+        QCOMPARE(review.json.value("approveWith").toString(), QString("--accept-reserve"));
+        QCOMPARE(review.json.value("recipientReceipt").toString(), QString("pending_recipient_receive"));
+        QCOMPARE(st.lastForeignKeys, npk + "\n" + vpkHex() + "\n");
+        QCOMPARE(st.walletExecutes, 0);
+
+        // The reserve moved: nothing is sent; the new terms need approval.
+        dryRunReply("private", "1300");
+        restartBackend();
+        CliSession changed(replica.get(), 5000, session.path());
+        const auto moved = run(changed, "approve 42 --accept-reserve 1200");
+        QCOMPARE(moved.json.value("error").toString(), QString("fee_changed_review_again"));
+        QCOMPARE(st.walletExecutes, 0);
+        restartBackend();
+        CliSession confirm(replica.get(), 5000, session.path());
+        const auto sent = run(confirm, "approve 42 --accept-reserve 1300");
+        QCOMPARE(sent.code, int(field_cli::kOk));
+        QCOMPARE(sent.json.value("recipientReceipt").toString(), QString("pending_recipient_receive"));
+        QCOMPARE(st.walletExecutes, 1);
+        QCOMPARE(run(confirm, "approve 42 --accept-reserve 1300").json.value("code").toString(),
+                 QString("approval_already_attempted"));
+        QCOMPARE(st.walletExecutes, 1);
+    }
+
+    void incompleteReceiveKeysAndMissingMaxFeeAreRefusedBeforeTheCore() {
+        QTemporaryDir session;
+        auto& st = account_test::state;
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""},
+            {"foreignPrivateSendSubmissionEnabled", true}};
+        restartBackend();
+        const QString keysPath = QDir(session.path()).filePath("incomplete.keys");
+        {
+            QFile f(keysPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write((QString(64, '4') + "\n").toUtf8());
+        }
+        CliSession cli(replica.get(), 5000, session.path());
+        const auto refused = run(cli, "send --from " + publicId + " --to-keys " + keysPath + " --amount 256");
+        QCOMPARE(refused.json.value("error").toString(), QString("recipient_keys_invalid"));
+        QCOMPARE(st.foreignPrivatePrepares, 0);
+        const auto noMax = run(cli, "send --from " + publicId + " --to " + QString(64, 'd') + " --amount 256");
+        QCOMPARE(noMax.json.value("error").toString(), QString("public_send_requires_max_fee"));
+        QCOMPARE(st.sendPrepares, 0);
+        QCOMPARE(st.walletExecutes, 0);
     }
 
     void pollingReportsInclusionWithoutSubmitting() {

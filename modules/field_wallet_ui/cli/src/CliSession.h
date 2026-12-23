@@ -38,6 +38,10 @@ private:
     CommandResult history();
     CommandResult zone();
     CommandResult send(const QStringList& args);
+    CommandResult sendReviewed(const QStringList& args);
+    CommandResult approveReviewed(const QStringList& args);
+    bool reviewDryRun(qulonglong requestId, const QString& senderKind, const QString& payer,
+                      QJsonObject& review, CommandResult& failure);
     CommandResult approve(const QStringList& args);
     CommandResult poll(const QStringList& args);
     bool publicSender(const QString& id, CommandResult& failure);

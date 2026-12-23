@@ -1,8 +1,9 @@
 # Testimonial (reference mini-app, sandbox only)
 
 A separate Basecamp module that proposes a Testimonial through Field Wallet's
-provider SDK. It is not part of Field's release package. This integration
-branch contains connection and read-only Testimonial request endpoints.
+provider SDK. It is not part of Field's release package. It is an ordinary
+consumer of Field's app-neutral program-call API: Field has no Testimonial
+endpoint.
 Publication remains disabled on stock Core 0.8.1: its generic transaction
 adapter does not preserve explicit actor authorization. Do not install this
 example as a working publication route.
@@ -14,18 +15,21 @@ Flow:
 2. `refresh_connection()` until the stage is `connected`; this loads the
    public accounts Field authorized for this app.
 3. `select_account(id)` picks one of them.
-4. `propose(text, username)` calls `provider_propose_testimonial`. Field
-   composes the Testimonial v1 instruction itself (the app never supplies
-   bytes) and queues it. Stage: `awaiting_approval`.
-5. Field presents the app origin, source-verification result, exact post and
-   selected account for read-only review. Publish remains disabled on stock
+4. `propose(text, username)` checks the input, encodes the Testimonial v1
+   instruction in the app (`src/testimonial_encoding.hpp`) and calls
+   `provider_propose_program_call` with the testnet zone, the Testimonial
+   program ID and those bytes. Stage: `awaiting_approval`.
+5. Field presents the app origin, source-verification result and the raw
+   instruction; its `testimonial_v1_reference` review adapter, bound to this
+   zone and program, decodes the exact post and username for the reviewer.
+   Bytes that do not decode are shown raw, never guessed. Publish remains disabled on stock
    Core 0.8.1; this route does not estimate or approve a fee. The disposable
    proof used the exact upstream
    authorization correction `c4a403de` on pinned LEZ `3478211`; that local
    override is not a release dependency pin.
 6. `refresh_status()` reports the pending or rejected review in this branch.
    After an app restart, reconnect to the same account to recover the pending
-   request ID. A temporary `operation_in_progress` refusal keeps the same
+   request ID (`provider_get_my_pending_program_call`). A temporary `operation_in_progress` refusal keeps the same
    request for a later read; it never resends. Future submitted and included
    states require a separately accepted publication route and effect proof.
 
@@ -33,6 +37,8 @@ Files:
 
 - `src/testimonial_flow.hpp`: the flow, unit tested in
   `sdk/cpp/tests/test_testimonial_flow.cpp`.
+- `src/testimonial_encoding.hpp`: the app's own instruction encoder, checked
+  against Field's review adapter in `sdk/cpp/tests/test_testimonial_encoding.cpp`.
 - `src/testimonial.h/.cpp`: the Logos module wrapper (JSON results).
   The isolated fixture built this module and exercised its SDK proposal path
   with generated Logos bindings. This branch provides Field's read-only path;

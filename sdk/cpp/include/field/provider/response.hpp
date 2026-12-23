@@ -94,7 +94,8 @@ inline std::optional<Error> refusal(const Json& response)
         "request_not_found",
         "lez_error",
         "sync_incomplete",
-        "connection_required"
+        "connection_required",
+        "transfer_zone_mismatch"
     };
 
     return Error{
@@ -202,6 +203,8 @@ decodeCapabilitySet(const Json& value)
             result.push_back(Capability::TransactionPropose);
         else if (name == "public_program.propose")
             result.push_back(Capability::PublicProgramPropose);
+        else if (name == "account.private.access")
+            result.push_back(Capability::PrivateAccountAccess);
         else
             return std::nullopt;
     }
@@ -478,7 +481,8 @@ decodeTransferProposal(std::string_view wire)
             "account_kind_mismatch",
             "invalid_request",
             "signing_source_unavailable",
-            "sync_incomplete"
+            "sync_incomplete",
+            "transfer_zone_mismatch"
         };
 
         if (error->kind != ErrorKind::WalletRefusal ||
@@ -500,38 +504,37 @@ decodeTransferProposal(std::string_view wire)
     return TransferProposal{*id};
 }
 
-// provider_propose_testimonial: the transfer refusals, plus the named
+// provider_propose_program_call: the transfer refusals, plus the named
 // refusals Field returns before anything is journaled. Anything else stays
 // an unknown outcome.
 inline Result<TransferProposal>
-decodeTestimonialProposal(std::string_view wire)
+decodeProgramCallProposal(std::string_view wire)
 {
     const auto response = detail::parseResponse(wire);
     if (!response)
         return detail::unknownProposalOutcome();
     if (auto error = detail::refusal(*response)) {
-        static const std::set<std::string> testimonialRefusals{
-            "testimonial_requires_testnet_zone",
-            "testimonial_proposal_pending",
-            "testimonial_already_submitted",
-            "testimonial_outcome_unknown_do_not_resend",
-            "testimonial_text_empty",
-            "testimonial_text_invalid",
-            "testimonial_text_too_long",
-            "testimonial_username_invalid",
-            "testimonial_username_too_long"
+        static const std::set<std::string> programCallRefusals{
+            "program_zone_mismatch",
+            "program_proposal_pending",
+            "program_id_invalid",
+            "program_instruction_empty",
+            "program_instruction_invalid",
+            "program_instruction_too_long",
+            "program_handled_by_wallet",
+            "wallet_context_changed"
         };
         const auto code = (*response)["code"];   // refusal() checked it is a string
         if (error->kind == ErrorKind::WalletRefusal &&
             !response->contains("requestId") &&
-            testimonialRefusals.contains(code.get<std::string>()))
+            programCallRefusals.contains(code.get<std::string>()))
             return Error{ErrorKind::WalletRefusal, code.get<std::string>()};
     }
     return decodeTransferProposal(wire);
 }
 
 inline Result<std::optional<std::string>>
-decodePendingTestimonial(std::string_view wire)
+decodePendingProgramCall(std::string_view wire)
 {
     const auto response = detail::parseResponse(wire);
     if (!response)
@@ -582,7 +585,9 @@ decodeTransactionOutcome(
 
     if (status == "pending")
         normalized = TransactionStatus::Pending;
-    else if (status == "executing")
+    else if (status == "in_wallet_review")
+        normalized = TransactionStatus::InWalletReview;
+    else if (status == "executing" || status == "submitting")
         normalized = TransactionStatus::Executing;
     else if (status == "submitted")
         normalized = TransactionStatus::Submitted;
@@ -590,16 +595,26 @@ decodeTransactionOutcome(
         normalized = TransactionStatus::Included;
     else if (status == "rejected")
         normalized = TransactionStatus::Rejected;
-    else if (status == "execution_failed")
+    else if (status == "execution_failed" || status == "failed")
         normalized = TransactionStatus::ExecutionFailed;
-    else if (status == "indeterminate" || status == "succeeded")
+    else if (status == "indeterminate" || status == "unknown" || status == "succeeded")
         // Legacy succeeded is not independently verified execution.
         normalized = TransactionStatus::Indeterminate;
     else
         return detail::invalidResponse();
 
+    // A transaction hash, when Field reports one, must be canonical.
+    std::optional<std::string> tx_hash;
+    if (response->contains("txHash")) {
+        const auto& hash = (*response)["txHash"];
+        if (!hash.is_string() || hash.get<std::string>().size() != 64 ||
+            hash.get<std::string>().find_first_not_of("0123456789abcdef") != std::string::npos)
+            return detail::invalidResponse();
+        tx_hash = hash.get<std::string>();
+    }
+
     // Deliberately discard raw upstream result and diagnostics.
-    return TransactionOutcome{*id, normalized};
+    return TransactionOutcome{*id, normalized, tx_hash};
 }
 
 } // namespace field::provider

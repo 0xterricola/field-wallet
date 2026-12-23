@@ -755,3 +755,26 @@ LOGOS_TEST(wallet_creation_refuses_existing_destinations_and_removes_nothing)
     LOGOS_ASSERT_TRUE(kModuleSource.find("std::filesystem::exists(default_paths") == std::string::npos);
     LOGOS_ASSERT_TRUE(body("wallet_list_saved").find("\"sharedWalletState\"") != std::string::npos);
 }
+
+// A restore whose genesis-to-tip scan fails inside Core (StorageError, which
+// Core also returns for RPC failures such as an oversized block-range
+// response) is named as a chain-scan failure, kept unfinished with the
+// folder preserved, and never retried automatically. Core's own message is
+// not passed on.
+LOGOS_TEST(restore_chain_scan_failure_is_named_preserved_and_not_retried)
+{
+    const std::string restore = body("wallet_restore_named");
+    const auto unfinished = restore.find("case field::RestoreOutcome::Unfinished:");
+    LOGOS_ASSERT_TRUE(unfinished != std::string::npos);
+    const auto named = restore.find("\"wallet_restore_chain_scan_failed\"", unfinished);
+    LOGOS_ASSERT_TRUE(named != std::string::npos);
+    LOGOS_ASSERT_TRUE(restore.find("== kWalletFfiStorageError", unfinished) < named);
+    LOGOS_ASSERT_TRUE(restore.find("out[\"restartRequired\"] = true;", named) != std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.find("constexpr int64_t kWalletFfiStorageError = 7;") != std::string::npos);
+    // Exactly one restore call; no loop around it; no raised limits.
+    std::size_t calls = 0, at = 0;
+    while ((at = restore.find("lez_core.restore_storage(", at)) != std::string::npos) { ++calls; ++at; }
+    LOGOS_ASSERT_EQ(calls, std::size_t(1));
+    for (const char* forbidden : {"max_response", "retry", "for (int attempt"})
+        LOGOS_ASSERT_TRUE(restore.find(forbidden) == std::string::npos);
+}

@@ -33,7 +33,7 @@ namespace field {
 
 // Wallet-owned shielding is eligible for guarded testnet execution. The
 // loopback devnet demo allows Public Send only.
-inline constexpr bool kShieldingSubmissionEnabled = !kLocalDevnetBuild;
+inline constexpr bool kShieldingSubmissionEnabled = !kLocalDevnetBuild || kLocalDevnetAllRoutes;
 
 // Wallet-owned owned-private -> owned-private transfers and deshielding
 // (owned private -> owned public), with the fee paid inside the proof by the
@@ -41,8 +41,16 @@ inline constexpr bool kShieldingSubmissionEnabled = !kLocalDevnetBuild;
 // switch and the isolated testnet authorization like every other route
 // (docs/RELEASE_CAPABILITIES.md records their evidence). Like shielding,
 // they stay off in the loopback devnet demo, which allows Public Send only.
-inline constexpr bool kPrivateTransferSubmissionEnabled = !kLocalDevnetBuild;
-inline constexpr bool kDeshieldingSubmissionEnabled = !kLocalDevnetBuild;
+inline constexpr bool kPrivateTransferSubmissionEnabled = !kLocalDevnetBuild || kLocalDevnetAllRoutes;
+inline constexpr bool kDeshieldingSubmissionEnabled = !kLocalDevnetBuild || kLocalDevnetAllRoutes;
+
+// Wallet-owned sends to another user's account (foreign_transfer.h): to a
+// foreign private account by its receive keys (from public or owned private)
+// and deshielding to another user's admitted public account. Same guards as
+// the owned routes (user-approved fee review, one execution, unknown
+// outcomes never resent); off in the loopback devnet demo like them.
+inline constexpr bool kForeignPrivateSendSubmissionEnabled = !kLocalDevnetBuild || kLocalDevnetAllRoutes;
+inline constexpr bool kForeignDeshieldingSubmissionEnabled = !kLocalDevnetBuild || kLocalDevnetAllRoutes;
 
 // The explicit allowlist of execution routes. New kinds are refused until
 // they are added here deliberately.
@@ -55,7 +63,14 @@ inline bool supportedExecutionRoute(TransactionRequestKind kind)
         return kDeshieldingSubmissionEnabled;
     case TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer:
         return kPrivateTransferSubmissionEnabled;
-    case TransactionRequestKind::TestimonialReview:
+    case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
+    case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:
+        return kForeignPrivateSendSubmissionEnabled;
+    case TransactionRequestKind::PrivateToForeignPublicNativeTransfer:
+        return kForeignDeshieldingSubmissionEnabled;
+    case TransactionRequestKind::PublicProgramCallReview:
+        // Review only: official lez_core 0.8.1 cannot carry the signer's
+        // authorization for a public program call.
         return false;
     case TransactionRequestKind::PublicToOwnedPrivateNativeTransfer:
         return kShieldingSubmissionEnabled;
@@ -92,6 +107,13 @@ inline const char* executionEligibilityError(
     if (request.kind == TransactionRequestKind::PrivateToPublicNativeTransfer)
         return isValidWalletDeshieldingRequest(request)
             ? nullptr : "wallet_request_invalid";
+    if (request.kind == TransactionRequestKind::PublicToForeignPrivateNativeTransfer ||
+        request.kind == TransactionRequestKind::PrivateToForeignPrivateNativeTransfer)
+        return isValidWalletForeignPrivateRequest(request)
+            ? nullptr : "wallet_request_invalid";
+    if (request.kind == TransactionRequestKind::PrivateToForeignPublicNativeTransfer)
+        return isValidWalletForeignDeshieldingRequest(request)
+            ? nullptr : "wallet_request_invalid";
 
     if (request.account_kind != AccountKind::Public)
         return "execution_route_unsupported";
@@ -112,6 +134,21 @@ inline const char* softwareExecutionAccountKindError(
     std::optional<AccountKind> source,
     std::optional<AccountKind> destination)
 {
+    // Foreign sends: the sender must be owned with the route's kind; the
+    // recipient must NOT be one of this wallet's accounts (an owned
+    // recipient takes the owned route). A foreign private recipient has no
+    // account id here (only its keys), so `destination` is absent for it.
+    if (isForeignTransferKind(request.kind)) {
+        if (!(isValidWalletForeignPrivateRequest(request) ||
+              isValidWalletForeignDeshieldingRequest(request)))
+            return "wallet_request_invalid";
+        if (!source || *source != request.account_kind)
+            return "account_kind_mismatch";
+        if (destination)
+            return "recipient_route_mismatch";
+        return nullptr;
+    }
+
     const bool private_route =
         request.kind == TransactionRequestKind::PrivateToOwnedPrivateNativeTransfer;
     const bool deshielding =
@@ -160,12 +197,16 @@ inline bool executionRequestUnchanged(
            now.account_id == checked.account_id &&
            now.account_kind == checked.account_kind &&
            now.destination_account_id == checked.destination_account_id &&
+           now.destination_viewing_key_hex == checked.destination_viewing_key_hex &&
            now.amount_le16_hex == checked.amount_le16_hex &&
            now.signing_source == checked.signing_source &&
            now.wallet_storage_path == checked.wallet_storage_path &&
            now.caller_key == checked.caller_key &&
            now.module_name == checked.module_name &&
            now.module_instance == checked.module_instance &&
+           now.app_zone_id == checked.app_zone_id &&
+           now.source_request_id == checked.source_request_id &&
+           now.adopted_request_id == checked.adopted_request_id &&
            review(now) == review(checked);
 }
 

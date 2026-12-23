@@ -37,6 +37,19 @@ inline constexpr bool kLocalDevnetBuild = true;
 inline constexpr bool kLocalDevnetBuild = false;
 #endif
 
+#if defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES) && !defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+#error "The all-routes acceptance variant exists only inside the local devnet build"
+#endif
+
+// Loopback devnet acceptance variant (CMake FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES):
+// the devnet build with every wallet-owned native route enabled, for
+// end-to-end tests against a disposable local sequencer.
+#if defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
+inline constexpr bool kLocalDevnetAllRoutes = true;
+#else
+inline constexpr bool kLocalDevnetAllRoutes = false;
+#endif
+
 inline constexpr bool kTransactionSubmissionEnabled =
     kIsolatedTestnetSubmissionBuild || kTestnetReleaseBuild || kLocalDevnetBuild;
 

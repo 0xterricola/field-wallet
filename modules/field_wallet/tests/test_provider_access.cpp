@@ -5,6 +5,8 @@
 namespace {
 
 constexpr const char* kWalletScope = "/wallets/one/storage.json";
+const std::string kZone(64, 'a');
+const std::string kOtherZone(64, 'b');
 
 logos::LogosCaller moduleCaller(
     const std::string& name)
@@ -23,6 +25,7 @@ field::PermissionStore grantedStore()
     grant.caller_key = "module|5:app_a|0:";
     grant.account_id = "account-a";
     grant.wallet_storage_path = kWalletScope;
+    grant.zone_id = kZone;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
 
@@ -41,7 +44,7 @@ LOGOS_TEST(provider_access_allows_matching_grant) {
             store,
             "account-a",
             field::Capability::AccountBalanceRead,
-            kWalletScope));
+            kWalletScope, kZone));
 }
 
 LOGOS_TEST(provider_access_rejects_other_or_unopened_wallet) {
@@ -50,7 +53,7 @@ LOGOS_TEST(provider_access_rejects_other_or_unopened_wallet) {
     LOGOS_ASSERT_FALSE(field::callerHasPermission(
         moduleCaller("app_a"), store, "account-a",
         field::Capability::AccountBalanceRead,
-        "/wallets/two/storage.json"));
+        "/wallets/two/storage.json", kZone));
     LOGOS_ASSERT_FALSE(field::callerHasPermission(
         moduleCaller("app_a"), store, "account-a",
         field::Capability::AccountBalanceRead));
@@ -64,10 +67,39 @@ LOGOS_TEST(provider_access_quarantines_legacy_unbound_grant) {
     grant.capabilities.insert(field::Capability::AccountBalanceRead);
     LOGOS_ASSERT_TRUE(store.put(grant));
 
-    LOGOS_ASSERT_FALSE(field::callerHasPermission(
-        moduleCaller("app_a"), store, "account-a",
-        field::Capability::AccountBalanceRead,
-        kWalletScope));
+    // Zone-less grant: denied whether the caller names the verified zone or
+    // no zone at all (identity, balance and proposal capabilities alike).
+    for (const auto capability : {field::Capability::AccountBalanceRead,
+            field::Capability::AccountIdentityRead, field::Capability::TransactionPropose}) {
+        LOGOS_ASSERT_FALSE(field::callerHasPermission(
+            moduleCaller("app_a"), store, "account-a", capability, kWalletScope));
+        LOGOS_ASSERT_FALSE(field::callerHasPermission(
+            moduleCaller("app_a"), store, "account-a", capability, kWalletScope, kZone));
+    }
+    grant.wallet_storage_path = kWalletScope;
+    grant.capabilities = {field::Capability::AccountBalanceRead,
+        field::Capability::AccountIdentityRead, field::Capability::TransactionPropose};
+    LOGOS_ASSERT_TRUE(store.put(grant));
+    for (const auto capability : grant.capabilities) {
+        LOGOS_ASSERT_FALSE(field::callerHasPermission(
+            moduleCaller("app_a"), store, "account-a", capability, kWalletScope));
+        LOGOS_ASSERT_FALSE(field::callerHasPermission(
+            moduleCaller("app_a"), store, "account-a", capability, kWalletScope, kZone));
+    }
+    LOGOS_ASSERT_TRUE(field::authorizedGrants(moduleCaller("app_a"), store,
+        field::Capability::AccountIdentityRead, kWalletScope).empty());
+    LOGOS_ASSERT_TRUE(field::authorizedGrants(moduleCaller("app_a"), store,
+        field::Capability::AccountIdentityRead, kWalletScope, kZone).empty());
+}
+
+LOGOS_TEST(provider_access_requires_the_exact_verified_zone) {
+    const auto store = grantedStore();
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(moduleCaller("app_a"), store,
+        "account-a", field::Capability::AccountBalanceRead, kWalletScope, kOtherZone));
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(moduleCaller("app_a"), store,
+        "account-a", field::Capability::AccountBalanceRead, kWalletScope, std::string(64, 'A')));
+    LOGOS_ASSERT_FALSE(field::callerHasPermission(moduleCaller("app_a"), store,
+        "account-a", field::Capability::AccountBalanceRead, kWalletScope, ""));
 }
 
 LOGOS_TEST(provider_access_denies_different_caller) {
@@ -133,7 +165,7 @@ LOGOS_TEST(provider_access_returns_authorized_grant) {
         store,
         "account-a",
         field::Capability::AccountBalanceRead,
-        kWalletScope);
+        kWalletScope, kZone);
 
     LOGOS_ASSERT_TRUE(grant.has_value());
 
@@ -149,8 +181,10 @@ LOGOS_TEST(provider_access_preserves_private_account_kind) {
     grant.account_id = "private-account";
     grant.wallet_storage_path = kWalletScope;
     grant.account_kind = field::AccountKind::Private;
+    grant.zone_id = kZone;
     grant.capabilities.insert(
         field::Capability::AccountBalanceRead);
+    grant.capabilities.insert(field::Capability::PrivateAccountAccess);
 
     LOGOS_ASSERT_TRUE(store.put(grant));
 
@@ -159,7 +193,7 @@ LOGOS_TEST(provider_access_preserves_private_account_kind) {
         store,
         "private-account",
         field::Capability::AccountBalanceRead,
-        kWalletScope);
+        kWalletScope, kZone);
 
     LOGOS_ASSERT_TRUE(authorized.has_value());
 
@@ -201,21 +235,21 @@ LOGOS_TEST(authorized_grants_returns_only_matching_caller_and_capability) {
 
     LOGOS_ASSERT_TRUE(caller_key.has_value());
 
-    LOGOS_ASSERT_TRUE(
-        store.grantCapability(
-            *caller_key,
-            "account-a",
-            field::AccountKind::Public,
-            field::Capability::AccountIdentityRead,
-            kWalletScope));
-
-    LOGOS_ASSERT_TRUE(
-        store.grantCapability(
-            *caller_key,
-            "account-b",
-            field::AccountKind::Private,
-            field::Capability::AccountBalanceRead,
-            kWalletScope));
+    const auto put = [&](const std::string& key, const char* account,
+                         field::AccountKind kind, field::Capability capability) {
+        field::PermissionGrant g;
+        g.caller_key = key;
+        g.account_id = account;
+        g.account_kind = kind;
+        g.wallet_storage_path = kWalletScope;
+        g.zone_id = kZone;
+        g.capabilities.insert(capability);
+        return store.put(g);
+    };
+    LOGOS_ASSERT_TRUE(put(*caller_key, "account-a", field::AccountKind::Public,
+        field::Capability::AccountIdentityRead));
+    LOGOS_ASSERT_TRUE(put(*caller_key, "account-b", field::AccountKind::Private,
+        field::Capability::AccountBalanceRead));
 
     logos::LogosCaller other;
     other.kind = logos::CallerKind::Module;
@@ -225,21 +259,15 @@ LOGOS_TEST(authorized_grants_returns_only_matching_caller_and_capability) {
         field::callerKey(other);
 
     LOGOS_ASSERT_TRUE(other_key.has_value());
-
-    LOGOS_ASSERT_TRUE(
-        store.grantCapability(
-            *other_key,
-            "account-c",
-            field::AccountKind::Public,
-            field::Capability::AccountIdentityRead,
-            kWalletScope));
+    LOGOS_ASSERT_TRUE(put(*other_key, "account-c", field::AccountKind::Public,
+        field::Capability::AccountIdentityRead));
 
     const auto grants =
         field::authorizedGrants(
             caller,
             store,
             field::Capability::AccountIdentityRead,
-            kWalletScope);
+            kWalletScope, kZone);
 
     LOGOS_ASSERT_EQ(
         grants.size(),
