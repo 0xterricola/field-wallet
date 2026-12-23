@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QJsonObject>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 
@@ -167,7 +168,19 @@ public slots:
     void executeTransaction(QString requestId, QString confirmationToken) override;
     void executeKeycardTransaction(QString requestId, QString pin) override;
 
+    // Bounded background sync of the open wallet (wallet_auto_sync). Public
+    // for tests; normally run by the auto-sync timer.
+    void runAutoSync();
+
 private:
+    void resetAutoSync();
+    void scheduleAutoSync(int delay_ms);
+    void applyPrivateSync(const QJsonValue& value);
+    bool autoSyncAllowed() const;
+    QTimer* m_autoSyncTimer = nullptr;
+    quint64 m_autoSyncGeneration = 0;
+    int m_autoSyncFailures = 0;
+    bool m_autoSyncInFlight = false;
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
     quint64 m_connectionGeneration = 0;

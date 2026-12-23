@@ -58,6 +58,7 @@ logos_test(
         test_app_transfer_lifecycle.cpp
         test_foreign_transfer.cpp
         test_app_native_routes.cpp
+        test_sync_activity_restore.cpp
         test_lp21_readiness.cpp
         test_transaction_request_store.cpp
         test_transaction_state.cpp

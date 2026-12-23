@@ -15,6 +15,7 @@
 #include "transaction_state.h"
 #include "account_persistence.h"
 #include "restore_guard.h"
+#include "sync_freshness.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -67,6 +68,8 @@ public:
 
     /// Sync the open wallet's private state to the current chain height.
     std::string wallet_sync(const std::string& expected_storage_path);
+    /// Bounded background sync of the open wallet (about 90 s per call).
+    std::string wallet_auto_sync(const std::string& expected_storage_path);
 
     /// Read the balance of one account owned by this wallet for Field Wallet UI.
     std::string wallet_get_balance(
@@ -409,6 +412,8 @@ private:
     field::AccessRequestStore access_requests_;
     field::ConnectionRequestStore connection_requests_;
     field::TransactionState transaction_state_;
+    // Last verified private sync per wallet and zone (sync_freshness.h).
+    field::SyncFreshnessStore sync_freshness_;
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
     field::ExclusiveLock instance_lock_;

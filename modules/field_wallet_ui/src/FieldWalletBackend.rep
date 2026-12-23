@@ -34,6 +34,16 @@ class FieldWalletBackend
     PROP(QString walletOpenOutcome READONLY)
     // The open wallet's chain sync after a restore is not proven.
     PROP(bool syncIncomplete READONLY)
+    // Last verified private sync of the open wallet in its zone (Core
+    // sync_freshness.h): "" (no wallet), never, syncing, synced, stale or
+    // failed. A balance read never changes it. Not a spendability signal:
+    // Core rechecks private sync before every private route.
+    PROP(QString privateSyncState READONLY)
+    PROP(double privateLastSyncedMs READONLY)
+    PROP(QString privateSyncFailureCode READONLY)
+    // The reviewed explorer for the verified official testnet zone, or ""
+    // (Core explorer_link.h). Links are only copied, never opened or fetched.
+    PROP(QString explorerTransactionPrefix READONLY)
 
     PROP(bool keycardAvailable READONLY)
     PROP(bool keycardBusy READONLY)

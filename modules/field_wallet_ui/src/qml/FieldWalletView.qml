@@ -2009,6 +2009,7 @@ Rectangle {
     }
 
     onStoragePathChanged: {
+        activityAllAccounts = false
         walletMenu.close()
         accountMenu.close()
         accountManager.close()
@@ -2083,6 +2084,88 @@ Rectangle {
     readonly property var activityEntries:
         parseActivity(backend && backend.walletTransactionsJson
             ? backend.walletTransactionsJson : "[]")
+
+    // Activity shows the selected account's own requests (as sender or
+    // recipient) unless the user chooses All accounts. Only local requests
+    // are listed: no remote history and no recipient credit is invented.
+    property bool activityAllAccounts: false
+    readonly property var visibleActivityEntries: {
+        if (activityAllAccounts || !liveAccountId)
+            return activityEntries
+        var id = liveAccountId.toLowerCase()
+        return activityEntries.filter(function(e) {
+            return String(e.accountId || "").toLowerCase() === id
+                || String(e.destinationAccountId || "").toLowerCase() === id
+        })
+    }
+    // Transaction hashes: exactly 64 lowercase hex, never a 0x prefix.
+    function isTxHash(value) {
+        return /^[0-9a-f]{64}$/.test(String(value || ""))
+    }
+    // Only the verified official testnet zone has an explorer (Core
+    // explorer_link.h); the link is copied, never opened or fetched.
+    function explorerLink(hash) {
+        var prefix = backend && backend.explorerTransactionPrefix
+            ? String(backend.explorerTransactionPrefix) : ""
+        if (prefix !== "https://explorer.testnet.lez.logos.co/transaction/" || !isTxHash(hash))
+            return ""
+        return prefix + hash
+    }
+    property string copiedActivityKey: ""
+    function copyActivityValue(key, value) {
+        if (privacyMode || !value)
+            return
+        copyToClipboard(value)
+        copiedActivityKey = key
+        copiedActivityTimer.restart()
+    }
+    Timer {
+        id: copiedActivityTimer
+        interval: 2000
+        onTriggered: root.copiedActivityKey = ""
+    }
+
+    // Private balance freshness (backend privateSyncState / Core
+    // sync_freshness.h). Only a verified sync moves "Last synced".
+    property double clockMs: Date.now()
+    Timer {
+        interval: 30000
+        running: root.walletState === "open"
+        repeat: true
+        onTriggered: root.clockMs = Date.now()
+    }
+    function ageText(ms) {
+        if (!(ms > 0))
+            return "never"
+        var minutes = Math.floor(Math.max(0, clockMs - ms) / 60000)
+        if (minutes < 1)
+            return "just now"
+        if (minutes < 60)
+            return minutes + " min ago"
+        var hours = Math.floor(minutes / 60)
+        if (hours < 48)
+            return hours + " h ago"
+        return Math.floor(hours / 24) + " days ago"
+    }
+    readonly property string privateSyncState:
+        backend && backend.privateSyncState ? String(backend.privateSyncState) : ""
+    readonly property bool privateBalanceCurrent: privateSyncState === "synced"
+    readonly property string privateSyncText: {
+        var last = backend ? Number(backend.privateLastSyncedMs || 0) : 0
+        switch (privateSyncState) {
+        case "syncing":
+            return "Syncing private state…" + (last > 0 ? " · last synced " + ageText(last) : "")
+        case "never":
+            return "Never synced · balance may be out of date"
+        case "synced":
+            return "Last synced " + ageText(last)
+        case "stale":
+            return "Last synced " + ageText(last) + " · out of date, sync before relying on it"
+        case "failed":
+            return "Sync failed · last synced " + ageText(last) + " · balance may be out of date"
+        }
+        return ""
+    }
 
     function parseActivity(raw) {
         try {
@@ -3851,6 +3934,19 @@ Rectangle {
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
 
+                    Text {
+                        objectName: "privateSyncFreshness"
+                        width: parent.width
+                        visible: root.liveAccountKind === "private" && !root.privacyMode
+                            && root.privateSyncText.length > 0
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: root.privateSyncText
+                        color: root.privateBalanceCurrent || root.privateSyncState === "syncing"
+                            ? root.secondary : fieldTheme.warning
+                        font.pixelSize: 11
+                    }
+
                     Repeater {
                         model: [
                             {
@@ -4059,6 +4155,24 @@ Rectangle {
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
+                        Text {
+                            objectName: "activityScopeToggle"
+                            visible: root.walletState === "open" && !!root.liveAccountId
+                            text: root.activityAllAccounts ? "Show this account" : "Show all accounts"
+                            color: root.cyan
+                            font.pixelSize: 11
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.activityAllAccounts
+                                ? "Showing all accounts. Show this account only"
+                                : "Showing this account. Show all accounts"
+                            MouseArea {
+                                objectName: "activityScopeToggleMouse"
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.activityAllAccounts = !root.activityAllAccounts
+                            }
+                        }
                         DashboardRefreshButton {
                             objectName: "activityRefreshButton"
                             actionLabel: "Refresh activity"
@@ -4094,7 +4208,7 @@ Rectangle {
                             text: (activityPanel.unknownOutcomeCount === 1
                                     ? "1 request has an unknown outcome"
                                     : activityPanel.unknownOutcomeCount + " requests have an unknown outcome")
-                                + ". It may have been sent: do not send it again."
+                                + " in this wallet. It may have been sent: do not send it again."
                         }
                     }
                     Text {
@@ -4128,9 +4242,11 @@ Rectangle {
 
                     Text {
                         objectName: "activityEmpty"
-                        visible: root.activityEntries.length === 0
+                        visible: root.visibleActivityEntries.length === 0
                             && !(root.backend && root.backend.walletTransactionsError)
-                        text: "No wallet transactions yet."
+                        text: root.activityEntries.length === 0 || root.activityAllAccounts
+                            ? "No wallet transactions yet."
+                            : "No requests for this account. Use Show all accounts to see the whole wallet."
                         color: root.secondary
                         font.pixelSize: 11
                     }
@@ -4147,7 +4263,7 @@ Rectangle {
                         // A floor while rows exist lets the view create them
                         // before contentHeight is known.
                         Layout.preferredHeight: count > 0 ? Math.min(232, Math.max(64, contentHeight)) : 0
-                        model: root.activityEntries
+                        model: root.visibleActivityEntries
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar {
                             policy: ScrollBar.AsNeeded
@@ -4186,6 +4302,66 @@ Rectangle {
                                     text: root.activityDetail(modelData)
                                     color: root.secondary
                                     font.pixelSize: 10
+                                }
+                                // Reported hash: copy it, or the official
+                                // explorer link (verified official zone only).
+                                // Inclusion is not proof of applied execution.
+                                Row {
+                                    objectName: "activityHashActions"
+                                    spacing: 12
+                                    visible: root.isTxHash(modelData.txHash) && !root.privacyMode
+                                    Text {
+                                        objectName: "activityCopyHash"
+                                        text: root.copiedActivityKey === "hash:" + modelData.requestId
+                                            ? "Hash copied" : "Copy hash"
+                                        color: root.cyan
+                                        font.pixelSize: 10
+                                        Accessible.role: Accessible.Button
+                                        MouseArea {
+                                            objectName: "activityCopyHashMouse"
+                                            anchors.fill: parent
+                                            anchors.margins: -4
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.copyActivityValue(
+                                                "hash:" + modelData.requestId, modelData.txHash)
+                                        }
+                                    }
+                                    Text {
+                                        objectName: "activityCopyExplorerLink"
+                                        visible: root.explorerLink(modelData.txHash).length > 0
+                                        text: root.copiedActivityKey === "link:" + modelData.requestId
+                                            ? "Link copied" : "Copy explorer link"
+                                        color: root.cyan
+                                        font.pixelSize: 10
+                                        Accessible.role: Accessible.Button
+                                        MouseArea {
+                                            objectName: "activityCopyExplorerLinkMouse"
+                                            anchors.fill: parent
+                                            anchors.margins: -4
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.copyActivityValue(
+                                                "link:" + modelData.requestId,
+                                                root.explorerLink(modelData.txHash))
+                                        }
+                                    }
+                                }
+                                Text {
+                                    objectName: "activityCopyPossibleHash"
+                                    visible: !root.isTxHash(modelData.txHash)
+                                        && root.isTxHash(modelData.unverifiedTxHash) && !root.privacyMode
+                                    text: root.copiedActivityKey === "possible:" + modelData.requestId
+                                        ? "Possible hash copied" : "Copy possible hash (unverified)"
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                    Accessible.role: Accessible.Button
+                                    MouseArea {
+                                        objectName: "activityCopyPossibleHashMouse"
+                                        anchors.fill: parent
+                                        anchors.margins: -4
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.copyActivityValue(
+                                            "possible:" + modelData.requestId, modelData.unverifiedTxHash)
+                                    }
                                 }
                                 TextEdit {
                                     objectName: "activityUnverifiedHash"

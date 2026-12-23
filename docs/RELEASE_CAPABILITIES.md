@@ -19,6 +19,7 @@ Status key:
 | --- | --- | --- |
 | Create v0.4 software wallet (encrypted) | Validated | Gate 3 approved. Recovery phrase shown once and confirmed by three random words. |
 | Restore from recovery phrase | Validated | Full sync from genesis. The phrase field is cleared on submit. An interrupted or failed restore is quarantined and preserved, never opened or deleted. Sending stays blocked until the restored wallet's chain sync is proven. |
+| Restore batch size (large-history mitigation) | Implemented, unverified | A new restore is configured with `seq_block_poll_max_amount = 5` (LEZ's default is 100) before its wallet handle opens, as official LEZ troubleshooting recommends against the 10 MiB response limit (-32008). Existing wallet configs are never rewritten; failed restore folders stay quarantined and are never reused. Unverified until `scripts/e2e/restore-chunk-mitigation.py` (100/25/10/5, throwaway wallet, read-only scan) passes on the target sequencer. Not adaptive or resumable restore (upstream). |
 | Open, reopen, wrong-password rejection | Validated | FFI error 25 surfaced. |
 | Switch between named wallets | Validated | Survives restart. |
 | Legacy v0.3 wallets | Unsupported | Refused with `legacy_wallet_unsupported` on open, switch and create. No migration. |
@@ -33,6 +34,8 @@ Status key:
 | Public accounts: create, list, rename, select | Validated | |
 | Private (shielded) accounts: create, list | Validated | Created in a live wallet. |
 | Private balance display | Tested | "Sync private balance" on a private account runs bounded incremental LEZ synchronization (`wallet_sync`), then reloads the balance; a failed or unproven sync is reported as possibly stale. Not validated live. |
+| Private balance freshness (Last synced) | Tested | Assets shows Never synced, Syncing, Last synced, out of date (older than 15 min) or Sync failed for private accounts, from the last **verified** sync, persisted per wallet and zone in Field's own data folder. A balance read or a refresh click never moves it; a failure keeps the last good time. Hidden in Privacy Mode. Not a spending signal: Core rechecks private sync before every private route. |
+| Automatic private sync | Tested (mock) | The open wallet with a private account syncs in the background against its configured sequencer: bounded calls (about 90 s), serialized with every wallet operation in Core, skipped during restore, wallet changes, preparation, fee review, submission or a prepared Send; stopped on close or switch; failures back off from 2 up to 60 minutes. Manual Refresh stays. |
 | Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
 | Receive account details (public accounts) | Tested | Read only, official LEZ Core 0.8.1 (`get_account_public`, `get_balance`, `get_public_account_initial_key`) through `wallet_get_receive_details`, for the selected owned public account in the verified zone. Shows a funded balance, a known zero balance (only when the account object proves the account exists), or "unknown". Confirmed absence is never shown: LEZ Core returns the same empty answer for a missing account and a failed query, and the sequencer reports 0 for a missing account. "Copy account address" stays the primary action; "Copy verified initial public key" appears only when the key derives the account in a verified zone. Details are cleared on account, wallet or zone changes, when Receive closes and in Privacy Mode, and late replies are dropped. Not yet exercised live. |
@@ -120,6 +123,8 @@ boundary still applies.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is labelled as the sequencer's report and is never shown as success. |
+| Account-scoped Activity | Tested | Shows the selected account's own requests, outgoing and known incoming local requests; **Show all accounts** lists the whole wallet. Unknown-outcome and sync warnings stay wallet-wide. No remote incoming history or recipient credit is invented. |
+| Transaction hash and explorer link | Tested | **Copy hash** for a reported 64-hex hash; **Copy explorer link** (`https://explorer.testnet.lez.logos.co/transaction/<hash>`, no 0x) only for the verified official testnet zone; other zones get no link. An unverified possible hash is copied only as such. Nothing is opened, fetched or sent; hidden in Privacy Mode. Inclusion is not proof of applied or final execution. |
 | Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
 | Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
 | Execution receipts (success or revert) | Unsupported | Not exposed by the wallet FFI. Requested upstream. |

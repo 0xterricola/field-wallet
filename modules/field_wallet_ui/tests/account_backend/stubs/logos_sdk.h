@@ -147,6 +147,12 @@ struct State {
     int deshieldingPrepares = 0;
     int walletSyncs = 0;
     QString walletSyncReply;
+    int autoSyncs = 0;
+    QString autoSyncReply;                       // empty: complete success
+    bool deferAutoSync = false;                  // hold the reply until runPendingAutoSync
+    std::function<void()> pendingAutoSync;
+    QJsonValue privateSyncStatus{QJsonValue::Undefined};// wallet_status privateSync (Undefined: omitted)
+    QString explorerPrefixStatus;                // wallet_status explorerTransactionPrefix
 
     QString sendPrepareReply;
     QString sendStatusReply;
@@ -582,6 +588,23 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_auto_syncAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        auto& st = account_test::state;
+        ++st.autoSyncs;
+        const QString reply = st.autoSyncReply.isEmpty()
+            ? account_test::encode({{"ok", true}, {"syncComplete", true},
+                  {"privateSync", QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1700000000000.0},
+                                              {"lastSyncedBlock", 42}}}})
+            : st.autoSyncReply;
+        if (st.deferAutoSync) {
+            st.pendingAutoSync = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+            return;
+        }
+        cb(logos::AsyncResult<QString>{reply, {}});
+    }
+
+    template<class Callback>
     void wallet_syncAsyncResult(const QString&, Callback cb, Timeout)
     {
         auto& st = account_test::state;
@@ -678,6 +701,10 @@ struct TestFieldWallet {
         QJsonObject status{{"ok", true}, {"state", "open"},
             {"configPath", st.storage + ".config"},
             {"storagePath", st.storage}, {"syncComplete", true}};
+        if (!st.privateSyncStatus.isUndefined())
+            status.insert("privateSync", st.privateSyncStatus);
+        status.insert("explorerTransactionPrefix",
+            st.explorerPrefixStatus.isEmpty() ? QJsonValue() : QJsonValue(st.explorerPrefixStatus));
         // Mirrors the core: both gates closed unless a test opens them.
         if (st.executionStatusOverride.isUndefined()) {
             // Field omitted entirely.

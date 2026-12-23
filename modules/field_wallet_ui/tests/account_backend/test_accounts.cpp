@@ -2473,6 +2473,124 @@ private slots:
         QVERIFY(backend.walletError().contains("stale"));
     }
 
+    // Last synced comes only from Core's verified-sync record; a balance
+    // read or status refresh never advances it; a failure keeps it.
+    void privateSyncFreshnessComesFromVerifiedSyncsOnly() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.privateSyncStatus = QJsonObject{{"state", "never"}};
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QCOMPARE(backend.privateSyncState(), QString("never"));
+        QCOMPARE(backend.privateLastSyncedMs(), 0.0);
+
+        st.privateSyncStatus = QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1000.0}};
+        backend.refreshExecutionAvailability();
+        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+        // Selecting (reading the balance of) a private account changes nothing.
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+
+        // A failed manual sync: failed state, last good time kept.
+        st.walletSyncReply = account_test::encode({{"ok", false}, {"code", "chain_sync_failed"},
+            {"privateSync", QJsonObject{{"state", "failed"}, {"lastSyncedMs", 1000.0},
+                                         {"lastFailureCode", "chain_sync_failed"}}}});
+        backend.syncPrivateBalance();
+        QCOMPARE(backend.privateSyncState(), QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+        QCOMPARE(backend.privateSyncFailureCode(), QString("chain_sync_failed"));
+        // Malformed state values are ignored, never shown as fresh.
+        st.privateSyncStatus = QJsonObject{{"state", "fresh!"}, {"lastSyncedMs", 9e12}};
+        backend.refreshExecutionAvailability();
+        QCOMPARE(backend.privateSyncState(), QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+    }
+
+    void autoSyncIsBoundedSerializedAndBacksOff() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+        QCOMPARE(backend.privateSyncState(), QString("synced"));
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
+
+        // A partial sync keeps syncing and records no new time.
+        st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", false},
+            {"code", "sync_partial"}, {"privateSync", QJsonObject{{"state", "stale"}}}});
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 2);
+        QCOMPARE(backend.privateSyncState(), QString("syncing"));
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
+
+        // A failure keeps the last good time.
+        st.autoSyncReply = account_test::encode({{"ok", false}, {"code", "chain_sync_failed"},
+            {"privateSync", QJsonObject{{"state", "failed"}, {"lastSyncedMs", 1700000000000.0},
+                                         {"lastFailureCode", "chain_sync_failed"}}}});
+        backend.runAutoSync();
+        QCOMPARE(backend.privateSyncState(), QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
+
+        // Busy refusal is not a failure.
+        st.autoSyncReply = account_test::encode({{"ok", false}, {"code", "operation_in_progress"}});
+        backend.runAutoSync();
+        QCOMPARE(backend.privateSyncState(), QString("failed"));
+
+        // In flight: no overlap, and no manual sync on top of it.
+        st.autoSyncReply.clear();
+        st.deferAutoSync = true;
+        const int syncs = st.autoSyncs;
+        backend.runAutoSync();
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, syncs + 1);
+        backend.syncPrivateBalance();
+        QCOMPARE(st.walletSyncs, 0);   // refused while the auto-sync runs
+        QCOMPARE(backend.privateSyncState(), QString("syncing"));
+        st.pendingAutoSync();
+        QCOMPARE(backend.privateSyncState(), QString("synced"));
+    }
+
+    void autoSyncResultIsDroppedAfterAContextChange() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        st.deferAutoSync = true;
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+        // The wallet is switched while the sync is in flight.
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
+        QCOMPARE(backend.storagePath(), QString("/test/vault-b/storage.json"));
+        st.pendingAutoSync();
+        QCOMPARE(backend.privateLastSyncedMs(), 0.0);
+        QVERIFY(backend.privateSyncState() != QString("synced"));
+    }
+
+    void autoSyncSkipsPublicOnlyWalletsAndPreparedSends() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 0);   // no private account
+    }
+
+    void explorerPrefixOnlyForTheReviewedOfficialPrefix() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(backend.explorerTransactionPrefix().isEmpty());
+        st.explorerPrefixStatus = "https://explorer.testnet.lez.logos.co/transaction/";
+        backend.refreshExecutionAvailability();
+        QCOMPARE(backend.explorerTransactionPrefix(),
+                 QString("https://explorer.testnet.lez.logos.co/transaction/"));
+        st.explorerPrefixStatus = "https://evil.example/tx/";
+        backend.refreshExecutionAvailability();
+        QVERIFY(backend.explorerTransactionPrefix().isEmpty());
+    }
+
     // Candidate "Refresh assets": a public account reloads its balance and
     // re-resolves tracked tokens; a private account synchronizes first.
     void refreshAssetsReloadsPublicAndSynchronizesPrivate() {

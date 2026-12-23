@@ -31,6 +31,18 @@ until feature completion and licensing clearance.
 - **CI:** an automatic Linux job runs every native route through Field on a
   disposable standalone sequencer.
 
+## Final correction
+
+- **Private balances:** Assets shows when private state was last synced successfully (never,
+  syncing, synced, out of date, failed), persisted per wallet and zone; only a verified sync moves
+  it. Field syncs in the background in bounded, serialized steps that back off on failure.
+- **Activity:** scoped to the selected account (with Show all accounts); Copy hash, and Copy
+  explorer link for the verified official testnet zone only.
+- **Restore:** new restores scan in 5-block batches against the 10 MiB response limit
+  (unverified until the restore-chunk test passes).
+- **Docs:** sending to another wallet's private account works on stock 0.8.1; only receiving and
+  receive-key export wait for #101.
+
 ## Unchanged limits
 
 - No fee estimate where official Core can only quote by signing: your

@@ -33,6 +33,7 @@
 #include "public_fee_safety.h"
 #include "zone_binding.h"
 #include "zone_binding_store.h"
+#include "explorer_link.h"
 #include "recovery_backup.h"
 #include "wallet_discovery.h"
 #include "transaction_status_view.h"
@@ -490,8 +491,13 @@ bool syncWalletToChainTip(LogosModules& logos_modules, int sync_timeout_ms)
 // Explicit balance refresh uses bounded incremental synchronization.
 // The sequencer rejects oversized RPC responses. Reduce the requested
 // range on an FFI refusal, but never retry an ambiguous transport failure.
+struct SyncProgress {
+    int64_t start = -1;     // verified cursor before the first batch
+    int64_t reached = -1;   // last verified cursor
+};
+
 bool syncWalletToChainTipInBatches(
-    LogosModules& logos_modules, int sync_timeout_ms)
+    LogosModules& logos_modules, int sync_timeout_ms, SyncProgress* progress = nullptr)
 {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() +
@@ -524,6 +530,8 @@ bool syncWalletToChainTipInBatches(
     int64_t cursor = 0;
     if (!readCursor(cursor) || cursor > tip)
         return false;
+    if (progress)
+        progress->start = progress->reached = cursor;
 
     constexpr int64_t kInitialBatch = 256;
     constexpr int64_t kMaximumBatch = 4096;
@@ -565,6 +573,8 @@ bool syncWalletToChainTipInBatches(
                 return false;
 
             cursor = observed;
+            if (progress)
+                progress->reached = cursor;
             batch = std::max<int64_t>(1, batch / 2);
             continue;
         }
@@ -574,6 +584,8 @@ bool syncWalletToChainTipInBatches(
             return false;
 
         cursor = observed;
+        if (progress)
+            progress->reached = cursor;
 
         std::fprintf(stderr,
             "wallet_sync: batch complete; cursor=%lld tip=%lld\n",
@@ -651,19 +663,21 @@ std::optional<AnchoredPath> anchoredWalletFolder(
 bool writeWalletConfig(
     const std::string& config_path,
     const std::string& sequencer_addr,
-    const std::optional<WalletPaths>& defaults)
+    const std::optional<WalletPaths>& defaults,
+    bool for_new_restore = false)
 {
     // Creation only: an existing destination is never read, merged or
     // replaced (the exclusive create below refuses it).
-    nlohmann::json config =
-        nlohmann::json::object();
-
     const std::string effective_sequencer =
         sequencer_addr.empty()
             ? std::string(kDefaultSequencer)
             : sequencer_addr;
 
-    config = field::walletConfigForV04(config, effective_sequencer);
+    // A new restore scans from genesis in smaller block batches
+    // (wallet_config_schema.h kRestoreBlockPollMaxAmount).
+    nlohmann::json config = for_new_restore
+        ? field::walletConfigForNewRestore(effective_sequencer)
+        : field::walletConfigForV04(nlohmann::json::object(), effective_sequencer);
 
     // Bind new configs to a reviewed zone when one exists (gate 2). A
     // config already bound to a different zone is left as is; the binding
@@ -1250,6 +1264,9 @@ void FieldWalletModule::onContextReady() {
 
     transaction_state_.initialize(
         instancePersistencePath());
+
+    sync_freshness_.initialize(
+        instancePersistencePath());
 }
 
 std::string FieldWalletModule::wallet_status()
@@ -1308,6 +1325,20 @@ std::string FieldWalletModule::wallet_status()
 
     out["zoneBinding"] =
         verified_zone_id_.empty() ? zone_binding_code_ : std::string("verified");
+    // Read only: the last verified private sync of the open wallet in this
+    // zone (sync_freshness.h). Never refreshed by reading it.
+    if (wallet_open_ && !current_storage_path_.empty()) {
+        out["privateSync"] = field::syncFreshnessJson(
+            sync_freshness_.read(current_storage_path_, verified_zone_id_),
+            static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()));
+    }
+    // The reviewed explorer for the verified official testnet zone only
+    // (explorer_link.h); null for any other zone.
+    if (const auto prefix = field::explorerTransactionPrefix(verified_zone_id_))
+        out["explorerTransactionPrefix"] = *prefix;
+    else
+        out["explorerTransactionPrefix"] = nullptr;
     // Prepared, unavailable on official Core 0.8.1 (private_inbox.h,
     // generic_execution_gate.h): reported so the UI can say why.
     out["privateInbox"] = field::privateInboxStatus();
@@ -1985,7 +2016,9 @@ std::string FieldWalletModule::wallet_restore_named(
     // is proven. A failure leaves the folder preserved and marked.
     field::RestoreSteps steps;
     steps.writeConfig = [&]() {
-        return writeWalletConfig(paths.config, sequencer_addr, *default_paths);
+        // Before the handle opens: the restore's block batch is in config.
+        return writeWalletConfig(paths.config, sequencer_addr, *default_paths,
+                                 /*for_new_restore=*/true);
     };
     steps.createVault = [&]() {
         // restore_storage() operates on an existing wallet handle, so create
@@ -2816,6 +2849,30 @@ std::string FieldWalletModule::wallet_list_accounts()
     return diagnosticDump("list_accounts", out);
 }
 
+// Set only for the duration of one wallet_auto_sync call on its own thread:
+// wallet_sync then runs bounded and keeps verified partial progress.
+namespace {
+struct SyncMode {
+    int timeout_ms = 15 * 60 * 1000;   // manual Refresh
+    bool bounded = false;
+};
+thread_local SyncMode t_sync_mode;
+} // namespace
+
+std::string FieldWalletModule::wallet_auto_sync(
+    const std::string& expected_storage_path)
+{
+    if (auto refused = refuseIfNotOperational("wallet_auto_sync"))
+        return *refused;
+    // Background: bounded so it never holds the wallet for long; verified
+    // partial progress is saved and the next call continues from it.
+    struct Bounded {
+        Bounded() { t_sync_mode = SyncMode{90 * 1000, true}; }
+        ~Bounded() { t_sync_mode = SyncMode{}; }
+    } bounded;
+    return wallet_sync(expected_storage_path);
+}
+
 std::string FieldWalletModule::wallet_sync(
     const std::string& expected_storage_path)
 {
@@ -2853,23 +2910,52 @@ std::string FieldWalletModule::wallet_sync(
     if (!lezDependencyReady(modules(), ready_error))
         return fail("dependency_not_ready");
 
+    const SyncMode mode = t_sync_mode;
+    const std::string wallet = current_storage_path_;
+    const std::string zone = verified_zone_id_;
+    const auto nowMs = [] {
+        return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    };
+    const auto freshness = [&] {
+        return field::syncFreshnessJson(sync_freshness_.read(wallet, zone), nowMs());
+    };
+    // A failed attempt is recorded next to, never over, the last good sync.
+    auto failed = [&](const char* code) {
+        sync_freshness_.recordFailure(wallet, zone, nowMs(), code);
+        return diagnosticDump("sync_wallet", nlohmann::json{
+            {"ok", false}, {"code", code}, {"privateSync", freshness()}});
+    };
+
     try {
         // Incremental synchronization only; never restore or rescan keys.
-        constexpr int kWalletSyncTimeoutMs = 15 * 60 * 1000;
-        if (!syncWalletToChainTipInBatches(modules(), kWalletSyncTimeoutMs))
-            return fail("chain_sync_failed");
+        SyncProgress progress;
+        const bool at_tip = syncWalletToChainTipInBatches(modules(), mode.timeout_ms, &progress);
+        if (!at_tip && !(mode.bounded && progress.start >= 0 && progress.reached > progress.start))
+            return failed("chain_sync_failed");
 
+        // Verified progress, at the tip or (bounded) short of it, is saved.
         logos::CallError save_error;
         const int64_t saved = modules().lez_core.save(&save_error);
         if (!save_error.ok() || saved != kWalletFfiSuccess ||
-            !syncSavedWalletStorage(modules(), current_storage_path_))
-            return fail("sync_persistence_unverified");
+            !syncSavedWalletStorage(modules(), wallet))
+            return failed("sync_persistence_unverified");
+
+        if (!at_tip) {
+            // Not a success: the last synced time does not move.
+            return diagnosticDump("sync_wallet", nlohmann::json{
+                {"ok", true}, {"syncComplete", false}, {"code", "sync_partial"},
+                {"privateSync", freshness()}});
+        }
+
+        // Only a sync proven at the tip and durably saved is a success.
+        sync_freshness_.recordSuccess(wallet, zone, nowMs(), progress.reached);
     } catch (...) {
-        return fail("wallet_sync_failed");
+        return failed("wallet_sync_failed");
     }
 
     return diagnosticDump("sync_wallet",
-        nlohmann::json{{"ok", true}, {"syncComplete", true}});
+        nlohmann::json{{"ok", true}, {"syncComplete", true}, {"privateSync", freshness()}});
 }
 
 std::string FieldWalletModule::wallet_get_balance(

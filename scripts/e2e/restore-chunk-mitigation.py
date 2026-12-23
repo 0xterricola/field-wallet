@@ -12,7 +12,7 @@ This script tests a smaller scan chunk as a bounded mitigation, in disposable
 state only:
 - it creates a brand-new throwaway LEZ wallet (no funds, never used) in a
   fresh owner-only folder, and restores that throwaway wallet's own phrase,
-  once per chunk size (default: 100, then 25, then 10);
+  once per chunk size (default: 100, then 25, 10 and 5);
 - the restore only reads blocks from the chosen sequencer: nothing is signed
   or sent, no limit or timeout is raised, and there is no retry: each chunk
   size runs exactly once in its own fresh wallet;
@@ -44,7 +44,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wallet-bin", required=True, type=Path)
     ap.add_argument("--sequencer", required=True)
-    ap.add_argument("--chunks", default="100,25,10")
+    ap.add_argument("--chunks", default="100,25,10,5")
+    ap.add_argument("--field-restore-batch", type=int, default=5,
+                    help="the batch Field writes for a new restore (kRestoreBlockPollMaxAmount)")
     ap.add_argument("--depth", type=int, default=5)
     ap.add_argument("--timeout-minutes", type=int, default=120)
     ap.add_argument("--confirm-read-only-scan", action="store_true", required=True)
@@ -106,12 +108,21 @@ def main():
         results.append({"chunk": chunk, "exit": code, "seconds": elapsed,
                         "oversizedResponse": bool(OVERSIZED.search(log))})
 
+    # Field's mitigation is verified only if its batch restored cleanly here.
+    field_run = next((r for r in results if r["chunk"] == args.field_restore_batch), None)
+    if field_run is None:
+        verdict = "not_tested"
+    elif field_run["exit"] == 0 and not field_run["oversizedResponse"]:
+        verdict = "field_batch_restored_without_oversized_response"
+    else:
+        verdict = "field_batch_failed"
     print(json.dumps({
         "evidence": "read-only restore of a throwaway wallet; nothing signed or sent; "
                     "one run per chunk size, no retry, no limit change",
         "sequencer": args.sequencer, "depth": args.depth, "results": results,
+        "fieldRestoreBatch": args.field_restore_batch, "verdict": verdict,
         "folder": "kept (throwaway data only; contains the throwaway phrase)"}, indent=2))
-    return 0
+    return 0 if verdict == "field_batch_restored_without_oversized_response" else 1
 
 
 if __name__ == "__main__":

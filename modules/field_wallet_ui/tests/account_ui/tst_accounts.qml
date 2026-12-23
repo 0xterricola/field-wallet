@@ -282,6 +282,10 @@ Item {
         function refreshZoneBinding() { zoneRefreshes++ }
         function bindWalletZone(z) { boundZone = z; zoneBindingResult = "zone_bound" }
         property string walletTransactionsJson: "[]"
+        property string privateSyncState: ""
+        property double privateLastSyncedMs: 0
+        property string privateSyncFailureCode: ""
+        property string explorerTransactionPrefix: ""
         property string walletTransactionsError: ""
         property bool walletPollBusy: false
         property int historyRefreshes: 0
@@ -937,7 +941,7 @@ Item {
 
         function activityEntry(id, outcome, hash, pollable) {
             return {requestId: String(id), outcome: outcome,
-                    accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                    accountId: fakeBackend.accountId, destinationAccountId: "22".repeat(32),
                     amountLe16Hex: "e8030000000000000000000000000000",
                     txHash: hash, pollable: pollable, feeReviewed: false}
         }
@@ -1394,7 +1398,7 @@ Item {
                 var banner = findChild(view, "activityUnknownOutcomeBanner")
                 verify(banner.visible)
                 compare(findChild(view, "activityUnknownOutcomeText").text,
-                        "1 request has an unknown outcome. It may have been sent: do not send it again.")
+                        "1 request has an unknown outcome in this wallet. It may have been sent: do not send it again.")
                 tryVerify(function() { return banner.mapToItem(view, 0, 0).y < list.mapToItem(view, 0, 0).y })
 
                 tryVerify(function() { return list.itemAtIndex(0) !== null })
@@ -1620,6 +1624,136 @@ Item {
             tryVerify(function() { return explanation.visible })
             verify(explanation.text.indexOf("Restart Field Wallet") >= 0)
             view.walletHomeVisible = false
+        }
+
+        function test_activityIsAccountScopedWithWalletWideWarnings() {
+            var mine = activityEntry(1, "included", "", false)
+            var incoming = activityEntry(2, "submitted", "", false)
+            incoming.accountId = "33".repeat(32)
+            incoming.destinationAccountId = fakeBackend.accountId
+            var other = activityEntry(3, "indeterminate", "", false)
+            other.accountId = "44".repeat(32)
+            fakeBackend.walletTransactionsJson = JSON.stringify([mine, incoming, other])
+            var list = findChild(view, "activityList")
+            var toggle = findChild(view, "activityScopeToggle")
+            try {
+                // This account: its own outgoing and known incoming requests.
+                tryCompare(list, "count", 2)
+                compare(toggle.text, "Show all accounts")
+                // The unknown outcome of another account still warns, wallet-wide.
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                mouseClick(findChild(view, "activityScopeToggleMouse"))
+                tryCompare(list, "count", 3)
+                compare(toggle.text, "Show this account")
+                mouseClick(findChild(view, "activityScopeToggleMouse"))
+                tryCompare(list, "count", 2)
+                // An account with no requests says so, without inventing any.
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 0)
+                var empty = findChild(view, "activityEmpty")
+                verify(empty.visible)
+                verify(empty.text.indexOf("No requests for this account") === 0)
+            } finally {
+                view.activityAllAccounts = false
+                fakeBackend.walletTransactionsJson = "[]"
+            }
+        }
+
+        function test_activityCopiesExactHashAndOfficialExplorerLinkOnly() {
+            var h = "ab".repeat(32)
+            var reported = activityEntry(1, "included", h, true)
+            var possible = activityEntry(2, "indeterminate", "", false)
+            possible.unverifiedTxHash = "cd".repeat(32)
+            var none = activityEntry(3, "pending", "", false)
+            fakeBackend.walletTransactionsJson = JSON.stringify([reported, possible, none])
+            var list = findChild(view, "activityList")
+            try {
+                tryCompare(list, "count", 3)
+                function row(id) {
+                    for (var i = 0; i < list.count; ++i) {
+                        list.positionViewAtIndex(i, ListView.Contain)
+                        var item = list.itemAtIndex(i)
+                        if (item && item.modelData.requestId === id)
+                            return item
+                    }
+                    return null
+                }
+                // No verified official zone: hash copy only, no link.
+                fakeBackend.explorerTransactionPrefix = ""
+                var r = row("1")
+                verify(findChild(r, "activityHashActions").visible)
+                verify(!findChild(r, "activityCopyExplorerLink").visible)
+                // (the row may be scrolled out of the dashboard viewport)
+                findChild(r, "activityCopyHashMouse").clicked({x: 1, y: 1})
+                compare(view.copiedActivityKey, "hash:1")
+                compare(findChild(r, "activityCopyHash").text, "Hash copied")
+                // Verified official zone: the exact link, no 0x prefix.
+                fakeBackend.explorerTransactionPrefix = "https://explorer.testnet.lez.logos.co/transaction/"
+                tryVerify(function() { return findChild(r, "activityCopyExplorerLink").visible })
+                compare(view.explorerLink(h), "https://explorer.testnet.lez.logos.co/transaction/" + h)
+                findChild(r, "activityCopyExplorerLinkMouse").clicked({x: 1, y: 1})
+                compare(view.copiedActivityKey, "link:1")
+                // Invalid hashes and unreviewed prefixes never produce a link.
+                compare(view.explorerLink("0x" + "ab".repeat(31)), "")
+                compare(view.explorerLink("AB".repeat(32)), "")
+                compare(view.explorerLink("ab".repeat(31)), "")
+                fakeBackend.explorerTransactionPrefix = "https://evil.example/tx/"
+                compare(view.explorerLink(h), "")
+                // A possible (unverified) hash: copy labelled as such, no link.
+                var p = row("2")
+                verify(!findChild(p, "activityHashActions").visible)
+                verify(findChild(p, "activityCopyPossibleHash").visible)
+                verify(findChild(p, "activityCopyPossibleHash").text.indexOf("unverified") > 0)
+                // No hash: nothing to copy, nothing invented.
+                var n = row("3")
+                verify(!findChild(n, "activityHashActions").visible)
+                verify(!findChild(n, "activityCopyPossibleHash").visible)
+                // Privacy Mode: no copy actions.
+                view.privacyMode = true
+                r = row("1")
+                verify(r === null || !findChild(r, "activityHashActions").visible)
+                view.copyActivityValue("hash:9", h)
+                verify(view.copiedActivityKey !== "hash:9")
+            } finally {
+                view.privacyMode = false
+                fakeBackend.explorerTransactionPrefix = ""
+                fakeBackend.walletTransactionsJson = "[]"
+            }
+        }
+
+        function test_privateSyncFreshnessStates() {
+            var text = findChild(view, "privateSyncFreshness")
+            var oldKind = fakeBackend.accountKind
+            try {
+                fakeBackend.accountKind = "private"
+                fakeBackend.privateSyncState = "never"
+                tryVerify(function() { return text.visible })
+                compare(text.text, "Never synced · balance may be out of date")
+                verify(!view.privateBalanceCurrent)
+                view.clockMs = 10 * 60000 + 5000
+                fakeBackend.privateLastSyncedMs = 5000
+                fakeBackend.privateSyncState = "synced"
+                compare(text.text, "Last synced 10 min ago")
+                verify(view.privateBalanceCurrent)
+                fakeBackend.privateSyncState = "syncing"
+                compare(text.text, "Syncing private state… · last synced 10 min ago")
+                verify(!view.privateBalanceCurrent)
+                fakeBackend.privateSyncState = "failed"
+                verify(text.text.indexOf("Sync failed · last synced 10 min ago") === 0)
+                fakeBackend.privateSyncState = "stale"
+                verify(text.text.indexOf("out of date") > 0)
+                // Privacy Mode hides it; public accounts never show it.
+                view.privacyMode = true
+                verify(!text.visible)
+                view.privacyMode = false
+                fakeBackend.accountKind = "public"
+                verify(!text.visible)
+            } finally {
+                fakeBackend.accountKind = oldKind
+                fakeBackend.privateSyncState = ""
+                fakeBackend.privateLastSyncedMs = 0
+                view.clockMs = Date.now()
+            }
         }
 
         function test_activityNeverPresentsInclusionAsSuccess() {

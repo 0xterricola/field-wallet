@@ -1,0 +1,13 @@
+class ProbeBackend
+{
+    // Latest state from the probe module, compact JSON (see native_routes_probe.h).
+    PROP(QString stateJson READONLY)
+    PROP(bool busy READONLY)
+
+    SLOT(void connectApp(QString zoneId))
+    SLOT(void requestPrivateAccess())
+    SLOT(void refresh())
+    SLOT(void propose(QString route, QString sender, QString recipient,
+                      QString nullifierKey, QString viewingKey, QString amount))
+    SLOT(void refreshStatus())
+};

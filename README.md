@@ -208,6 +208,9 @@ problems: [docs/TESTER_GUIDE.md](docs/TESTER_GUIDE.md).
 - **Seed restore recovers discovered accounts.** Restoring from a phrase
   brings back the accounts the chain scan discovers and initializes, not
   necessarily every account the original wallet held.
+- **Large-history restore:** a new restore scans in batches of 5 blocks to stay under the
+  sequencer's 10 MiB response limit. This mitigation is unverified until the restore-chunk test
+  passes; adaptive or resumable restore needs upstream Core.
 - **Plaintext nullifier cache** in the upstream LEZ wallet (reported upstream).
 - **Single-machine validation.** Validated on one Apple Silicon Mac. The CLI is
   packaged for macOS only; Linux is not yet built or tested.

@@ -57,6 +57,12 @@ recipient, just before it submits.
 An equivalent transfer that is still unresolved blocks adoption. An unknown
 outcome is never resent.
 
+## Installable probe
+
+[native-routes-probe](../native-routes-probe/README.md) packages this flow as a
+minimal Basecamp app (core + UI) for disposable acceptance runs. It is never
+catalogued.
+
 ## Tests
 
 `sdk/cpp/tests/test_native_routes_flow.cpp` runs this flow through the real SDK

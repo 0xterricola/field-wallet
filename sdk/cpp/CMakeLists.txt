@@ -40,6 +40,17 @@ if(BUILD_TESTING)
         add_test(NAME ${suite} COMMAND test_${suite})
     endforeach()
 
+    # The installable Native Routes probe module against a recording
+    # stand-in for Field's generated bindings (tests/probe_stubs).
+    add_executable(test_native_routes_probe tests/test_native_routes_probe.cpp)
+    target_include_directories(test_native_routes_probe PRIVATE
+        tests/probe_stubs examples/native-routes)
+    target_link_libraries(test_native_routes_probe PRIVATE Field::Provider)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(test_native_routes_probe PRIVATE -Wall -Wextra -Werror -pedantic)
+    endif()
+    add_test(NAME native_routes_probe COMMAND test_native_routes_probe)
+
     # The SDK against Field's real provider interface. The mirror is generated
     # from Field's module header, so a removed, renamed or re-argued Field
     # method breaks this build instead of hiding behind a hand-written mock.

@@ -96,6 +96,16 @@ private sender's fee is a reviewed **reserve**, not a maximum: LEZ re-prices it 
 refunds any surplus privately. For a payment to another wallet's private account, Activity says
 the recipient's wallet must still receive it; Field never shows that as received.
 
+**Activity** shows the selected account's requests; **Show all accounts** lists the whole
+wallet. For a request with a transaction hash, **Copy hash** copies it, and on the official
+testnet **Copy explorer link** copies its explorer address to paste into a browser (Basecamp may
+not open links itself). A hash in a block is not proof the transfer took effect.
+
+**Private balances:** Assets shows when the private state was last synced successfully. Field
+syncs in the background while the wallet is open; **Refresh assets** syncs now. If it says
+**Sync failed** or **out of date**, the balance may be wrong; Field refuses private sends until the
+private state is current.
+
 **Save for later** keeps a reviewed request; **Requests** on the dashboard lists saved requests
 and app requests. **Cancel request** closes one durably; it is never sent afterwards.
 
