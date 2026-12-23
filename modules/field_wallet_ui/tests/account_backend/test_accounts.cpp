@@ -540,8 +540,8 @@ private slots:
         QCOMPARE(shown.value("artifactStatus").toString(), QString("artifact_match_immutable"));
         auto preview = shown.value("effectPreview").toObject();
         QCOMPARE(preview.value("instructionHex").toString(), QString("0a0b"));
-        QCOMPARE(preview.value("adapter").toString(), QString("testimonial_v1_reference"));
-        QCOMPARE(preview.value("decoded").toObject().value("text").toString(), QString("Great wallet"));
+        QVERIFY(preview.value("adapter").isNull());
+        QVERIFY(preview.value("decoded").isNull());
         // Any program: the raw bytes pass through generically; a decoded effect
         // only with an adapter, and a malformed preview is dropped, never guessed.
         const QString other(64, '7');
@@ -563,7 +563,7 @@ private slots:
         auto smuggled = raw;   // a decoded effect without an adapter is dropped
         smuggled.insert("decoded", QJsonObject{{"kind", "testimonial_publication"}, {"text", "x"}});
         smuggled.insert("decodeStatus", "decoded");
-        QVERIFY(!withPreview(smuggled).contains("effectPreview"));
+        QCOMPARE(withPreview(smuggled).value("effectPreview").toObject(), raw);
         auto badHex = raw;
         badHex.insert("instructionHex", "01ZZ");
         QVERIFY(!withPreview(badHex).contains("effectPreview"));
@@ -577,7 +577,7 @@ private slots:
         undecodable.insert("adapter", "testimonial_v1_reference");
         undecodable.insert("decodeStatus", "undecodable");
         preview = withPreview(undecodable).value("effectPreview").toObject();
-        QCOMPARE(preview.value("decodeStatus").toString(), QString("undecodable"));
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("no_adapter"));
         QVERIFY(preview.value("decoded").isNull());
         QCOMPARE(shown.value("executionAuthorized").toBool(true), false);
         QVERIFY(!shown.contains("registry"));
@@ -624,11 +624,8 @@ private slots:
         shown = QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
         QCOMPARE(shown.value("ok").toBool(), false);
         QVERIFY(!shown.contains("effectPreview"));
-        // Publication stays closed: reviews are refused without reaching the core.
-        backend.reviewAppTestimonial("7", program, QString(64, 'c'), publicId, "Great wallet", "", "1000");
-        const auto review = QJsonDocument::fromJson(backend.testimonialReviewJson().toUtf8()).object();
-        QCOMPARE(review.value("ok").toBool(true), false);
-        QCOMPARE(review.value("code").toString(), QString("official_core_actor_authorization_unavailable"));
+        // Program calls remain review-only.
+
     }
 
 

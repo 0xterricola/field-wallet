@@ -1,7 +1,7 @@
 """The embedded Testimonial ELF is the one the deployment record describes.
 
 Offline; nothing is rebuilt. Checks that
-- modules/field_wallet/src/testimonial_reference_bytes.inc decodes to the user
+- sdk/cpp/examples/testimonial-demo/reference/testimonial_reference_bytes.inc decodes to the user
   ELF named in programs/testimonial/deployments/lez-testnet-v1/manifest.json
   (SHA256 and size), and that splitting it in order gives the three on-chain
   segment hashes;
@@ -39,7 +39,7 @@ def b58hex(text):
 class TestimonialProvenanceTests(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((DEPLOY / "manifest.json").read_text())
-        inc = (ROOT / "modules/field_wallet/src/testimonial_reference_bytes.inc").read_text()
+        inc = (ROOT / "sdk/cpp/examples/testimonial-demo/reference/testimonial_reference_bytes.inc").read_text()
         self.elf = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", inc))
 
     def test_embedded_elf_is_the_recorded_user_elf(self):
@@ -79,7 +79,7 @@ class TestimonialProvenanceTests(unittest.TestCase):
                          self.manifest["source"]["upstream_revision"])
 
     def test_field_pins_the_same_deployment(self):
-        record = (ROOT / "modules/field_wallet/src/builtin_program_artifacts.h").read_text()
+        record = (ROOT / "sdk/cpp/examples/testimonial-demo/reference/builtin_program_artifacts.h").read_text()
         program = self.manifest["program"]
         hexes = re.findall(r'"([0-9a-f]{64})"', record)
         segments = [b58hex(s["account"]) for s in sorted(program["segments"], key=lambda s: s["index"])]
@@ -130,7 +130,7 @@ class TestimonialProvenanceTests(unittest.TestCase):
         self.assertIn(out["r0bf"]["sha256"] + "  field_testimonial.bin", log)
         self.assertTrue(log.rstrip().endswith("FINISH rc=0"))
         # The app pins exactly this receipt and these outputs.
-        pins = (ROOT / "modules/field_wallet/src/builtin_program_artifacts.h").read_text()
+        pins = (ROOT / "sdk/cpp/examples/testimonial-demo/reference/builtin_program_artifacts.h").read_text()
         record = pins[pins.index("kTestimonialV1RecordedRebuild{"):]
         record = record[:record.index("};")]
         for value in (sha((rdir / "receipt.json").read_bytes()), out["r0bf"]["sha256"],

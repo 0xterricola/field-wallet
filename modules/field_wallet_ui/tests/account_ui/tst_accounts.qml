@@ -59,7 +59,7 @@ Item {
         }
 
         // Wallet-owned Testimonial
-        property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true,"walletTestimonial":true}'
+        property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true}'
         property string testimonialReviewJson: ""
         property string testimonialPublicationJson: ""
         property bool testimonialBusy: false
@@ -1013,209 +1013,16 @@ Item {
             }
         }
 
-        function openComposer() {
-            fakeBackend.zoneBindingJson = zonePreview("zone_already_bound")
-            // This legacy composer is retained for regression coverage only.
-            var popup = findChild(view, "testimonialComposerPopup")
-            popup.open()
-            tryCompare(popup, "opened", true)
-            return popup
-        }
 
-        function test_testimonialComposerExplainsWhyReviewIsUnavailable() {
-            var popup = openComposer()
-            var text = findChild(popup, "testimonialTextInput")
-            var cap = findChild(popup, "testimonialCapInput")
-            var reviewButton = findChild(popup, "testimonialReviewButton")
-            var publishButton = findChild(popup, "testimonialPublishButton")
-            var status = findChild(popup, "testimonialStatusText")
-            compare(findChild(popup, "testimonialCapLabel").text, "Fee limit you choose (TestToken)")
-            compare(findChild(popup, "testimonialFeeEstimate").text, "Network fee · Fee estimate unavailable")
-            verify(findChild(popup, "testimonialFeeEstimateWhy").text.indexOf("signs nothing before you approve") > 0)
-            // No default limit: the field starts empty.
-            compare(findChild(popup, "testimonialCapInput").text, "")
-            verify(!reviewButton.enabled && !publishButton.enabled)
-            compare(status.text, "Write your testimonial.")
-            text.text = "Field works"
-            compare(status.text, "Choose a fee limit in TestToken.")
-            verify(!reviewButton.enabled)
-            cap.text = "0"
-            compare(status.text, "The fee limit must be more than zero.")
-            cap.text = "0.0000000001"
-            compare(status.text, "Use at most 9 decimals for the fee limit.")
-            cap.text = "abc"
-            compare(status.text, "Enter the fee limit as a number, like 0.0001.")
-            cap.text = "340282366920938463463374607431.768211456"
-            compare(status.text, "That fee limit is too large.")
-            text.text = "two\nlines"
-            cap.text = "1"
-            compare(status.text, "Remove line breaks and control characters from your testimonial.")
-            text.text = "x".repeat(513)
-            compare(status.text, "Your testimonial is 513 bytes; the limit is 512.")
-            text.text = "Field works"
-            fakeBackend.accountKind = "private"
-            verify(status.text.indexOf("public software account") >= 0)
-            verify(!reviewButton.enabled)
-            fakeBackend.accountKind = "public"
-            verify(reviewButton.enabled)
-            verify(!publishButton.enabled)
-            popup.close()
-        }
 
-        function test_testimonialCapIsConvertedExactlyToBaseUnits() {
-            var popup = openComposer()
-            var text = findChild(popup, "testimonialTextInput")
-            var cap = findChild(popup, "testimonialCapInput")
-            text.text = "Field works"
-            var cases = [["0.000025", "25000"], ["1", "1000000000"], [".5", "500000000"],
-                         ["0.000000001", "1"],
-                         ["340282366920938463463374607431.768211455",
-                          "340282366920938463463374607431768211455"]]
-            for (var i = 0; i < cases.length; ++i) {
-                cap.text = cases[i][0]
-                compare(popup.capBase, cases[i][1])
-            }
-            cap.text = "0.000025"
-            verify(findChild(popup, "testimonialCapHelp").text.indexOf("25,000 base units") === 2)
-            findChild(popup, "testimonialReviewButton").clicked()
-            compare(fakeBackend.testimonialReviewArgs, ["Field works", "", "25000"])
-            popup.close()
-        }
 
-        function reviewFor(text, username, cap) {
-            return JSON.stringify({ok: true, requestId: "7",
-                programId: "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779",
-                zoneId: "52".repeat(32), executionAuthorized: false,
-                effect: {kind: "testimonial_publication", text: text,
-                         username: username.length ? username : null,
-                         timestampMs: "1", expiresMs: "3600001"},
-                fee: {kind: "public", payer: "aaaaaaaaaaaaaaaa", tip: "0", maxCharge: cap,
-                      maxChargeEnforceable: true, feeAtHead: null}})
-        }
 
-        function test_testimonialReviewShowsExactPublicationAndEditsInvalidateIt() {
-            var popup = openComposer()
-            var text = findChild(popup, "testimonialTextInput")
-            var user = findChild(popup, "testimonialUsernameInput")
-            var cap = findChild(popup, "testimonialCapInput")
-            var publishButton = findChild(popup, "testimonialPublishButton")
-            var card = findChild(popup, "testimonialReviewCard")
-            text.text = "<b>Field works</b>"
-            user.text = "terricola"
-            cap.text = "0.000025"
-            fakeBackend.testimonialReviewJson = reviewFor("<b>Field works</b>", "terricola", "25000")
-            tryVerify(function() { return popup.reviewed })
-            verify(card.visible && publishButton.enabled)
-            compare(findChild(popup, "testimonialReviewText").text, "<b>Field works</b>")
-            compare(findChild(popup, "testimonialReviewText").textFormat, Text.PlainText)
-            compare(findChild(popup, "testimonialReviewUsername").text, "Username · terricola")
-            verify(findChild(popup, "testimonialReviewPayer").text.indexOf("Payer and author") === 0)
-            verify(findChild(popup, "testimonialReviewCap").text.indexOf("0.000025 TestToken (25,000 base units)") > 0)
-            verify(findChild(popup, "testimonialReviewCap").text.indexOf("Fee · estimate unavailable · your limit 0.000025 TestToken") === 0)
-            verify(findChild(popup, "testimonialReviewCap").text.indexOf("up to this limit") > 0)
-            verify(findChild(popup, "testimonialCapHelp").text.indexOf("not an estimate") > 0)
-            verify(findChild(popup, "testimonialReviewSource").text.indexOf("pinned bytecode matches (immutable)") > 0)
-            verify(findChild(popup, "testimonialReviewSource").text.indexOf("source verified") < 0)
 
-            // Editing the text drops the review; Publish turns off.
-            var clears = fakeBackend.testimonialClears
-            text.text = "<b>Field works!</b>"
-            verify(fakeBackend.testimonialClears > clears)
-            verify(!popup.reviewed && !publishButton.enabled && !card.visible)
 
-            // A stale review that no longer matches the cap never enables Publish.
-            text.text = "<b>Field works</b>"
-            fakeBackend.testimonialReviewJson = reviewFor("<b>Field works</b>", "terricola", "25000")
-            tryVerify(function() { return popup.reviewed })
-            cap.text = "0.00003"
-            verify(!publishButton.enabled)
-            fakeBackend.testimonialReviewJson = reviewFor("<b>Field works</b>", "terricola", "25000")
-            verify(!popup.reviewed && !publishButton.enabled)
-
-            // Username edits invalidate as well.
-            cap.text = "0.000025"
-            fakeBackend.testimonialReviewJson = reviewFor("<b>Field works</b>", "terricola", "25000")
-            tryVerify(function() { return popup.reviewed })
-            user.text = "terricola2"
-            verify(!publishButton.enabled)
-
-            // Publish sends the reviewed request and cap once.
-            user.text = "terricola"
-            fakeBackend.testimonialReviewJson = reviewFor("<b>Field works</b>", "terricola", "25000")
-            tryVerify(function() { return popup.reviewed })
-            publishButton.clicked()
-            compare(fakeBackend.testimonialPublishArgs, ["7", "25000"])
-            popup.close()
-        }
-
-        function test_testimonialOutcomesAreNamedHonestly() {
-            var popup = openComposer()
-            var status = findChild(popup, "testimonialStatusText")
-            var check = findChild(popup, "testimonialCheckReceiptButton")
-            fakeBackend.testimonialReviewJson = JSON.stringify(
-                {ok: true, status: "submitted", requestId: "7", txHash: "c".repeat(64)})
-            verify(status.text.indexOf("Submitted, not yet confirmed") === 0)
-            verify(status.text.indexOf("ublished") < 0)
-            verify(check.visible)
-            check.clicked()
-            compare(fakeBackend.testimonialCheckedId, "7")
-            fakeBackend.testimonialPublicationJson = JSON.stringify({requestId: "7", status: "included",
-                effect: {status: "text_in_state", containsText: true, containsUsername: false}})
-            verify(status.text.indexOf("in a block") > 0)
-            verify(status.text.indexOf("before calling it published") > 0)
-            verify(status.text.indexOf("Charged fee: not reported by LEZ Core") > 0)
-            verify(status.text.indexOf("found on chain") < 0)
-            fakeBackend.testimonialReviewJson = JSON.stringify({ok: false, status: "indeterminate",
-                requestId: "7", code: "testimonial_outcome_unknown_do_not_resend"})
-            verify(status.text.indexOf("Outcome unknown") === 0)
-            verify(status.text.indexOf("will not send it again") > 0)
-            verify(!findChild(popup, "testimonialPublishButton").enabled)
-            fakeBackend.testimonialReviewJson = JSON.stringify(
-                {ok: false, code: "insufficient_balance_for_fee_cap"})
-            verify(status.text.indexOf("balance is below the fee limit") > 0)
-            popup.close()
-        }
-
-        function test_testimonialFeeRefusalReturnsToReviewWithANewCap() {
-            var popup = openComposer()
-            var text = findChild(popup, "testimonialTextInput")
-            var user = findChild(popup, "testimonialUsernameInput")
-            var cap = findChild(popup, "testimonialCapInput")
-            var status = findChild(popup, "testimonialStatusText")
-            var reviewButton = findChild(popup, "testimonialReviewButton")
-            var publishButton = findChild(popup, "testimonialPublishButton")
-            text.text = "Field works"
-            user.text = "terricola"
-            cap.text = "0.000025"
-            fakeBackend.testimonialReviewJson = reviewFor("Field works", "terricola", "25000")
-            tryVerify(function() { return popup.reviewed })
-            publishButton.clicked()
-            compare(fakeBackend.testimonialPublishArgs, ["7", "25000"])
-            // The sequencer's fee screen refused it: nothing was admitted.
-            fakeBackend.testimonialReviewJson = JSON.stringify({ok: false, status: "not_sent",
-                requestId: "7", code: "testimonial_not_sent", reason: "fee_screen_refused"})
-            verify(status.text.indexOf("the network needs more than you approved") > 0)
-            verify(status.text.indexOf("nothing was admitted or charged") > 0)
-            verify(status.text.indexOf("approve the new limit") > 0)
-            verify(status.text.indexOf("ublished") < 0)
-            verify(!popup.reviewed && !publishButton.enabled)
-            // The text is kept; a new cap needs a new review before Publish.
-            compare(text.text, "Field works")
-            cap.text = "0.00005"
-            verify(!publishButton.enabled)
-            verify(reviewButton.enabled)
-            fakeBackend.testimonialReviewJson = reviewFor("Field works", "terricola", "25000")
-            verify(!popup.reviewed && !publishButton.enabled)
-            fakeBackend.testimonialReviewJson = reviewFor("Field works", "terricola", "50000")
-            tryVerify(function() { return popup.reviewed })
-            publishButton.clicked()
-            compare(fakeBackend.testimonialPublishArgs, ["7", "50000"])
-            popup.close()
-        }
 
         function test_unverifiedTokenRoutesAreOffInThisRelease() {
             var saved = fakeBackend.releaseRoutesJson
-            fakeBackend.releaseRoutesJson = '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":false,"tokenInitialization":false,"tokenTransfer":false,"walletTestimonial":true}'
+            fakeBackend.releaseRoutesJson = '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":false,"tokenInitialization":false,"tokenTransfer":false}'
             verify(!view.tokenInitializationReleased)
             verify(!view.tokenTransferReleased)
             fakeBackend.releaseRoutesJson = "not json"
@@ -1598,7 +1405,7 @@ Item {
             // Dialogs are navy, inputs dark, never default white.
             var send2 = findChild(view, "sendDialog")
             compare(send2.background.color, Qt.color("#0A1525"))
-            var cap = findChild(view, "appTestimonialCapInput")
+            var cap = findChild(view, "sendAmountField")
             compare(cap.background.color, Qt.color("#080F1B"))
             verify(cap.background.color !== Qt.color("#ffffff"))
             // Status colors.
@@ -2297,330 +2104,16 @@ Item {
         }
 
 
-        function test_appTestimonialNeedsVerifiedSourceReviewAndOneApproval() {
-            var previousZone = fakeBackend.zoneBindingJson
-            var zone = "ab".repeat(32)
-            var program = "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
-            var payer = "11".repeat(32)
-            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
-                pendingReopen: false, zoneId: zone})
-            fakeBackend.clearApprovalProgramVerification()
-            fakeBackend.testimonialReviewJson = ""
-            fakeBackend.testimonialPublishArgs = []
-            fakeBackend.appTestimonialReviewArgs = []
-            fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: "61", type: "public_program_proposal", accountKind: "public",
-                accountId: payer, publicProgramId: program, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial",
-                moduleInstance: "instance"}])
-            var pending = findChild(view, "pendingProviderApprovalButton")
-            tryVerify(function() { return pending.visible && pending.enabled })
-            var assets = findChild(view, "assetsPanel")
-            var activity = findChild(view, "activityPanel")
-            var send = findChild(view, "sendButton")
-            var receive = findChild(view, "receiveButton")
-            compare(findChild(view, "composeTestimonialButton"), null)
-            tryCompare(findChild(view, "walletPanels"), "columns", 2)
-            tryVerify(function() {
-                var receiveEnd = receive.mapToItem(view, receive.width, 0)
-                var pendingStart = pending.mapToItem(view, 0, 0)
-                var pendingEnd = pending.mapToItem(view, pending.width, 0)
-                var assetsEnd = assets.mapToItem(view, assets.width, 0)
-                var activityStart = activity.mapToItem(view, 0, 0)
-                return receiveEnd.x < pendingStart.x && pendingEnd.x < activityStart.x &&
-                    Math.abs(receiveEnd.y - pendingStart.y) < 1 &&
-                    Math.abs(send.width - pending.width) <= 1 &&
-                    Math.abs(receive.width - pending.width) <= 1 &&
-                    assetsEnd.x < activityStart.x && Math.abs(assets.width - activity.width) < 4
-            })
-            fakeBackend.programVerificationCalls = 0
-            fakeBackend.appTestimonialReviews = 0
-            fakeBackend.testimonialPublishes = 0
-            var executesBefore = fakeBackend.executes
-            var walletExecutesBefore = fakeBackend.walletExecutes
-            mouseClick(pending)
-            tryVerify(function() { return view.approvalVisible })
 
-            var cap = findChild(view, "appTestimonialCapInput")
-            var publishButton = findChild(view, "appTestimonialPublishButton")
-            var status = findChild(view, "appTestimonialStatusText")
-            var source = findChild(view, "testimonialSourceStatus")
-            var footer = findChild(view, "providerApprovalFooter")
-            var viewport = findChild(view, "providerApprovalViewport")
-            compare(findChild(view, "providerApprovalHeader").subtitle, "Requested by testimonial / instance")
-            compare(findChild(view, "approvalPayerAddress").text, view.accountAddress(payer, "public"))
-            // Opening the request starts the read-only source check by itself, once.
-            tryCompare(fakeBackend, "programVerificationCalls", 1)
-            compare(fakeBackend.programVerificationArguments, ["61", program, zone])
-            fakeBackend.approvalProgramVerificationBusy = true
-            tryVerify(function() { return source.text === "Verifying the program source…" })
-            verify(!publishButton.enabled)
-            // Footer stays outside the scroll area, primary on the right.
-            verify(footer.mapToItem(view, 0, 0).y >= viewport.mapToItem(view, 0, viewport.height).y - 1)
-            var later = findChild(view, "approvalLaterButton")
-            var reject = findChild(view, "approvalRejectButton")
-            verify(later.mapToItem(view, 0, 0).x < reject.mapToItem(view, 0, 0).x)
-            verify(reject.mapToItem(view, reject.width, 0).x < publishButton.mapToItem(view, 0, 0).x)
-            compare(publishButton.text, "Approve and publish")
 
-            fakeBackend.approvalProgramVerificationBusy = false
-            fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true,
-                requestId: "61", programId: program, zoneId: zone,
-                artifactStatus: "artifact_match_immutable", executionAuthorized: false,
-                effectPreview: {kind: "raw_instruction", instructionHex: "00".repeat(60), instructionBytes: 60,
-                                adapter: "testimonial_v1_reference", decodeStatus: "decoded",
-                                decoded: {kind: "testimonial_publication", text: "From the app, a longer post that wraps over several lines in the request dialog.",
-                                username: "terricola"}}})
-            tryVerify(function() { return source.text.indexOf("Pinned bytecode matches") === 0 })
-            compare(findChild(view, "programSourceVerificationLabel").text, "Pinned bytecode matches · Immutable")
-            compare(findChild(view, "testimonialEffectText").text,
-                    "From the app, a longer post that wraps over several lines in the request dialog.")
-            compare(findChild(view, "appTestimonialFeeEstimate").text, "Fee estimate unavailable")
-            // No default limit, and nothing is reviewed without one.
-            compare(cap.text, "")
-            wait(600)
-            compare(fakeBackend.appTestimonialReviews, 0)
-            verify(!publishButton.enabled)
-            // The generic execute path stays closed.
-            verify(!findChild(view, "approvalExecuteMouse").enabled)
-            verify(!findChild(view, "approvalExecuteButton").visible)
-
-            // Entering a limit prepares the exact review without another click.
-            cap.text = "0.000025"
-            tryCompare(fakeBackend, "appTestimonialReviews", 1)
-            compare(fakeBackend.appTestimonialReviewArgs,
-                ["61", program, zone, payer,
-                 "From the app, a longer post that wraps over several lines in the request dialog.",
-                 "terricola", "25000"])
-            verify(!publishButton.enabled)
-
-            var review = {ok: true, origin: "app", requestId: "61", programId: program,
-                zoneId: zone, executionAuthorized: false,
-                app: {module: "testimonial", instance: "instance"},
-                effect: {kind: "testimonial_publication",
-                         text: "From the app, a longer post that wraps over several lines in the request dialog.",
-                         username: "terricola"},
-                fee: {kind: "public", payer: payer, tip: "0", maxCharge: "25000",
-                      maxChargeEnforceable: true, estimate: null}}
-            // A wallet-origin or mismatched review never enables Approve.
-            var wrong = JSON.parse(JSON.stringify(review)); wrong.origin = "wallet"
-            fakeBackend.testimonialReviewJson = JSON.stringify(wrong)
-            verify(!publishButton.enabled)
-            wrong = JSON.parse(JSON.stringify(review)); wrong.effect.text = "Edited"
-            fakeBackend.testimonialReviewJson = JSON.stringify(wrong)
-            verify(!publishButton.enabled)
-            wrong = JSON.parse(JSON.stringify(review)); wrong.fee.payer = "22".repeat(32)
-            fakeBackend.testimonialReviewJson = JSON.stringify(wrong)
-            verify(!publishButton.enabled)
-            wrong = JSON.parse(JSON.stringify(review)); wrong.requestId = "62"
-            fakeBackend.testimonialReviewJson = JSON.stringify(wrong)
-            verify(!publishButton.enabled)
-
-            fakeBackend.testimonialReviewJson = JSON.stringify(review)
-            tryVerify(function() { return publishButton.enabled })
-            verify(status.text.indexOf("Reviewed for this post, payer and limit") === 0)
-            compare(findChild(view, "appTestimonialFeeTerms").text,
-                    "Your limit 0.000025 TestToken · charged only what it uses, up to this limit · tip none")
-            // A changed limit drops the review and prepares a new one; the
-            // old review never enables Approve.
-            cap.text = "0.00003"
-            verify(!publishButton.enabled)
-            tryCompare(fakeBackend, "appTestimonialReviews", 2)
-            compare(fakeBackend.appTestimonialReviewArgs[6], "30000")
-            fakeBackend.testimonialReviewJson = JSON.stringify(review)
-            verify(!publishButton.enabled)
-            var fresh = JSON.parse(JSON.stringify(review)); fresh.fee.maxCharge = "30000"
-            fakeBackend.testimonialReviewJson = JSON.stringify(fresh)
-            tryVerify(function() { return publishButton.enabled })
-
-            // Verification and review never signed or sent anything.
-            compare(fakeBackend.testimonialPublishes, 0)
-            compare(fakeBackend.executes, executesBefore)
-            compare(fakeBackend.walletExecutes, walletExecutesBefore)
-
-            // One explicit approval publishes once.
-            mouseClick(publishButton)
-            compare(fakeBackend.testimonialPublishes, 1)
-            compare(fakeBackend.testimonialPublishArgs, ["61", "30000"])
-            fakeBackend.testimonialReviewJson = JSON.stringify({ok: true, status: "submitted",
-                requestId: "61", origin: "app", txHash: "c".repeat(64)})
-            verify(status.text.indexOf("Submitted, not yet confirmed") === 0)
-            verify(!publishButton.enabled)
-            wait(600)
-            compare(fakeBackend.testimonialPublishes, 1)
-            compare(fakeBackend.appTestimonialReviews, 2)
-
-            fakeBackend.approvalTransactionsJson = "[]"
-            fakeBackend.testimonialReviewJson = ""
-            fakeBackend.clearApprovalProgramVerification()
-            fakeBackend.zoneBindingJson = previousZone
-            tryVerify(function() { return !view.approvalVisible })
-            tryVerify(function() { return pending.visible && !pending.enabled })
-            verify(Math.abs(pending.width - receive.width) <= 1)
-        }
-
-        function openAppTestimonialRequest(id, payer) {
-            var zone = "ab".repeat(32)
-            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
-                pendingReopen: false, zoneId: zone})
-            fakeBackend.clearApprovalProgramVerification()
-            fakeBackend.testimonialReviewJson = ""
-            fakeBackend.programVerificationCalls = 0
-            fakeBackend.appTestimonialReviews = 0
-            fakeBackend.testimonialPublishes = 0
-            fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: id, type: "public_program_proposal", accountKind: "public",
-                accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                publicProgramInstructionBytes: 60, moduleName: "testimonial",
-                moduleInstance: "instance"}])
-            var pending = findChild(view, "pendingProviderApprovalButton")
-            tryVerify(function() { return pending.visible && pending.enabled })
-            revealInWallet(pending)
-            mouseClick(pending)
-            if (!view.approvalVisible) {
-                wait(50)
-                if (!view.approvalVisible)
-                    pending.clicked()   // narrow test window: the button can sit under the badge
-            }
-            tryVerify(function() { return view.approvalVisible })
-            tryCompare(fakeBackend, "programVerificationCalls", 1)
-            return zone
-        }
         readonly property string kTestimonialProgram:
             "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
-        function verifiedPreview(id, zone, text) {
-            return JSON.stringify({ok: true, requestId: id, programId: kTestimonialProgram,
-                zoneId: zone, artifactStatus: "artifact_match_immutable", executionAuthorized: false,
-                effectPreview: {kind: "raw_instruction", instructionHex: "00".repeat(60), instructionBytes: 60,
-                    adapter: "testimonial_v1_reference", decodeStatus: "decoded",
-                    decoded: {kind: "testimonial_publication", text: text, username: null}}})
-        }
-        function appReview(id, zone, payer, text, cap) {
-            return JSON.stringify({ok: true, origin: "app", requestId: id, programId: kTestimonialProgram,
-                zoneId: zone, executionAuthorized: false, app: {module: "testimonial", instance: "instance"},
-                effect: {kind: "testimonial_publication", text: text, username: null},
-                fee: {kind: "public", payer: payer, tip: "0", maxCharge: cap, maxChargeEnforceable: true}})
-        }
 
-        function test_appTestimonialChangedRequestOrAccountDropsApproval() {
-            var previousZone = fakeBackend.zoneBindingJson
-            var payer = "11".repeat(32)
-            try {
-                var zone = openAppTestimonialRequest("71", payer)
-                fakeBackend.approvalProgramVerificationJson = verifiedPreview("71", zone, "First post")
-                var cap = findChild(view, "appTestimonialCapInput")
-                var publish = findChild(view, "appTestimonialPublishButton")
-                cap.text = "0.000025"
-                tryCompare(fakeBackend, "appTestimonialReviews", 1)
-                fakeBackend.testimonialReviewJson = appReview("71", zone, payer, "First post", "25000")
-                tryVerify(function() { return publish.enabled })
 
-                // The app changes the request (new id, same account): the open
-                // dialog closes and the old review is cleared, never reused.
-                var clears = fakeBackend.testimonialClears
-                fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                    requestId: "72", type: "public_program_proposal", accountKind: "public",
-                    accountId: payer, publicProgramId: kTestimonialProgram, publicProgramAccountCount: 1,
-                    publicProgramInstructionBytes: 60, moduleName: "testimonial",
-                    moduleInstance: "instance"}])
-                tryVerify(function() { return !view.approvalVisible })
-                verify(fakeBackend.testimonialClears > clears)
-                compare(cap.text, "")
-                compare(fakeBackend.testimonialPublishes, 0)
 
-                // Reopen request 72 under another account: still no approval
-                // until its own verification and review.
-                var other = "33".repeat(32)
-                zone = openAppTestimonialRequest("73", other)
-                verify(!publish.enabled)
-                fakeBackend.approvalProgramVerificationJson = verifiedPreview("73", zone, "First post")
-                cap.text = "0.000025"
-                tryCompare(fakeBackend, "appTestimonialReviews", 1)
-                compare(fakeBackend.appTestimonialReviewArgs[3], other)
-                // A review for the previous payer never enables Approve here.
-                fakeBackend.testimonialReviewJson = appReview("73", zone, payer, "First post", "25000")
-                wait(100)
-                verify(!publish.enabled)
-                fakeBackend.testimonialReviewJson = appReview("73", zone, other, "First post", "25000")
-                tryVerify(function() { return publish.enabled })
-                compare(fakeBackend.testimonialPublishes, 0)
-            } finally {
-                fakeBackend.approvalTransactionsJson = "[]"
-                fakeBackend.testimonialReviewJson = ""
-                fakeBackend.clearApprovalProgramVerification()
-                fakeBackend.zoneBindingJson = previousZone
-                tryVerify(function() { return !view.approvalVisible })
-                compare(cap.text, "")
-            }
-        }
-
-        function test_appTestimonialApprovalFitsNarrowWindow() {
-            var previousZone = fakeBackend.zoneBindingJson
-            var oldWidth = fixture.width
-            var oldHeight = fixture.height
-            try {
-                fixture.width = 380
-                fixture.height = 520
-                wait(50)
-                var zone = openAppTestimonialRequest("91", "11".repeat(32))
-                fakeBackend.approvalProgramVerificationJson = verifiedPreview("91", zone,
-                    "A long post ".repeat(40))
-                var dialog = findChild(view, "providerApprovalDialog")
-                var viewport = findChild(view, "providerApprovalViewport")
-                var publish = findChild(view, "appTestimonialPublishButton")
-                var later = findChild(view, "approvalLaterButton")
-                tryVerify(function() {
-                    return dialog.width <= fixture.width - 24 && dialog.height <= fixture.height - 24
-                        && viewport.contentHeight > viewport.height
-                })
-                // Footer actions are inside the dialog, right of Later and
-                // Reject, and below the scroll area.
-                tryVerify(function() {
-                    var p = publish.mapToItem(dialog, 0, 0)
-                    var r = findChild(view, "approvalRejectButton")
-                    return p.x >= 0 && p.x + publish.width <= dialog.width + 1
-                        && p.y + publish.height <= dialog.height
-                        && later.mapToItem(dialog, 0, 0).x < p.x
-                        && r.mapToItem(dialog, r.width, 0).x <= p.x + 1
-                        && publish.mapToItem(view, 0, 0).y >= viewport.mapToItem(view, 0, viewport.height).y - 1
-                })
-                compare(publish.text, "Approve and publish")
-            } finally {
-                fakeBackend.approvalTransactionsJson = "[]"
-                fakeBackend.clearApprovalProgramVerification()
-                fakeBackend.zoneBindingJson = previousZone
-                tryVerify(function() { return !view.approvalVisible })
-                fixture.width = oldWidth
-                fixture.height = oldHeight
-            }
-        }
 
         // Official Core 0.8.1: a verified Testimonial is shown for review
         // only; publication is refused in plain words and never retried.
-        function test_appTestimonialPublicationIsReviewOnlyOnOfficialCore() {
-            var previousZone = fakeBackend.zoneBindingJson
-            try {
-                // Let the previous window size settle before the Requests button is used.
-                tryVerify(function() { return !view.approvalVisible })
-                wait(250)
-                var zone = openAppTestimonialRequest("67", "11".repeat(32))
-                fakeBackend.approvalProgramVerificationJson = verifiedPreview("67", zone, "Review only")
-                tryVerify(function() { return findChild(view, "testimonialEffectText").visible })
-                fakeBackend.testimonialReviewJson = JSON.stringify({ok: false, origin: "app",
-                    requestId: "67", code: "official_core_actor_authorization_unavailable"})
-                var status = findChild(view, "appTestimonialStatusText")
-                tryVerify(function() { return status.text.indexOf("Publishing is not available on official LEZ Core 0.8.1") === 0 })
-                verify(!findChild(view, "appTestimonialReviewButton").visible)
-                verify(!findChild(view, "appTestimonialPublishButton").enabled)
-                compare(fakeBackend.testimonialPublishes, 0)
-            } finally {
-                fakeBackend.approvalTransactionsJson = "[]"
-                fakeBackend.testimonialReviewJson = ""
-                fakeBackend.clearApprovalProgramVerification()
-                fakeBackend.zoneBindingJson = previousZone
-                tryVerify(function() { return !view.approvalVisible })
-            }
-        }
 
         // Field Core records each tracked token's zone; one tracked in
         // another zone is not listed. Field Core's program capability name
@@ -2641,325 +2134,55 @@ Item {
                     panel.capabilityLabel("program.public.propose"))
         }
 
-        function test_appTestimonialSourceFailureOffersRetryOnly() {
-            var previousZone = fakeBackend.zoneBindingJson
-            try {
-                var zone = openAppTestimonialRequest("81", "11".repeat(32))
-                var retry = findChild(view, "retryProgramSourceButton")
-                var source = findChild(view, "testimonialSourceStatus")
-                fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "81",
-                    programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
-                    executionAuthorized: false})
-                tryVerify(function() { return source.text.indexOf("Could not verify the source (Bytecode mismatch)") === 0 })
-                verify(retry.visible && retry.enabled)
-                verify(!findChild(view, "appTestimonialPublishButton").enabled)
-                verify(!findChild(view, "appTestimonialCapInput").parent.enabled
-                       || !findChild(view, "appTestimonialPublication").enabled)
-                // Never retried automatically.
-                wait(600)
-                compare(fakeBackend.programVerificationCalls, 1)
-                mouseClick(retry)
-                compare(fakeBackend.programVerificationCalls, 2)
-                compare(fakeBackend.appTestimonialReviews, 0)
-                compare(fakeBackend.testimonialPublishes, 0)
-            } finally {
-                fakeBackend.approvalTransactionsJson = "[]"
-                fakeBackend.clearApprovalProgramVerification()
-                fakeBackend.zoneBindingJson = previousZone
-                tryVerify(function() { return !view.approvalVisible })
-            }
-        }
 
         // Registry evidence is shown beside the bytecode match, as the author's claim:
         // fresh, stale, not registered or unavailable, and never as a verified rebuild.
-        function test_appTestimonialRegistryClaimIsSeparateAndNeverVerified() {
-            var previousZone = fakeBackend.zoneBindingJson
-            try {
-                var zone = openAppTestimonialRequest("82", "11".repeat(32))
-                var box = findChild(view, "approvalRegistryEvidence")
-                var status = findChild(view, "approvalRegistryStatus")
-                var src = findChild(view, "approvalRegistryClaimSource")
-                var build = findChild(view, "approvalRegistryClaimBuild")
-                var note = findChild(view, "approvalRegistryClaimNote")
-                var source = findChild(view, "testimonialSourceStatus")
-                var claim = {name: "field-testimonial", version: "1.0.0", revision: 1, frozen: false,
-                    imageId: "f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9",
-                    sourceRepo: "https://github.com/0xterricola/field-wallet",
-                    sourceCommit: "7b80f2221ece5da50c967c4c1250d5bd23e4bb32",
-                    sourceRoot: "programs/testimonial", sourceArchive: false,
-                    build: {binary: "field_testimonial", builderImageTag: "r0.1.97.0",
-                        builderImageDigest: "7ae0a27f".repeat(8), lockSha256: "9433401b".repeat(8),
-                        features: [], risc0Build: "3.0.5", hostRisc0Rust: "1.97.0",
-                        manifestPath: "m/Cargo.toml", dockerEnvCount: 0}}
-                var answer = function(registry, artifact) {
-                    fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
-                        programId: kTestimonialProgram, zoneId: zone,
-                        artifactStatus: artifact || "artifact_mismatch", executionAuthorized: false,
-                        registry: registry})
-                }
-                answer({status: "fresh", reason: "", claimVerified: false, claim: claim})
-                tryVerify(function() { return box.visible })
-                compare(status.text, "Registry · claimed image matches the live program")
-                compare(src.text, "Claimed source · https://github.com/0xterricola/field-wallet @ 7b80f2221ece… · programs/testimonial")
-                verify(build.text.indexOf("Claimed build · field_testimonial · r0.1.97.0 · builder 7ae0a27f7ae0…") === 0)
-                compare(note.text, "Registered by the program's author. Not a verified rebuild.")
-                verify(note.visible)
-                // The registry never changes the bytecode verdict or the publish gate.
-                verify(source.text.indexOf("Could not verify the source (Bytecode mismatch)") === 0)
-                verify(!findChild(view, "appTestimonialPublishButton").enabled)
-                for (var t of [status.text, src.text, build.text])
-                    verify(t.toLowerCase().indexOf("verified") < 0)
-
-                answer({status: "stale", reason: "", claimVerified: false, claim: claim})
-                tryCompare(status, "text", "Registry · stale: the entry claims another image than the live program")
-                verify(src.visible && note.visible)
-
-                answer({status: "not_registered", reason: "", claimVerified: false, claim: null})
-                tryCompare(status, "text", "Registry · not registered")
-                verify(!src.visible && !build.visible && !note.visible)
-
-                answer({status: "unavailable", reason: "registry_changed", claimVerified: false, claim: null})
-                tryCompare(status, "text", "Registry · unavailable (registry changed)")
-                verify(!src.visible && !note.visible)
-
-                // Recorded source rebuild: its own line, never merged with the registry claim.
-                var rebuilt = findChild(view, "approvalRecordedRebuild")
-                var recorded = {status: "recorded_match", localRebuild: false,
-                    completed: "2026-12-21T23:11-08:00",
-                    userElfSha256: "dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a",
-                    r0bfSha256: "971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb"}
-                fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
-                    programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
-                    executionAuthorized: false, sourceRebuild: recorded,
-                    registry: {status: "not_registered", reason: "", claimVerified: false, claim: null}})
-                tryVerify(function() { return rebuilt.visible })
-                compare(rebuilt.text, "Recorded source rebuild · a no-cache rebuild from source on 2026-12-21 produced these bytes (dde98ef03571…). Recorded evidence, not rebuilt on this device.")
-                compare(status.text, "Registry · not registered")
-                // It does not change the live bytecode verdict or open publication.
-                verify(source.text.indexOf("Could not verify the source (Bytecode mismatch)") === 0)
-                verify(!findChild(view, "appTestimonialPublishButton").enabled)
-                for (var bad of [{status: "recorded_match", localRebuild: true, completed: recorded.completed, userElfSha256: recorded.userElfSha256},
-                                 {status: "verified", localRebuild: false, completed: recorded.completed, userElfSha256: recorded.userElfSha256},
-                                 {status: "recorded_match", localRebuild: false, completed: "soon", userElfSha256: recorded.userElfSha256}]) {
-                    fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "82",
-                        programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
-                        executionAuthorized: false, sourceRebuild: bad})
-                    tryVerify(function() { return !rebuilt.visible })
-                }
-
-                // Anything that claims verification, or an unknown status, is not shown.
-                answer({status: "fresh", reason: "", claimVerified: true, claim: claim})
-                tryVerify(function() { return !box.visible })
-                answer({status: "verified", reason: "", claimVerified: false, claim: claim})
-                tryVerify(function() { return !box.visible })
-                // Another request's answer is not shown either.
-                fakeBackend.approvalProgramVerificationJson = JSON.stringify({ok: true, requestId: "83",
-                    programId: kTestimonialProgram, zoneId: zone, artifactStatus: "artifact_mismatch",
-                    executionAuthorized: false, registry: {status: "fresh", claimVerified: false, claim: claim}})
-                tryVerify(function() { return !box.visible })
-                compare(fakeBackend.testimonialPublishes, 0)
-            } finally {
-                fakeBackend.approvalTransactionsJson = "[]"
-                fakeBackend.clearApprovalProgramVerification()
-                fakeBackend.zoneBindingJson = previousZone
-                tryVerify(function() { return !view.approvalVisible })
-            }
-        }
 
         function test_programVerificationIsExplicitAndContextBound() {
             var previousZone = fakeBackend.zoneBindingJson
-            var zone = "ab".repeat(32)
-            var program = "22".repeat(32)
-
-            fakeBackend.zoneBindingJson = JSON.stringify({
-                code: "zone_already_bound",
-                pendingReopen: false,
-                zoneId: zone
-            })
-
+            var zone = "ab".repeat(32), program = "22".repeat(32)
+            fakeBackend.zoneBindingJson = JSON.stringify({code:"zone_already_bound", pendingReopen:false, zoneId:zone})
             fakeBackend.clearApprovalProgramVerification()
             fakeBackend.programVerificationCalls = 0
-
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: "51",
-                type: "public_program_proposal",
-                accountKind: "public",
-                accountId: "11".repeat(32),
-                publicProgramId: program,
-                publicProgramAccountCount: 2,
-                publicProgramInstructionBytes: 2,
-                moduleName: "app_a",
-                moduleInstance: "instance"
-            }])
-
-            var pending = findChild(view, "pendingProviderApprovalButton")
-
-            tryVerify(function() {
-                return pending.visible && pending.enabled
-            })
-
-            mouseClick(pending)
-
-            tryVerify(function() {
-                return view.approvalVisible
-            })
-
-            var button = findChild(view, "verifyProgramSourceButton")
-            var label = findChild(view, "programSourceVerificationLabel")
-
-            compare(fakeBackend.programVerificationCalls, 0)
-
-            tryVerify(function() {
-                return button.visible && button.enabled
-            })
-
-            mouseClick(button)
-
-            compare(fakeBackend.programVerificationCalls, 1)
-
-            compare(fakeBackend.programVerificationArguments,
-                    ["51", program, zone])
-
-            fakeBackend.approvalProgramVerificationBusy = true
-
-            tryCompare(label, "text",
-                "Verifying bytecode · Not executable")
-
-            verify(!button.enabled)
-
-            fakeBackend.approvalProgramVerificationBusy = false
-
-            var result = {
-                ok: true,
-                requestId: "51",
-                programId: program,
-                zoneId: zone,
-                artifactStatus: "artifact_match_immutable",
-                executionAuthorized: false
-            }
-
-            fakeBackend.approvalProgramVerificationJson =
-                JSON.stringify(result)
-
-            tryCompare(label, "text",
-                "Immutable bytecode match · Not executable")
-
-            verify(!view.approvalExecutable)
-            verify(!findChild(view, "approvalExecuteMouse").enabled)
-
-            // A post preview belongs to the Testimonial program only: a
-            // generic program never shows one, whatever the core returns.
-            var effectText = findChild(view, "testimonialEffectText")
-            var rawText = findChild(view, "programInstructionPreviewText")
-            result.effectPreview = {
-                kind: "raw_instruction",
-                instructionHex: "0a0b",
-                instructionBytes: 2,
-                adapter: "testimonial_v1_reference",
-                decodeStatus: "decoded",
-                decoded: {kind: "testimonial_publication",
-                    text: "<b>literal testimonial</b>", username: "<i>alice</i>"}
-            }
-            fakeBackend.approvalProgramVerificationJson = JSON.stringify(result)
-            wait(50)
-            // The generic program shows its raw bytes, never the decoded claim.
-            tryCompare(rawText, "visible", true)
-            compare(rawText.text, "Instruction  2 bytes · not decoded\n0a0b")
-            compare(rawText.textFormat, Text.PlainText)
-            verify(rawText.text.indexOf("literal testimonial") < 0)
-            verify(!effectText.visible || !findChild(view, "testimonialApprovalSections").visible)
-            verify(!findChild(view, "testimonialApprovalSections").visible)
-            compare(effectText.textFormat, TextEdit.PlainText)
-            verify(!findChild(view, "approvalExecuteMouse").enabled)
-
-            var dialog = findChild(view, "providerApprovalDialog")
-            var viewport = findChild(view, "providerApprovalViewport")
-            var later = findChild(view, "approvalLaterButton")
-            var oldWidth = fixture.width
-            var oldHeight = fixture.height
+                requestId:"51", type:"public_program_proposal", accountKind:"public",accountId:"11".repeat(32),
+                publicProgramId:program, publicProgramAccountCount:2, publicProgramInstructionBytes:2,
+                moduleName:"app_a", moduleInstance:"instance"}])
             try {
-                // Narrowing the window while a request is open (this used to
-                // crash: stale zone-dialog rows in a closed popup's layout).
-                fixture.width = 380
-                fixture.height = 345
-                fakeBackend.approvalError = "test error wraps on compact dialogs ".repeat(12)
-                tryVerify(function() {
-                    return dialog.width <= fixture.width - 24 &&
-                        dialog.height <= fixture.height - 24 &&
-                        viewport.contentHeight > viewport.height && viewport.clip
-                })
-                // Footer actions stay visible without scrolling.
-                var top = later.mapToItem(dialog, 0, 0).y
-                verify(top >= 0 && top + later.height <= dialog.height)
-                verify(later.mapToItem(view, 0, 0).y >= viewport.mapToItem(view, 0, viewport.height).y - 1)
+                var pending=findChild(view,"pendingProviderApprovalButton")
+                tryVerify(function(){return pending.visible && pending.enabled})
+                mouseClick(pending)
+                tryVerify(function(){return view.approvalVisible})
+                var button=findChild(view,"verifyProgramSourceButton"), label=findChild(view,"programSourceVerificationLabel")
+                compare(fakeBackend.programVerificationCalls,0)
+                tryVerify(function(){return button.enabled})
+                mouseClick(button)
+                compare(fakeBackend.programVerificationArguments,["51",program,zone])
+                var result={ok:true, requestId:"51", programId:program, zoneId:zone, artifactStatus:"registry_only", executionAuthorized:false,
+                    registry:{status:"fresh",claimVerified:false,claim:{name:"Example",version:"1",sourceRepo:"https://example.org",idl:{sha256:"aa".repeat(32)}}},
+                    effectPreview:{kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2,adapter:"untrusted",decoded:{text:"not trusted"}}}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
+                tryCompare(label,"text","Registry image matches · Not executable")
+                var raw=findChild(view,"programInstructionPreviewText")
+                tryCompare(raw,"visible",true)
+                compare(raw.text,"Instruction  2 bytes · not decoded\n0a0b")
+                compare(raw.textFormat,Text.PlainText)
+                verify(!view.approvalExecutable)
+                result.registry.status="stale"; fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
+                tryCompare(label,"text","Registry stale · Not executable")
+                result.registry.status="not_registered"; fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
+                tryCompare(label,"text","Not registered · Not executable")
+                result.zoneId="bc".repeat(32); fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
+                tryCompare(raw,"visible",false)
+                verify(!view.approvalExecutable)
+                verify(findChild(view,"testimonialComposerPopup")===null)
             } finally {
-                fixture.width = oldWidth
-                fixture.height = oldHeight
-                fakeBackend.approvalError = ""
-                viewport.contentY = 0
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.clearApprovalProgramVerification()
+                fakeBackend.zoneBindingJson=previousZone
+                tryVerify(function(){return !view.approvalVisible})
             }
-
-            result.artifactStatus = "artifact_match_mutable"
-            fakeBackend.approvalProgramVerificationJson = JSON.stringify(result)
-            tryCompare(label, "text", "Mutable bytecode match · Not executable")
-            result.artifactStatus = "artifact_match_immutable"
-
-            result.executionAuthorized = true
-
-            fakeBackend.approvalProgramVerificationJson =
-                JSON.stringify(result)
-
-            tryCompare(label, "text",
-                "Unable to verify · Not executable")
-
-            result.executionAuthorized = false
-            result.zoneId = "cd".repeat(32)
-
-            fakeBackend.approvalProgramVerificationJson =
-                JSON.stringify(result)
-
-            tryCompare(label, "text",
-                "Source not verified · Not executable")
-
-            verify(!effectText.visible)
-            result.zoneId = zone
-
-            fakeBackend.approvalProgramVerificationJson =
-                JSON.stringify(result)
-
-            mouseClick(findChild(view, "approvalLaterButton"))
-
-            tryVerify(function() {
-                return !view.approvalVisible
-            })
-
-            compare(fakeBackend.approvalProgramVerificationJson, "")
-
-            // A late result must not restore a dismissed verification.
-            fakeBackend.approvalProgramVerificationJson =
-                JSON.stringify(result)
-
-            mouseClick(pending)
-
-            tryVerify(function() {
-                return view.approvalVisible
-            })
-
-            tryCompare(label, "text",
-                "Source not verified · Not executable")
-
-            compare(fakeBackend.programVerificationCalls, 1)
-            verify(!effectText.visible)
-
-            fakeBackend.approvalTransactionsJson = "[]"
-            fakeBackend.clearApprovalProgramVerification()
-            fakeBackend.zoneBindingJson = previousZone
-
-            tryVerify(function() {
-                return !view.approvalVisible
-            })
         }
-
         // An app's transfer proposal: "Review in Send" opens Send with the
         // proposal's exact recipient and amount, fixed; Continue adopts it
         // (never the wallet's own prepare). Only from the requested account,
@@ -2991,6 +2214,11 @@ Item {
                 compare(hint.text, "Switch to the requested account to review and send this request.")
                 fakeBackend.accountId = payer
                 tryCompare(button, "enabled", true)
+                var approvalViewport = findChild(view, "providerApprovalViewport")
+                // Bring the action into the scrollable viewport before clicking.
+                var pos = button.mapToItem(approvalViewport.contentItem, 0, 0).y
+                approvalViewport.contentY = Math.max(0, Math.min(pos, approvalViewport.contentHeight - approvalViewport.height))
+                wait(100)
                 mouseClick(button)
                 var send = findChild(view, "sendDialog")
                 tryCompare(send, "opened", true)

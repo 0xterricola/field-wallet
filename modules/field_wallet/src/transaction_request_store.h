@@ -5,7 +5,6 @@
 #include "provider_validation.h"
 
 #include "provider_permissions.h"
-#include "builtin_program_artifacts.h"
 #include "program_call_review.h"
 #include "private_recipient_keys.h"
 

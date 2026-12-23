@@ -8,7 +8,6 @@
 
 #include "generic_execution_gate.h"
 #include "private_inbox.h"
-#include "testimonial_effect.h"
 #include "token_effect_preview.h"
 
 #include <QCryptographicHash>
@@ -159,12 +158,3 @@ LOGOS_TEST(token_transfer_effect_preview_names_asset_amount_recipient_and_progra
 // LP-0021 asks that testimonials identify the submission. Every record
 // carries SHA-256("LP-0021:github.com/0xterricola/field-wallet"); the
 // deployed program is not changed.
-LOGOS_TEST(testimonial_submission_identifier_is_the_documented_digest)
-{
-    const QByteArray digest = QCryptographicHash::hash(
-        QByteArrayLiteral("LP-0021:github.com/0xterricola/field-wallet"), QCryptographicHash::Sha256);
-    LOGOS_ASSERT_EQ(static_cast<std::size_t>(digest.size()), testimonial_effect_detail::submission_id.size());
-    for (std::size_t i = 0; i < testimonial_effect_detail::submission_id.size(); ++i)
-        LOGOS_ASSERT_EQ(static_cast<int>(static_cast<unsigned char>(digest[static_cast<int>(i)])),
-                        static_cast<int>(testimonial_effect_detail::submission_id[i]));
-}

@@ -135,10 +135,6 @@ class FieldWalletBackend
     PROP(QString approvalFeeReviewJson READONLY)
     PROP(QString approvalProgramVerificationJson READONLY)
     PROP(bool approvalProgramVerificationBusy READONLY)
-    PROP(QString testimonialReviewJson READONLY)
-    PROP(QString testimonialPublicationJson READONLY)
-    PROP(bool testimonialBusy READONLY)
-    PROP(bool testimonialCheckBusy READONLY)
 
     // Fungible tokens (read-only). tokenDiscoveryJson is the latest
     // discovery: {"state":"checking"|"ready"|"unable_to_verify", ...}.
@@ -211,11 +207,6 @@ class FieldWalletBackend
     SLOT(void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits))
     SLOT(void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId))
     SLOT(void clearApprovalProgramVerification())
-    SLOT(void reviewWalletTestimonial(QString text, QString username, QString maxFee))
-    SLOT(void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer, QString text, QString username, QString maxFee))
-    SLOT(void publishTestimonial(QString requestId, QString maxFee))
-    SLOT(void checkTestimonialPublication(QString requestId))
-    SLOT(void clearTestimonialReview())
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

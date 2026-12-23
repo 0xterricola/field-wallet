@@ -1,7 +1,6 @@
 // Source-tree conformance: the Testimonial reference app owns its encoder
-// (examples/testimonial-demo/src/testimonial_encoding.hpp); Field ships an
-// independent reference decoder as an evidence adapter
-// (modules/field_wallet/src/program_review_adapters.h). The two must agree,
+// (examples/testimonial-demo/src/testimonial_encoding.hpp); the reference app keeps a
+// test-only independent historic decoder in its reference directory. The two must agree,
 // and Field's review must still show the exact bytes. Not an SDK dependency.
 
 #include "../examples/testimonial-demo/src/testimonial_encoding.hpp"

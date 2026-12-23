@@ -7,7 +7,7 @@
 // and the exact instruction bytes the app encoded. Field binds the request to
 // the app, wallet, approved account and verified zone, persists it durably,
 // and shows the user the exact bytes, plus any decoding an evidence adapter
-// provides (program_review_adapters.h). Field never rewrites the instruction.
+// provides (program_instruction_preview.h). Field never rewrites the instruction.
 //
 // This is not an execution route. Official lez_core 0.8.1 cannot safely
 // authorize a signer-gated public program call (its generic adapter drops

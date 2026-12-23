@@ -2,7 +2,7 @@
 // decoder and the read-only lookup. Offline: every chain answer here is a fixture.
 #include <logos_test.h>
 
-#include "builtin_program_reference.h"
+#include "program_registry_evidence.h"
 
 #include <map>
 #include <string>
@@ -160,7 +160,7 @@ struct Content {
 
 struct Fields {
     std::uint8_t schema = 1, kind = 0, flags = 2;
-    std::string program = std::string(field::kTestimonialTestnetV1.program);
+    std::string program = std::string("7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779");
     std::string author = std::string(64, '0');
     std::string name = "field-testimonial", version = "1.0.0", label = "Field",
         description = "Field Testimonial guest";
@@ -178,7 +178,7 @@ struct Fields {
     std::vector<std::string> features;
     std::string lock = "9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986";
     std::vector<std::pair<std::string, std::string>> env;
-    std::string image = std::string(field::kTestimonialTestnetV1.image);
+    std::string image = std::string("f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9");
     std::uint64_t registered = 1766390400000ull, updated = 1766390400000ull;
     std::uint32_t revision = 1;
 };
@@ -220,8 +220,8 @@ field::RegistryDecodeError errorOf(Fields f) { return decodeError(encode(f)); }
 // --- chain fixtures ---------------------------------------------------------
 
 const auto& kPin = field::kLezProgramRegistryTestnet;
-const std::string kProgram(field::kTestimonialTestnetV1.program);
-const std::string kZone(field::kTestimonialTestnetV1.zone);
+const std::string kProgram("7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779");
+const std::string kZone(field::kLezProgramRegistryTestnet.zone);
 
 std::string header(std::string_view image, bool immutable = true)
 {
@@ -277,7 +277,7 @@ field::ProgramRegistryLookup lookup(Chain& chain, bool* context = nullptr)
         [&](std::string_view a) { return chain(a); }, [&] { return *ctx; });
 }
 
-std::string targetWith(std::string_view entry_hex, std::string_view live_image = field::kTestimonialTestnetV1.image)
+std::string targetWith(std::string_view entry_hex, std::string_view live_image = "f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9")
 {
     return account({{std::string(kPin.loader), header(live_image)},
         {std::string(kPin.program), std::string(entry_hex)}});
@@ -314,7 +314,7 @@ LOGOS_TEST(registry_fixtures_decode_with_exact_fields_and_the_2400_byte_bound)
     LOGOS_ASSERT_EQ(e.build.binary, std::string("field_testimonial"));
     LOGOS_ASSERT_EQ(e.build.lock_sha256,
         std::string("9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986"));
-    LOGOS_ASSERT_EQ(e.image_id, std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(e.image_id, std::string("f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9"));
     LOGOS_ASSERT_EQ(e.revision, 1u);
     LOGOS_ASSERT_TRUE(e.idl.peer_hint_hex.has_value());
 
@@ -493,7 +493,7 @@ LOGOS_TEST(registry_lookup_reports_fresh_stale_and_not_registered)
     auto r = lookup(chain);
     ASSERT_STATUS(r, "fresh", "");
     LOGOS_ASSERT_TRUE(r.entry.has_value());
-    LOGOS_ASSERT_EQ(r.live_image, std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(r.live_image, std::string("f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9"));
     // Registry, target (header and entry from that one answer), registry again.
     LOGOS_ASSERT_TRUE((chain.reads == std::vector<std::string>{
         std::string(kPin.program), kProgram, std::string(kPin.program)}));
@@ -503,10 +503,10 @@ LOGOS_TEST(registry_lookup_reports_fresh_stale_and_not_registered)
     r = lookup(chain);
     ASSERT_STATUS(r, "stale", "");
     LOGOS_ASSERT_EQ(r.live_image, other);
-    LOGOS_ASSERT_EQ(r.entry->image_id, std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(r.entry->image_id, std::string("f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9"));
 
     // No registry actor, or an empty one, on the program account.
-    chain = chainWith(account({{std::string(kPin.loader), header(field::kTestimonialTestnetV1.image)}}));
+    chain = chainWith(account({{std::string(kPin.loader), header("f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9")}}));
     ASSERT_STATUS(lookup(chain), "not_registered", "");
     chain = chainWith(targetWith(""));
     ASSERT_STATUS(lookup(chain), "not_registered", "");
@@ -616,28 +616,12 @@ LOGOS_TEST(registry_json_keeps_claims_apart_from_verification)
     LOGOS_ASSERT_EQ(u["reason"].get<std::string>(), std::string("program_unavailable"));
 }
 
-// --- recorded source rebuild --------------------------------------------------
-
-LOGOS_TEST(recorded_source_rebuild_is_pinned_recorded_and_separate)
+// A registry claim never asserts an independently verified rebuild.
+LOGOS_TEST(registry_claim_does_not_attest_rebuild)
 {
-    const auto j = field::recordedSourceRebuildJson(kZone, kProgram);
-    LOGOS_ASSERT_EQ(j["status"].get<std::string>(), std::string("recorded_match"));
-    LOGOS_ASSERT_TRUE(j["localRebuild"] == false);
-    LOGOS_ASSERT_EQ(j["userElfSha256"].get<std::string>(),
-        std::string(field::kTestimonialTestnetV1.user_elf_sha256));
-    LOGOS_ASSERT_EQ(j["imageId"].get<std::string>(), std::string(field::kTestimonialTestnetV1.image));
-    LOGOS_ASSERT_EQ(j["r0bfSha256"].get<std::string>(),
-        std::string("971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb"));
-    LOGOS_ASSERT_EQ(j["sourceRevision"].get<std::string>(),
-        std::string("347821138182b9daf09b5a8472ef003d959f51b2"));
-    LOGOS_ASSERT_TRUE(field::isProgramIdentityHex(j["receiptSha256"].get<std::string>(), 64));
-    // Only for the pinned program in the pinned zone.
-    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(std::string(64, '5'), kProgram)["status"].get<std::string>(),
-        std::string("none"));
-    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(kZone, std::string(64, '6'))["status"].get<std::string>(),
-        std::string("none"));
-    // Separate from the registry: a registry claim never carries rebuild fields.
     auto chain = chainWith(targetWith(kFixtureBaseline));
     const auto registry = field::programRegistryJson(kPin, lookup(chain));
     LOGOS_ASSERT_TRUE(!registry.contains("localRebuild") && !registry.contains("receiptSha256"));
+    LOGOS_ASSERT_TRUE(registry["claimVerified"] == false);
+    LOGOS_ASSERT_TRUE(registry["claim"]["idl"].contains("sha256"));
 }

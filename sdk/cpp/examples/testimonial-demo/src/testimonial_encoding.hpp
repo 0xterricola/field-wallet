@@ -7,7 +7,7 @@
 // and Field reviews those bytes without rewriting them. This header is the
 // Testimonial app's own encoder for its program; nothing here is part of the
 // SDK. Field ships a separate, independent reference decoder for this program
-// (modules/field_wallet/src/testimonial_effect.h, an evidence adapter), and a
+// (reference/testimonial_effect.h, a test-only decoder), and a
 // source-tree test checks that the two agree.
 //
 // Instruction layout (program protocol v1): version byte 1, the 32-byte

@@ -7,10 +7,7 @@
 #include "transaction_state.h"
 #include "wallet_recovery_policy.h"
 #include "transaction_signing_policy.h"
-#include "builtin_program_artifacts.h"
-#include "builtin_program_reference.h"
 #include "program_call_review.h"
-#include "../../../sdk/cpp/examples/testimonial-demo/src/testimonial_encoding.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -170,7 +167,7 @@ field::TransactionRequest programCall(const std::string& caller, const std::stri
     request.account_id = std::string(64, 'a');
     request.account_kind = field::AccountKind::Public;
     request.signing_source = field::SigningSource::Software;
-    request.program_zone_id = std::string(field::kTestimonialTestnetV1.zone);
+    request.program_zone_id = std::string(64, 'c');
     request.program_id = program;
     request.program_instruction_hex = instruction;
     return request;
@@ -183,8 +180,8 @@ field::TransactionRequest programCall(const std::string& caller, const std::stri
 LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplicate)
 {
     const auto dir = cleanDir("field_program_call_restart");
-    const auto testimonial = programCall("testimonial", std::string(field::kTestimonialTestnetV1.program),
-        *field::testimonial::encodeInstruction("a test post", "test", 123));
+    const auto testimonial = programCall("testimonial", std::string(64, '7'),
+        "01020304");
     const auto poll = programCall("poll_vote", std::string(64, '9'), "01" + std::string(64, '5') + "02");
 
     field::TransactionState first;
@@ -237,7 +234,7 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
     }
     {   // A v8 record may not carry the v7 keys, nor a program call with amounts.
         auto tampered = saved;
-        tampered["requests"][0]["testimonialZoneId"] = tampered["requests"][0]["programZoneId"];
+        tampered["requests"][0]["kind"] = "unrecognized_legacy_kind";
         LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
         tampered = saved;
         tampered["requests"][0]["amountLe16Hex"] = std::string(32, '1');
@@ -254,13 +251,11 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
     std::filesystem::remove_all(dir, ec);
 }
 
-// A v7 journal's Testimonial review (the only app-origin program call then)
-// loads losslessly as the generic kind and is rewritten as v8; the v7 names
-// are accepted only in a v7 journal and the v8 names only from v8.
-LOGOS_TEST(v7_testimonial_review_migrates_losslessly_to_the_generic_kind)
+// Old preview format is deliberately rejected; current format remains generic.
+LOGOS_TEST(v7_preview_journal_is_refused_without_migration)
 {
-    const auto instruction = *field::testimonial::encodeInstruction("legacy post", "", 99);
-    const auto request = programCall("testimonial", std::string(field::kTestimonialTestnetV1.program),
+    const auto instruction = std::string("010203");
+    const auto request = programCall("testimonial", std::string(64, '7'),
                                      instruction);
     field::TransactionRequestStore store;
     LOGOS_ASSERT_TRUE(store.createProgramCallReview(request).has_value());
@@ -276,19 +271,7 @@ LOGOS_TEST(v7_testimonial_review_migrates_losslessly_to_the_generic_kind)
     record.erase("programId");
     record.erase("programInstructionHex");
 
-    const auto migrated = field::transactionStoreFromJsonString(v7.dump());
-    LOGOS_ASSERT_TRUE(migrated.has_value());
-    const auto all = migrated->all();
-    LOGOS_ASSERT_EQ(all.size(), std::size_t(1));
-    LOGOS_ASSERT_TRUE(all[0].kind == field::TransactionRequestKind::PublicProgramCallReview);
-    LOGOS_ASSERT_EQ(all[0].program_instruction_hex, instruction);
-    LOGOS_ASSERT_EQ(all[0].program_id, std::string(field::kTestimonialTestnetV1.program));
-    LOGOS_ASSERT_EQ(all[0].caller_key, request.caller_key);
-    // Rewritten as v8 with the generic names.
-    const auto rewritten = nlohmann::json::parse(field::transactionStoreToJsonString(*migrated));
-    LOGOS_ASSERT_EQ(rewritten["version"].get<int>(), 8);
-    LOGOS_ASSERT_EQ(rewritten["requests"][0]["programInstructionHex"].get<std::string>(), instruction);
-    LOGOS_ASSERT_FALSE(rewritten["requests"][0].contains("testimonialInstructionHex"));
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(v7.dump()).has_value());
 
     auto mixed = v7;   // v7 kind name with the v8 field names
     mixed["requests"][0]["programZoneId"] = mixed["requests"][0]["testimonialZoneId"];
@@ -299,36 +282,6 @@ LOGOS_TEST(v7_testimonial_review_migrates_losslessly_to_the_generic_kind)
     auto newNameInV7 = v7;   // the v8 kind name in a v7 journal
     newNameInV7["requests"][0]["kind"] = "public_program_call_review";
     LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(newNameInV7.dump()).has_value());
-}
-
-LOGOS_TEST(testimonial_source_refuses_wrong_zone_and_mismatched_chain_header)
-{
-    const auto& pin = field::kTestimonialTestnetV1;
-    unsigned reads = 0;
-    bool context = true;
-    const auto read = [&](std::string_view) -> std::optional<std::string> {
-        ++reads;
-        // Structurally valid loader header with a wrong image identity.
-        const std::string header = "00" + std::string(64, '0') +
-            std::string(pin.segment_accounts[0]) + "01";
-        return nlohmann::json{{"nonce", "0"}, {"actor_states",
-            nlohmann::json::array({{{"program", std::string(pin.loader)},
-                {"data", header}}})}}.dump();
-    };
-    const auto current = [&] { return context; };
-    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
-        std::string(64, 'f'), pin.program, read, current)),
-        std::string("not_registered"));
-    LOGOS_ASSERT_EQ(reads, 0u);
-    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
-        pin.zone, pin.program, read, current)),
-        std::string("artifact_mismatch"));
-    LOGOS_ASSERT_EQ(reads, 1u);
-    context = false;
-    LOGOS_ASSERT_EQ(std::string(field::verifyBuiltinProgramSource(
-        pin.zone, pin.program, read, current)),
-        std::string("context_unavailable"));
-    LOGOS_ASSERT_EQ(reads, 1u);
 }
 
 LOGOS_TEST(transaction_state_recovers_executing_as_indeterminate) {

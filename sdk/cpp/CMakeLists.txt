@@ -67,7 +67,8 @@ if(BUILD_TESTING)
         target_link_libraries(test_field_interface PRIVATE Field::Provider)
         target_include_directories(test_field_interface PRIVATE
             "${mirror_dir}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_field_interface PRIVATE
                 -Wall -Wextra -Werror -pedantic)
@@ -82,18 +83,20 @@ if(BUILD_TESTING)
         add_executable(test_public_program_plan tests/test_public_program_plan.cpp)
         target_link_libraries(test_public_program_plan PRIVATE Field::Provider)
         target_include_directories(test_public_program_plan PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_public_program_plan PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
         add_test(NAME public_program_plan COMMAND test_public_program_plan)
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/testimonial_effect.h" AND
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference/testimonial_effect.h" AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_testimonial_effect.cpp")
         add_executable(test_testimonial_effect tests/test_testimonial_effect.cpp)
         target_link_libraries(test_testimonial_effect PRIVATE Field::Provider)
         target_include_directories(test_testimonial_effect PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_testimonial_effect PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
@@ -101,11 +104,12 @@ if(BUILD_TESTING)
     endif()
     # The Testimonial app's own encoder against Field's reference evidence
     # adapter for that program (source tree only).
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/program_review_adapters.h")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference/program_review_adapters.h")
         add_executable(test_testimonial_encoding tests/test_testimonial_encoding.cpp)
         target_link_libraries(test_testimonial_encoding PRIVATE Field::Provider)
         target_include_directories(test_testimonial_encoding PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_testimonial_encoding PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
@@ -116,7 +120,8 @@ if(BUILD_TESTING)
         add_executable(test_testimonial_simulation tests/test_testimonial_simulation.cpp)
         target_link_libraries(test_testimonial_simulation PRIVATE Field::Provider)
         target_include_directories(test_testimonial_simulation PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_testimonial_simulation PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
@@ -127,19 +132,21 @@ if(BUILD_TESTING)
         add_executable(test_program_source_identity tests/test_program_source_identity.cpp)
         target_link_libraries(test_program_source_identity PRIVATE Field::Provider)
         target_include_directories(test_program_source_identity PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_program_source_identity PRIVATE -Wall -Wextra -Werror -pedantic)
         endif()
         add_test(NAME program_source_identity COMMAND test_program_source_identity)
     endif()
 
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src/builtin_program_artifacts.h" AND
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference/builtin_program_artifacts.h" AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pinned_program_artifact.cpp")
         add_executable(test_pinned_program_artifact tests/test_pinned_program_artifact.cpp)
         target_link_libraries(test_pinned_program_artifact PRIVATE Field::Provider)
         target_include_directories(test_pinned_program_artifact PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/field_wallet/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/testimonial-demo/reference")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(test_pinned_program_artifact PRIVATE
                 -Wall -Wextra -Werror -pedantic)

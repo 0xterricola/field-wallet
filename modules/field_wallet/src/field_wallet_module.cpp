@@ -40,9 +40,9 @@
 #include "transaction_request_persistence.h"
 #include "durable_file.h"
 #include "restore_guard.h"
-#include "builtin_program_reference.h"
+#include "program_registry_evidence.h"
 #include "program_call_review.h"
-#include "program_review_adapters.h"
+#include "program_instruction_preview.h"
 #include "app_transfer_authority.h"
 #include "foreign_transfer.h"
 #include "token_effect_preview.h"
@@ -3975,27 +3975,6 @@ std::string FieldWalletModule::provider_propose_program_call(
     return nlohmann::json{{"ok", true}, {"requestId", *created.id}}.dump();
 }
 
-const char* FieldWalletModule::programSourceStatus(
-    const field::TransactionRequest& request)
-{
-    const auto current = [this, &request]() {
-        return wallet_open_ && !zone_bound_pending_reopen_ &&
-            activeWalletScope() == request.wallet_storage_path &&
-            verified_zone_id_ == request.program_zone_id;
-    };
-    const auto read = [this](std::string_view account) -> std::optional<std::string> {
-        logos::CallError error;
-        const auto raw = modules().lez_core.get_account_public(
-            std::string(account), &error);
-        return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
-    };
-    // Bytecode evidence exists only for programs Field pins an artifact for.
-    if (!field::findBuiltinProgramArtifact(request.program_zone_id, request.program_id))
-        return "no_pinned_artifact";
-    return field::verifyBuiltinProgramSource(request.program_zone_id,
-        request.program_id, read, current);
-}
-
 // Read-only registry lookup for the requested program, through the same
 // trusted get_account_public reader and context check as the artifact match.
 // Registry status is reported beside artifactStatus, never merged into it:
@@ -4019,12 +3998,8 @@ nlohmann::json FieldWalletModule::programRegistryEvidence(
         request.program_zone_id, request.program_id, read, current));
 }
 
-// Read-only review evidence for one app-origin program call. Each kind of
-// evidence is its own status, never merged: pinned bytecode (artifactStatus),
-// the registry entry (an author's claim), recorded source-rebuild evidence
-// shipped with the app, and the effect preview, which is always the exact
-// instruction bytes plus, only for programs with a reference adapter, a
-// decoding. Execution is never authorized from here.
+// Review the registry claim and exact instruction bytes for any program.
+// No embedded artifact or app-specific decoder; never authorize execution.
 std::string FieldWalletModule::approval_verify_program_source(
     std::uint64_t request_id)
 {
@@ -4040,15 +4015,13 @@ std::string FieldWalletModule::approval_verify_program_source(
         !field::isProviderRequestForStorage(*request, activeWalletScope()) ||
         request->program_zone_id != verified_zone_id_)
         return connectionRefusal("request_not_found");
-    const char* status = programSourceStatus(*request);
     auto registry = programRegistryEvidence(*request);
     return nlohmann::json{{"ok", true}, {"requestId", request_id},
         {"accountId", request->account_id},
         {"zoneId", request->program_zone_id},
         {"programId", request->program_id},
-        {"artifactStatus", status}, {"registry", std::move(registry)},
-        {"sourceRebuild", field::recordedSourceRebuildJson(
-            request->program_zone_id, request->program_id)},
+        {"artifactStatus", "registry_only"}, {"registry", std::move(registry)},
+        {"sourceRebuild", {{"status", "none"}, {"localRebuild", false}}},
         {"effectPreview", field::programEffectPreview(request->program_zone_id,
             request->program_id, request->program_instruction_hex)},
         {"executionAuthorized", false},

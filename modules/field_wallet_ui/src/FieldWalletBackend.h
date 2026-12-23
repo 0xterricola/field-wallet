@@ -144,12 +144,6 @@ public slots:
     void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits) override;
     void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId) override;
     void clearApprovalProgramVerification() override;
-    void reviewWalletTestimonial(QString text, QString username, QString maxFee) override;
-    void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer,
-                              QString text, QString username, QString maxFee) override;
-    void publishTestimonial(QString requestId, QString maxFee) override;
-    void checkTestimonialPublication(QString requestId) override;
-    void clearTestimonialReview() override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(

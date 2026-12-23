@@ -432,7 +432,7 @@ bool FieldWalletBackend::autoSyncAllowed() const
         !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
-        sendExecuteBusy() || approvalBusy() || testimonialBusy() ||
+        sendExecuteBusy() || approvalBusy() ||
         m_sendPreparedForContext || !sendFeeReviewJson().isEmpty() || m_autoSyncInFlight)
         return false;
     // Only wallets with a private account need private state.
@@ -2024,8 +2024,8 @@ void FieldWalletBackend::connectKeycard(QString pin)
 
 namespace {
 
-// The candidate's request shape: string request IDs, and a Testimonial
-// review request presented as a public program proposal for the Testimonial
+// The candidate's request shape: string request IDs, and a generic
+// program review request presented as a public program proposal for the
 // program (the same program ID), with its instruction size. Field Core keeps
 // its own review-only model underneath.
 QJsonArray candidateApprovalShape(const QJsonArray& requests)
@@ -2042,9 +2042,7 @@ QJsonArray candidateApprovalShape(const QJsonArray& requests)
     return out;
 }
 
-// The core's effect preview, passed on only in its generic shape: the raw
-// instruction bytes always, and a decoded effect only when an explicit review
-// adapter claims it. Anything else is dropped, never guessed at.
+// The core preview is raw bytes only. Never forward a purported decoded effect.
 std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview)
 {
     static const QRegularExpression hex(QStringLiteral("^(?:[0-9a-f]{2})+$"));
@@ -2061,18 +2059,6 @@ std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview)
         {QStringLiteral("decodeStatus"), QStringLiteral("no_adapter")},
         {QStringLiteral("decoded"), QJsonValue::Null},
     };
-    const QJsonValue adapter = preview.value(QStringLiteral("adapter"));
-    const QString status = preview.value(QStringLiteral("decodeStatus")).toString();
-    if (adapter.isNull() && status == QStringLiteral("no_adapter"))
-        return out;
-    if (!adapter.isString() || adapter.toString().isEmpty())
-        return std::nullopt;
-    out.insert(QStringLiteral("adapter"), adapter);
-    out.insert(QStringLiteral("decodeStatus"), QStringLiteral("undecodable"));
-    if (status == QStringLiteral("decoded") && preview.value(QStringLiteral("decoded")).isObject()) {
-        out.insert(QStringLiteral("decodeStatus"), QStringLiteral("decoded"));
-        out.insert(QStringLiteral("decoded"), preview.value(QStringLiteral("decoded")));
-    }
     return out;
 }
 
@@ -6456,43 +6442,6 @@ void FieldWalletBackend::clearApprovalProgramVerification()
     ++m_programVerificationGeneration;
     setApprovalProgramVerificationBusy(false);
     setApprovalProgramVerificationJson(QString());
-}
-
-// Testimonial publication (app and wallet-composed): closed on official
-// lez_core 0.8.1, whose generic adapter drops the signer's authorization, so
-// a review cannot be prepared and nothing is published.
-namespace {
-QString testimonialRefusal(const QString& origin, const QString& requestId)
-{
-    QJsonObject value{
-        {QStringLiteral("ok"), false},
-        {QStringLiteral("origin"), origin},
-        {QStringLiteral("code"), QStringLiteral("official_core_actor_authorization_unavailable")}};
-    if (!requestId.isEmpty())
-        value.insert(QStringLiteral("requestId"), requestId);
-    return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
-}
-} // namespace
-
-void FieldWalletBackend::reviewWalletTestimonial(QString, QString, QString)
-{
-    setTestimonialReviewJson(testimonialRefusal(QStringLiteral("wallet"), QString()));
-}
-
-void FieldWalletBackend::reviewAppTestimonial(
-    QString requestId, QString, QString, QString, QString, QString, QString)
-{
-    setTestimonialReviewJson(testimonialRefusal(QStringLiteral("app"), requestId));
-}
-
-void FieldWalletBackend::publishTestimonial(QString, QString) {}
-
-void FieldWalletBackend::checkTestimonialPublication(QString) {}
-
-void FieldWalletBackend::clearTestimonialReview()
-{
-    setTestimonialReviewJson(QString());
-    setTestimonialPublicationJson(QString());
 }
 
 // The candidate lets the user add a tip to a reviewed fee. Field keeps the

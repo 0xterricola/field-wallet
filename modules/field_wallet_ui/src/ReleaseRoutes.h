@@ -22,12 +22,7 @@ namespace field_wallet_ui {
 inline constexpr bool kReleasePublicNativeSend = true;
 inline constexpr bool kReleaseShielding = true;
 inline constexpr bool kReleaseDeshielding = true;
-// Wallet-owned Testimonial publication. Closed on official lez_core 0.8.1
-// (6f12c25): its generic public transaction adapter never sets an account
-// mention's authorization, so the signer-gated publication reverts. The
-// upstream fix (logos-execution-zone-module c4a403de) is not in the pinned
-// release. Review stays read-only.
-inline constexpr bool kReleaseWalletTestimonial = false;
+
 
 // Owned private -> owned private (transfer_private_owned). Enabled: proved
 // end to end on official LEZ v0.4.1 / Core 0.8.1 against a disposable local
@@ -78,7 +73,6 @@ inline QString releaseRoutesJson()
         {QStringLiteral("foreignDeshielding"), kReleaseForeignDeshielding},
         {QStringLiteral("tokenInitialization"), kReleaseTokenInitialization},
         {QStringLiteral("tokenTransfer"), kReleaseTokenTransfer},
-        {QStringLiteral("walletTestimonial"), kReleaseWalletTestimonial},
     };
     return QString::fromUtf8(QJsonDocument(routes).toJson(QJsonDocument::Compact));
 }

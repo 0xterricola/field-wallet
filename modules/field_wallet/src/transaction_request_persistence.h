@@ -171,8 +171,8 @@ inline std::string transactionStoreToJsonString(
 {
     nlohmann::json root;
     // v8: app-origin program calls are generic ("public_program_call_review",
-    // programZoneId / programId / programInstructionHex). v7 journals, whose
-    // only program call was the Testimonial review, are read losslessly.
+    // programZoneId / programId / programInstructionHex). Version 7 is unsupported;
+    // preserve an unrecognized journal without rewriting it.
     // v8 also records app transfer bindings: appZoneId, and the mutual
     // sourceRequestId / adoptedRequestId links (0 when absent); and the three
     // foreign send kinds with destinationViewingKey (empty unless the
@@ -244,7 +244,6 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 4 &&
          root["version"].get<int>() != 5 &&
          root["version"].get<int>() != 6 &&
-         root["version"].get<int>() != 7 &&
          root["version"].get<int>() != 8) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
@@ -301,20 +300,12 @@ transactionStoreFromJsonString(
                     signed_id);
         }
 
-        // "testimonial_review" exists only in v7 journals, where it was the
-        // single app-origin program call; it is read as the generic kind.
-        // The generic name exists only from v8.
         const std::string kind_name = value["kind"].get<std::string>();
-        const auto kind = kind_name == "testimonial_review"
-            ? (version == 7 ? std::optional<TransactionRequestKind>(
-                                  TransactionRequestKind::PublicProgramCallReview)
-                            : std::nullopt)
-            : ((kind_name == "public_program_call_review" ||
+        const auto kind = ((kind_name == "public_program_call_review" ||
                 kind_name == "public_to_foreign_private_native_transfer" ||
                 kind_name == "private_to_foreign_private_native_transfer" ||
                 kind_name == "private_to_foreign_public_native_transfer") && version < 8
-                   ? std::nullopt
-                   : parseTransactionKind(kind_name));
+                   ? std::nullopt : parseTransactionKind(kind_name));
 
         const auto status =
             parseTransactionStatus(
@@ -418,25 +409,12 @@ transactionStoreFromJsonString(
         request.amount_le16_hex =
             value["amountLe16Hex"].
                 get<std::string>();
-        if (version >= 7) {
-            const bool legacy = version == 7;
-            const char* zone_key = legacy ? "testimonialZoneId" : "programZoneId";
-            const char* program_key = legacy ? "testimonialProgramId" : "programId";
-            const char* instruction_key =
-                legacy ? "testimonialInstructionHex" : "programInstructionHex";
-            for (const char* key : {zone_key, program_key, instruction_key})
-                if (!value.contains(key) || !value[key].is_string())
-                    return std::nullopt;
-            // A v8 record carries only the v8 keys, and a v7 record only v7's.
-            for (const char* key : legacy
-                     ? std::initializer_list<const char*>{"programZoneId", "programId", "programInstructionHex"}
-                     : std::initializer_list<const char*>{"testimonialZoneId", "testimonialProgramId",
-                                                          "testimonialInstructionHex"})
-                if (value.contains(key))
-                    return std::nullopt;
-            request.program_zone_id = value[zone_key].get<std::string>();
-            request.program_id = value[program_key].get<std::string>();
-            request.program_instruction_hex = value[instruction_key].get<std::string>();
+        if (version >= 8) {
+            for (const char* key : {"programZoneId", "programId", "programInstructionHex"})
+                if (!value.contains(key) || !value[key].is_string()) return std::nullopt;
+            request.program_zone_id = value["programZoneId"].get<std::string>();
+            request.program_id = value["programId"].get<std::string>();
+            request.program_instruction_hex = value["programInstructionHex"].get<std::string>();
         }
         if (version >= 8) {
             if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||

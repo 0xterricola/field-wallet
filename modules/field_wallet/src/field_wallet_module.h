@@ -351,7 +351,6 @@ private:
     // The zone a provider grant must be bound to: the wallet's verified zone,
     // or none (no access at all) while the zone binding awaits reopen.
     std::string providerGrantZone() const;
-    const char* programSourceStatus(const field::TransactionRequest& request);
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();

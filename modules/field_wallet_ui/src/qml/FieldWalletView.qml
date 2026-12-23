@@ -277,8 +277,7 @@ Rectangle {
 
     function clearProgramVerification() {
         programVerificationKey = ""
-        if (backend && backend.clearTestimonialReview)
-            backend.clearTestimonialReview()
+
 
         if (backend && backend.clearApprovalProgramVerification)
             backend.clearApprovalProgramVerification()
@@ -309,7 +308,7 @@ Rectangle {
             return "Source not verified · Not executable"
 
         if (backend.approvalProgramVerificationBusy)
-            return "Verifying bytecode · Not executable"
+            return "Checking registry · Not executable"
 
         if (!backend.approvalProgramVerificationJson)
             return "Source not verified · Not executable"
@@ -328,19 +327,14 @@ Rectangle {
                     result.executionAuthorized !== false)
                 return "Unable to verify · Not executable"
 
-            switch (result.artifactStatus) {
-            case "artifact_match_immutable":
-                return "Immutable bytecode match · Not executable"
-            case "artifact_match_mutable":
-                return "Mutable bytecode match · Not executable"
-            case "not_registered":
-                return "No trusted reference · Not executable"
-            case "artifact_mismatch":
-                return "Bytecode mismatch · Not executable"
-            case "no_pinned_artifact":
-                return "No pinned bytecode · Not executable"
-            default:
-                return "Unable to verify · Not executable"
+            var registry = result.registry
+            if (!registry || registry.claimVerified !== false)
+                return "Registry unavailable · Not executable"
+            switch (registry.status) {
+            case "fresh": return "Registry image matches · Not executable"
+            case "stale": return "Registry stale · Not executable"
+            case "not_registered": return "Not registered · Not executable"
+            default: return "Registry unavailable · Not executable"
             }
         } catch (error) {
             return "Unable to verify · Not executable"
@@ -354,26 +348,6 @@ Rectangle {
         !!zoneBinding.zoneId && !zoneBinding.pendingReopen
     readonly property bool programSourceVerifying:
         approvalVisible && !!backend && backend.approvalProgramVerificationBusy
-    // A finished verification of this request that did not give a verified
-    // Testimonial preview.
-    readonly property bool programSourceFailed:
-        testimonialProgramRequest && !programSourceVerifying &&
-        programVerificationKey === providerApprovalKey && providerApprovalKey.length > 0 &&
-        !!backend && !!backend.approvalProgramVerificationJson && !testimonialEffectPreview
-
-    // Opening a Testimonial request starts its read-only source check once;
-    // a failure offers Retry and is never retried automatically.
-    property string autoVerifiedApprovalKey: ""
-    function autoVerifyTestimonialSource() {
-        if (!testimonialProgramRequest || !programVerificationPossible ||
-                autoVerifiedApprovalKey === providerApprovalKey)
-            return
-        autoVerifiedApprovalKey = providerApprovalKey
-        requestProgramVerification()
-    }
-    onProgramVerificationPossibleChanged: Qt.callLater(autoVerifyTestimonialSource)
-    onTestimonialProgramRequestChanged: Qt.callLater(autoVerifyTestimonialSource)
-
     // The raw instruction of a verified program request, for any program:
     // bytes as the core reports them, bound to this request, program and zone.
     readonly property var programInstructionPreview: {
@@ -384,7 +358,7 @@ Rectangle {
         try {
             var result = JSON.parse(backend.approvalProgramVerificationJson)
             var preview = result.effectPreview
-            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+            if (result.ok !== true || result.executionAuthorized !== false || result.requestId !== String(activeApproval.requestId) ||
                     result.programId !== activeApproval.publicProgramId ||
                     result.zoneId !== zoneBinding.zoneId ||
                     !preview || preview.kind !== "raw_instruction" ||
@@ -398,45 +372,18 @@ Rectangle {
         }
     }
 
-    // A decoded post comes only from the Testimonial reference adapter, on the
-    // Testimonial program, with an immutable bytecode match. Other programs
-    // show raw bytes only, whatever the core returns.
-    readonly property var testimonialEffectPreview: {
-        if (!testimonialProgramRequest ||
-                programVerificationLabel !== "Immutable bytecode match · Not executable")
-            return null
-
-        var raw = programInstructionPreview
-        if (!raw || raw.adapter !== "testimonial_v1_reference" || raw.decodeStatus !== "decoded")
-            return null
-        try {
-            var preview = raw.decoded
-            if (!preview || preview.kind !== "testimonial_publication" ||
-                    typeof preview.text !== "string" ||
-                    preview.text.length === 0 || preview.text.length > 622 ||
-                    (preview.username !== null &&
-                     (typeof preview.username !== "string" ||
-                      preview.username.length > 622)))
-                return null
-            return preview
-        } catch (error) {
-            return null
-        }
-    }
-
-
     // Program registry evidence for the request under review, kept apart from the
     // bytecode match: a registry entry is its author's claim about source and
     // build, never a verified rebuild. Bound to the same request, program and
     // zone as programVerificationLabel.
     readonly property var approvalRegistry: {
-        if (!approvalVisible || !testimonialProgramRequest || !backend ||
+        if (!approvalVisible || !publicProgramApproval || !backend ||
                 !backend.approvalProgramVerificationJson || !zoneBinding ||
                 programVerificationKey !== providerApprovalKey)
             return null
         try {
             var result = JSON.parse(backend.approvalProgramVerificationJson)
-            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
+            if (result.ok !== true || result.executionAuthorized !== false || result.requestId !== String(activeApproval.requestId) ||
                     result.programId !== activeApproval.publicProgramId ||
                     result.zoneId !== zoneBinding.zoneId)
                 return null
@@ -449,31 +396,6 @@ Rectangle {
             return null
         }
     }
-    // Recorded source rebuild for the request under review: evidence shipped with
-    // the app that a no-cache rebuild from source produced the pinned bytes. Not a
-    // rebuild on this device, not a registry claim, and not the live check.
-    readonly property var approvalRecordedRebuild: {
-        if (!approvalVisible || !testimonialProgramRequest || !backend ||
-                !backend.approvalProgramVerificationJson || !zoneBinding ||
-                programVerificationKey !== providerApprovalKey)
-            return null
-        try {
-            var result = JSON.parse(backend.approvalProgramVerificationJson)
-            if (result.ok !== true || result.requestId !== String(activeApproval.requestId) ||
-                    result.programId !== activeApproval.publicProgramId ||
-                    result.zoneId !== zoneBinding.zoneId)
-                return null
-            var r = result.sourceRebuild
-            if (!r || r.status !== "recorded_match" || r.localRebuild !== false ||
-                    typeof r.userElfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(r.userElfSha256) ||
-                    typeof r.completed !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(r.completed))
-                return null
-            return r
-        } catch (error) {
-            return null
-        }
-    }
-
     function registryStatusText(r) {
         if (!r) return ""
         switch (r.status) {
@@ -496,643 +418,6 @@ Rectangle {
         return "Claimed build · " + clip(b.binary, 48) + " · " + clip(b.builderImageTag, 48)
             + " · builder " + clip(b.builderImageDigest, 12) + " · lock " + clip(b.lockSha256, 12)
             + (b.features && b.features.length ? " · features " + b.features.length : "")
-    }
-
-    // Wallet-owned Testimonial composer (testnet). Field composes the request
-    // from what is typed here; Review asks the core for a capped review and a
-    // single-use ticket; Publish is the one explicit approval that signs and
-    // sends. Any edit, or a change of account, wallet or zone, drops the
-    // review. A returned hash is Submitted, never Published.
-    Popup {
-        id: testimonialComposerPopup
-        objectName: "testimonialComposerPopup"
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(root.width - 32, 560)
-        height: Math.min(root.height - 32, testimonialComposeFlick.contentHeight + 40)
-        padding: 20
-        modal: true
-        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
-        onOpened: {
-            if (root.backend && root.backend.clearTestimonialReview)
-                root.backend.clearTestimonialReview()
-            // A fee limit belongs to one explicit review, never a later open.
-            testimonialComposeText.text = ""
-            testimonialComposeUsername.text = ""
-            testimonialCap.text = ""
-            testimonialComposeText.forceActiveFocus()
-        }
-
-        readonly property bool busy: !!root.backend && root.backend.testimonialBusy === true
-        readonly property bool checkBusy: !!root.backend && root.backend.testimonialCheckBusy === true
-        readonly property string submissionIdShort: "f0b52a48…dfd8c0fc"
-
-        readonly property var result: {
-            try {
-                return root.backend && root.backend.testimonialReviewJson
-                    ? JSON.parse(root.backend.testimonialReviewJson) : null
-            } catch (e) { return null }
-        }
-        readonly property var publication: {
-            try {
-                return root.backend && root.backend.testimonialPublicationJson
-                    ? JSON.parse(root.backend.testimonialPublicationJson) : null
-            } catch (e) { return null }
-        }
-
-        // UTF-8 byte length, as the program bounds the fields in bytes.
-        function utf8Bytes(text) {
-            var n = 0
-            for (var i = 0; i < text.length; ++i) {
-                var c = text.charCodeAt(i)
-                if (c < 0x80) n += 1
-                else if (c < 0x800) n += 2
-                else if (c >= 0xd800 && c <= 0xdbff) { n += 4; ++i }
-                else n += 3
-            }
-            return n
-        }
-        // Characters Testimonial v1 refuses: controls (line breaks too) and
-        // bidirectional overrides.
-        function hasForbiddenCharacters(text) {
-            return /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text)
-        }
-        function isBlank(text) {
-            return !/[^\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(text)
-        }
-
-        // Maximum fee: TestToken text -> canonical base units (u128), exact
-        // string arithmetic on Field's 9-decimal scale. "" when not a cap.
-        readonly property string maxU128: "340282366920938463463374607431768211455"
-        function capBaseUnits(text) {
-            var base = root.tokensToBaseUnits(text)
-            if (!base.length || base === "0" || root.compareDecimal(base, maxU128) === 1)
-                return ""
-            return base
-        }
-        readonly property string capText: testimonialCap.text.trim()
-        // Official Core's poll reports inclusion only; it does not return the
-        // receipt, so Field cannot show the charged fee itself.
-        readonly property string chargedFeeLine: "Charged fee: not reported by LEZ Core. "
-            + "The read-only verifier prints it from the sequencer's receipt."
-        readonly property string capBase: capBaseUnits(capText)
-        readonly property int textBytes: utf8Bytes(testimonialComposeText.text)
-        readonly property int usernameBytes: utf8Bytes(testimonialComposeUsername.text)
-
-        readonly property string payerId: root.liveAccountId
-        readonly property bool payerKeycard: !!root.backend && !!root.backend.keycardAccountId
-            && root.backend.keycardAccountId === root.liveAccountId
-
-        // Why Review cannot run, in words; "" when it can.
-        readonly property string reviewBlocker: {
-            if (busy) return ""
-            if (root.walletState !== "open") return "Open your wallet to write a testimonial."
-            if (!payerId.length) return "Select the account that pays the fee."
-            if (root.liveAccountKind !== "public" || payerKeycard)
-                return "Select a public software account: it pays the fee and is shown as the author."
-            if (!root.zoneBinding.zoneId || root.zoneBinding.pendingReopen)
-                return "Your wallet is not bound to the LEZ testnet zone yet."
-            if (root.syncIncomplete) return "Wait until this wallet has finished syncing."
-            if (!testimonialComposeText.text.length) return "Write your testimonial."
-            if (isBlank(testimonialComposeText.text)) return "Your testimonial needs visible text."
-            if (hasForbiddenCharacters(testimonialComposeText.text))
-                return "Remove line breaks and control characters from your testimonial."
-            if (textBytes > 512) return "Your testimonial is " + textBytes + " bytes; the limit is 512."
-            if (testimonialComposeUsername.text.length && isBlank(testimonialComposeUsername.text))
-                return "Clear the username or give it visible text."
-            if (hasForbiddenCharacters(testimonialComposeUsername.text))
-                return "Remove control characters from the username."
-            if (usernameBytes > 64) return "The username is " + usernameBytes + " bytes; the limit is 64."
-            if (!capText.length) return "Choose a fee limit in TestToken."
-            if (!/^[0-9]*\.?[0-9]*$/.test(capText) || capText === ".")
-                return "Enter the fee limit as a number, like 0.0001."
-            var fraction = capText.indexOf(".") >= 0 ? capText.split(".")[1] : ""
-            if (fraction.length > root.tokenDecimals)
-                return "Use at most " + root.tokenDecimals + " decimals for the fee limit."
-            if (!capBase.length)
-                return root.tokensToBaseUnits(capText) === "0"
-                    ? "The fee limit must be more than zero."
-                    : "That fee limit is too large."
-            return ""
-        }
-
-        // The current review, only while it matches exactly what is on screen.
-        readonly property bool reviewed: !!result && result.ok === true && !!result.fee &&
-            !!result.effect && result.status === undefined &&
-            result.fee.maxCharge === capBase &&
-            result.fee.payer === payerId &&
-            result.effect.text === testimonialComposeText.text &&
-            (result.effect.username === null || result.effect.username === undefined
-                ? "" : result.effect.username) === testimonialComposeUsername.text
-
-        readonly property string publishBlocker: {
-            if (busy) return ""
-            if (reviewed) return ""
-            if (reviewBlocker.length) return reviewBlocker
-            return "Review the publication first. Publish stays off until a review "
-                + "matches the text, username, account and fee shown here."
-        }
-
-        function codeText(code) {
-            switch (code) {
-            case "fee_max_invalid": return "Choose a fee limit above zero."
-            case "insufficient_balance_for_fee_cap":
-                return "This account's balance is below the fee limit. Lower the limit or fund the account."
-            case "balance_unavailable": return "Field could not read this account's balance. Try again."
-            case "testimonial_text_empty": return "Write your testimonial."
-            case "testimonial_text_too_long": return "Your testimonial is longer than 512 bytes."
-            case "testimonial_text_invalid":
-                return "Your testimonial has characters Testimonial does not accept (line breaks or control characters)."
-            case "testimonial_username_too_long": return "The username is longer than 64 bytes."
-            case "testimonial_username_invalid": return "The username has characters Testimonial does not accept."
-            case "software_public_account_required":
-                return "Select a public software account in this wallet to pay the fee."
-            case "testimonial_requires_testnet_zone":
-                return "This wallet is not bound to the LEZ testnet zone Testimonial runs on."
-            case "testimonial_wallet_context_unverified":
-                return "Field could not verify this wallet's zone binding."
-            case "testimonial_context_changed":
-                return "The account, wallet or zone changed. Review again."
-            case "testimonial_request_expired":
-                return "This draft expired (drafts are valid for one hour). Review again to start a new one."
-            case "testimonial_request_not_yet_valid": return "Your computer's clock is ahead of the draft. Check the time."
-            case "testimonial_already_published_by_account":
-                return "This account has already published a testimonial. Testimonial accepts one per account."
-            case "testimonial_already_submitted":
-                return "A testimonial from this account was already submitted from this wallet."
-            case "testimonial_outcome_unknown_do_not_resend":
-                return "A publication from this account has an unknown outcome. Field will not send another one for it."
-            case "program_source_unverified":
-                return "Field could not verify the Testimonial program's code on chain, so it will not publish."
-            case "payer_state_unavailable": return "Field could not read this account's on-chain state. Try again."
-            case "wallet_busy": return "Another wallet operation is running. Try again when it finishes."
-            case "wallet_not_ready": return "The wallet is not ready. Wait for it to finish loading or syncing."
-            case "testimonial_review_required": return "Review the publication before publishing."
-            case "testimonial_review_mismatch":
-                return "The review did not match what you entered, so it was discarded. Review again."
-            case "testimonial_draft_not_replaced":
-                return "Field could not close the previous draft. Try again."
-            case "testimonial_journal_barrier_failed":
-                return "Field could not record the publication safely before sending. Nothing was sent."
-            case "approval_not_authorized": return "Only Field's own window can publish."
-            case "operation_in_progress": return "Another wallet operation is running. Try again shortly."
-            }
-            return "Field could not continue (" + code + ")."
-        }
-
-        function draftEdited() {
-            if (!busy && root.backend && root.backend.clearTestimonialReview)
-                root.backend.clearTestimonialReview()
-        }
-        function review() {
-            if (reviewBlocker.length || busy || !root.backend)
-                return
-            root.backend.reviewWalletTestimonial(
-                testimonialComposeText.text, testimonialComposeUsername.text, capBase)
-        }
-        function publish() {
-            if (!reviewed || busy || !root.backend)
-                return
-            root.backend.publishTestimonial(String(result.requestId), capBase)
-        }
-
-        // Account changes drop the review in the backend; this also clears
-        // the on-screen result of a previous account.
-        Connections {
-            target: root
-            function onLiveAccountIdChanged() { testimonialComposerPopup.draftEdited() }
-        }
-
-        background: Rectangle {
-            radius: 15
-            color: fieldTheme.dialog
-            border.width: 1
-            border.color: root.line
-        }
-
-        component ComposerLabel: Text {
-            color: root.secondary
-            font.pixelSize: 12
-            font.weight: Font.Medium
-        }
-        component ComposerField: Rectangle {
-            property Item field
-            radius: 9
-            color: fieldTheme.inset
-            border.width: 1
-            border.color: field && field.activeFocus ? root.cyan
-                : field && field.hovered ? fieldTheme.borderInteractive : root.line
-            opacity: field && !field.enabled ? 0.55 : 1
-        }
-        component ComposerButton: Button {
-            id: composerButton
-            property bool primaryAction: false
-            hoverEnabled: true
-            implicitHeight: 40
-            leftPadding: 18
-            rightPadding: 18
-            background: Rectangle {
-                radius: 12
-                border.width: 1
-                color: !composerButton.enabled ? fieldTheme.inset
-                    : composerButton.primaryAction
-                        ? (composerButton.down ? fieldTheme.accentPressed : composerButton.hovered ? fieldTheme.accentHover : fieldTheme.accent)
-                        : (composerButton.down ? fieldTheme.inset : composerButton.hovered ? fieldTheme.accentSoft : fieldTheme.inset)
-                border.color: !composerButton.enabled ? root.line
-                    : composerButton.activeFocus ? root.cyan
-                    : composerButton.primaryAction ? fieldTheme.accentBorder : root.line
-            }
-            contentItem: Text {
-                text: composerButton.text
-                color: composerButton.enabled ? fieldTheme.textOnAccent : fieldTheme.textMuted
-                opacity: composerButton.enabled ? 1 : 0.6
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-            }
-        }
-
-        contentItem: Flickable {
-            id: testimonialComposeFlick
-            clip: true
-            contentWidth: width
-            contentHeight: testimonialComposeContent.implicitHeight
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-        ColumnLayout {
-            id: testimonialComposeContent
-            width: testimonialComposeFlick.width
-            spacing: 10
-
-            RowLayout {
-                Layout.fillWidth: true
-                Text { text: "✎"; color: root.cyan; font.pixelSize: 20 }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        text: "Write a testimonial"
-                        color: root.primary
-                        font.pixelSize: 19
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Published publicly on the LEZ testnet from the account below. "
-                            + "Nothing is signed until you press Publish."
-                        color: root.secondary
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: payerColumn.implicitHeight + 16
-                radius: 9
-                color: fieldTheme.inset
-                border.width: 1
-                border.color: root.line
-                ColumnLayout {
-                    id: payerColumn
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 2
-                    ComposerLabel { text: "Author and fee payer" }
-                    Text {
-                        objectName: "testimonialPayerText"
-                        Layout.fillWidth: true
-                        text: testimonialComposerPopup.payerId.length
-                            ? root.selectedAccountName() + " · "
-                                + root.shortAccount(root.publicAddress(testimonialComposerPopup.payerId))
-                                + (root.liveAccountKind === "public" && !testimonialComposerPopup.payerKeycard
-                                    ? " · Public · software" : " · not eligible")
-                            : "No account selected"
-                        textFormat: Text.PlainText
-                        color: root.primary
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-
-            ComposerLabel { text: "Your testimonial" }
-            ComposerField {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 104
-                field: testimonialComposeText
-                ScrollView {
-                    anchors.fill: parent
-                    TextArea {
-                        id: testimonialComposeText
-                        objectName: "testimonialTextInput"
-                        enabled: !testimonialComposerPopup.busy
-                        hoverEnabled: true
-                        wrapMode: TextEdit.Wrap
-                        placeholderText: "What would you like to say about Field Wallet?"
-                        color: root.primary
-                        placeholderTextColor: root.secondary
-                        selectByMouse: true
-                        background: null
-                        // Testimonial v1 accepts one line: Enter does not add a break.
-                        Keys.onReturnPressed: function(event) { event.accepted = true }
-                        Keys.onEnterPressed: function(event) { event.accepted = true }
-                        onTextChanged: testimonialComposerPopup.draftEdited()
-                    }
-                }
-            }
-            Text {
-                Layout.alignment: Qt.AlignRight
-                text: testimonialComposerPopup.textBytes + " / 512 bytes"
-                color: testimonialComposerPopup.textBytes > 512 ? fieldTheme.error : root.secondary
-                font.pixelSize: 11
-            }
-
-            ComposerLabel { text: "Username (optional)" }
-            ComposerField {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 40
-                field: testimonialComposeUsername
-                TextField {
-                    id: testimonialComposeUsername
-                    objectName: "testimonialUsernameInput"
-                    anchors.fill: parent
-                    enabled: !testimonialComposerPopup.busy
-                    hoverEnabled: true
-                    placeholderText: "Shown with your testimonial"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-                    selectByMouse: true
-                    background: null
-                    onTextChanged: testimonialComposerPopup.draftEdited()
-                }
-            }
-
-            // Official LEZ Core 0.8.1 quotes a call only by signing it (its
-            // dry run), and Field signs nothing before approval: no estimate.
-            Text {
-                objectName: "testimonialFeeEstimate"
-                Layout.fillWidth: true
-                text: "Network fee · Fee estimate unavailable"
-                textFormat: Text.PlainText
-                color: root.primary
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-            }
-            Text {
-                objectName: "testimonialFeeEstimateWhy"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                color: root.secondary
-                font.pixelSize: 11
-                text: "LEZ Core can only price this call by signing it, and Field signs nothing "
-                    + "before you approve. Choose the most you are willing to pay instead."
-            }
-            ComposerLabel { objectName: "testimonialCapLabel"; text: "Fee limit you choose (" + root.tokenSymbol + ")" }
-            ComposerField {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 40
-                field: testimonialCap
-                TextField {
-                    id: testimonialCap
-                    objectName: "testimonialCapInput"
-                    anchors.fill: parent
-                    enabled: !testimonialComposerPopup.busy
-                    hoverEnabled: true
-                    inputMethodHints: Qt.ImhFormattedNumbersOnly
-                    placeholderText: "The most you are willing to pay"
-                    color: root.primary
-                    placeholderTextColor: root.secondary
-                    selectByMouse: true
-                    background: null
-                    onTextChanged: testimonialComposerPopup.draftEdited()
-                }
-            }
-            Text {
-                objectName: "testimonialCapHelp"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                color: root.secondary
-                font.pixelSize: 11
-                text: (testimonialComposerPopup.capBase.length
-                        ? "= " + root.groupDigits(testimonialComposerPopup.capBase) + " base units. " : "")
-                    + "This is your limit, not an estimate. The network charges only what the "
-                    + "publication uses, never more than this. If it needs more, nothing is sent "
-                    + "and Field asks you to review again."
-            }
-
-            // Review card: exactly what Publish would send.
-            Rectangle {
-                objectName: "testimonialReviewCard"
-                visible: testimonialComposerPopup.reviewed
-                Layout.fillWidth: true
-                implicitHeight: reviewColumn.implicitHeight + 20
-                radius: 12
-                color: fieldTheme.accentSoft
-                border.width: 1
-                border.color: fieldTheme.selection
-                ColumnLayout {
-                    id: reviewColumn
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 5
-                    readonly property var r: testimonialComposerPopup.result
-                    Text {
-                        text: "Review · nothing is signed yet"
-                        color: root.cyan
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                    }
-                    ComposerLabel { text: "Text" }
-                    Text {
-                        objectName: "testimonialReviewText"
-                        Layout.fillWidth: true
-                        text: reviewColumn.r && reviewColumn.r.effect ? reviewColumn.r.effect.text : ""
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        color: root.primary
-                        font.pixelSize: 13
-                    }
-                    Text {
-                        objectName: "testimonialReviewUsername"
-                        Layout.fillWidth: true
-                        text: "Username · " + (reviewColumn.r && reviewColumn.r.effect && reviewColumn.r.effect.username
-                            ? reviewColumn.r.effect.username : "none")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        color: root.primary
-                        font.pixelSize: 12
-                    }
-                    Text {
-                        objectName: "testimonialReviewPayer"
-                        Layout.fillWidth: true
-                        text: "Payer and author · " + (reviewColumn.r && reviewColumn.r.fee
-                            ? root.publicAddress(reviewColumn.r.fee.payer) : "")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        color: root.primary
-                        font.pixelSize: 12
-                    }
-                    Text {
-                        objectName: "testimonialReviewCap"
-                        Layout.fillWidth: true
-                        text: "Fee · estimate unavailable · your limit "
-                            + (reviewColumn.r && reviewColumn.r.fee
-                            ? root.formatBaseUnits(reviewColumn.r.fee.maxCharge)
-                              + " (" + root.groupDigits(reviewColumn.r.fee.maxCharge) + " base units)" : "")
-                            + " · charged only what it uses, up to this limit · tip none"
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: root.primary
-                        font.pixelSize: 12
-                    }
-                    Text {
-                        objectName: "testimonialReviewSource"
-                        Layout.fillWidth: true
-                        text: "Program · Testimonial v1 · pinned bytecode matches (immutable)"
-                            + " · submission identifier " + testimonialComposerPopup.submissionIdShort
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: root.secondary
-                        font.pixelSize: 11
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Network · LEZ testnet zone "
-                            + (reviewColumn.r ? String(reviewColumn.r.zoneId).substring(0, 10) + "…" : "")
-                            + (reviewColumn.r && reviewColumn.r.effect
-                                ? " · valid until " + new Date(Number(reviewColumn.r.effect.expiresMs)).toLocaleTimeString()
-                                : "")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: root.secondary
-                        font.pixelSize: 11
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Publish signs and sends this once. Testimonial accepts one per account."
-                        wrapMode: Text.WordWrap
-                        color: root.secondary
-                        font.pixelSize: 11
-                    }
-                }
-            }
-
-            // Status: why an action is unavailable, or what happened.
-            Text {
-                objectName: "testimonialStatusText"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                font.pixelSize: 12
-                readonly property var r: testimonialComposerPopup.result
-                readonly property var p: testimonialComposerPopup.publication
-                color: r && (r.status === "indeterminate") ? fieldTheme.warning
-                    : r && r.ok === false ? fieldTheme.error
-                    : r && (r.status === "submitted") ? root.cyan : root.secondary
-                text: {
-                    if (testimonialComposerPopup.busy)
-                        return r && r.status === "publishing"
-                            ? "Publishing… keep Field open." : "Reviewing…"
-                    if (r && r.status === "submitted") {
-                        var line = "Submitted, not yet confirmed. Transaction " + r.txHash + "."
-                        if (p && p.requestId === String(r.requestId)) {
-                            if (p.status === "checking") return line + " Checking receipt…"
-                            if (p.status === "included" && p.effect) {
-                                // Official LEZ Core reports only that this hash is in a block;
-                                // it shows neither the transaction nor whether it applied.
-                                if (p.effect.status === "text_in_state")
-                                    return "The sequencer reports transaction " + r.txHash + " in a block, and "
-                                        + "the payer's Testimonial state holds your text"
-                                        + (p.effect.containsUsername ? " and username" : "") + ". "
-                                        + "This does not show the transaction's contents or that it applied: "
-                                        + "confirm it with the read-only verification before calling it published. "
-                                        + testimonialComposerPopup.chargedFeeLine
-                                if (p.effect.status === "state_without_text")
-                                    return "Included (sequencer report). The payer's Testimonial state changed, "
-                                        + "but your text was not found in it. Transaction " + r.txHash + "."
-                                return "Included (sequencer report). The Testimonial effect is not visible yet ("
-                                    + p.effect.status + "). Transaction " + r.txHash + "."
-                            }
-                            if (p.status === "included")
-                                return "Included (sequencer report). " + (p.code ? codeText(p.code) : "")
-                            if (p.status === "check_unavailable")
-                                return line + " The receipt could not be checked right now."
-                            return line + " Not included yet."
-                        }
-                        return line
-                    }
-                    if (r && r.status === "indeterminate")
-                        return "Outcome unknown. This testimonial may or may not have been sent. "
-                            + "Field will not send it again"
-                            + (r.unverifiedTxHash ? " (possible transaction " + r.unverifiedTxHash + ")" : "")
-                            + "."
-                    if (r && r.status === "not_sent" && r.reason === "fee_screen_refused")
-                        return "Not sent: the network needs more than you approved, or the payer cannot "
-                            + "fund it, so nothing was admitted or charged. Raise your fee limit or fund "
-                            + "the payer, then review again and approve the new limit."
-                    if (r && r.status === "not_sent" && r.reason === "would_revert")
-                        return "Not sent: the wallet's simulation showed it would revert, so it was not "
-                            + "signed or sent. Nothing was published."
-                    if (r && r.status === "not_sent")
-                        return "Not sent: LEZ refused it before signing (" + (r.reason || "lez_error")
-                            + "). Nothing was published. You can review again."
-                    if (r && r.ok === false)
-                        return testimonialComposerPopup.codeText(r.code)
-                    if (testimonialComposerPopup.reviewed)
-                        return "Review matches what you entered. Press Publish to sign and send it once."
-                    return testimonialComposerPopup.publishBlocker
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                ComposerButton {
-                    objectName: "testimonialReviewButton"
-                    Layout.fillWidth: true
-                    text: testimonialComposerPopup.reviewed ? "Reviewed" : "Review publication"
-                    enabled: !testimonialComposerPopup.busy &&
-                        testimonialComposerPopup.reviewBlocker.length === 0 &&
-                        !testimonialComposerPopup.reviewed
-                    onClicked: testimonialComposerPopup.review()
-                }
-                ComposerButton {
-                    objectName: "testimonialPublishButton"
-                    Layout.fillWidth: true
-                    primaryAction: true
-                    text: "Publish testimonial"
-                    enabled: testimonialComposerPopup.reviewed && !testimonialComposerPopup.busy
-                    onClicked: testimonialComposerPopup.publish()
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                ComposerButton {
-                    objectName: "testimonialCheckReceiptButton"
-                    visible: !!testimonialComposerPopup.result &&
-                        testimonialComposerPopup.result.status === "submitted"
-                    text: testimonialComposerPopup.checkBusy ? "Checking…" : "Check receipt"
-                    enabled: !testimonialComposerPopup.checkBusy
-                    onClicked: root.backend.checkTestimonialPublication(
-                        String(testimonialComposerPopup.result.requestId))
-                }
-                Item { Layout.fillWidth: true }
-                ComposerButton {
-                    objectName: "testimonialCloseButton"
-                    text: "Close"
-                    enabled: !testimonialComposerPopup.busy
-                    onClicked: testimonialComposerPopup.close()
-                }
-            }
-        }
-        }
     }
 
     property string openedProviderApprovalKey: ""
@@ -1161,16 +446,12 @@ Rectangle {
 
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
-            appTestimonialCap.text = ""
+
             clearProgramVerification()
-            autoVerifiedApprovalKey = ""
 
             if (backend && backend.clearProviderReview)
                 backend.clearProviderReview()
-            if (backend && backend.clearTestimonialReview && testimonialProgramRequest)
-                backend.clearTestimonialReview()
-        } else {
-            Qt.callLater(autoVerifyTestimonialSource)
+
         }
     }
 
@@ -1178,11 +459,10 @@ Rectangle {
         target: root
 
         function onProviderApprovalKeyChanged() {
-            appTestimonialCap.text = ""
+
             root.clearProgramVerification()
             // A changed request, account or zone never inherits a review.
-            if (root.backend && root.backend.clearTestimonialReview && root.testimonialProgramRequest)
-                root.backend.clearTestimonialReview()
+
         }
 
         function onStoragePathChanged() {
@@ -1199,7 +479,7 @@ Rectangle {
         }
     }
 
-    component TestimonialAction: Button {
+    component WalletAction: Button {
         id: control
         property bool primaryAction: false
         hoverEnabled: true
@@ -1228,7 +508,7 @@ Rectangle {
         }
     }
 
-    component DashboardAction: TestimonialAction {
+    component DashboardAction: WalletAction {
         id: action
         property string glyph: ""
         property string labelName: ""
@@ -2208,7 +1488,7 @@ Rectangle {
     function activityDetail(entry) {
         var detail = "#" + entry.requestId + " · "
         if (entry.kind === "public_program_proposal")
-            detail += "Testimonial publication"
+            detail += "Program proposal"
         else if (entry.kind === "token_initialize_holding")
             detail += "Initialize token holding · definition "
                 + entry.tokenDefinitionId.substring(0, 10) + "…"
@@ -2797,10 +2077,6 @@ Rectangle {
 
     readonly property bool publicProgramApproval:
         !!activeApproval && activeApproval.type === "public_program_proposal"
-
-    readonly property bool testimonialProgramRequest:
-        publicProgramApproval && activeApproval.publicProgramId ===
-            "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
 
     readonly property bool providerReviewCandidate:
         !!activeApproval
@@ -12105,8 +11381,7 @@ Rectangle {
             objectName: "providerApprovalDialog"
             readonly property bool narrow: width < 470
             width: Math.min(480, Math.max(0, parent.width - 24))
-            readonly property int preferredHeight: root.testimonialProgramRequest ? 600
-                : root.publicProgramApproval ? 430
+            readonly property int preferredHeight: root.publicProgramApproval ? 560
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
@@ -12128,7 +11403,7 @@ Rectangle {
                     Layout.fillWidth: true
                     id: approvalHeader
                     objectName: "providerApprovalHeader"
-                    title: root.testimonialProgramRequest ? "Publish a testimonial" : "Transaction request"
+                    title: root.publicProgramApproval ? "Program request" : "Transaction request"
                     subtitle: root.activeApproval
                         ? "Requested by " + root.activeApproval.moduleName
                             + (root.activeApproval.moduleInstance ? " / " + root.activeApproval.moduleInstance : "")
@@ -12158,7 +11433,7 @@ Rectangle {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        visible: !root.testimonialProgramRequest
+
                         Layout.preferredHeight: 90
                         radius: 15
                         color: fieldTheme.inset
@@ -12171,8 +11446,7 @@ Rectangle {
 
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                text: root.testimonialProgramRequest ? "Publish on LEZ testnet"
-                                    : root.publicProgramApproval ? "Public program proposal" : "Native transfer"
+                                text: root.publicProgramApproval ? "Public program proposal" : "Native transfer"
                                 color: root.secondary
                                 font.pixelSize: 10
                             }
@@ -12180,9 +11454,7 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: root.publicProgramApproval
-                                    ? root.testimonialProgramRequest
-                                      ? root.shortAccount(root.accountAddress(root.activeApproval.accountId, root.activeApproval.accountKind))
-                                      : root.activeApproval.publicProgramAccountCount + " accounts · "
+                                    ? root.activeApproval.publicProgramAccountCount + " accounts · "
                                         + root.activeApproval.publicProgramInstructionBytes + " instruction bytes"
                                     : root.activeApproval
                                     ? root.formatBaseUnits(root.le16ToDecimal(root.activeApproval.amountLe16Hex))
@@ -12196,10 +11468,7 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 objectName: "programSourceVerificationLabel"
-                                text: root.testimonialEffectPreview ? "Pinned bytecode matches · Immutable"
-                                    : root.testimonialProgramRequest && root.programVerificationLabel === "Source not verified · Not executable"
-                                      ? "Verify the program source to continue"
-                                      : root.publicProgramApproval ? root.programVerificationLabel : "amount"
+                                text: root.publicProgramApproval ? root.programVerificationLabel : "amount"
                                 color: root.secondary
                                 font.pixelSize: 9
                             }
@@ -12209,16 +11478,14 @@ Rectangle {
                         Text {
                             objectName: "programInstructionPreviewText"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval && !root.testimonialProgramRequest &&
+                            visible: root.publicProgramApproval &&
                                 !!root.programInstructionPreview
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                             text: visible
                                 ? "Instruction  " + root.programInstructionPreview.instructionBytes
                                     + " bytes · not decoded\n"
-                                    + (root.programInstructionPreview.instructionHex.length > 256
-                                        ? root.programInstructionPreview.instructionHex.slice(0, 256) + "…"
-                                        : root.programInstructionPreview.instructionHex)
+                                    + root.programInstructionPreview.instructionHex
                                 : ""
                             color: root.primary
                             font.family: "Monospace"
@@ -12229,165 +11496,13 @@ Rectangle {
                             id: verifyProgramSourceButton
                             objectName: "verifyProgramSourceButton"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval && !root.testimonialProgramRequest
+                            visible: root.publicProgramApproval
                             enabled: visible && root.programVerificationPossible
-                            text: root.programSourceVerifying ? "Verifying..." : "Verify Source"
+                            text: root.programSourceVerifying ? "Verifying..." : "Check Registry"
                             onClicked: root.requestProgramVerification()
                         }
 
-                        // ---- Testimonial request: post, payer, source, fee ----
-                        ColumnLayout {
-                            objectName: "testimonialApprovalSections"
-                            Layout.fillWidth: true
-                            visible: root.testimonialProgramRequest
-                            spacing: 14
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Text {
-                                    text: "Post"
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: postColumn.implicitHeight + 20
-                                    radius: 12
-                                    color: fieldTheme.inset
-                                    border.width: 1
-                                    border.color: root.line
-                                    ColumnLayout {
-                                        id: postColumn
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 10
-                                        spacing: 6
-                                        TextEdit {
-                                            Layout.fillWidth: true
-                                            objectName: "testimonialEffectText"
-                                            visible: !!root.testimonialEffectPreview
-                                            readOnly: true
-                                            selectByMouse: true
-                                            text: root.testimonialEffectPreview ? root.testimonialEffectPreview.text : ""
-                                            textFormat: TextEdit.PlainText
-                                            wrapMode: TextEdit.Wrap
-                                            color: root.primary
-                                            selectionColor: fieldTheme.selection
-                                            font.pixelSize: 14
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true
-                                            objectName: "testimonialEffectUsername"
-                                            visible: !!root.testimonialEffectPreview &&
-                                                root.testimonialEffectPreview.username !== null
-                                            text: visible ? "Username · " + root.testimonialEffectPreview.username : ""
-                                            textFormat: Text.PlainText
-                                            wrapMode: Text.Wrap
-                                            color: root.secondary
-                                            font.pixelSize: 12
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true
-                                            objectName: "testimonialPostPending"
-                                            visible: !root.testimonialEffectPreview
-                                            text: "The post appears here once Field has verified the program source."
-                                            wrapMode: Text.WordWrap
-                                            color: root.secondary
-                                            font.pixelSize: 12
-                                        }
-                                    }
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Text {
-                                    text: "Payer and author"
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                }
-                                TextEdit {
-                                    Layout.fillWidth: true
-                                    objectName: "approvalPayerAddress"
-                                    readOnly: true
-                                    selectByMouse: true
-                                    text: root.activeApproval
-                                        ? root.accountAddress(root.activeApproval.accountId, root.activeApproval.accountKind)
-                                        : ""
-                                    wrapMode: TextEdit.WrapAnywhere
-                                    color: root.primary
-                                    selectionColor: fieldTheme.selection
-                                    font.family: "Monospace"
-                                    font.pixelSize: 12
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Text {
-                                    text: "Program source"
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    BusyIndicator {
-                                        objectName: "programSourceVerifying"
-                                        Layout.preferredWidth: 18
-                                        Layout.preferredHeight: 18
-                                        visible: root.programSourceVerifying
-                                        running: visible
-                                    }
-                                    Text {
-                                        objectName: "testimonialSourceStatus"
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
-                                        textFormat: Text.PlainText
-                                        color: root.testimonialEffectPreview ? root.cyan
-                                            : root.programSourceFailed ? fieldTheme.warning : root.secondary
-                                        font.pixelSize: 12
-                                        text: root.testimonialEffectPreview
-                                            ? "Pinned bytecode matches · Testimonial v1, immutable"
-                                            : root.programSourceVerifying ? "Verifying the program source…"
-                                            : root.programSourceFailed
-                                                ? "Could not verify the source (" + root.programVerificationLabel.replace(" · Not executable", "") + "). Nothing can be published."
-                                            : "Waiting to verify the program source."
-                                    }
-                                    DialogActionButton {
-                                        objectName: "retryProgramSourceButton"
-                                        text: "Retry"
-                                        visible: !root.programSourceVerifying && !root.testimonialEffectPreview
-                                            && (root.programSourceFailed || root.programVerificationKey !== root.providerApprovalKey)
-                                        enabled: visible && root.programVerificationPossible
-                                        onClicked: root.requestProgramVerification()
-                                    }
-                                }
-                                // Recorded source rebuild: separate from the live bytecode
-                                // match above and from the registry claim below.
-                                Text {
-                                    objectName: "approvalRecordedRebuild"
-                                    Layout.fillWidth: true
-                                    visible: !!root.approvalRecordedRebuild
-                                    wrapMode: Text.WordWrap
-                                    textFormat: Text.PlainText
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    text: root.approvalRecordedRebuild
-                                        ? "Recorded source rebuild · a no-cache rebuild from source on "
-                                          + root.approvalRecordedRebuild.completed.slice(0, 10)
-                                          + " produced these bytes (" + root.approvalRecordedRebuild.userElfSha256.slice(0, 12)
-                                          + "…). Recorded evidence, not rebuilt on this device."
-                                        : ""
-                                }
-                                // Registry claim: separate from the bytecode match above.
+                                // Registry claim: not an execution or rebuild proof.
                                 ColumnLayout {
                                     objectName: "approvalRegistryEvidence"
                                     Layout.fillWidth: true
@@ -12402,6 +11517,24 @@ Rectangle {
                                             ? fieldTheme.warning : root.secondary
                                         font.pixelSize: 11
                                         text: root.registryStatusText(root.approvalRegistry)
+                                    }
+                                    Text {
+                                        objectName: "approvalRegistryProgramName"
+                                        Layout.fillWidth: true
+                                        visible: !!root.approvalRegistry && !!root.approvalRegistry.claim
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        color: root.secondary
+                                        text: visible ? String(root.approvalRegistry.claim.name || "").slice(0,32) + " · " + String(root.approvalRegistry.claim.version || "").slice(0,32) : ""
+                                    }
+                                    Text {
+                                        objectName: "approvalRegistryIdlStatus"
+                                        Layout.fillWidth: true
+                                        visible: !!root.approvalRegistry && !!root.approvalRegistry.claim && !!root.approvalRegistry.claim.idl
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        color: root.secondary
+                                        text: "Registry IDL reference only · instruction not decoded"
                                     }
                                     Text {
                                         objectName: "approvalRegistryClaimSource"
@@ -12435,176 +11568,9 @@ Rectangle {
                                         text: "Registered by the program's author. Not a verified rebuild."
                                     }
                                 }
-                            }
-
-                            // Fee terms. Official LEZ Core 0.8.1 quotes a call only
-                            // by signing it; Field signs nothing before approval.
-                            ColumnLayout {
-                                id: appTestimonialPublication
-                                objectName: "appTestimonialPublication"
-                                Layout.fillWidth: true
-                                spacing: 6
-                                enabled: !!root.testimonialEffectPreview
-
-                                readonly property string feeBase: testimonialComposerPopup.capBaseUnits(appTestimonialCap.text)
-                                readonly property string reviewKey: root.providerApprovalKey + "|" + feeBase
-                                property string autoReviewedKey: ""
-                                property var review: {
-                                    try {
-                                        return root.backend && root.backend.testimonialReviewJson
-                                            ? JSON.parse(root.backend.testimonialReviewJson) : null
-                                    } catch (error) { return null }
-                                }
-                                // Valid only for this exact request, payer, post and fee.
-                                readonly property bool reviewed: !!review && review.ok === true &&
-                                    review.origin === "app" && !!review.fee && !!review.effect &&
-                                    !!root.activeApproval && !!root.zoneBinding &&
-                                    review.requestId === String(root.activeApproval.requestId) &&
-                                    review.zoneId === root.zoneBinding.zoneId &&
-                                    review.fee.payer === root.activeApproval.accountId &&
-                                    feeBase.length > 0 &&
-                                    review.fee.maxCharge === feeBase &&
-                                    !!root.testimonialEffectPreview &&
-                                    review.effect.text === root.testimonialEffectPreview.text &&
-                                    review.effect.username === root.testimonialEffectPreview.username
-                                readonly property bool canReview: root.approvalVisible &&
-                                    root.testimonialProgramRequest && !!root.testimonialEffectPreview &&
-                                    feeBase.length > 0 && !!root.backend && !!root.backend.reviewAppTestimonial &&
-                                    !root.approvalBusy && !root.backend.testimonialBusy &&
-                                    !!root.activeApproval && !!root.zoneBinding &&
-                                    !root.zoneBinding.pendingReopen && !reviewed
-                                function review_() {
-                                    if (!canReview)
-                                        return
-                                    autoReviewedKey = reviewKey
-                                    root.backend.reviewAppTestimonial(
-                                        String(root.activeApproval.requestId),
-                                        String(root.activeApproval.publicProgramId),
-                                        String(root.zoneBinding.zoneId),
-                                        String(root.activeApproval.accountId),
-                                        root.testimonialEffectPreview.text,
-                                        root.testimonialEffectPreview.username === null
-                                            ? "" : root.testimonialEffectPreview.username,
-                                        feeBase)
-                                }
-                                // Prepares the exact review once per request and fee
-                                // limit, a moment after typing stops. Review reads
-                                // and checks; it never signs or sends.
-                                onReviewKeyChanged: autoReviewTimer.restart()
-                                onCanReviewChanged: if (canReview) autoReviewTimer.restart()
-                                Timer {
-                                    id: autoReviewTimer
-                                    objectName: "appTestimonialAutoReviewTimer"
-                                    interval: 450
-                                    onTriggered: {
-                                        if (appTestimonialPublication.canReview &&
-                                                appTestimonialPublication.autoReviewedKey !== appTestimonialPublication.reviewKey)
-                                            appTestimonialPublication.review_()
-                                    }
-                                }
-
-                                Text {
-                                    text: "Network fee"
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    objectName: "appTestimonialFeeEstimate"
-                                    Layout.fillWidth: true
-                                    text: "Fee estimate unavailable"
-                                    color: root.primary
-                                    font.pixelSize: 13
-                                    font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    text: "LEZ Core can only price this call by signing it, and Field signs nothing "
-                                        + "before you approve. Choose the most you are willing to pay."
-                                }
-                                FieldTextField {
-                                    id: appTestimonialCap
-                                    objectName: "appTestimonialCapInput"
-                                    Layout.fillWidth: true
-                                    placeholderText: "Fee limit you choose (" + root.tokenSymbol + ")"
-                                    Accessible.name: "Fee limit you choose, in " + root.tokenSymbol
-                                    inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                    enabled: !!root.backend && !root.backend.testimonialBusy && !root.approvalBusy
-                                    onTextEdited: {
-                                        if (root.backend && root.backend.clearTestimonialReview)
-                                            root.backend.clearTestimonialReview()
-                                    }
-                                }
-                                Text {
-                                    objectName: "appTestimonialFeeTerms"
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    text: appTestimonialPublication.feeBase.length
-                                        ? "Your limit " + root.formatBaseUnits(appTestimonialPublication.feeBase)
-                                            + " · charged only what it uses, up to this limit · tip none"
-                                        : "No default: Field never picks a limit for you."
-                                }
-                                Text {
-                                    objectName: "appTestimonialStatusText"
-                                    Layout.fillWidth: true
-                                    color: {
-                                        var r = appTestimonialPublication.review
-                                        return r && (r.status === "indeterminate") ? fieldTheme.warning
-                                            : r && r.ok === false ? fieldTheme.error
-                                            : appTestimonialPublication.reviewed ? root.cyan : root.secondary
-                                    }
-                                    wrapMode: Text.WordWrap
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 12
-                                    text: {
-                                        var r = appTestimonialPublication.review
-                                        if (r && r.status === "submitted")
-                                            return "Submitted, not yet confirmed. Transaction " + r.txHash + "."
-                                        if (r && r.status === "indeterminate")
-                                            return "Outcome unknown. Field will not send it again."
-                                        if (r && r.status === "not_sent" && r.reason === "fee_screen_refused")
-                                            return "Not sent: the network needs more than you approved, or the payer "
-                                                + "cannot fund it. Nothing was charged. Raise the limit to review again."
-                                        if (r && r.status === "not_sent")
-                                            return "Not sent (" + (r.reason || "lez_error") + "). Nothing was published."
-                                        if (!root.testimonialEffectPreview)
-                                            return "Fee terms are reviewed after the source is verified."
-                                        if (appTestimonialPublication.reviewed)
-                                            return "Reviewed for this post, payer and limit. Approve and publish "
-                                                + "signs and sends it once."
-                                        if (r && r.ok === false && r.code === "official_core_actor_authorization_unavailable")
-                                            return "Publishing is not available on official LEZ Core 0.8.1: it does not pass "
-                                                + "the payer's authorization to the program. The post and its source are shown for review only."
-                                        if (r && r.ok === false && r.code)
-                                            return "Review failed: " + r.code + ". Change the limit or try again."
-                                        if (root.backend && root.backend.testimonialBusy)
-                                            return "Preparing the review…"
-                                        return appTestimonialCap.text.length && !appTestimonialPublication.feeBase.length
-                                            ? "Enter a positive fee limit in " + root.tokenSymbol + ", up to 9 decimals."
-                                            : "Enter a fee limit to prepare the review."
-                                    }
-                                }
-                                DialogActionButton {
-                                    objectName: "appTestimonialReviewButton"
-                                    text: "Try review again"
-                                    visible: {
-                                        var r = appTestimonialPublication.review
-                                        return !!r && r.ok === false && !!r.code && r.status === undefined
-                                            && r.code !== "official_core_actor_authorization_unavailable"
-                                    }
-                                    enabled: visible && appTestimonialPublication.canReview
-                                    onClicked: appTestimonialPublication.review_()
-                                }
-                            }
-                        }
 
                     Text {
-                        visible: !root.testimonialProgramRequest
+
                         text: root.activeApproval
                             ? "From     "
                                 + root.shortAccount(root.accountAddress(
@@ -12619,7 +11585,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        visible: !root.testimonialProgramRequest
+
                         wrapMode: Text.WrapAnywhere
                         text: root.publicProgramApproval
                             ? "Program  " + String(root.activeApproval.publicProgramId)
@@ -12640,7 +11606,7 @@ Rectangle {
                     }
 
                     Text {
-                        visible: !root.testimonialProgramRequest
+
                         text: root.activeApproval
                             ? "Type     "
                                 + String(root.activeApproval.type)
@@ -12897,7 +11863,7 @@ Rectangle {
                         Layout.fillHeight: true
                         visualRole: "danger"
                         text: "Reject"
-                        enabled: !root.approvalBusy && !(root.backend && root.backend.testimonialBusy)
+                        enabled: !root.approvalBusy
                         onClicked: {
                             approvalPin.text = ""
                             if (root.activeApproval && root.backend)
@@ -12915,24 +11881,6 @@ Rectangle {
 
                     Item { Layout.fillWidth: true; visible: !providerApprovalDialogBox.narrow }
 
-                    DialogActionButton {
-                        objectName: "appTestimonialPublishButton"
-                        visible: root.testimonialProgramRequest
-                        Layout.preferredWidth: 180
-                        Layout.minimumWidth: 120
-                        Layout.fillHeight: true
-                        visualRole: "primary"
-                        text: root.backend && root.backend.testimonialBusy && appTestimonialPublication.reviewed
-                            ? "Publishing…" : "Approve and publish"
-                        Accessible.description: enabled ? "Signs and sends this reviewed post once"
-                            : "Available after the source is verified and the review is current"
-                        enabled: appTestimonialPublication.reviewed && root.approvalVisible &&
-                            !!root.backend && !!root.backend.publishTestimonial &&
-                            !root.backend.testimonialBusy && !root.approvalBusy
-                        onClicked: root.backend.publishTestimonial(
-                            String(root.activeApproval.requestId), appTestimonialPublication.feeBase)
-                    }
-
                         Rectangle {
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 150
@@ -12942,7 +11890,7 @@ Rectangle {
                             border.width: 1
                             border.color: fieldTheme.accentBorder
                             objectName: "approvalExecuteButton"
-                            visible: !root.testimonialProgramRequest
+
                             // The core advertises execution availability; a current
                             // review and explicit click are independently required.
                             opacity: root.approvalBusy || !root.approvalExecutable ? 0.4 : 1.0
@@ -13007,9 +11955,9 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        visible: !root.testimonialProgramRequest
+
                         text: root.publicProgramApproval
-                            ? "Program effect preview is unavailable. You may reject this proposal; it cannot be sent."
+                            ? "Program calls are review-only. Registry identity is not an execution proof; instruction effects are not decoded."
                             : !root.submissionEnabled
                             ? "Sending is disabled in this testnet preview. You can reject the request."
                             : !root.executionRouteSupported("provider", "public", "software")
