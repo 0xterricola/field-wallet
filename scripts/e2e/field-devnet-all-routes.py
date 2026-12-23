@@ -29,7 +29,9 @@ reviewed reserve (private fee); a second `approve` is refused
 For R6/R7: no credit before the recipient's `pending receive`; exactly the
 amount after; a second receive is refused and credits nothing. The recipient
 pays each receipt fee from its own funded private fee payer (--fee-payer),
-whose debit is checked separately. Adversarial:
+whose debit is checked separately; the fixture sends the receipt's fee refund
+publicly to the recipient's public account (--refund-to), checked as its own
+credit. Each payment is the single pending message its route published. Adversarial:
 incomplete receive keys are refused by Field before anything is prepared.
 
     python3 scripts/e2e/field-devnet-all-routes.py \\
@@ -44,6 +46,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -150,6 +153,26 @@ class FieldCli:
                    (data.get("accountKind") == "public" or data.get("privateStateSynced") is True),
                    "Field balance not verified")
         return int(data["balanceBaseUnits"])
+
+
+PENDING_LINE = re.compile(
+    r"^Message (\d+): to (\S+) at program (\S+), from (\S+) at program (\S+), (\d+) bytes$")
+
+
+def pending_messages(wallet):
+    """The recipient wallet's pending messages, with their metadata (official
+    LEZ CLI `pending list`). Every "Message" line must parse fully, or the run
+    stops; other output lines are not messages."""
+    out = wallet("pending", "list").stdout
+    messages = []
+    for line in (l.strip() for l in out.splitlines()):
+        if not line.startswith("Message "):
+            continue
+        m = PENDING_LINE.match(line)
+        fl.require(m is not None, f"unparsed pending-list line: {line[:120]}")
+        messages.append({"position": int(m.group(1)), "to": m.group(2), "toProgram": m.group(3),
+                         "from": m.group(4), "fromProgram": m.group(5), "bytes": int(m.group(6))})
+    return sorted(messages, key=lambda x: x["position"])
 
 
 def hexid(mention):
@@ -272,37 +295,98 @@ def run_routes(field, state):
     receipt.append({"route": "fixture: recipient receipt fee payer", "funding": payer_funding,
                     "payer": "owned private (recipient)"})
 
-    # R6 / R7: foreign private by receive keys, then the recipient receives,
-    # paying the receipt fee from its named fee payer.
-    credited = {"total": recipient.balance(state["recipientPrivate"])}
+    # R6 / R7: foreign private by receive keys, then the recipient receives.
+    # The payment is identified as exactly the one pending message the route
+    # published (pending-list diff around the route), never by counting: the
+    # recipient's list can also hold receipt-fee refund publications. Each
+    # receipt is paid by the named fee payer and, in this fixture only, sends
+    # its fee refund publicly to the recipient's public account (--refund-to),
+    # so no refund is published to the payer's alias.
+    refund_target = f_pub.split("/", 1)[1]
+    rp = state["recipientPrivate"]
+    credited = {"total": recipient.balance(rp)}
     for name, sender, flag in (("R6 public->foreign-private", p1, "--accept-max-charge"),
                                ("R7 private->foreign-private", q2, "--accept-reserve")):
         amount = amounts[name.split()[0]]
+        diag = {"route": name}
+
+        def stop(message):
+            raise fl.Stop(f"{name}: {message} :: diagnostics {json.dumps(diag, sort_keys=True)}")
+
+        before_msgs = pending_messages(recipient)
+        diag["pendingBeforeRoute"] = before_msgs
         r = field_side(name, sender, ["--to-keys", str(keys_file)], amount, flag,
-                       lambda: recipient.balance(state["recipientPrivate"]))
-        positions = recipient.pending()
-        fl.require(len(positions) == 1, f"{name}: expected exactly one pending message")
-        unreceived = recipient.balance(state["recipientPrivate"])
-        fl.require(unreceived == credited["total"], f"{name}: credited before the recipient received it")
-        fee_before = recipient.balance(payer)
-        fl.require(fee_before >= RECEIPT_RESERVE_BUDGET,
-                   f"{name}: recipient fee payer holds {fee_before}, below the receipt reserve budget")
-        recipient("--fee-payer", payer, "pending", "receive", "--position", str(positions[0]))
-        after = recipient.balance(state["recipientPrivate"])
-        fl.require(after - unreceived == amount, f"{name}: recipient credit is not exact")
-        fee_debit = fee_before - recipient.balance(payer)
-        fl.require(0 < fee_debit <= RECEIPT_RESERVE_BUDGET,
-                   f"{name}: receipt fee debit {fee_debit} outside (0, {RECEIPT_RESERVE_BUDGET}]")
-        fee_after = recipient.balance(payer)
-        again = recipient("--fee-payer", payer, "pending", "receive", "--position", str(positions[0]),
-                          check=False)
-        fl.require(again.returncode != 0 and recipient.balance(state["recipientPrivate"]) == after,
-                   f"{name}: a second receive was accepted or credited")
-        fl.require(recipient.balance(payer) == fee_after, f"{name}: a refused second receive charged a fee")
+                       lambda: recipient.balance(rp))
+        after_msgs = pending_messages(recipient)
+        diag["pendingAfterRoute"] = after_msgs
+        known = {m["position"] for m in before_msgs}
+        new = [m for m in after_msgs if m["position"] not in known]
+        diag["newFromRoute"] = new
+        if len(new) != 1:
+            stop(f"expected exactly one new pending message from the route, found {len(new)}")
+        payment = new[0]
+        unreceived = recipient.balance(rp)
+        if unreceived != credited["total"]:
+            stop("credited before the recipient received it")
+
+        fee_before, public_before = recipient.balance(payer), recipient.balance(f_pub)
+        if fee_before < RECEIPT_RESERVE_BUDGET:
+            stop(f"recipient fee payer holds {fee_before}, below the receipt reserve budget")
+        receive = ["--fee-payer", payer, "--refund-to", refund_target,
+                   "pending", "receive", "--position", str(payment["position"])]
+        got = recipient(*receive, check=False)
+        refund_route = "public (--refund-to)"
+        if got.returncode != 0:
+            # Only if the CLI refused the option and nothing changed: once more
+            # without it (the refund then goes to the payer's alias, accounted
+            # below as a refund publication, never as the payment).
+            unchanged = (recipient.balance(rp) == unreceived and recipient.balance(payer) == fee_before
+                         and recipient.balance(f_pub) == public_before
+                         and pending_messages(recipient) == after_msgs)
+            diag["refundToRefused"] = True
+            if not unchanged:
+                stop("receipt with --refund-to failed and changed state")
+            receive = ["--fee-payer", payer, "pending", "receive", "--position", str(payment["position"])]
+            got = recipient(*receive, check=False)
+            refund_route = "payer alias (pending publication)"
+            if got.returncode != 0:
+                stop("receipt failed")
+        after = recipient.balance(rp)
+        if after - unreceived != amount:
+            stop(f"recipient credit {after - unreceived} is not exactly {amount}")
+        payer_debit = fee_before - recipient.balance(payer)
+        public_refund = recipient.balance(f_pub) - public_before
+        post_msgs = pending_messages(recipient)
+        diag["pendingAfterReceipt"] = post_msgs
+        diag.update(payerDebit=payer_debit, publicRefund=public_refund, refundRoute=refund_route)
+        if not 0 < payer_debit <= RECEIPT_RESERVE_BUDGET:
+            stop(f"receipt fee debit {payer_debit} outside (0, {RECEIPT_RESERVE_BUDGET}]")
+        if not 0 <= public_refund <= payer_debit:
+            stop(f"public refund {public_refund} outside [0, payer debit {payer_debit}]")
+        if any(m["position"] == payment["position"] for m in post_msgs):
+            stop("the received payment is still pending")
+        receipt_new = [m for m in post_msgs if m["position"] not in {x["position"] for x in after_msgs}]
+        if any(m["to"] == payment["to"] for m in receipt_new):
+            stop("the receipt published a message to the receiving account")
+        if refund_route.startswith("public") and receipt_new:
+            stop("a refund was published although it was routed publicly")
+        again = recipient(*receive, check=False)
+        if again.returncode == 0 or recipient.balance(rp) != after:
+            stop("a second receive was accepted or credited")
+        if recipient.balance(payer) != fee_before - payer_debit or \
+                recipient.balance(f_pub) != public_before + public_refund:
+            stop("a refused second receive moved a fee or refund")
+        if pending_messages(recipient) != post_msgs:
+            stop("a refused second receive changed the pending messages")
         credited["total"] = after
         receipt.append(dict(r, pendingBeforeReceive=True, creditBeforeReceive=0,
                             recipientCredit=after - unreceived, duplicateReceiveRefused=True,
-                            receiptFeePayer="recipient owned private", receiptFeeDebit=fee_debit))
+                            receiptFeePayer="recipient owned private", receiptFeeDebit=payer_debit,
+                            receiptRefund=public_refund, receiptNetFee=payer_debit - public_refund,
+                            receiptRefundRoute=refund_route,
+                            receiptRefundPublications=len(receipt_new),
+                            paymentPosition=payment["position"],
+                            otherPendingAtReceipt=len(after_msgs) - 1))
     return receipt
 
 

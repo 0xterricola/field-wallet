@@ -52,11 +52,21 @@ class Ledger:
         self.payer_bal = 0
         self.receipt_payers = []
         self.priv = 0
-        self.pending = []
+        self.pending = {}        # position -> (to, amount); positions never shift
+        self.next_position = 100
+        self.receipt_fee = 1_000_000   # what a receipt really costs; the rest is refunded
         self.requests = {}
         self.next = 1
         self.faults = set(faults)
         self.attempted = set()
+
+
+def _publish(self, to, amount):
+    self.pending[self.next_position] = (to, amount)
+    self.next_position += 1
+
+
+Ledger.publish = _publish
 
 
 class FakeField:
@@ -103,7 +113,9 @@ class FakeField:
             if sender in (HEX[Q1], HEX[Q2]):
                 l.min_balance[sender] = min(l.min_balance.get(sender, l.bal[sender]), l.bal[sender])
             if dest == "keys":
-                l.pending.append(amount)
+                l.publish("rp-address", amount)
+                if "extra_payment" in l.faults:
+                    l.publish("rp-address", amount)
                 if "early_credit" in l.faults:
                     l.priv += amount
             else:
@@ -139,33 +151,49 @@ class FakeRecipient:
         return "f" * 64
 
     def pending(self):
-        return list(range(len(self.l.pending)))
+        return sorted(self.l.pending)
 
     def __call__(self, *args, check=True):
         l = self.l
-        payer = None
-        if args[:1] == ("--fee-payer",):
-            payer, args = args[1], args[2:]
+        payer = refund_to = None
+        while args and args[0] in ("--fee-payer", "--refund-to"):
+            if args[0] == "--fee-payer":
+                payer = args[1]
+            else:
+                refund_to = args[1]
+            args = args[2:]
+        result = lambda code, out="": type("R", (), {"returncode": code, "stdout": out})()
+        if args[:2] == ("pending", "list"):
+            lines = [f"Syncing..."] + [
+                f"Message {p}: to {to} at program authprog, from sender at program authprog, 96 bytes"
+                for p, (to, _) in sorted(l.pending.items())]
+            return result(0, "\n".join(lines) + "\n")
         if args[:2] == ("pending", "receive"):
             pos = int(args[3])
-            fail = type("R", (), {"returncode": 1})()
-            if pos >= len(l.pending):
-                return fail
+            if refund_to is not None and "refund_to_rejected" in l.faults:
+                return result(2)   # option refused; nothing happens
+            if pos not in l.pending or l.pending[pos][0] != "rp-address":
+                return result(1)
             # The receipt reserve: from the named payer, else (as the LEZ CLI
             # chose) the receiving account itself, before it is credited.
             if payer is not None:
                 if payer != l.payer or l.payer_bal < l.receipt_reserve:
-                    return fail
+                    return result(1)
                 l.payer_bal -= l.receipt_reserve
             elif l.priv < l.receipt_reserve:
-                return fail
+                return result(1)
             else:
                 l.priv -= l.receipt_reserve
             l.receipt_payers.append(payer)
+            refund = l.receipt_reserve - min(l.receipt_fee, l.receipt_reserve)
+            if refund_to == FPUB and "ignore_refund_to" not in l.faults:
+                l.bal[HEX[FPUB]] += refund          # public refund
+            else:
+                l.publish("payer-alias", refund)    # refund published to the payer's alias
             if "early_credit" not in l.faults:
-                l.priv += l.pending[pos]
-            l.pending.pop(pos)
-            return type("R", (), {"returncode": 0})()
+                l.priv += l.pending[pos][1]
+            del l.pending[pos]
+            return result(0)
         raise AssertionError(args)
 
 
@@ -240,17 +268,21 @@ class Harness(unittest.TestCase):
         for name in ("R6", "R7"):
             self.assertEqual(by[name]["recipientCredit"], by[name]["amount"])
             self.assertEqual(by[name]["receiptFeeDebit"], OBSERVED_RESERVE)
+            self.assertEqual(by[name]["receiptRefund"], OBSERVED_RESERVE - 1_000_000)
+            self.assertEqual(by[name]["receiptNetFee"], 1_000_000)
+            self.assertEqual(by[name]["receiptRefundRoute"], "public (--refund-to)")
+            self.assertEqual(by[name]["receiptRefundPublications"], 0)
             self.assertTrue(by[name]["duplicateReceiveRefused"])
         self.assertEqual(ledger.payer_bal, allroutes.receipt_payer_funding() - 2 * OBSERVED_RESERVE)
 
     def test_the_failed_receipt_is_reproduced_without_a_fee_payer(self):
         # As in the real run: the empty receiving account pays and cannot.
         ledger = Ledger()
-        ledger.pending.append(1100)
+        ledger.publish("rp-address", 1100)
         rcpt = FakeRecipient(ledger)
-        self.assertEqual(rcpt("pending", "receive", "--position", "0", check=False).returncode, 1)
+        self.assertEqual(rcpt("pending", "receive", "--position", "100", check=False).returncode, 1)
         self.assertEqual(ledger.priv, 0)
-        self.assertEqual(ledger.pending, [1100])
+        self.assertEqual(ledger.pending, {100: ("rp-address", 1100)})
 
     def test_an_underfunded_fee_payer_stops_before_a_receipt(self):
         saved = allroutes.receipt_payer_funding
@@ -281,6 +313,53 @@ class Harness(unittest.TestCase):
             self.assertIn("receipt fee debit", str(stop.exception))
         finally:
             allroutes.receipt_payer_funding = saved
+
+    def test_a_refund_publication_is_never_taken_for_the_next_payment(self):
+        # The failed run: R6's receipt published its fee refund to the payer's
+        # alias, so R7 saw two owned pending messages. The diff picks R7's own.
+        ledgers = []
+        receipt = run({"refund_to_rejected"}, ledger_out=ledgers)
+        by = {r["route"].split()[0]: r for r in receipt}
+        self.assertEqual(by["R7"]["otherPendingAtReceipt"], 1)
+        self.assertEqual(by["R7"]["recipientCredit"], by["R7"]["amount"])
+        self.assertEqual(ledgers[0].priv, by["R6"]["amount"] + by["R7"]["amount"])
+        # Both refund publications stay pending, unreceived and accounted apart.
+        self.assertEqual(sorted(to for to, _ in ledgers[0].pending.values()),
+                         ["payer-alias", "payer-alias"])
+
+    def test_a_refund_published_despite_refund_to_stops_with_diagnostics(self):
+        with self.assertRaises(fl.Stop) as stop:
+            run({"ignore_refund_to"})
+        self.assertIn("a refund was published although it was routed publicly", str(stop.exception))
+        self.assertIn("pendingAfterReceipt", str(stop.exception))
+
+    def test_old_count_based_selection_would_have_stopped(self):
+        ledger = Ledger()
+        ledger.publish("payer-alias", 4_000_000)   # R6's receipt refund
+        ledger.publish("rp-address", 800)          # R7's payment
+        self.assertEqual(len(FakeRecipient(ledger).pending()), 2)
+        before = [{"position": 100, "to": "payer-alias", "toProgram": "authprog",
+                   "from": "sender", "fromProgram": "authprog", "bytes": 96}]
+        after = allroutes.pending_messages(FakeRecipient(ledger))
+        new = [m for m in after if m["position"] not in {b["position"] for b in before}]
+        self.assertEqual([m["to"] for m in new], ["rp-address"])
+
+    def test_refused_refund_to_falls_back_only_when_nothing_changed(self):
+        receipt = run({"refund_to_rejected"})
+        by = {r["route"].split()[0]: r for r in receipt}
+        for name in ("R6", "R7"):
+            self.assertEqual(by[name]["receiptRefundRoute"], "payer alias (pending publication)")
+            self.assertEqual(by[name]["receiptRefund"], 0)
+            self.assertEqual(by[name]["receiptRefundPublications"], 1)
+            self.assertEqual(by[name]["recipientCredit"], by[name]["amount"])
+
+    def test_two_new_messages_from_one_route_stop_with_diagnostics(self):
+        with self.assertRaises(fl.Stop) as stop:
+            run({"extra_payment"})
+        text = str(stop.exception)
+        self.assertIn("expected exactly one new pending message from the route, found 2", text)
+        self.assertIn("diagnostics", text)
+        self.assertIn("pendingAfterRoute", text)
 
     def test_duplicate_submission_fails(self):
         with self.assertRaises(fl.Stop):

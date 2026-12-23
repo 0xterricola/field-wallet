@@ -64,6 +64,17 @@ debit is checked separately (more than 0, at most the budget); the receiving acc
 stays exact; a refused second receive charges nothing. Without a named payer the official CLI
 chose the empty receiving account, and R6's receipt failed (reserve 5,170,328).
 
+Each payment is identified as the single pending message its route published. The harness
+compares the recipient's `pending list` (position, to, from, programs, size) before and after
+the route, never by counting, because the list can also hold receipt-fee refund publications. In
+this fixture only, receipts also pass `--refund-to <recipient public account>`. Pinned LEZ then
+sends the fee refund publicly instead of publishing it to the payer's alias, and the refund is
+checked as its own public credit (between 0 and the payer's debit). If the CLI refuses that
+option with no effect, the receipt runs once without it, and the refund publication is counted
+separately, never as a payment. Every R6/R7 stop prints the before, after and receipt pending
+metadata. The previous run stopped before R7's receipt with "expected exactly one pending
+message"; the exact count wasn't logged.
+
 The script provisions a disposable chain and a fixture with Field accounts P1
 and P2 (public) and Q1 and Q2 (private). Accounts are created with the official
 LEZ CLI before Field opens the wallet. The recipient's LEZ CLI wallet holds
