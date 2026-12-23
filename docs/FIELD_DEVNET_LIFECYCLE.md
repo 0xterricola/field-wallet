@@ -56,6 +56,14 @@ reserve was 5,170,328). A surplus is never counted on. A review whose reserve ex
 stops the run before anything is approved. An earlier run stopped at R3 with
 `insufficient_balance_for_fee`, because Q1 held only R2's 9,000.
 
+The recipient's receipts (R6, R7) also pay a privacy-preserving fee. Before R6 the harness
+creates an owned private fee payer in the disposable recipient wallet and shields
+`2 × RECEIPT_RESERVE_BUDGET` (100,000,000) into it from the recipient's funded public account.
+Both receipts then run with `wallet --fee-payer Private/<payer> pending receive`. The payer's
+debit is checked separately (more than 0, at most the budget); the receiving account's credit
+stays exact; a refused second receive charges nothing. Without a named payer the official CLI
+chose the empty receiving account, and R6's receipt failed (reserve 5,170,328).
+
 The script provisions a disposable chain and a fixture with Field accounts P1
 and P2 (public) and Q1 and Q2 (private). Accounts are created with the official
 LEZ CLI before Field opens the wallet. The recipient's LEZ CLI wallet holds

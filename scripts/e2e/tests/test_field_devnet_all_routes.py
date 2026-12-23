@@ -5,7 +5,10 @@ fails on a duplicate submission, an inexact credit, a credit before receipt,
 a debit beyond the approved fee, and accepted incomplete keys; and that its
 funding plan carries every private sender through R7 when each private route
 costs a full reserve (the simulated ledger refuses a review the sender cannot
-pay, as LEZ does with insufficient_balance_for_fee).
+pay, as LEZ does with insufficient_balance_for_fee). The simulated recipient
+wallet charges each receipt a privacy-preserving reserve and, without
+--fee-payer, picks the receiving account as payer, as the official LEZ CLI
+did when R6's receipt failed.
 
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/e2e/tests -v
 """
@@ -44,6 +47,10 @@ class Ledger:
         self.reserve = OBSERVED_RESERVE
         self.public_fee = 50
         self.min_balance = {}   # lowest balance each private sender reached
+        self.receipt_reserve = OBSERVED_RESERVE
+        self.payer = None        # the recipient's fee payer, once created
+        self.payer_bal = 0
+        self.receipt_payers = []
         self.priv = 0
         self.pending = []
         self.requests = {}
@@ -112,17 +119,49 @@ class FakeRecipient:
         self.l = ledger
 
     def balance(self, mention):
-        return self.l.priv if mention == "Private/rp" else self.l.bal[HEX[FPUB]]
+        if mention == "Private/rp":
+            return self.l.priv
+        if mention == self.l.payer:
+            return self.l.payer_bal
+        return self.l.bal[HEX[FPUB]]
+
+    def new(self, kind, label):
+        assert kind == "private"
+        self.l.payer = f"Private/{label}"
+        return self.l.payer
+
+    def send(self, *args):
+        # A shielding from the recipient's public account to its fee payer.
+        src, dst, amount = args[1], args[3], int(args[5])
+        assert src == f"Public/{FPUB}" and dst == self.l.payer, args
+        self.l.bal[HEX[FPUB]] -= amount + self.l.public_fee
+        self.l.payer_bal += amount
+        return "f" * 64
 
     def pending(self):
         return list(range(len(self.l.pending)))
 
     def __call__(self, *args, check=True):
         l = self.l
+        payer = None
+        if args[:1] == ("--fee-payer",):
+            payer, args = args[1], args[2:]
         if args[:2] == ("pending", "receive"):
             pos = int(args[3])
+            fail = type("R", (), {"returncode": 1})()
             if pos >= len(l.pending):
-                return type("R", (), {"returncode": 1})()
+                return fail
+            # The receipt reserve: from the named payer, else (as the LEZ CLI
+            # chose) the receiving account itself, before it is credited.
+            if payer is not None:
+                if payer != l.payer or l.payer_bal < l.receipt_reserve:
+                    return fail
+                l.payer_bal -= l.receipt_reserve
+            elif l.priv < l.receipt_reserve:
+                return fail
+            else:
+                l.priv -= l.receipt_reserve
+            l.receipt_payers.append(payer)
             if "early_credit" not in l.faults:
                 l.priv += l.pending[pos]
             l.pending.pop(pos)
@@ -150,7 +189,7 @@ class Harness(unittest.TestCase):
     def test_all_seven_routes_and_the_adversarial_case_pass(self):
         receipt = run()
         names = [r["route"].split()[0] for r in receipt]
-        self.assertEqual(names, ["R1", "R2", "F2", "R3", "R4", "R5", "adversarial:", "R6", "R7"])
+        self.assertEqual(names, ["R1", "R2", "F2", "R3", "R4", "R5", "adversarial:", "fixture:", "R6", "R7"])
         for r in receipt:
             if "amount" in r:
                 self.assertEqual(r["recipientCredit"], r["amount"])
@@ -190,6 +229,58 @@ class Harness(unittest.TestCase):
         self.assertIn("exceeds the harness budget", str(stop.exception))
         # Nothing was approved for the refused private route.
         self.assertNotIn(HEX[Q1], ledgers[0].min_balance)
+
+    def test_receipts_are_paid_by_the_recipients_funded_fee_payer(self):
+        ledgers = []
+        receipt = run(ledger_out=ledgers)
+        ledger = ledgers[0]
+        self.assertEqual(ledger.receipt_payers, [ledger.payer, ledger.payer])
+        by = {r["route"].split()[0]: r for r in receipt}
+        self.assertEqual(by["fixture:"]["funding"], allroutes.receipt_payer_funding())
+        for name in ("R6", "R7"):
+            self.assertEqual(by[name]["recipientCredit"], by[name]["amount"])
+            self.assertEqual(by[name]["receiptFeeDebit"], OBSERVED_RESERVE)
+            self.assertTrue(by[name]["duplicateReceiveRefused"])
+        self.assertEqual(ledger.payer_bal, allroutes.receipt_payer_funding() - 2 * OBSERVED_RESERVE)
+
+    def test_the_failed_receipt_is_reproduced_without_a_fee_payer(self):
+        # As in the real run: the empty receiving account pays and cannot.
+        ledger = Ledger()
+        ledger.pending.append(1100)
+        rcpt = FakeRecipient(ledger)
+        self.assertEqual(rcpt("pending", "receive", "--position", "0", check=False).returncode, 1)
+        self.assertEqual(ledger.priv, 0)
+        self.assertEqual(ledger.pending, [1100])
+
+    def test_an_underfunded_fee_payer_stops_before_a_receipt(self):
+        saved = allroutes.receipt_payer_funding
+        allroutes.receipt_payer_funding = lambda: allroutes.RECEIPT_RESERVE_BUDGET   # covers one
+        try:
+            with self.assertRaises(fl.Stop) as stop:
+                run()
+            self.assertIn("cannot cover both receipt reserves", str(stop.exception))
+        finally:
+            allroutes.receipt_payer_funding = saved
+
+    def test_a_receipt_fee_beyond_the_budget_fails(self):
+        ledgers = []
+        saved = allroutes.receipt_payer_funding
+        allroutes.receipt_payer_funding = lambda: 10 * allroutes.RECEIPT_RESERVE_BUDGET
+        try:
+            with self.assertRaises(fl.Stop) as stop:
+                # A receipt that charges more than the budget.
+                orig = Ledger.__init__
+                def init(self, faults=()):
+                    orig(self, faults)
+                    self.receipt_reserve = allroutes.RECEIPT_RESERVE_BUDGET + 1
+                Ledger.__init__ = init
+                try:
+                    run()
+                finally:
+                    Ledger.__init__ = orig
+            self.assertIn("receipt fee debit", str(stop.exception))
+        finally:
+            allroutes.receipt_payer_funding = saved
 
     def test_duplicate_submission_fails(self):
         with self.assertRaises(fl.Stop):

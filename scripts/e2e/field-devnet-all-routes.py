@@ -27,7 +27,9 @@ at least the amount and at most amount + the approved maximum (public fee) or
 reviewed reserve (private fee); a second `approve` is refused
 (approval_already_attempted) and changes no balance and no pending message.
 For R6/R7: no credit before the recipient's `pending receive`; exactly the
-amount after; a second receive is refused and credits nothing. Adversarial:
+amount after; a second receive is refused and credits nothing. The recipient
+pays each receipt fee from its own funded private fee payer (--fee-payer),
+whose debit is checked separately. Adversarial:
 incomplete receive keys are refused by Field before anything is prepared.
 
     python3 scripts/e2e/field-devnet-all-routes.py \\
@@ -80,6 +82,22 @@ PRIVATE_SENDER_ROUTES = {"Q1": ("R3", "R4", "R5"), "Q2": ("R7",)}
 def private_funding(sender):
     """Base units an owned private sender needs for all its routes."""
     return sum(AMOUNTS[r] + PRIVATE_RESERVE_BUDGET for r in PRIVATE_SENDER_ROUTES[sender])
+
+
+# The recipient's receipt of a foreign private payment (R6, R7) also pays a
+# privacy-preserving fee. Left to choose, the official LEZ CLI picks the empty
+# receiving account as payer and the receipt fails (observed: a 5,170,328
+# reserve). The recipient fixture therefore gets its own owned private fee
+# payer, shielded from its genesis-funded public account before R6 and named
+# explicitly (--fee-payer) for both receipts, funded for a full reserve budget
+# per receipt. Its debit is checked on its own; the receiving account's credit
+# stays exact.
+RECEIPT_RESERVE_BUDGET = 50_000_000
+RECEIPTS = ("R6", "R7")
+
+
+def receipt_payer_funding():
+    return RECEIPT_RESERVE_BUDGET * len(RECEIPTS)
 
 
 # R2 (public -> owned private, Q1) is Q1's funding; Q2 gets its own shielded
@@ -240,7 +258,22 @@ def run_routes(field, state):
     fl.require(recipient.pending() == pending_before, "something reached the recipient after a refusal")
     receipt.append({"route": "adversarial: incomplete receive keys", "refused": True})
 
-    # R6 / R7: foreign private by receive keys, then the recipient receives.
+    # The recipient's own fee payer for its receipts (disposable fixture only):
+    # a new owned private account, shielded from the recipient's funded public
+    # account, credited exactly, able to cover both receipt reserves.
+    payer = recipient.new("private", "receipt-fee")
+    payer_funding = receipt_payer_funding()
+    payer_before = recipient.balance(payer)
+    recipient.send("--from", f_pub, "--to", payer, "--amount", str(payer_funding))
+    fl.require(recipient.balance(payer) - payer_before == payer_funding,
+               "recipient fee payer: funding credit is not exact")
+    fl.require(recipient.balance(payer) >= RECEIPT_RESERVE_BUDGET * len(RECEIPTS),
+               "recipient fee payer cannot cover both receipt reserves")
+    receipt.append({"route": "fixture: recipient receipt fee payer", "funding": payer_funding,
+                    "payer": "owned private (recipient)"})
+
+    # R6 / R7: foreign private by receive keys, then the recipient receives,
+    # paying the receipt fee from its named fee payer.
     credited = {"total": recipient.balance(state["recipientPrivate"])}
     for name, sender, flag in (("R6 public->foreign-private", p1, "--accept-max-charge"),
                                ("R7 private->foreign-private", q2, "--accept-reserve")):
@@ -251,15 +284,25 @@ def run_routes(field, state):
         fl.require(len(positions) == 1, f"{name}: expected exactly one pending message")
         unreceived = recipient.balance(state["recipientPrivate"])
         fl.require(unreceived == credited["total"], f"{name}: credited before the recipient received it")
-        recipient("pending", "receive", "--position", str(positions[0]))
+        fee_before = recipient.balance(payer)
+        fl.require(fee_before >= RECEIPT_RESERVE_BUDGET,
+                   f"{name}: recipient fee payer holds {fee_before}, below the receipt reserve budget")
+        recipient("--fee-payer", payer, "pending", "receive", "--position", str(positions[0]))
         after = recipient.balance(state["recipientPrivate"])
         fl.require(after - unreceived == amount, f"{name}: recipient credit is not exact")
-        again = recipient("pending", "receive", "--position", str(positions[0]), check=False)
+        fee_debit = fee_before - recipient.balance(payer)
+        fl.require(0 < fee_debit <= RECEIPT_RESERVE_BUDGET,
+                   f"{name}: receipt fee debit {fee_debit} outside (0, {RECEIPT_RESERVE_BUDGET}]")
+        fee_after = recipient.balance(payer)
+        again = recipient("--fee-payer", payer, "pending", "receive", "--position", str(positions[0]),
+                          check=False)
         fl.require(again.returncode != 0 and recipient.balance(state["recipientPrivate"]) == after,
                    f"{name}: a second receive was accepted or credited")
+        fl.require(recipient.balance(payer) == fee_after, f"{name}: a refused second receive charged a fee")
         credited["total"] = after
         receipt.append(dict(r, pendingBeforeReceive=True, creditBeforeReceive=0,
-                            recipientCredit=after - unreceived, duplicateReceiveRefused=True))
+                            recipientCredit=after - unreceived, duplicateReceiveRefused=True,
+                            receiptFeePayer="recipient owned private", receiptFeeDebit=fee_debit))
     return receipt
 
 
