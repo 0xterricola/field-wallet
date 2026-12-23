@@ -3,7 +3,7 @@
   "display_name": "Testimonial",
   "version": "0.1.0-sandbox",
   "description": "Proposes a Testimonial through Field Wallet's provider SDK for review in Field. Publishing is unavailable on official LEZ Core 0.8.1.",
-  "author": "Terricola",
+  "author": "0xterricola",
   "type": "core",
   "category": "example",
   "interface": "universal",

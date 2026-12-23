@@ -1,3 +1,5 @@
+> Historical implementation record. The registry cleanup supersedes the built-in decoder, artifact match and wallet-side composer. See `PROVIDER.md` for the current generic review contract.
+
 # Testimonial app-origin integration
 
 Base: `e451d2bd85687ce927d7ce1bd1823dff3d3295a4` (main after PR #18). This branch keeps the official Core 0.8.1 pin at `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` and pinned LEZ `3478211`. It does not enable Testimonial publication.

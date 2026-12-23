@@ -138,8 +138,9 @@ Field Wallet's original code is licensed under either of the [MIT license](LICEN
 Copyright 2026 0xterricola.
 
 Some files are not covered by that grant: the patches applied to upstream LEZ code, the
-compiled Testimonial program bytes and the images. They are listed, with their known notices
-and the questions still open, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Dependencies fetched at build time keep their own licenses. Unless you state otherwise, any
+historical Testimonial reference bytes and the images. Dependencies keep their own licenses.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) is the one inventory of all of these. It lists
+what each package bundles and what the host provides, the upstream license texts, and the
+questions still open. Unless you state otherwise, any
 contribution you intentionally submit for inclusion is dual-licensed as above, without
 additional terms or conditions.

@@ -5,7 +5,7 @@
   "type": "ui_qml",
   "category": "example",
   "description": "Proposes a Testimonial through Field Wallet for review. Publishing is unavailable on official LEZ Core 0.8.1.",
-  "author": "Terricola",
+  "author": "0xterricola",
   "main": "testimonial_ui_plugin",
   "view": "qml/TestimonialView.qml",
   "dependencies": [

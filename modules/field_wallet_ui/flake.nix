@@ -14,10 +14,15 @@
 
   outputs = inputs@{ logos-module-builder, ... }:
     let
+      # License texts and third-party notices (scripts/release/release-notices.nix): installed
+      # into the plugin's lib/notices/, carried into variants/<platform>/notices/
+      # of the .lgx, and into share/doc/field-wallet-cli/ of the CLI.
+      notices = import ../../scripts/release/release-notices.nix;
       moduleArgs = {
         src = ./.;
         configFile = ./metadata.json;
         flakeInputs = inputs;
+        postInstall = notices.installInto "$out/lib/notices";
       };
       # Development outputs (ui-dev, nix run): the standalone host as pinned,
       # including the logos-qt-mcp QML inspector for intentional debugging.
@@ -148,6 +153,7 @@
           ui=$(printf '%s' "$line" | cut -d'"' -f4)
           test -f "$ui/metadata.json"
           mkdir -p $out/bin $out/share/modules
+          ${notices.installInto "$out/share/doc/field-wallet-cli"}
           for n in capability_module modules_state; do
             ln -s "${portableHost}/modules/$n" "$out/share/modules/$n"
           done

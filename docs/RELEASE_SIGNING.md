@@ -1,5 +1,7 @@
 # Signing Field Wallet's Basecamp packages
 
+> **Scope:** Field-side signed-candidate validation is not a catalog publication route. For the official four-module release, follow the [Terricola catalog guide](https://github.com/0xterricola/terricola-modules/blob/main/CATALOG.md) and its reviewed-set offline signing workflow.
+
 Status: **B5 complete for signed candidate validation (2026-12-06).**
 Field has its own release identity. Both signed macOS arm64 packages
 were produced by protected CI, verified locally and installed in an

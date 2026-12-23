@@ -21,7 +21,11 @@
     field_wallet.url = "path:../../../../modules/field_wallet";
   };
 
+  # License texts and third-party notices (scripts/release/release-notices.nix):
+  # installed into lib/notices/, which the bundler carries into
+  # variants/<platform>/notices/ of the .lgx.
   outputs = inputs@{ logos-module-builder, ... }:
+    let notices = import ../../../../scripts/release/release-notices.nix; in
     logos-module-builder.lib.mkLogosModule {
       src = ./.;
       configFile = ./metadata.json;
@@ -31,5 +35,6 @@
       preConfigure = ''
         export FIELD_PROVIDER_SDK_INCLUDE=${../../include}
       '';
+      postInstall = notices.installInto "$out/lib/notices";
     };
 }

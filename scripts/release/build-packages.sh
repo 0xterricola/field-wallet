@@ -152,7 +152,7 @@ for p in "${PKGS[@]}"; do
     sanitize_file "$OUT/$p.checks.txt"
   else
     rc=$?; sanitize_file "$OUT/$p.checks.txt"; cat "$OUT/$p.checks.txt" >&2
-    stop "$rc" "$p failed package checks (portability, inspector or devnet exclusion)"
+    stop "$rc" "$p failed package checks (portability, inspector, devnet exclusion or release notices)"
   fi
   manifest="$(tar -xOf "$OUT/$p.lgx" manifest.json)" || stop 1 "$p has no readable manifest"
   python3 - "$p" "$manifest" >> "$OUT/REPORT.txt" <<'PY'
@@ -167,8 +167,10 @@ done
 
 # --- the CLI (ordinary Core only) ----------------------------------------------
 if [ "$WITH_CLI" = 1 ]; then
-  if CLI="$("${NIX[@]}" build "path:$WT/modules/field_wallet_ui#cli" \
-      --override-input field_wallet "path:$WT/modules/field_wallet" \
+  # `?dir=` keeps the whole worktree as the flake source, so the modules can
+  # read the root release notices (scripts/release/release-notices.nix).
+  if CLI="$("${NIX[@]}" build "path:$WT?dir=modules/field_wallet_ui#cli" \
+      --override-input field_wallet "path:$WT?dir=modules/field_wallet" \
       "${BUILD_FLAGS[@]}" 2> "$OUT/cli.build.log")"; then
     sanitize_file "$OUT/cli.build.log"
   else
@@ -180,6 +182,16 @@ if [ "$WITH_CLI" = 1 ]; then
     sanitize_file "$OUT/cli.devnet-scan.txt"
   else
     stop "$?" 'the ordinary CLI contains a local-devnet Field Core' "$OUT/cli.devnet-scan.txt"
+  fi
+  # The CLI carries the release notices itself and in its bundled Core.
+  if bash "$ROOT/scripts/release/check-notices.sh" "$CLI/share/doc/field-wallet-cli" field-wallet-cli \
+        > "$OUT/cli.notices.txt" 2>&1 \
+     && bash "$ROOT/scripts/release/check-notices.sh" "$CLI/share/modules/field_wallet/notices" \
+        field-wallet-cli/field_wallet >> "$OUT/cli.notices.txt" 2>&1; then
+    sanitize_file "$OUT/cli.notices.txt"
+  else
+    rc=$?; sanitize_file "$OUT/cli.notices.txt"; cat "$OUT/cli.notices.txt" >&2
+    stop "$rc" 'the CLI does not carry the release notices' "$OUT/cli.notices.txt"
   fi
   echo "field-wallet-cli $CLI/bin/field-wallet-cli" >> "$OUT/REPORT.txt"
 fi

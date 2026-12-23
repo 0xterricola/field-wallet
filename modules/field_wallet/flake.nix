@@ -17,11 +17,15 @@
 
   outputs = inputs@{ logos-module-builder, ... }:
     let
+      # License texts and third-party notices (scripts/release/release-notices.nix): installed
+      # into lib/notices/, which the bundler carries into
+      # variants/<platform>/notices/ of every .lgx built from this plugin.
+      notices = import ../../scripts/release/release-notices.nix;
       module = logos-module-builder.lib.mkLogosModule {
         src = ./.;
         configFile = ./metadata.json;
         flakeInputs = inputs;
-
+        postInstall = notices.installInto "$out/lib/notices";
       };
 
       # Ordinary packages use guarded public testnet release mode.

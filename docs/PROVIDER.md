@@ -245,9 +245,8 @@ received it. Worked example: `sdk/cpp/examples/native-routes`.
 ### Program calls
 
 App program calls are generic: the app encodes the instruction; Field shows
-the raw bytes and, only through an explicit review adapter bound to a verified
-zone and program (Testimonial v1 is the reference adapter), a decoded effect.
-Bytecode, registry and source-rebuild evidence are reported separately.
+the exact raw bytes, live registry freshness and the author's source/build claim.
+No app-specific decoder or embedded reference artifact is shipped. Registry IDL references are not decoded by this release; they are claims, not execution evidence.
 Execution of program calls and token writes stays unavailable on official
 Core 0.8.1 (actor authorization is not preserved).
 

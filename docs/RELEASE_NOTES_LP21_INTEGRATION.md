@@ -57,3 +57,7 @@ Earlier notes listed three `test_testnet_release` failures. They came from a
 local harness that compiled the test with the wrong define; with the CMake
 define (`FIELD_WALLET_TESTNET_RELEASE_BUILD=1`) the test passes 5/5. No code
 was changed.
+
+## Post-integration cleanup
+
+Field does not include a Testimonial composer, program identifier, decoder or ELF. Program reviews are generic, read-only and show exact instructions and registry claims. Preview journal v7 is unsupported and must be preserved without rewrite when refused. Testimonial stays a separate app; its historical v1 custom-wire IDL descriptor is prepared but not registered. No new on-chain program or deployment is claimed.

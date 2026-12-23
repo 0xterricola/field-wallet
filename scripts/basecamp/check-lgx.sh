@@ -7,7 +7,10 @@
 # that a readable manifest.json names NAME, that every library carries no
 # /nix/store reference (portable), that no QML inspector code is present, and
 # that nothing in it comes from the local-devnet demo build (any package, any
-# file, whatever it is named: devnet-marker-scan.sh).
+# file, whatever it is named: devnet-marker-scan.sh). The four catalog modules
+# (field_wallet, field_wallet_ui, testimonial, testimonial_ui) must also carry Field's license texts and
+# third-party notices in variants/VARIANT/notices/, byte-identical to the
+# canonical files (scripts/release/check-notices.sh, scripts/release/release-notices.nix).
 # A missing input, an empty extraction, a missing tool or a tool error is a
 # failure: no check passes because it found nothing to inspect.
 # Prints one PASS/FAIL line per check; exits 0 only when every check passed.
@@ -86,6 +89,13 @@ else
     else fail "$NAME: $refs /nix/store library references"; fi
   fi
 fi
+
+case "$NAME" in
+  field_wallet|field_wallet_ui|testimonial|testimonial_ui)
+    bash "$(dirname "$0")/../release/check-notices.sh" "$x/variants/$VARIANT/notices" "$NAME" \
+      || fail "$NAME: release notices incomplete"
+    ;;
+esac
 
 grep -a -r -l -E 'QmlInspector|QML_INSPECTOR_PORT|InspectorServer' "$x" >/dev/null 2>&1
 case $? in

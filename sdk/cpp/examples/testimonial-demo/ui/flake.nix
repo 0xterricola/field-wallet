@@ -16,10 +16,14 @@
     testimonial.url = "path:..";
   };
 
+  # License texts and third-party notices (scripts/release/release-notices.nix):
+  # installed into lib/notices/, carried into variants/<platform>/notices/.
   outputs = inputs@{ logos-module-builder, ... }:
+    let notices = import ../../../../../scripts/release/release-notices.nix; in
     logos-module-builder.lib.mkLogosQmlModule {
       src = ./.;
       configFile = ./metadata.json;
       flakeInputs = inputs;
+      postInstall = notices.installInto "$out/lib/notices";
     };
 }
