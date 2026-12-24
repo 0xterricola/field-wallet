@@ -182,6 +182,7 @@ Item {
             foreignPrepareCalls = foreignPrepareCalls.concat([[a, keys, amount]])
         }
         property bool backgroundSyncInFlight: false
+        property bool remoteActivityBusy: false
         property bool executionStatusPending: false
         property bool foregroundActive: false
         function setForegroundActive(value) { foregroundActive = value }
@@ -828,6 +829,7 @@ Item {
             findChild(view, "unlockWalletDialog").close()
             findChild(view, "receiveDialog").close()
             findChild(view, "emptyRequestsDialog").close()
+            findChild(view, "emptyDraftsDialog").close()
             var send = findChild(view, "sendDialog")
             fakeBackend.sendExecuteBusy = false
             fakeBackend.sendExecuteOutcome = ""
@@ -1033,6 +1035,12 @@ Item {
                                 return icon.visible && local.x >= 0 && local.x + icon.width <= button.width
                             })
                     })
+                    var scope = findChild(activity, "activityScopeToggle")
+                    var activityRefresh = findChild(activity, "activityRefreshButton")
+                    var assetsRefresh = findChild(assets, "refreshTrackedAssetsButton")
+                    verify(scope.mapToItem(activity, scope.width, 0).x <= activityRefresh.mapToItem(activity, 0, 0).x)
+                    verify(activityRefresh.mapToItem(activity, activityRefresh.width, 0).x <= activity.width)
+                    verify(assetsRefresh.mapToItem(assets, assetsRefresh.width, 0).x <= assets.width)
                     if (i === 0) {
                         verify(actions.mapToItem(view, actions.width, 0).x <
                                activity.mapToItem(view, 0, 0).x)
@@ -1413,12 +1421,28 @@ Item {
             verify(!drafts.pending && !requests.pending)
             mouseClick(drafts)
             var send = findChild(view, "sendDialog")
-            tryCompare(send, "opened", true)
-            var emptyDrafts = findChild(view, "sendNoSavedRequests")
-            verify(emptyDrafts.visible)
-            verify(emptyDrafts.text.indexOf("unsent transactions") >= 0)
-            send.close()
+            var emptyDrafts = findChild(view, "emptyDraftsDialog")
+            tryCompare(emptyDrafts, "opened", true)
+            verify(!send.opened)
+            compare(findChild(view, "emptyDraftsMessage").text, "No drafts for this account.")
+            compare(findChild(view, "emptyDraftsExplanation").text,
+                    "Drafts are transactions you've prepared but haven't sent. Review and send them when you're ready.")
+            compare(emptyDrafts.width, findChild(view, "emptyRequestsDialog").width)
+            verify(!findChild(view, "sendSourceLabel").visible)
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
+                accountId: fakeBackend.accountId, status: "pending", signingSource: "software",
+                kind: "public_native_transfer", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000"}])
+            var viewDrafts = findChild(view, "emptyDraftsReview")
+            tryVerify(function() { return viewDrafts.visible && viewDrafts.enabled })
+            mouseClick(viewDrafts)
+            tryCompare(emptyDrafts, "opened", false)
+            tryVerify(function() { return send.opened && send.requestsMode })
+            fakeBackend.sendPendingTransactionsJson = "[]"
             tryCompare(send, "opened", false)
+            tryCompare(emptyDrafts, "opened", true)
+            mouseClick(findChild(view, "emptyDraftsClose"))
+            tryCompare(emptyDrafts, "opened", false)
 
             mouseClick(requests)
             var empty = findChild(view, "emptyRequestsDialog")
@@ -1464,9 +1488,11 @@ Item {
                 if (i === 0)
                     tryCompare(send, "opened", false)
                 else {
-                    tryVerify(function() { return send.opened && send.requestsMode })
-                    send.close()
-                    tryCompare(send, "opened", false)
+                    var empty = findChild(view, "emptyDraftsDialog")
+                    tryCompare(empty, "opened", true)
+                    empty.close()
+                    tryCompare(empty, "opened", false)
+                    verify(!send.opened)
                 }
                 fakeBackend.sendPreparedJson = ""
                 fakeBackend.sendFeeReviewJson = ""
@@ -1587,13 +1613,16 @@ Item {
             try {
                 // This account: its own outgoing and known incoming requests.
                 tryCompare(list, "count", 2)
-                compare(toggle.text, "Show all accounts")
+                var thisAccount = findChild(toggle, "activityScopeThisAccount")
+                var allAccounts = findChild(toggle, "activityScopeAllAccounts")
+                verify(thisAccount.selected && thisAccount.Accessible.checked)
+                verify(!allAccounts.selected)
                 // The unknown outcome of another account still warns, wallet-wide.
                 verify(findChild(view, "activityUnknownOutcomeBanner").visible)
-                mouseClick(findChild(view, "activityScopeToggleMouse"))
+                mouseClick(allAccounts)
                 tryCompare(list, "count", 3)
-                compare(toggle.text, "Show this account")
-                mouseClick(findChild(view, "activityScopeToggleMouse"))
+                verify(allAccounts.selected && allAccounts.Accessible.checked && !thisAccount.selected)
+                mouseClick(thisAccount)
                 tryCompare(list, "count", 2)
                 // An account with no requests says so, without inventing any.
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
@@ -1684,7 +1713,10 @@ Item {
                 compare(text.text, "Last synced 10 min ago")
                 verify(view.privateBalanceCurrent)
                 fakeBackend.privateSyncState = "syncing"
+                compare(text.text, "Private sync incomplete · last synced 10 min ago")
+                fakeBackend.backgroundSyncInFlight = true
                 compare(text.text, "Syncing private state… · last synced 10 min ago")
+                fakeBackend.backgroundSyncInFlight = false
                 verify(!view.privateBalanceCurrent)
                 fakeBackend.privateSyncState = "failed"
                 verify(text.text.indexOf("Sync failed · last synced 10 min ago") === 0)
@@ -1701,6 +1733,69 @@ Item {
                 fakeBackend.privateSyncState = ""
                 fakeBackend.privateLastSyncedMs = 0
                 view.clockMs = Date.now()
+            }
+        }
+
+        function test_assetSyncAndActivityRefreshUseActualBusyStateAndScope() {
+            var asset = findChild(view, "refreshTrackedAssetsButton")
+            var activity = findChild(view, "activityRefreshButton")
+            var scope = findChild(view, "activityScopeToggle")
+            var thisAccount = findChild(scope, "activityScopeThisAccount")
+            var allAccounts = findChild(scope, "activityScopeAllAccounts")
+            var oldKind = fakeBackend.accountKind
+            try {
+                compare(asset.text, "Refresh")
+                verify(!asset.refreshing && asset.enabled)
+                fakeBackend.accountBusy = true
+                compare(asset.text, "Refreshing…")
+                verify(asset.refreshing && !asset.enabled)
+                fakeBackend.accountBusy = false
+                fakeBackend.accountKind = "private"
+                fakeBackend.privateSyncState = "syncing"
+                compare(asset.text, "Sync")
+                verify(!asset.refreshing && asset.enabled)
+                var refreshes = fakeBackend.walletRefreshes
+                revealInWallet(asset)
+                mouseClick(asset)
+                tryVerify(function() { return fakeBackend.walletRefreshes > refreshes })
+                fakeBackend.backgroundSyncInFlight = true
+                compare(asset.text, "Syncing…")
+                verify(asset.refreshing && !asset.enabled)
+                verify(findChild(asset, "dashboardRefreshSpinner").running)
+                verify(!activity.enabled && !activity.refreshing)
+                var historyCalls = fakeBackend.historyRefreshes
+                revealInWallet(activity)
+                mouseClick(activity)
+                compare(fakeBackend.historyRefreshes, historyCalls)
+                fakeBackend.privateSyncState = "failed"
+                verify(!asset.refreshing && !asset.enabled) // lost reply waiting for status
+                fakeBackend.backgroundSyncInFlight = false
+                fakeBackend.privateSyncState = "syncing"
+                fakeBackend.accountBusy = true
+                verify(asset.refreshing && !asset.enabled)
+                fakeBackend.accountBusy = false
+                fakeBackend.privateSyncState = "synced"
+                verify(!asset.refreshing && asset.enabled)
+                fakeBackend.remoteActivityBusy = true
+                compare(activity.text, "Refreshing…")
+                verify(activity.refreshing && !activity.enabled)
+                fakeBackend.remoteActivityBusy = false
+                compare(activity.text, "Refresh")
+                verify(!activity.refreshing && activity.enabled)
+                verify(activity.tooltipLabel.indexOf("not a network scan") >= 0)
+                view.privacyMode = true
+                verify(!asset.refreshing && !asset.enabled && !activity.enabled)
+                verify(!thisAccount.enabled && !allAccounts.enabled)
+                view.privacyMode = false
+                fakeBackend.accountKind = "public"
+                compare(asset.text, "Refresh")
+            } finally {
+                view.privacyMode = false
+                fakeBackend.accountKind = oldKind
+                fakeBackend.accountBusy = false
+                fakeBackend.backgroundSyncInFlight = false
+                fakeBackend.remoteActivityBusy = false
+                fakeBackend.privateSyncState = ""
             }
         }
 
@@ -3754,6 +3849,68 @@ Item {
                 compare(fakeBackend.walletExecutes, 1)
             } finally {
                 send.close()
+            }
+        }
+
+        function test_sendAndDraftSourceLabelsUseBoundAccountAndCanonicalAddress() {
+            var originalAccounts = fakeBackend.accountsJson
+            var oldId = fakeBackend.accountId
+            var oldKind = fakeBackend.accountKind
+            var source = "aa".repeat(32)
+            var other = "bb".repeat(32)
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: source, accountKind: "public", name: "Public account 2"},
+                {accountId: other, accountKind: "public", name: "Different account"}])
+            fakeBackend.accountId = source
+            fakeBackend.accountKind = "public"
+            var send = findChild(view, "sendDialog")
+            try {
+                send.accountId = source
+                send.accountKind = "public"
+                send.open()
+                var label = findChild(view, "sendSourceLabel")
+                tryVerify(function() { return label.visible })
+                var full = view.base58FromAccountHex(source)
+                compare(label.text, "From · Public account 2 · " + view.shortAccount(full))
+                verify(label.text.indexOf(source) < 0)
+                // Current selection changing must not rename the bound source.
+                fakeBackend.accountId = other
+                compare(label.text, "From · Public account 2 · " + view.shortAccount(full))
+                verify(label.text.indexOf("Different account") < 0)
+                fakeBackend.accountId = source
+                send.setRecipientChoice("public", "mine")
+                var picker = findChild(view, "sendOwnedAccountRepeater")
+                tryCompare(picker, "count", 1)
+                mouseClick(picker.itemAt(0))
+                compare(send.recipientAccountId, other)
+                compare(findChild(view, "sendOwnedRecipientAddress").text, view.base58FromAccountHex(other))
+                view.privacyMode = true
+                compare(label.text, "From · Hidden in Privacy Mode")
+                compare(findChild(view, "sendOwnedRecipientAddress").text, "Hidden in Privacy Mode")
+                view.privacyMode = false
+                send.close()
+                tryCompare(send, "opened", false)
+
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
+                    accountId: source, status: "pending", signingSource: "software",
+                    kind: "public_native_transfer", destinationAccountId: other,
+                    amountLe16Hex: "00010000000000000000000000000000"}])
+                send.accountId = source
+                send.accountKind = "public"
+                send.requestsMode = true
+                send.open()
+                tryCompare(send, "opened", true)
+                compare(label.text, "From · Public account 2 · " + view.shortAccount(full))
+                compare(view.transactionAccountLabel("abcd", "public"), "Account unavailable")
+                compare(view.transactionDisplayAddress("abcd"), "Address unavailable")
+                verify(view.transactionAccountLabel(source, "private").indexOf("Public account 2") < 0)
+            } finally {
+                send.close()
+                view.privacyMode = false
+                fakeBackend.accountsJson = originalAccounts
+                fakeBackend.sendPendingTransactionsJson = "[]"
+                fakeBackend.accountId = oldId
+                fakeBackend.accountKind = oldKind
             }
         }
 

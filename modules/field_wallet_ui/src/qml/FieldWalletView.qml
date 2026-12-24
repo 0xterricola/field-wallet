@@ -192,8 +192,10 @@ Rectangle {
     // A created, restored or opened wallet ends any creation flow.
     onWalletStateChanged: {
         walletMenu.close()
-        if (walletState !== "open")
+        if (walletState !== "open") {
             emptyRequestsDialog.close()
+            emptyDraftsDialog.close()
+        }
         if (!setupState && walletState !== "configured")
             resetCreateFlow()
     }
@@ -1051,20 +1053,23 @@ Rectangle {
     readonly property string liveAccountId:
         (backend && backend.accountId) ? backend.accountId : ""
 
-    // Saved, unsubmitted wallet requests of the selected account.
-    readonly property int savedWalletRequestCount: {
+    // Saved, unsubmitted wallet requests of the selected account, including
+    // inspectable blocked records. Only actionable Pending gets a light.
+    readonly property var savedWalletRecords: {
         if (!backend || !backend.sendPendingTransactionsJson)
-            return 0
+            return []
         try {
             var id = liveAccountId.toLowerCase()
             return JSON.parse(backend.sendPendingTransactionsJson).filter(function(r) {
-                return String(r.accountId).toLowerCase() === id && r.status === "pending" && r.outcomeUnknown !== true
-                    && !sendDialog.requestReviewBlocked(r.requestId)
-            }).length
+                return String(r.accountId).toLowerCase() === id && r.status === "pending"
+            })
         } catch (error) {
-            return 0
+            return []
         }
     }
+    readonly property int savedWalletRequestCount: savedWalletRecords.filter(function(r) {
+        return r.outcomeUnknown !== true && !sendDialog.requestReviewBlocked(r.requestId)
+    }).length
 
     readonly property string liveAccountKind:
         (backend && backend.accountKind) ? backend.accountKind : ""
@@ -1324,6 +1329,35 @@ Rectangle {
         return publicAddress(accountId)
     }
 
+    // Send and Drafts are bound to the dialog's source, not the current
+    // selection's display name. Never use the legacy hex fallback for a
+    // friendly address; the internal identifier is Advanced-only.
+    function transactionDisplayAddress(accountId) {
+        if (privacyMode)
+            return "Hidden in Privacy Mode"
+        return base58FromAccountHex(accountId) || "Address unavailable"
+    }
+
+    function transactionAccountLabel(accountId, accountKind) {
+        if (privacyMode)
+            return "Hidden in Privacy Mode"
+        var canonical = base58FromAccountHex(accountId)
+        if (!canonical || (accountKind !== "public" && accountKind !== "private"))
+            return "Account unavailable"
+        var kindLabel = accountKind === "private" ? "Private account" : "Public account"
+        var id = accountId.toLowerCase()
+        for (var i = 0; i < accounts.length; ++i) {
+            var entry = accounts[i]
+            if (String(entry.accountId).toLowerCase() === id) {
+                if (entry.accountKind !== accountKind || !accountsLoaded || walletState !== "open")
+                    return "Account unavailable"
+                var name = safeAppIdentity(entry.name || kindLabel)
+                return name + " · " + shortAccount(canonical)
+            }
+        }
+        return kindLabel + " · " + shortAccount(canonical) + " (label unavailable)"
+    }
+
     // Public account readiness from the backend, used only when it belongs
     // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
     // not that it does not, so the states are checking, ready and
@@ -1396,6 +1430,7 @@ Rectangle {
             accountMenu.close()
             accountManager.close()
             emptyRequestsDialog.close()
+            emptyDraftsDialog.close()
         }
     }
 
@@ -1405,13 +1440,14 @@ Rectangle {
         accountMenu.close()
         accountManager.close()
         emptyRequestsDialog.close()
+        emptyDraftsDialog.close()
     }
 
     readonly property bool backgroundSyncBusy: !!backend && backend.backgroundSyncInFlight === true
     readonly property bool statusCheckPending: !!backend && backend.executionStatusPending === true
     readonly property bool foregroundActive: sendDialog.visible || tokenDialog.visible ||
         receiveDialog.visible || accountManager.visible || zoneBindDialog.visible ||
-        emptyRequestsDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
+        emptyRequestsDialog.visible || emptyDraftsDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
     onForegroundActiveChanged: {
         if (backend && backend.setForegroundActive)
             backend.setForegroundActive(foregroundActive)
@@ -1558,11 +1594,19 @@ Rectangle {
     readonly property string privateSyncState:
         backend && backend.privateSyncState ? String(backend.privateSyncState) : ""
     readonly property bool privateBalanceCurrent: privateSyncState === "synced"
+    // "syncing" can also mean verified partial progress between batches.
+    // Animate only while a private operation is actually in flight.
+    readonly property bool privateSyncActive:
+        liveAccountKind === "private" && privateSyncState === "syncing"
+        && (backgroundSyncBusy || !!(backend && backend.accountBusy))
+    readonly property bool assetsRefreshActive:
+        liveAccountKind === "public" && !!(backend && backend.accountBusy)
     readonly property string privateSyncText: {
         var last = backend ? Number(backend.privateLastSyncedMs || 0) : 0
         switch (privateSyncState) {
         case "syncing":
-            return "Syncing private state…" + (last > 0 ? " · last synced " + ageText(last) : "")
+            return (privateSyncActive ? "Syncing private state…" : "Private sync incomplete")
+                + " · last synced " + ageText(last)
         case "never":
             return "Never synced · balance may be out of date"
         case "synced":
@@ -2292,10 +2336,9 @@ Rectangle {
             sendRecipientKeys.text = a.recipientKeys.nullifierPublicKey + "\n"
                 + a.recipientKeys.viewingPublicKey + "\n"
         } else {
-            // Public recipients as their address; the wallet's own private
-            // recipients as their account ID.
-            sendRecipient.text = /_to_public_|^public_native/.test(String(a.type))
-                ? publicAddress(destination) : destination
+            // Display canonical addresses for either kind; preparation still
+            // checks the exact canonical account ID independently.
+            sendRecipient.text = base58FromAccountHex(destination)
         }
         sendAmount.text = text
         return true
@@ -2619,61 +2662,121 @@ Rectangle {
         id: refreshAction
         property string actionLabel: "Refresh"
         property bool refreshing: false
+        property bool syncAction: false
         property string busyLabel: "Operation in progress"
-        text: "↻"
+        property string tooltipLabel: actionLabel
+        text: refreshing ? (syncAction ? "Syncing…" : "Refreshing…")
+            : syncAction ? "Sync" : "Refresh"
         Accessible.name: actionLabel
-        Accessible.description: refreshing ? busyLabel : actionLabel
+        Accessible.description: refreshing ? busyLabel : tooltipLabel
         hoverEnabled: true
-        Layout.preferredWidth: 34
+        Layout.preferredWidth: refreshing ? 110 : 85
         Layout.preferredHeight: 34
-        padding: 5
+        leftPadding: 7
+        rightPadding: 7
+        topPadding: 5
+        bottomPadding: 5
         ToolTip.visible: hovered
         ToolTip.delay: 500
-        ToolTip.text: refreshing ? busyLabel : actionLabel
+        ToolTip.text: refreshing ? busyLabel : tooltipLabel
         background: Rectangle {
             radius: 10
-            color: refreshAction.down ? fieldTheme.pressed
+            color: !refreshAction.enabled ? fieldTheme.dialog
+                : refreshAction.down ? fieldTheme.pressed
                 : refreshAction.hovered ? fieldTheme.hover : fieldTheme.dialog
             border.width: 1
             border.color: refreshAction.activeFocus ? root.cyan : root.line
         }
         contentItem: Item {
-            Canvas {
-                id: refreshGlyph
+            Row {
                 anchors.centerIn: parent
-                width: 18
-                height: 18
-                visible: !refreshAction.refreshing
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.strokeStyle = refreshAction.enabled ? root.cyan : root.secondary
-                    ctx.lineWidth = 1.5
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
-                    ctx.beginPath()
-                    ctx.arc(9, 9, 6, -Math.PI / 4, 3 * Math.PI / 2, false)
-                    ctx.stroke()
-                    ctx.beginPath()
-                    ctx.moveTo(6.5, 0.5)
-                    ctx.lineTo(9, 3)
-                    ctx.lineTo(6.5, 5.5)
-                    ctx.stroke()
+                spacing: 5
+                Canvas {
+                    id: refreshGlyph
+                    objectName: "dashboardRefreshGlyph"
+                    width: 16
+                    height: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !refreshAction.refreshing
+                    property bool active: refreshAction.enabled
+                    property bool sync: refreshAction.syncAction
+                    onActiveChanged: requestPaint()
+                    onSyncChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.strokeStyle = refreshAction.enabled ? root.cyan : root.secondary
+                        ctx.lineWidth = 1.4
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        ctx.beginPath()
+                        if (sync) {
+                            // Two directed arcs distinguish synchronization.
+                            ctx.arc(8, 8, 5, Math.PI, 1.8 * Math.PI, false)
+                            ctx.stroke()
+                            ctx.beginPath()
+                            ctx.moveTo(13, 2); ctx.lineTo(12, 5); ctx.lineTo(9, 4)
+                            ctx.stroke()
+                            ctx.beginPath()
+                            ctx.arc(8, 8, 5, 0, .8 * Math.PI, false)
+                            ctx.stroke()
+                            ctx.beginPath()
+                            ctx.moveTo(3, 14); ctx.lineTo(4, 11); ctx.lineTo(7, 12)
+                        } else {
+                            ctx.arc(8, 8, 5, -Math.PI / 4, 3 * Math.PI / 2, false)
+                            ctx.stroke()
+                            ctx.beginPath()
+                            ctx.moveTo(6, 1); ctx.lineTo(8, 3); ctx.lineTo(5.5, 4.5)
+                        }
+                        ctx.stroke()
+                    }
                 }
-                // Repaint when the button's enabled state changes. (A
-                // Connections handler named onEnabledChanged would collide
-                // with Connections' own "enabled" property on Qt 6.4.)
-                property bool active: refreshAction.enabled
-                onActiveChanged: requestPaint()
+                BusyIndicator {
+                    objectName: "dashboardRefreshSpinner"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    height: 18
+                    padding: 0
+                    running: refreshAction.refreshing
+                    visible: running
+                }
+                Text {
+                    objectName: "dashboardRefreshLabel"
+                    text: refreshAction.text
+                    color: refreshAction.enabled || refreshAction.refreshing ? root.cyan : root.secondary
+                    font.pixelSize: 11
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
-            BusyIndicator {
-                anchors.centerIn: parent
-                width: 22
-                height: 22
-                padding: 0
-                running: refreshAction.refreshing
-                visible: running
-            }
+        }
+    }
+
+    component ActivityScopeChoice: Button {
+        id: scopeChoice
+        property bool selected: false
+        readonly property bool checkedScope: selected
+        checkable: false
+        hoverEnabled: true
+        padding: 6
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: selected
+        Accessible.name: text
+        background: Rectangle {
+            radius: 7
+            color: scopeChoice.selected ? fieldTheme.accentSoft
+                : !scopeChoice.enabled ? fieldTheme.inset
+                : scopeChoice.down ? fieldTheme.pressed
+                : scopeChoice.hovered ? fieldTheme.hover : fieldTheme.inset
+            border.color: scopeChoice.activeFocus || scopeChoice.selected ? fieldTheme.accentBorder : "transparent"
+            border.width: 1
+        }
+        contentItem: Text {
+            text: scopeChoice.text
+            color: !scopeChoice.enabled ? root.secondary : scopeChoice.selected ? root.cyan : root.primary
+            font.pixelSize: 11
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
@@ -3291,13 +3394,7 @@ Rectangle {
                     pending: !root.privacyMode && root.savedWalletRequestCount > 0
                     primaryAction: pending
                     Accessible.name: pending ? "Drafts: saved transaction" : "Drafts"
-                    onClicked: {
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.requestsMode = true
-                        sendDialog.open()
-                        root.backend.refreshPendingWalletTransactions()
-                    }
+                    onClicked: root.openDraftsEntry(root.liveAccountId, root.liveAccountKind)
                 }
 
                 DashboardAction {
@@ -3398,10 +3495,13 @@ Rectangle {
                         Item { Layout.fillWidth: true }
                         DashboardRefreshButton {
                             objectName: "refreshTrackedAssetsButton"
-                            actionLabel: "Refresh assets"
-                            busyLabel: "Account operation in progress"
-                            refreshing: !!root.backend && root.backend.accountBusy
-                            enabled: root.accountControlsEnabled
+                            syncAction: root.liveAccountKind === "private" && !root.privacyMode
+                            actionLabel: syncAction ? "Sync private balance" : "Refresh assets"
+                            tooltipLabel: syncAction ? "Synchronize this private account's balance" : "Refresh assets and balance"
+                            busyLabel: syncAction ? "Synchronizing private state" : "Refreshing assets"
+                            refreshing: !root.privacyMode && (root.privateSyncActive || root.assetsRefreshActive)
+                            enabled: root.accountControlsEnabled && !root.backgroundSyncBusy
+                                && !refreshing && !root.privacyMode
                             onClicked: root.backend.refreshAssets()
                         }
                     }
@@ -3414,8 +3514,8 @@ Rectangle {
                             && root.privateSyncText.length > 0
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: root.backgroundSyncBusy ? "Syncing private state · waiting for wallet operations" : root.privateSyncText
-                        color: root.privateBalanceCurrent || root.privateSyncState === "syncing"
+                        text: root.privateSyncText
+                        color: root.privateBalanceCurrent || root.privateSyncActive
                             ? root.secondary : fieldTheme.warning
                         font.pixelSize: 11
                     }
@@ -3676,30 +3776,42 @@ Rectangle {
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
-                        Text {
+                        Rectangle {
                             objectName: "activityScopeToggle"
                             visible: root.walletState === "open" && !!root.liveAccountId
-                            text: root.activityAllAccounts ? "Show this account" : "Show all accounts"
-                            color: root.cyan
-                            font.pixelSize: 11
-                            Accessible.role: Accessible.Button
-                            Accessible.name: root.activityAllAccounts
-                                ? "Showing all accounts. Show this account only"
-                                : "Showing this account. Show all accounts"
-                            MouseArea {
-                                objectName: "activityScopeToggleMouse"
-                                anchors.fill: parent
-                                anchors.margins: -6
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.activityAllAccounts = !root.activityAllAccounts
+                            Layout.preferredWidth: activityScopeChoices.implicitWidth + 4
+                            Layout.preferredHeight: 34
+                            radius: 9
+                            color: fieldTheme.inset
+                            border.color: root.line
+                            Row {
+                                id: activityScopeChoices
+                                anchors.centerIn: parent
+                                spacing: 2
+                                ActivityScopeChoice {
+                                    objectName: "activityScopeThisAccount"
+                                    text: "This account"
+                                    selected: !root.activityAllAccounts
+                                    enabled: !root.privacyMode
+                                    onClicked: root.activityAllAccounts = false
+                                }
+                                ActivityScopeChoice {
+                                    objectName: "activityScopeAllAccounts"
+                                    text: "All accounts"
+                                    selected: root.activityAllAccounts
+                                    enabled: !root.privacyMode
+                                    onClicked: root.activityAllAccounts = true
+                                }
                             }
                         }
                         DashboardRefreshButton {
                             objectName: "activityRefreshButton"
                             actionLabel: "Refresh activity"
-                            busyLabel: "Network activity operation in progress"
-                            refreshing: root.remoteActivityBusy
+                            tooltipLabel: "Refresh recorded activity (not a network scan)"
+                            busyLabel: "Activity operation in progress"
+                            refreshing: root.remoteActivityBusy && !root.privacyMode
                             enabled: root.walletState === "open" && !!root.backend
+                                && !root.backgroundSyncBusy && !refreshing && !root.privacyMode
                             onClicked: root.refreshActivity()
                         }
                     }
@@ -8299,6 +8411,23 @@ Rectangle {
         property bool requestsMode: false             // Drafts: wallet-origin saved transactions
         property bool resumedFromDrafts: false
         property bool returnToDraftsAfterClose: false
+        property bool enteredDraftList: false
+        function maybeShowEmptyDrafts() {
+            if (!visible || !requestsMode || !enteredDraftList || recoveredPending.length ||
+                    !root.backend || root.backend.sendRecoveryBusy || root.backend.sendCancelBusy ||
+                    root.backend.sendRecoveryError || root.backgroundSyncBusy)
+                return
+            var source = accountId, kind = accountKind
+            close()
+            Qt.callLater(function() { root.openDraftsEntry(source, kind) })
+        }
+        onRecoveredPendingChanged: Qt.callLater(maybeShowEmptyDrafts)
+        Connections {
+            target: root.backend
+            ignoreUnknownSignals: true
+            function onSendRecoveryBusyChanged() { Qt.callLater(sendDialog.maybeShowEmptyDrafts) }
+            function onSendCancelBusyChanged() { Qt.callLater(sendDialog.maybeShowEmptyDrafts) }
+        }
         function setRecipientChoice(privacy, owner) {
             if (reviewing || (recipientPrivacy === privacy && recipientOwner === owner))
                 return
@@ -8764,7 +8893,8 @@ Rectangle {
                           ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
                           : "address"))
                 + "\nNetwork · " + root.sendNetworkLabel
-                + "\nFee payer · " + root.shortAccount(feeReview.payer)
+                + "\nFee payer · " + root.transactionAccountLabel(feeReview.payer,
+                    privateFeeReview ? "private" : "public")
                     + (privateFeeReview ? " (private reserve)" : "")
                 + "\n" + root.feeBreakdownText(
                     feeReview, root.le16ToDecimal(preparedTransaction.amountLe16Hex),
@@ -9067,10 +9197,12 @@ Rectangle {
 
         onClosed: {
             var previousAccount = accountId
+            var previousKind = accountKind
             var reopenDrafts = returnToDraftsAfterClose
                 && root.liveAccountId === previousAccount && root.walletState === "open"
             returnToDraftsAfterClose = false
             resumedFromDrafts = false
+            enteredDraftList = false
             autoReviewPending = false
             autoReviewTimedOut = false
             reviewing = false
@@ -9095,18 +9227,8 @@ Rectangle {
             sendTip.text = ""
             sendMaxFee.text = ""
             sendInitialKey.text = ""
-            if (reopenDrafts) {
-                Qt.callLater(function() {
-                    if (root.walletState === "open" && root.liveAccountId === previousAccount && !root.privacyMode) {
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.requestsMode = true
-                        sendDialog.open()
-                        if (root.backend)
-                            root.backend.refreshPendingWalletTransactions()
-                    }
-                })
-            }
+            if (reopenDrafts)
+                Qt.callLater(function() { root.openDraftsEntry(previousAccount, previousKind) })
         }
 
         background: Rectangle {
@@ -9175,18 +9297,14 @@ Rectangle {
                 }
 
                 Text {
-                    text: "From · " + sendDialog.accountKind + " · " + root.shortAccount(sendDialog.accountId)
+                    objectName: "sendSourceLabel"
+                    Layout.fillWidth: true
+                    visible: !sendDialog.requestsMode || sendDialog.recoveredPending.length > 0
+                    text: "From · " + root.transactionAccountLabel(sendDialog.accountId, sendDialog.accountKind)
+                    textFormat: Text.PlainText
                     color: root.secondary
                     font.pixelSize: 12
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: !sendDialog.reviewing || sendDialog.advancedReviewOpen
-                    text: root.accountAddress(sendDialog.accountId, sendDialog.accountKind)
-                    color: root.primary
-                    font.pixelSize: 11
-                    wrapMode: Text.WrapAnywhere
+                    wrapMode: Text.Wrap
                 }
 
                 ColumnLayout {
@@ -9208,7 +9326,7 @@ Rectangle {
                         visible: sendDialog.recoveredPending.length === 0
                             && !!root.backend && !root.backend.sendRecoveryBusy
                             && !root.backend.sendRecoveryError
-                        text: "No saved drafts for this account.\nDrafts are unsent transactions you prepare in Field, including app proposals you choose to adopt. Review and confirm when ready."
+                        text: "No drafts for this account.\nDrafts are transactions you've prepared but haven't sent. Review and send them when you're ready."
                         color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -9490,11 +9608,21 @@ Rectangle {
                                 objectName: "sendOwnedAccountOption"
                                 Layout.fillWidth: true
                                 implicitHeight: 30
-                                chosen: sendRecipient.text.toLowerCase() === String(modelData.accountId).toLowerCase()
-                                text: (modelData.name ? modelData.name + " · " : "")
-                                    + root.shortAccount(root.accountAddress(modelData.accountId, modelData.accountKind))
-                                onClicked: sendRecipient.text = String(modelData.accountId).toLowerCase()
+                                chosen: root.accountIdFromAddress(sendRecipient.text) === String(modelData.accountId).toLowerCase()
+                                text: root.transactionAccountLabel(modelData.accountId, modelData.accountKind)
+                                onClicked: sendRecipient.text = root.base58FromAccountHex(modelData.accountId)
                             }
+                        }
+                        Text {
+                            objectName: "sendOwnedRecipientAddress"
+                            Layout.fillWidth: true
+                            visible: sendDialog.recipientValid
+                            text: root.transactionDisplayAddress(sendDialog.recipientAccountId)
+                            color: root.primary
+                            font.family: "Monospace"
+                            font.pixelSize: 12
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
                         }
                         Text {
                             objectName: "sendNoEligibleOwnedAccount"
@@ -10068,9 +10196,12 @@ Rectangle {
                         objectName: "sendAdvancedIdentity"
                         Layout.fillWidth: true
                         visible: sendDialog.advancedReviewOpen && sendDialog.preparedTransaction !== null
-                        text: "Zone · " + (root.zoneBinding.zoneId || "Not verified")
-                            + (sendDialog.feeReview ? "\nFee payer address · "
-                                + root.accountAddress(sendDialog.feeReview.payer, sendDialog.privateFeeReview ? "private" : "public") : "")
+                        text: root.privacyMode ? "Hidden in Privacy Mode"
+                            : "Sender address · " + root.transactionDisplayAddress(sendDialog.accountId)
+                              + (root.base58FromAccountHex(sendDialog.accountId) ? "\nSender account ID · " + sendDialog.accountId : "")
+                              + "\nZone · " + (root.zoneBinding.zoneId || "Not verified")
+                              + (sendDialog.feeReview ? "\nFee payer address · "
+                                + root.transactionDisplayAddress(sendDialog.feeReview.payer) : "")
                         color: root.secondary
                         font.pixelSize: 11
                         wrapMode: Text.WrapAnywhere
@@ -10623,6 +10754,107 @@ Rectangle {
                         && root.zoneBinding.code === "zone_bindable"
                         && zoneBindDialog.shownZone.length === 64
                     onClicked: root.backend.bindWalletZone(zoneBindDialog.shownZone)
+                }
+            }
+        }
+    }
+
+    function openDraftsEntry(expectedAccount, expectedKind) {
+        if (!pendingListsAvailable || liveAccountId !== expectedAccount ||
+                liveAccountKind !== expectedKind)
+            return
+        if (savedWalletRecords.length)
+            openWalletDrafts(expectedAccount, expectedKind)
+        else {
+            emptyDraftsDialog.expectedAccount = expectedAccount
+            emptyDraftsDialog.expectedKind = expectedKind
+            emptyDraftsDialog.open()
+            backend.refreshPendingWalletTransactions()
+        }
+    }
+
+    function openWalletDrafts(expectedAccount, expectedKind) {
+        if (!pendingListsAvailable || liveAccountId !== expectedAccount ||
+                liveAccountKind !== expectedKind)
+            return
+        sendDialog.accountId = expectedAccount
+        sendDialog.accountKind = expectedKind
+        sendDialog.requestsMode = true
+        sendDialog.enteredDraftList = true
+        sendDialog.open()
+        backend.refreshPendingWalletTransactions()
+    }
+
+    Popup {
+        id: emptyDraftsDialog
+        objectName: "emptyDraftsDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(440, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+        property string expectedAccount: ""
+        property string expectedKind: ""
+        readonly property bool matchingAccount: root.liveAccountId === expectedAccount
+            && root.liveAccountKind === expectedKind
+        onMatchingAccountChanged: if (!matchingAccount && visible) close()
+
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 14
+            DialogHeader {
+                Layout.fillWidth: true
+                title: "Drafts"
+            }
+            Text {
+                objectName: "emptyDraftsMessage"
+                Layout.fillWidth: true
+                text: root.backend && root.backend.sendRecoveryError ? "Drafts could not be checked."
+                    : root.savedWalletRecords.length ? "Drafts are available."
+                    : root.backgroundSyncBusy || (root.backend && (root.backend.sendRecoveryBusy || root.backend.sendCancelBusy))
+                        ? "Checking drafts…" : "No drafts for this account."
+                color: root.primary
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "emptyDraftsExplanation"
+                Layout.fillWidth: true
+                text: "Drafts are transactions you've prepared but haven't sent. Review and send them when you're ready."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                DialogActionButton {
+                    objectName: "emptyDraftsClose"
+                    Layout.fillWidth: true
+                    text: "Close"
+                    onClicked: emptyDraftsDialog.close()
+                }
+                DialogActionButton {
+                    objectName: "emptyDraftsReview"
+                    Layout.fillWidth: true
+                    text: "View drafts"
+                    visualRole: "primary"
+                    visible: root.savedWalletRecords.length > 0 && emptyDraftsDialog.matchingAccount
+                    enabled: visible && root.pendingListsAvailable
+                    onClicked: {
+                        var id = emptyDraftsDialog.expectedAccount
+                        var kind = emptyDraftsDialog.expectedKind
+                        emptyDraftsDialog.close()
+                        Qt.callLater(function() { root.openWalletDrafts(id, kind) })
+                    }
                 }
             }
         }
