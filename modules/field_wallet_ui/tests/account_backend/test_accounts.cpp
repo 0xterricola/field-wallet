@@ -1077,7 +1077,9 @@ private slots:
                 {"amountLe16Hex", "e8030000000000000000000000000000"},
                 {"signingSource", "software"}, {"status", "pending"},
                 {"recipientReceipt", QJsonObject{{"receipt", receipt}}},
-                {"recipientKeysFingerprint", "0123456789abcdef"}});
+                {"recipientKeysFingerprint", "0123456789abcdef"},
+                {"adoptedSourceRequestId", 17}, {"adoptedSourceApp", "app_a"},
+                {"adoptedSourceInstance", "instance_a"}});
         };
         FieldWalletBackend backend;
         backend.refreshWallet();
@@ -1088,6 +1090,9 @@ private slots:
         QCOMPARE(prepared.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
         QCOMPARE(prepared.value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
         QVERIFY(prepared.value("resumed").toBool());
+        QCOMPARE(prepared.value("adoptedSourceRequestId").toString(), QString("17"));
+        QCOMPARE(prepared.value("adoptedSourceApp").toString(), QString("app_a"));
+        QCOMPARE(prepared.value("adoptedSourceInstance").toString(), QString("instance_a"));
 
         for (const auto& [receipt, recipient] : {std::pair{QString("owned"), npk},
                                                  std::pair{QString("pending_recipient_receive"), publicId}}) {

@@ -4258,6 +4258,20 @@ void FieldWalletBackend::resumePendingWalletSend(
                 verified.insert(QStringLiteral("status"), QStringLiteral("pending"));
                 verified.insert(QStringLiteral("kind"), kind);
                 verified.insert(QStringLiteral("resumed"), true);
+                // Attribution is display-only. Never treat this as a new app
+                // proposal/adoption or as execution authority.
+                const auto sourceId = status.value(QStringLiteral("adoptedSourceRequestId"));
+                if (sourceId.isDouble() && sourceId.toDouble() >= 1 &&
+                    sourceId.toDouble() <= 9007199254740991.0 &&
+                    static_cast<double>(static_cast<qulonglong>(sourceId.toDouble())) == sourceId.toDouble()) {
+                    verified.insert(QStringLiteral("adoptedSourceRequestId"),
+                                    QString::number(static_cast<qulonglong>(sourceId.toDouble())));
+                    verified.insert(QStringLiteral("adoptedSourceApp"),
+                                    status.value(QStringLiteral("adoptedSourceApp")).toString());
+                    verified.insert(QStringLiteral("adoptedSourceInstance"),
+                                    status.value(QStringLiteral("adoptedSourceInstance")).toString());
+                }
+
                 if (foreignPrivate) {
                     verified.insert(QStringLiteral("recipientReceipt"), receipt);
                     verified.insert(QStringLiteral("recipientKeysFingerprint"), fingerprint);

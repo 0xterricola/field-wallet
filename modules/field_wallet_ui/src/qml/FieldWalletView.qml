@@ -576,11 +576,66 @@ Rectangle {
         }
     }
 
+    // Small monochrome line icons, shared by dashboard and private Inbox.
+    // No platform emoji, no independent colors: the control supplies its ink.
+    component ActionLineIcon: Canvas {
+        id: icon
+        property string kind: ""
+        property color ink: fieldTheme.text
+        width: 14
+        height: 14
+        visible: kind.length > 0
+        onInkChanged: requestPaint()
+        onKindChanged: requestPaint()
+        onAvailableChanged: if (available) requestPaint()
+        onPaint: {
+            var c = getContext("2d")
+            c.clearRect(0, 0, width, height)
+            c.strokeStyle = ink
+            c.lineWidth = 1.25
+            c.lineCap = "round"
+            c.lineJoin = "round"
+            function line(points) {
+                c.beginPath()
+                c.moveTo(points[0], points[1])
+                for (var i = 2; i < points.length; i += 2)
+                    c.lineTo(points[i], points[i+1])
+                c.stroke()
+            }
+            function circle(x,y,r) {
+                c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.stroke()
+            }
+            switch(kind) {
+            case "send":
+                line([3,11,11,3,5,3]); line([11,3,11,9]); break
+            case "receive":
+                line([7,2,7,12,3,8]); line([7,12,11,8]); break
+            case "draft":
+                line([3,1.5,9,1.5,12,4.5,12,12.5,3,12.5,3,1.5])
+                line([9,1.5,9,4.5,12,4.5]); line([5,7,10,7]); line([5,9.5,9,9.5]); break
+            case "request":
+                c.strokeRect(1,3,12,8); line([4.5,7,9.5,7]); break
+            case "bridge":
+                line([1.5,4.5,12,4.5,9,1.5]); line([12,4.5,9,7.5])
+                line([12.5,9.5,2,9.5,5,6.5]); line([2,9.5,5,12.5]); break
+            case "stake":
+                c.strokeRect(2.5,6,9,6.5); line([4.5,6,4.5,3,5.5,1.5,8.5,1.5,9.5,3,9.5,6])
+                line([7,8.5,7,10.5]); break
+            case "empower":
+                line([8,1,2.5,8,7,8,5.5,13,11.5,5.5,7,5.5,8,1]); break
+            case "zones":
+                circle(7,7,5.5); line([1.5,7,12.5,7])
+                line([7,1.5,4.5,4,4.5,10,7,12.5,9.5,10,9.5,4,7,1.5]); break
+            case "inbox":
+                line([1.5,7,4,2,10,2,12.5,7,12.5,12,1.5,12,1.5,7,5,7,6,9,8,9,9,7,12.5,7]); break
+            }
+        }
+    }
+
     component DashboardAction: WalletAction {
         id: action
-        property string glyph: ""
+        property string iconKind: ""
         property string labelName: ""
-        property bool inbox: false
         property bool pending: false
         readonly property color fg: !enabled ? fieldTheme.textMuted
             : primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
@@ -595,37 +650,18 @@ Rectangle {
                 id: actionLabel
                 anchors.centerIn: parent
                 spacing: 6
-                Text {
-                    visible: !action.inbox
-                    text: action.glyph
-                    color: action.fg
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
+                ActionLineIcon {
+                    objectName: "dashboardActionIcon"
+                    kind: action.iconKind
+                    ink: action.fg
                     anchors.verticalCenter: parent.verticalCenter
-                }
-                Item {
-                    visible: action.inbox
-                    width: 14
-                    height: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                    Rectangle {
-                        width: 13; height: 9; radius: 2
-                        anchors.centerIn: parent
-                        color: "transparent"
-                        border.color: action.fg
-                    }
-                    Rectangle {
-                        width: 5; height: 1
-                        x: 4.5; y: 7
-                        color: action.fg
-                    }
                 }
                 Text {
                     objectName: action.labelName
                     text: action.text
                     width: Math.max(0, Math.min(implicitWidth, action.availableWidth - 20))
                     color: action.fg
-                    font.pixelSize: 14
+                    font.pixelSize: action.availableWidth < 65 ? 10 : action.availableWidth < 90 ? 12 : 14
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
@@ -1017,7 +1053,8 @@ Rectangle {
         try {
             var id = liveAccountId.toLowerCase()
             return JSON.parse(backend.sendPendingTransactionsJson).filter(function(r) {
-                return String(r.accountId).toLowerCase() === id && r.status === "pending"
+                return String(r.accountId).toLowerCase() === id && r.status === "pending" && r.outcomeUnknown !== true
+                    && !sendDialog.requestReviewBlocked(r.requestId)
             }).length
         } catch (error) {
             return 0
@@ -3066,85 +3103,6 @@ Rectangle {
             }
         }
 
-        Item {
-            id: actionGrid
-            Layout.fillWidth: true
-            Layout.preferredHeight: 52
-
-            RowLayout {
-                id: primaryActions
-                objectName: "primaryActions"
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: walletPanels.columns === 2
-                    ? Math.max(0, (actionGrid.width - walletPanels.columnSpacing) / 2)
-                    : actionGrid.width
-                spacing: 12
-
-                DashboardAction {
-                    objectName: "sendButton"
-                    labelName: "sendButtonLabel"
-                    glyph: "↗"
-                    text: root.submissionEnabled ? "Send" : "Preview transfer"
-                    primaryAction: true
-                    enabled: root.accountControlsEnabled && !root.syncIncomplete
-                    onClicked: {
-                        if (!root.liveAccountId.length)
-                            return
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.open()
-                        if (root.backend)
-                            root.backend.refreshPendingWalletTransactions()
-                    }
-                }
-
-                DashboardAction {
-                    objectName: "receiveButton"
-                    glyph: "↓"
-                    text: "Receive"
-                    enabled: root.liveAccountId.length > 0
-                    onClicked: {
-                        receiveDialog.accountId = root.liveAccountId
-                        receiveDialog.addressKind = root.liveAccountKind
-                        receiveDialog.accountKind = root.accountKindLabel()
-                        receiveDialog.open()
-                    }
-                }
-
-                DashboardAction {
-                    objectName: "pendingProviderApprovalButton"
-                    inbox: true
-                    pending: enabled
-                    visible: root.walletState === "open" && !root.privacyMode
-                    // App requests first; otherwise this account's saved,
-                    // unsubmitted wallet requests (never part of Send compose).
-                    enabled: (!!root.activeApproval && !root.approvalVisible)
-                        || root.savedWalletRequestCount > 0
-                    // Teal with a dot only while a request waits; gray otherwise.
-                    primaryAction: enabled
-                    text: "Requests"
-                    Accessible.name: !enabled ? "Requests: none pending"
-                        : (!!root.activeApproval && !root.approvalVisible) ? "Requests: pending app request"
-                        : "Requests: saved request"
-                    onClicked: {
-                        if (!!root.activeApproval && !root.approvalVisible) {
-                            if (root.backend && root.backend.clearProviderReview)
-                                root.backend.clearProviderReview()
-                            root.openedProviderApprovalKey = root.providerApprovalKey
-                            return
-                        }
-                        sendDialog.accountId = root.liveAccountId
-                        sendDialog.accountKind = root.liveAccountKind
-                        sendDialog.requestsMode = true
-                        sendDialog.open()
-                    }
-                }
-
-            }
-        }
-
         Text {
             objectName: "dashboardWalletError"
             visible: root.liveError.length > 0
@@ -3267,6 +3225,92 @@ Rectangle {
             columnSpacing: 14
             rowSpacing: 14
 
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+                RowLayout {
+                id: primaryActions
+                objectName: "primaryActions"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 52
+                Layout.preferredHeight: 52
+                Layout.maximumHeight: 52
+                Layout.fillHeight: false
+                spacing: 8
+
+                DashboardAction {
+                    objectName: "sendButton"
+                    labelName: "sendButtonLabel"
+                    iconKind: "send"
+                    text: root.submissionEnabled ? "Send" : "Preview transfer"
+                    primaryAction: true
+                    enabled: root.accountControlsEnabled && !root.syncIncomplete
+                    onClicked: {
+                        if (!root.liveAccountId.length)
+                            return
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.open()
+                        if (root.backend)
+                            root.backend.refreshPendingWalletTransactions()
+                    }
+                }
+
+                DashboardAction {
+                    objectName: "receiveButton"
+                    iconKind: "receive"
+                    text: "Receive"
+                    enabled: root.liveAccountId.length > 0
+                    onClicked: {
+                        receiveDialog.accountId = root.liveAccountId
+                        receiveDialog.addressKind = root.liveAccountKind
+                        receiveDialog.accountKind = root.accountKindLabel()
+                        receiveDialog.open()
+                    }
+                }
+
+                // This list is the Core wallet-list endpoint, which
+                // filters on authoritative Wallet origin (not signer labels).
+                DashboardAction {
+                    objectName: "draftsButton"
+                    iconKind: "draft"
+                    text: "Drafts"
+                    visible: root.walletState === "open"
+                    enabled: !root.privacyMode && !!root.liveAccountId && !!root.backend
+                    pending: !root.privacyMode && root.savedWalletRequestCount > 0
+                    primaryAction: pending
+                    Accessible.name: pending ? "Drafts: saved transaction" : "Drafts"
+                    onClicked: {
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.requestsMode = true
+                        sendDialog.open()
+                        root.backend.refreshPendingWalletTransactions()
+                    }
+                }
+
+                DashboardAction {
+                    objectName: "pendingProviderApprovalButton"
+                    iconKind: "request"
+                    pending: enabled
+                    visible: root.walletState === "open"
+                    enabled: !root.privacyMode && !!root.activeApproval && !root.approvalVisible
+                    primaryAction: enabled
+                    text: "Requests"
+                    Accessible.name: enabled ? "Requests: pending app request" : "Requests: none pending"
+                    onClicked: {
+                        if (root.backend && root.backend.clearProviderReview)
+                            root.backend.clearProviderReview()
+                        root.openedProviderApprovalKey = root.providerApprovalKey
+                    }
+                }
+            }
+
+
             Rectangle {
                 id: assetsPanel
                 objectName: "assetsPanel"
@@ -3312,6 +3356,35 @@ Rectangle {
                             onClicked: {
                                 tokenDialog.accountId = root.liveAccountId
                                 tokenDialog.open()
+                            }
+                        }
+                        FieldActionButton {
+                            objectName: "privateInboxButton"
+                            text: "Inbox"
+                            visible: root.liveAccountKind === "private"
+                            enabled: false
+                            Accessible.name: "Private Inbox: not available on this Core"
+                            contentItem: Item {
+                                implicitWidth: inboxLabel.implicitWidth
+                                implicitHeight: inboxLabel.implicitHeight
+                                Row {
+                                    id: inboxLabel
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    opacity: 0.5
+                                    ActionLineIcon {
+                                        objectName: "fieldActionIcon"
+                                        kind: "inbox"
+                                        ink: root.secondary
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Text {
+                                        text: "Inbox"
+                                        color: root.secondary
+                                        font.pixelSize: 13
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                }
                             }
                         }
                         Item { Layout.fillWidth: true }
@@ -3506,6 +3579,54 @@ Rectangle {
 
                 }
             }
+
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+
+                RowLayout {
+                    objectName: "secondaryActions"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 52
+                    Layout.preferredHeight: 52
+                    Layout.maximumHeight: 52
+                    Layout.fillHeight: false
+                    spacing: 8
+                    DashboardAction {
+                        objectName: "bridgeButton"
+                        iconKind: "bridge"
+                        text: "Bridge"
+                        enabled: false
+                        Accessible.name: "Bridge: not available yet"
+                    }
+                    DashboardAction {
+                        objectName: "stakeButton"
+                        iconKind: "stake"
+                        text: "Stake"
+                        enabled: false
+                        Accessible.name: "Stake: not available yet"
+                    }
+                    DashboardAction {
+                        objectName: "empowerButton"
+                        iconKind: "empower"
+                        text: "EmPoWer"
+                        enabled: false
+                        Accessible.name: "EmPoWer: not available yet"
+                    }
+                    DashboardAction {
+                        objectName: "zonesButton"
+                        iconKind: "zones"
+                        text: "Zones"
+                        enabled: false
+                        Accessible.name: "Zones: not available yet"
+                    }
+                }
 
             Rectangle {
                 id: activityPanel
@@ -3982,6 +4103,7 @@ Rectangle {
                         }
                     }
                 }
+            }
             }
 
         }
@@ -6612,6 +6734,7 @@ Rectangle {
 
             Button {
                 Layout.fillWidth: true
+                objectName: "confirmPendingCancellation"
                 text: "Confirm cancellation"
                 palette.buttonText: fieldTheme.text
 
@@ -6643,8 +6766,10 @@ Rectangle {
                     root.backend.cancelPendingWalletTransaction(id)
                     var closeSend = cancelPendingDialog.closeSendAfter
                     cancelPendingDialog.close()
-                    if (closeSend)
+                    if (closeSend) {
+                        sendDialog.returnToDraftsAfterClose = sendDialog.resumedFromDrafts
                         sendDialog.close()
+                    }
                 }
             }
         }
@@ -8163,7 +8288,9 @@ Rectangle {
         // from an input format and never changes silently.
         property string recipientPrivacy: "public"    // public | private
         property string recipientOwner: "other"       // mine | other
-        property bool requestsMode: false             // Requests: saved wallet requests only
+        property bool requestsMode: false             // Drafts: wallet-origin saved transactions
+        property bool resumedFromDrafts: false
+        property bool returnToDraftsAfterClose: false
         function setRecipientChoice(privacy, owner) {
             if (reviewing || (recipientPrivacy === privacy && recipientOwner === owner))
                 return
@@ -8931,6 +9058,11 @@ Rectangle {
         }
 
         onClosed: {
+            var previousAccount = accountId
+            var reopenDrafts = returnToDraftsAfterClose
+                && root.liveAccountId === previousAccount && root.walletState === "open"
+            returnToDraftsAfterClose = false
+            resumedFromDrafts = false
             autoReviewPending = false
             autoReviewTimedOut = false
             reviewing = false
@@ -8955,6 +9087,18 @@ Rectangle {
             sendTip.text = ""
             sendMaxFee.text = ""
             sendInitialKey.text = ""
+            if (reopenDrafts) {
+                Qt.callLater(function() {
+                    if (root.walletState === "open" && root.liveAccountId === previousAccount && !root.privacyMode) {
+                        sendDialog.accountId = root.liveAccountId
+                        sendDialog.accountKind = root.liveAccountKind
+                        sendDialog.requestsMode = true
+                        sendDialog.open()
+                        if (root.backend)
+                            root.backend.refreshPendingWalletTransactions()
+                    }
+                })
+            }
         }
 
         background: Rectangle {
@@ -8980,7 +9124,7 @@ Rectangle {
             title: sendDialog.executeFinished ? sendDialog.routeTitle + " · result"
                 : sendDialog.executePending ? sendDialog.routeTitle + " · sending"
                 : sendDialog.reviewing ? "Review · " + sendDialog.routeTitle
-                : sendDialog.requestsMode ? "Requests" : "Send"
+                : sendDialog.requestsMode ? "Drafts" : "Send"
           }
 
           Text {
@@ -9043,7 +9187,7 @@ Rectangle {
                     spacing: 12
 
 
-                    // Requests: this account's saved, unsubmitted wallet requests
+                    // Drafts: this account's saved, unsubmitted wallet requests
                     // (never part of compose). Review resumes the same request.
                     ColumnLayout {
                     objectName: "sendSavedRequests"
@@ -9054,14 +9198,14 @@ Rectangle {
                         objectName: "sendNoSavedRequests"
                         Layout.fillWidth: true
                         visible: sendDialog.recoveredPending.length === 0
-                        text: "No saved requests for this account."
+                        text: "No saved drafts for this account."
                         color: root.secondary
                         font.pixelSize: 12
                     }
                     Text {
                         Layout.fillWidth: true
                         visible: sendDialog.recoveredPending.length > 0
-                        text: "Pending transactions"
+                        text: "Saved transactions"
                         color: root.primary
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -9070,7 +9214,7 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         visible: !!root.backend && root.backend.sendRecoveryBusy
-                        text: "Checking saved pending requests…"
+                        text: "Checking saved drafts…"
                         color: root.secondary
                         wrapMode: Text.Wrap
                     }
@@ -9121,8 +9265,12 @@ Rectangle {
                                 color: root.secondary
                                 font.pixelSize: 11
                                 wrapMode: Text.WrapAnywhere
-                                text: "Request " + modelData.requestId
-                                    + " · Pending · " + modelData.signingSource
+                                text: "Draft " + modelData.requestId
+                                    + ((modelData.outcomeUnknown === true || sendDialog.requestReviewBlocked(modelData.requestId)) ? " · Unknown outcome — check Activity" : " · Pending · " + modelData.signingSource)
+                                    + (modelData.adoptedSourceRequestId ? "\nAdopted from app " +
+                                        (root.safeAppIdentity(modelData.adoptedSourceApp) || "(identity unavailable)")
+                                        + (modelData.adoptedSourceInstance ? " / " + root.safeAppIdentity(modelData.adoptedSourceInstance) : "")
+                                        + " · request " + modelData.adoptedSourceRequestId : "")
                                     + "\nTo: " + root.publicAddress(modelData.destinationAccountId)
                                     + "\nAmount: "
                                     + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
@@ -9142,7 +9290,7 @@ Rectangle {
                                 // A send by receive keys is not resumed here (the
                                 // keys are not re-entered from the list); it can be
                                 // cancelled, and prepared again with the keys.
-                                visible: modelData.signingSource === "software"
+                                visible: modelData.signingSource === "software" && modelData.outcomeUnknown !== true
                                     && modelData.routeMismatch !== true
                                     && modelData.kind !== "public_to_foreign_private_native_transfer"
                                     && modelData.kind !== "private_to_foreign_private_native_transfer"
@@ -9172,6 +9320,7 @@ Rectangle {
                                     sendDialog.executeAttempt = ""
                                     sendDialog.applyRouteOfKind(String(modelData.kind),
                                                                 String(modelData.destinationAccountId))
+                                    sendDialog.resumedFromDrafts = true
                                     sendDialog.requestsMode = false
                                     sendDialog.beginPreparationAttempt()
                                     sendDialog.reviewing = true
@@ -9186,7 +9335,7 @@ Rectangle {
                                 objectName: "cancelPendingButton"
                                 Layout.fillWidth: true
                                 text: "Cancel pending request"
-                                visible: !sendDialog.requestReviewBlocked(modelData.requestId)
+                                visible: modelData.outcomeUnknown !== true && !sendDialog.requestReviewBlocked(modelData.requestId)
                                 enabled: !!root.backend
                                     && !root.backend.sendCancelBusy
                                     && !root.backend.sendRecoveryBusy
@@ -10081,6 +10230,23 @@ Rectangle {
                             : "Check the fee before confirming. Nothing signed or sent."
                         color: sendDialog.autoReviewTimedOut ? fieldTheme.warning : root.secondary
                         font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        objectName: "sendResumedAppAttribution"
+                        Layout.fillWidth: true
+                        visible: !!sendDialog.preparedTransaction
+                            && !!sendDialog.preparedTransaction.adoptedSourceRequestId
+                        textFormat: Text.PlainText
+                        text: !visible ? "" : "Adopted from app " +
+                            (root.safeAppIdentity(sendDialog.preparedTransaction.adoptedSourceApp) || "(identity unavailable)")
+                            + (sendDialog.preparedTransaction.adoptedSourceInstance ? " / " +
+                                root.safeAppIdentity(sendDialog.preparedTransaction.adoptedSourceInstance) : "")
+                            + " · request " + sendDialog.preparedTransaction.adoptedSourceRequestId
+                            + ". You review and send it; the app cannot."
+                        color: root.cyan
+                        font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }
 

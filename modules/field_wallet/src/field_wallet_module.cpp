@@ -5462,7 +5462,17 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
                           ? "software"
                           : "unknown"},
             {"status", "pending"},
+            {"outcomeUnknown", transaction_state_.isQuarantined(request.id)},
         });
+        if (request.source_request_id != 0) {
+            const auto source = transaction_state_.find(request.source_request_id);
+            requests.back()["adoptedSourceRequestId"] = request.source_request_id;
+            if (source && field::isProviderRequestForStorage(*source, activeWalletScope()) &&
+                source->adopted_request_id == request.id) {
+                requests.back()["adoptedSourceApp"] = source->module_name;
+                requests.back()["adoptedSourceInstance"] = source->module_instance;
+            }
+        }
     }
 
     out["ok"] = true;
@@ -5504,6 +5514,15 @@ std::string FieldWalletModule::wallet_get_transaction_status(
     out["ok"] = true;
     out["requestId"] = request->id;
     out["kind"] = field::transactionKindName(request->kind);
+    if (request->source_request_id != 0) {
+        const auto source = transaction_state_.find(request->source_request_id);
+        out["adoptedSourceRequestId"] = request->source_request_id;
+        if (source && field::isProviderRequestForStorage(*source, activeWalletScope()) &&
+            source->adopted_request_id == request->id) {
+            out["adoptedSourceApp"] = source->module_name;
+            out["adoptedSourceInstance"] = source->module_instance;
+        }
+    }
     // The recipient side, as far as the sender can know it: a foreign
     // private credit stays "pending recipient receive" (foreign_transfer.h).
     out["recipientReceipt"] = field::recipientReceiptJson(*request);

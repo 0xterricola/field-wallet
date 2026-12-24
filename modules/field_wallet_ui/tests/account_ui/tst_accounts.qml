@@ -298,6 +298,8 @@ Item {
         function refreshAssets() { refreshWallet() }
         function refreshKeycard() {}
         function refreshApprovals() {}
+        property int draftCancellationCalls: 0
+        function cancelPendingWalletTransaction(id) { draftCancellationCalls++ }
         function refreshPendingWalletTransactions() {}
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
@@ -979,11 +981,25 @@ Item {
             var requests = findChild(view, "pendingProviderApprovalButton")
             compare(requests.text, "Requests")
             verify(requests.visible && !requests.enabled)
-            // Bridge is not part of Field Wallet: no control, no placeholder.
-            compare(findChild(view, "bridgeButton"), null)
+            var drafts = findChild(view, "draftsButton")
+            var secondary = findChild(view, "secondaryActions")
+            var placeholders = ["bridgeButton", "stakeButton", "empowerButton", "zonesButton"].map(
+                function(name) { return findChild(view, name) })
+            verify(drafts.visible && drafts.enabled)
+            placeholders.forEach(function(button) { verify(button.visible && !button.enabled) })
+            var allActions = [send, receive, drafts, requests].concat(placeholders)
+            var expectedIcons = ["send", "receive", "draft", "request", "bridge", "stake", "empower", "zones"]
+            allActions.forEach(function(button, i) {
+                var icon = findChild(button, "dashboardActionIcon")
+                verify(icon !== null && icon.visible)
+                compare(icon.kind, expectedIcons[i])
+                compare(icon.width, 14)
+                compare(icon.height, 14)
+                compare(icon.ink, button.fg)
+            })
             try {
-                for (var i = 0; i < 2; ++i) {
-                    fixture.width = i === 0 ? 1200 : 720
+                for (var i = 0; i < 3; ++i) {
+                    fixture.width = i === 0 ? 1200 : i === 1 ? 720 : 520
                     tryCompare(panels, "columns", i === 0 ? 2 : 1)
                     tryVerify(function() {
                         var s = send.mapToItem(view, 0, 0)
@@ -996,11 +1012,25 @@ Item {
                             && Math.abs(send.height - receive.height) < 2
                             && Math.abs(requests.width - receive.width) < 2
                             && Math.abs(requests.height - receive.height) < 2
+                            && Math.abs(drafts.width - receive.width) < 2
+                            && Math.abs(drafts.height - receive.height) < 2
+                            && Math.abs(secondary.width - activity.width) < 2
+                            && Math.abs(secondary.mapToItem(view, 0, 0).x - activity.mapToItem(view, 0, 0).x) < 2
+                            && secondary.mapToItem(view, 0, secondary.height).y <= activity.mapToItem(view, 0, 0).y
+                            && placeholders.every(function(button) {
+                                return Math.abs(button.width - receive.width) < 2
+                                    && Math.abs(button.height - receive.height) < 2 && !button.enabled
+                            })
                             && Math.abs(requests.mapToItem(view, requests.width, 0).x
                                 - actions.mapToItem(view, actions.width, 0).x) < 2
                             && requests.mapToItem(view, 0, 0).x > r.x + receive.width
                             && Math.abs(s.x - actions.mapToItem(view, 0, 0).x) < 2
                             && send.width > 0
+                            && allActions.every(function(button) {
+                                var icon = findChild(button, "dashboardActionIcon")
+                                var local = icon.mapToItem(button, 0, 0)
+                                return icon.visible && local.x >= 0 && local.x + icon.width <= button.width
+                            })
                     })
                     if (i === 0) {
                         verify(actions.mapToItem(view, actions.width, 0).x <
@@ -1369,6 +1399,68 @@ Item {
             compare(requests.background.color, send.background.color)
             fakeBackend.approvalTransactionsJson = "[]"
             tryVerify(function() { return !requests.enabled && !requests.pending })
+        }
+
+        function test_directCancelClosesAndResumedDraftCancelReturnsToList() {
+            for (var i = 0; i < 2; ++i) {
+                var send = openReviewedSend("public")
+                send.resumedFromDrafts = i === 1
+                var calls = fakeBackend.draftCancellationCalls
+                clickSendAction(findChild(view, "sendCancelRequestButton"))
+                var confirm = findChild(view, "confirmPendingCancellation")
+                tryVerify(function() { return confirm.visible && confirm.enabled })
+                mouseClick(confirm)
+                tryCompare(fakeBackend, "draftCancellationCalls", calls + 1)
+                if (i === 0)
+                    tryCompare(send, "opened", false)
+                else {
+                    tryVerify(function() { return send.opened && send.requestsMode })
+                    send.close()
+                    tryCompare(send, "opened", false)
+                }
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+            }
+        }
+
+        function test_draftAndRequestIndicatorsAreIndependentAndInboxIsPrivateOnly() {
+            var drafts = findChild(view, "draftsButton")
+            var requests = findChild(view, "pendingProviderApprovalButton")
+            var inbox = findChild(view, "privateInboxButton")
+            fakeBackend.approvalTransactionsJson = "[]"
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([{requestId: "7",
+                accountId: fakeBackend.accountId, status: "pending", outcomeUnknown: true,
+                adoptedSourceRequestId: 6, adoptedSourceApp: "app_a", signingSource: "software",
+                kind: "public_native_transfer", destinationAccountId: sendRecipientId,
+                amountLe16Hex: "00010000000000000000000000000000"}])
+            verify(!drafts.pending && !requests.pending && !inbox.visible)
+            mouseClick(drafts)
+            var send = findChild(view, "sendDialog")
+            tryCompare(send, "opened", true)
+            var rows = findChild(view, "recoveredPendingRepeater")
+            tryCompare(rows, "count", 1)
+            verify(rows.itemAt(0).children[0].text.indexOf("Adopted from app app_a") >= 0)
+            verify(rows.itemAt(0).children[0].text.indexOf("Unknown outcome") >= 0)
+            verify(!findChild(rows.itemAt(0), "resumePendingButton").visible)
+            verify(!findChild(rows.itemAt(0), "cancelPendingButton").visible)
+            send.close()
+            tryCompare(send, "opened", false)
+            var record = JSON.parse(fakeBackend.sendPendingTransactionsJson)[0]
+            record.outcomeUnknown = false
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify([record])
+            verify(drafts.pending && !requests.pending)
+            view.privacyMode = true
+            verify(!drafts.pending && !drafts.enabled && !requests.pending)
+            view.privacyMode = false
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            fakeBackend.accountKind = "private"
+            verify(inbox.visible && !inbox.enabled)
+            var inboxIcon = findChild(inbox, "fieldActionIcon")
+            verify(inboxIcon !== null && inboxIcon.visible)
+            compare(inboxIcon.kind, "inbox")
+            compare(inboxIcon.width, 14)
+            fakeBackend.accountKind = "public"
+            verify(!inbox.visible)
         }
 
         function test_fieldThemeTokensDriveControls() {
@@ -2379,7 +2471,7 @@ Item {
                 fakeBackend.sendPreparedJson = ""
                 fakeBackend.sendFeeReviewJson = ""
 
-                // Requests: saved requests, no compose.
+                // Drafts: authoritative wallet-origin pending list, no compose.
                 fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
                 fakeBackend.approvalTransactionsJson = "[]"
                 view.openedProviderApprovalKey = ""
@@ -2390,11 +2482,14 @@ Item {
                     signingSource: "software", status: "pending", routeMismatch: false}])
                 tryVerify(function() { return view.savedWalletRequestCount === 1 })
                 var requests = findChild(view, "pendingProviderApprovalButton")
-                tryVerify(function() { return requests.enabled })
-                mouseClick(requests)
+                var drafts = findChild(view, "draftsButton")
+                verify(!requests.enabled)
+                tryVerify(function() { return drafts.enabled && drafts.pending })
+                compare(drafts.background.color, findChild(view, "sendButton").background.color)
+                mouseClick(drafts)
                 tryCompare(send, "opened", true)
                 verify(send.requestsMode)
-                compare(findChild(view, "sendHeader").title, "Requests")
+                compare(findChild(view, "sendHeader").title, "Drafts")
                 verify(findChild(view, "sendSavedRequests").visible)
                 verify(!findChild(view, "sendCompose").visible)
                 send.close()
