@@ -827,6 +827,7 @@ Item {
             findChild(view, "restoreRecoveryDialog").close()
             findChild(view, "unlockWalletDialog").close()
             findChild(view, "receiveDialog").close()
+            findChild(view, "emptyRequestsDialog").close()
             var send = findChild(view, "sendDialog")
             fakeBackend.sendExecuteBusy = false
             fakeBackend.sendExecuteOutcome = ""
@@ -980,7 +981,7 @@ Item {
             var receive = findChild(view, "receiveButton")
             var requests = findChild(view, "pendingProviderApprovalButton")
             compare(requests.text, "Requests")
-            verify(requests.visible && !requests.enabled)
+            verify(requests.visible && requests.enabled)
             var drafts = findChild(view, "draftsButton")
             var secondary = findChild(view, "secondaryActions")
             var placeholders = ["bridgeButton", "stakeButton", "empowerButton", "zonesButton"].map(
@@ -1385,7 +1386,7 @@ Item {
             view.openedProviderApprovalKey = ""
             var requests = findChild(view, "pendingProviderApprovalButton")
             var send = findChild(view, "sendButton")
-            tryVerify(function() { return requests.visible && !requests.enabled })
+            tryVerify(function() { return requests.visible && requests.enabled && !requests.pending })
             verify(!requests.pending)
             verify(!requests.primaryAction)
             compare(requests.Accessible.name, "Requests: none pending")
@@ -1398,7 +1399,56 @@ Item {
             compare(requests.Accessible.name, "Requests: pending app request")
             compare(requests.background.color, send.background.color)
             fakeBackend.approvalTransactionsJson = "[]"
-            tryVerify(function() { return !requests.enabled && !requests.pending })
+            tryVerify(function() { return requests.enabled && !requests.pending })
+        }
+
+        function test_emptyDraftsAndRequestsOpenAndIncomingProposalNeedsExplicitReview() {
+            fakeBackend.approvalTransactionsJson = "[]"
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            view.openedProviderApprovalKey = ""
+            var drafts = findChild(view, "draftsButton")
+            var requests = findChild(view, "pendingProviderApprovalButton")
+            tryVerify(function() { return drafts.enabled && requests.enabled })
+            compare(drafts.background.color, requests.background.color)
+            verify(!drafts.pending && !requests.pending)
+            mouseClick(drafts)
+            var send = findChild(view, "sendDialog")
+            tryCompare(send, "opened", true)
+            var emptyDrafts = findChild(view, "sendNoSavedRequests")
+            verify(emptyDrafts.visible)
+            verify(emptyDrafts.text.indexOf("unsent transactions") >= 0)
+            send.close()
+            tryCompare(send, "opened", false)
+
+            mouseClick(requests)
+            var empty = findChild(view, "emptyRequestsDialog")
+            tryCompare(empty, "opened", true)
+            verify(!view.approvalVisible)
+            compare(findChild(view, "emptyRequestsMessage").text, "No pending app requests.")
+            verify(findChild(view, "emptyRequestsExplanation").text.indexOf("never signs or sends") >= 0)
+            var review = findChild(view, "emptyRequestsReview")
+            verify(!review.visible)
+            fakeBackend.approvalError = "approval_list_failed"
+            compare(findChild(view, "emptyRequestsMessage").text, "App requests could not be checked.")
+            fakeBackend.approvalError = ""
+            fakeBackend.approvalTransactionsJson = JSON.stringify([{
+                requestId: "5", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                amountLe16Hex: "e8030000000000000000000000000000", type: "public_native_transfer",
+                accountKind: "public", moduleName: "app_a", moduleInstance: ""}])
+            tryVerify(function() { return review.visible && review.enabled && requests.pending })
+            verify(!view.approvalVisible)
+            mouseClick(review)
+            tryCompare(empty, "opened", false)
+            tryVerify(function() { return view.approvalVisible })
+            compare(fakeBackend.walletExecutes, 0)
+            view.openedProviderApprovalKey = ""
+            fakeBackend.approvalTransactionsJson = "[]"
+            mouseClick(requests)
+            tryCompare(empty, "opened", true)
+            view.privacyMode = true
+            tryCompare(empty, "opened", false)
+            verify(!drafts.enabled && !requests.enabled && !requests.pending)
+            view.privacyMode = false
         }
 
         function test_directCancelClosesAndResumedDraftCancelReturnsToList() {
@@ -1477,8 +1527,8 @@ Item {
             // Primary: cyan with dark text.
             compare(send.background.color, Qt.color("#52D2F1"))
             compare(findChild(view, "sendButtonLabel").color, Qt.color("#060B15"))
-            // Requests empty: gray, disabled, readable.
-            tryVerify(function() { return !requests.enabled })
+            // Requests empty: available, neutral, readable.
+            tryVerify(function() { return requests.enabled && !requests.pending })
             verify(send.background.color !== requests.background.color)
             compare(requests.background.color, Qt.color("#080F1B"))
             // Requests pending: active like Send, violet dot.
@@ -1492,7 +1542,7 @@ Item {
             verify(dot.visible)
             compare(dot.color, Qt.color("#9A80F0"))
             fakeBackend.approvalTransactionsJson = "[]"
-            tryVerify(function() { return !requests.enabled })
+            tryVerify(function() { return requests.enabled && !requests.pending })
             // Dialogs are navy, inputs dark, never default white.
             var send2 = findChild(view, "sendDialog")
             compare(send2.background.color, Qt.color("#0A1525"))
@@ -2483,7 +2533,7 @@ Item {
                 tryVerify(function() { return view.savedWalletRequestCount === 1 })
                 var requests = findChild(view, "pendingProviderApprovalButton")
                 var drafts = findChild(view, "draftsButton")
-                verify(!requests.enabled)
+                verify(requests.enabled && !requests.pending)
                 tryVerify(function() { return drafts.enabled && drafts.pending })
                 compare(drafts.background.color, findChild(view, "sendButton").background.color)
                 mouseClick(drafts)

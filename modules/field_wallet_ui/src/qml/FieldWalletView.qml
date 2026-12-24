@@ -192,6 +192,8 @@ Rectangle {
     // A created, restored or opened wallet ends any creation flow.
     onWalletStateChanged: {
         walletMenu.close()
+        if (walletState !== "open")
+            emptyRequestsDialog.close()
         if (!setupState && walletState !== "configured")
             resetCreateFlow()
     }
@@ -1040,6 +1042,9 @@ Rectangle {
 
     // A restored wallet whose chain sync is not proven: balances may be stale
     // and the module refuses transaction preparation.
+    readonly property bool pendingListsAvailable:
+        accountControlsEnabled && accountsLoaded && !!liveAccountId && !privacyMode && !approvalVisible
+
     readonly property bool syncIncomplete:
         walletState === "open" && !!backend && backend.syncIncomplete === true
 
@@ -1390,6 +1395,7 @@ Rectangle {
             walletMenu.close()
             accountMenu.close()
             accountManager.close()
+            emptyRequestsDialog.close()
         }
     }
 
@@ -1398,13 +1404,14 @@ Rectangle {
         walletMenu.close()
         accountMenu.close()
         accountManager.close()
+        emptyRequestsDialog.close()
     }
 
     readonly property bool backgroundSyncBusy: !!backend && backend.backgroundSyncInFlight === true
     readonly property bool statusCheckPending: !!backend && backend.executionStatusPending === true
     readonly property bool foregroundActive: sendDialog.visible || tokenDialog.visible ||
         receiveDialog.visible || accountManager.visible || zoneBindDialog.visible ||
-        approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
+        emptyRequestsDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
     onForegroundActiveChanged: {
         if (backend && backend.setForegroundActive)
             backend.setForegroundActive(foregroundActive)
@@ -3280,7 +3287,7 @@ Rectangle {
                     iconKind: "draft"
                     text: "Drafts"
                     visible: root.walletState === "open"
-                    enabled: !root.privacyMode && !!root.liveAccountId && !!root.backend
+                    enabled: root.pendingListsAvailable
                     pending: !root.privacyMode && root.savedWalletRequestCount > 0
                     primaryAction: pending
                     Accessible.name: pending ? "Drafts: saved transaction" : "Drafts"
@@ -3296,16 +3303,17 @@ Rectangle {
                 DashboardAction {
                     objectName: "pendingProviderApprovalButton"
                     iconKind: "request"
-                    pending: enabled
+                    pending: !root.privacyMode && !!root.activeApproval && !root.approvalError.length
                     visible: root.walletState === "open"
-                    enabled: !root.privacyMode && !!root.activeApproval && !root.approvalVisible
-                    primaryAction: enabled
+                    enabled: root.pendingListsAvailable
+                    primaryAction: pending
                     text: "Requests"
-                    Accessible.name: enabled ? "Requests: pending app request" : "Requests: none pending"
+                    Accessible.name: pending ? "Requests: pending app request" : "Requests: none pending"
                     onClicked: {
-                        if (root.backend && root.backend.clearProviderReview)
-                            root.backend.clearProviderReview()
-                        root.openedProviderApprovalKey = root.providerApprovalKey
+                        if (pending)
+                            root.openCurrentAppRequest(root.providerApprovalKey)
+                        else
+                            emptyRequestsDialog.open()
                     }
                 }
             }
@@ -9198,9 +9206,12 @@ Rectangle {
                         objectName: "sendNoSavedRequests"
                         Layout.fillWidth: true
                         visible: sendDialog.recoveredPending.length === 0
-                        text: "No saved drafts for this account."
+                            && !!root.backend && !root.backend.sendRecoveryBusy
+                            && !root.backend.sendRecoveryError
+                        text: "No saved drafts for this account.\nDrafts are unsent transactions you prepare in Field, including app proposals you choose to adopt. Review and confirm when ready."
                         color: root.secondary
                         font.pixelSize: 12
+                        wrapMode: Text.Wrap
                     }
                     Text {
                         Layout.fillWidth: true
@@ -10612,6 +10623,84 @@ Rectangle {
                         && root.zoneBinding.code === "zone_bindable"
                         && zoneBindDialog.shownZone.length === 64
                     onClicked: root.backend.bindWalletZone(zoneBindDialog.shownZone)
+                }
+            }
+        }
+    }
+
+    function openCurrentAppRequest(expectedKey) {
+        if (!pendingListsAvailable || !activeApproval || approvalError.length || !expectedKey ||
+                providerApprovalKey !== expectedKey)
+            return
+        if (backend && backend.clearProviderReview)
+            backend.clearProviderReview()
+        openedProviderApprovalKey = expectedKey
+    }
+
+    Popup {
+        id: emptyRequestsDialog
+        objectName: "emptyRequestsDialog"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(440, root.width - 40)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 16
+            border.color: root.line
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 14
+            DialogHeader {
+                Layout.fillWidth: true
+                title: "Requests"
+            }
+            Text {
+                objectName: "emptyRequestsMessage"
+                Layout.fillWidth: true
+                text: root.approvalError.length ? "App requests could not be checked."
+                    : root.activeApproval ? "An app proposal is ready for review."
+                    : root.approvalBusy || root.backgroundSyncBusy ? "Checking app requests…"
+                    : "No pending app requests."
+                color: root.primary
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "emptyRequestsExplanation"
+                Layout.fillWidth: true
+                text: "Connected apps can propose transactions here. Field never signs or sends without your confirmation."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                DialogActionButton {
+                    objectName: "emptyRequestsClose"
+                    Layout.fillWidth: true
+                    text: "Close"
+                    onClicked: emptyRequestsDialog.close()
+                }
+                DialogActionButton {
+                    objectName: "emptyRequestsReview"
+                    Layout.fillWidth: true
+                    text: "Review request"
+                    visualRole: "primary"
+                    visible: !!root.activeApproval && !root.privacyMode && !root.approvalError.length
+                    enabled: visible && root.pendingListsAvailable
+                    onClicked: {
+                        var expectedKey = root.providerApprovalKey
+                        emptyRequestsDialog.close()
+                        Qt.callLater(function() { root.openCurrentAppRequest(expectedKey) })
+                    }
                 }
             }
         }
