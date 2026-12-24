@@ -212,6 +212,7 @@ inline std::string transactionStoreToJsonString(
              transactionStatusName(
                  request.status)},
             {"result", request.result},
+            {"initialFeeCheckUnverified", request.initial_fee_check_unverified},
             {"feeReview", request.fee_review.has_value()
                 ? feeReviewToJson(*request.fee_review)
                 : nlohmann::json(nullptr)},
@@ -439,6 +440,14 @@ transactionStoreFromJsonString(
         request.result =
             value["result"].get<std::string>();
 
+        // Optional presentation-only addition to v8; old journals never
+        // infer a phase from an ambiguous raw LEZ result or absent hash.
+        if (version >= 8 && value.contains("initialFeeCheckUnverified")) {
+            if (!value["initialFeeCheckUnverified"].is_boolean())
+                return std::nullopt;
+            request.initial_fee_check_unverified =
+                value["initialFeeCheckUnverified"].get<bool>();
+        }
         if (!store.restore(request))
             return std::nullopt;
     }

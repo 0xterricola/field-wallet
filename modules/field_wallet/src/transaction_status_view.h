@@ -52,6 +52,10 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"outcome", walletOutcomeLabel(request.status)},
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},
+        {"initialFeeCheckUnverified", request.status == TransactionRequestStatus::Indeterminate &&
+            !hash.has_value() && request.initial_fee_check_unverified},
+        {"feePayer", request.fee_review ? request.fee_review->fee.payer :
+            request.user_maximum_review ? request.user_maximum_review->payer : std::string()},
         {"feeReviewed", request.fee_review.has_value() ||
                             request.user_maximum_review.has_value()},
     };

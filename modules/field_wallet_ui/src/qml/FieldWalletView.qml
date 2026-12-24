@@ -832,6 +832,7 @@ Rectangle {
         property string visualRole: "secondary"
 
         hoverEnabled: true
+        readonly property bool hoverActive: hovered || actionHover.hovered
         implicitHeight: 38
         leftPadding: 14
         rightPadding: 14
@@ -841,19 +842,23 @@ Rectangle {
             radius: 10
             color: !action.enabled ? fieldTheme.muted
                 : action.visualRole === "primary"
-                    ? (action.down ? fieldTheme.accentPressed : action.hovered ? fieldTheme.accentHover : fieldTheme.accent)
+                    ? (action.down ? fieldTheme.accentPressed : action.hoverActive ? fieldTheme.accentHover : fieldTheme.accent)
+                    : action.visualRole === "dangerSecondary"
+                        ? (action.down ? fieldTheme.pressed : action.hoverActive ? fieldTheme.errorBorder : fieldTheme.errorSoft)
                     : action.visualRole === "danger"
-                        ? (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.errorSoft)
-                        : (action.down ? fieldTheme.pressed : action.hovered ? fieldTheme.hover : fieldTheme.surfaceRaised)
+                        ? (action.down ? fieldTheme.pressed : action.hoverActive ? fieldTheme.hover : fieldTheme.errorSoft)
+                        : (action.down ? fieldTheme.pressed : action.hoverActive ? fieldTheme.hover : fieldTheme.surfaceRaised)
             border.width: action.activeFocus ? 2 : 1
             border.color: !action.enabled ? fieldTheme.border
                 : action.activeFocus ? fieldTheme.focus
                     : action.visualRole === "primary" ? fieldTheme.accent
-                    : action.visualRole === "danger" ? fieldTheme.errorBorder
-                    : action.hovered ? fieldTheme.borderInteractive : fieldTheme.borderStrong
+                    : (action.visualRole === "danger" || action.visualRole === "dangerSecondary")
+                        ? (action.visualRole === "dangerSecondary" && action.hoverActive ? fieldTheme.error : fieldTheme.errorBorder)
+                    : action.hoverActive ? fieldTheme.borderInteractive : fieldTheme.borderStrong
         }
 
         HoverHandler {
+            id: actionHover
             enabled: action.enabled
             cursorShape: Qt.PointingHandCursor
         }
@@ -863,7 +868,7 @@ Rectangle {
             textFormat: Text.PlainText
             color: !action.enabled ? fieldTheme.textMuted
                 : action.visualRole === "primary" ? fieldTheme.textOnAccent
-                : action.visualRole === "danger" ? fieldTheme.error
+                : (action.visualRole === "danger" || action.visualRole === "dangerSecondary") ? fieldTheme.error
                 : fieldTheme.text
             font.pixelSize: 13
             horizontalAlignment: Text.AlignHCenter
@@ -1388,6 +1393,29 @@ Rectangle {
         return kindLabel + " · " + shortAccount(canonical) + " (label unavailable)"
     }
 
+    // The reviewed fee payer is returned by Core as Base58. Decode only a
+    // complete canonical account identity; never substitute the selected
+    // account for a different or malformed payer in the review.
+    function reviewedFeePayerId(payer) {
+        if (typeof payer !== "string" || !payer.length)
+            return ""
+        if (/^[0-9a-fA-F]{64}$/.test(payer))
+            return payer.toLowerCase()
+        var hex = accountHexFromBase58(payer)
+        return hex && base58FromAccountHex(hex) === payer ? hex : ""
+    }
+
+    function reviewedFeePayerLabel(payer, sender, kind) {
+        if (privacyMode)
+            return "Hidden in Privacy Mode"
+        var id = reviewedFeePayerId(payer)
+        if (!id || !/^[0-9a-fA-F]{64}$/.test(sender || ""))
+            return "Account unavailable"
+        if (id !== sender.toLowerCase())
+            return "Fee payer does not match sender"
+        return transactionAccountLabel(id, kind)
+    }
+
     // Public account readiness from the backend, used only when it belongs
     // to the open wallet. LEZ Core 0.8.0 can prove that an account exists but
     // not that it does not, so the states are checking, ready and
@@ -1563,14 +1591,37 @@ Rectangle {
     // recipient) unless the user chooses All accounts. Only local requests
     // are listed: no remote history and no recipient credit is invented.
     property bool activityAllAccounts: false
+    // Scope only against the current verified selected account. A foreign
+    // private recipient is a receive key, not an owned account identifier.
+    // Older/malformed route information cannot prove an unrelated account.
+    function activityAccountScope(entry) {
+        var id = String(liveAccountId || "").toLowerCase()
+        var from = String(entry.accountId || "").toLowerCase()
+        var to = String(entry.destinationAccountId || "").toLowerCase()
+        var payer = String(entry.feePayerId || "").toLowerCase()
+        var valid = /^[0-9a-f]{64}$/
+        if (!valid.test(id) || !valid.test(from))
+            return "ambiguous"
+        if (id === from || (valid.test(payer) && id === payer))
+            return "involved"
+        var unknownPayer = entry.feePayerScopeUnknown === true || (payer && !valid.test(payer))
+        var ownedOrPublic = ["public_native_transfer", "private_to_public_native_transfer",
+            "public_to_owned_private_native_transfer", "private_to_owned_private_native_transfer",
+            "private_to_foreign_public_native_transfer"]
+        var foreign = ["public_to_foreign_private_native_transfer",
+            "private_to_foreign_private_native_transfer"]
+        if (ownedOrPublic.indexOf(entry.kind) >= 0) {
+            if (!valid.test(to)) return "ambiguous"
+            return id === to ? "involved" : unknownPayer ? "ambiguous" : "unrelated"
+        }
+        if (foreign.indexOf(entry.kind) >= 0)
+            return valid.test(to) && !unknownPayer ? "unrelated" : "ambiguous"
+        return "ambiguous"
+    }
     readonly property var visibleActivityEntries: {
         if (activityAllAccounts || !liveAccountId)
             return activityEntries
-        var id = liveAccountId.toLowerCase()
-        return activityEntries.filter(function(e) {
-            return String(e.accountId || "").toLowerCase() === id
-                || String(e.destinationAccountId || "").toLowerCase() === id
-        })
+        return activityEntries.filter(function(e) { return activityAccountScope(e) === "involved" })
     }
     // Transaction hashes: exactly 64 lowercase hex, never a 0x prefix.
     function isTxHash(value) {
@@ -1660,7 +1711,7 @@ Rectangle {
 
     // Inclusion only means the transaction is in a block; lez_core cannot
     // yet tell us whether it executed, so it is never shown as success.
-    function activityLabel(outcome) {
+    function activityLabel(outcome, initialFeeCheckUnverified) {
         switch (outcome) {
         case "pending": return "Prepared · not submitted"
         case "executing": return "Sending…"
@@ -1672,7 +1723,8 @@ Rectangle {
         // Activity lists only wallet requests, which become Rejected only by
         // an explicit cancellation in this wallet (cancelWalletPending).
         case "rejected": return "Canceled · never sent"
-        case "indeterminate": return "Unknown outcome · do not resend"
+        case "indeterminate": return initialFeeCheckUnverified === true
+            ? "Fee check unverified · do not retry" : "Unknown outcome · do not resend"
         }
         return "Unknown state"
     }
@@ -3851,13 +3903,17 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
 
-                readonly property int unknownOutcomeCount: {
-                    var n = 0
-                    for (var i = 0; i < root.activityEntries.length; ++i)
-                        if (root.activityEntries[i].outcome === "indeterminate")
-                            ++n
-                    return n
-                }
+                readonly property var scopedUnknowns: root.visibleActivityEntries.filter(function(e) {
+                    return e.outcome === "indeterminate" && e.initialFeeCheckUnverified !== true
+                })
+                readonly property var scopedFeeChecks: root.visibleActivityEntries.filter(function(e) {
+                    return e.outcome === "indeterminate" && e.initialFeeCheckUnverified === true
+                })
+                readonly property bool ambiguousUnknownScope: !root.activityAllAccounts &&
+                    root.activityEntries.some(function(e) {
+                        return e.outcome === "indeterminate" && root.activityAccountScope(e) === "ambiguous"
+                    })
+                readonly property int unknownOutcomeCount: scopedUnknowns.length + scopedFeeChecks.length
                 property bool scanDetailsOpen: false
                 readonly property bool showNetworkScan: root.remoteActivityDiscoveryAvailable && !root.privacyMode
                 onShowNetworkScanChanged: if (!showNetworkScan) scanDetailsOpen = false
@@ -3955,7 +4011,7 @@ Rectangle {
                     Rectangle {
                         objectName: "activityUnknownOutcomeBanner"
                         Layout.fillWidth: true
-                        visible: activityPanel.unknownOutcomeCount > 0
+                        visible: activityPanel.unknownOutcomeCount > 0 || activityPanel.ambiguousUnknownScope
                         Layout.preferredHeight: unknownBannerText.implicitHeight + 16
                         radius: 10
                         color: fieldTheme.warningSoft
@@ -3972,10 +4028,21 @@ Rectangle {
                             textFormat: Text.PlainText
                             color: root.primary
                             font.pixelSize: 12
-                            text: (activityPanel.unknownOutcomeCount === 1
-                                    ? "1 request has an unknown outcome"
-                                    : activityPanel.unknownOutcomeCount + " requests have an unknown outcome")
-                                + " in this wallet. It may have been sent: do not send it again."
+                            text: {
+                                var notices = []
+                                var n = activityPanel.scopedUnknowns.length
+                                if (n > 0)
+                                    notices.push((n === 1 ? "1 request has an unknown outcome" : n + " requests have an unknown outcome")
+                                        + (root.activityAllAccounts ? " in this wallet." : " for this account.")
+                                        + " It may have been sent: do not send it again.")
+                                n = activityPanel.scopedFeeChecks.length
+                                if (n > 0)
+                                    notices.push((n === 1 ? "Fee check unverified." : n + " fee checks unverified.")
+                                        + " The fee check could not be verified. Do not retry; review Activity.")
+                                if (activityPanel.ambiguousUnknownScope)
+                                    notices.push("This wallet has an unresolved request whose account scope is unavailable. Review All accounts; do not retry it.")
+                                return notices.join("\n")
+                            }
                         }
                     }
                     Text {
@@ -4052,7 +4119,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: root.activityLabel(modelData.outcome)
+                                    text: root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified)
                                         + (modelData.outcome === "pending" && modelData.feeReviewed
                                             ? " · fee reviewed" : "")
                                         + (modelData.feeDiscrepancy
@@ -6919,6 +6986,7 @@ Rectangle {
 
     Dialog {
         id: cancelPendingDialog
+        objectName: "cancelPendingDialog"
 
         modal: true
         focus: true
@@ -6990,32 +7058,18 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
-            Button {
+            DialogActionButton {
+                objectName: "keepPendingCancellation"
                 Layout.fillWidth: true
-                text: "Keep pending request"
-                palette.buttonText: fieldTheme.text
-
-                background: Rectangle {
-                    color: fieldTheme.muted
-                    radius: 8
-                    border.color: root.line
-                }
-
-
+                text: "Keep draft"
                 onClicked: cancelPendingDialog.close()
             }
 
-            Button {
+            DialogActionButton {
                 Layout.fillWidth: true
                 objectName: "confirmPendingCancellation"
                 text: "Confirm cancellation"
-                palette.buttonText: fieldTheme.text
-
-                background: Rectangle {
-                    color: fieldTheme.errorSoft
-                    radius: 8
-                    border.color: root.line
-                }
+                visualRole: "dangerSecondary"
 
                 enabled: !!root.backend
                     && !!cancelPendingDialog.request
@@ -9046,7 +9100,7 @@ Rectangle {
                           ? "initial public key (first credit) " + preparedTransaction.destinationInitialKey
                           : "address"))
                 + "\nNetwork · " + root.sendNetworkLabel
-                + "\nFee payer · " + root.transactionAccountLabel(feeReview.payer,
+                + "\nFee payer · " + root.reviewedFeePayerLabel(feeReview.payer, preparedTransaction.accountId,
                     privateFeeReview ? "private" : "public")
                     + (privateFeeReview ? " (private reserve)" : "")
                 + "\n" + root.feeBreakdownText(
@@ -9537,100 +9591,180 @@ Rectangle {
                         objectName: "recoveredPendingRepeater"
                         model: sendDialog.recoveredPending
 
-                        delegate: ColumnLayout {
+                        delegate: Rectangle {
+                            id: draftCard
+                            objectName: "draftCard"
                             required property var modelData
                             Layout.fillWidth: true
-                            spacing: 6
+                            implicitHeight: draftContent.implicitHeight + 24
+                            radius: 12
+                            color: fieldTheme.surface
+                            border.width: 1
+                            border.color: root.line
+                            readonly property bool blocked: modelData.outcomeUnknown === true
+                                || sendDialog.requestReviewBlocked(modelData.requestId)
+                            readonly property bool foreignPrivate: modelData.kind === "public_to_foreign_private_native_transfer"
+                                || modelData.kind === "private_to_foreign_private_native_transfer"
+                            readonly property string routeLabel: {
+                                switch (modelData.kind) {
+                                case "public_native_transfer": return "Public send"
+                                case "public_to_owned_private_native_transfer": return "Shield"
+                                case "private_to_owned_private_native_transfer": return "Private transfer"
+                                case "private_to_public_native_transfer": return "Deshield"
+                                case "private_to_foreign_public_native_transfer": return "Deshield to public"
+                                case "public_to_foreign_private_native_transfer":
+                                case "private_to_foreign_private_native_transfer": return "Private payment"
+                                }
+                                return "Saved transaction"
+                            }
 
-                            Text {
-                                Layout.fillWidth: true
-                                color: root.secondary
-                                font.pixelSize: 11
-                                wrapMode: Text.WrapAnywhere
-                                text: "Draft " + modelData.requestId
-                                    + ((modelData.outcomeUnknown === true || sendDialog.requestReviewBlocked(modelData.requestId)) ? " · Unknown outcome — check Activity" : " · Pending · " + modelData.signingSource)
-                                    + (modelData.adoptedSourceRequestId ? "\nAdopted from app " +
+                            ColumnLayout {
+                                id: draftContent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 12
+                                spacing: 7
+
+                                Text {
+                                    objectName: "draftRoute"
+                                    Layout.fillWidth: true
+                                    text: draftCard.routeLabel + " · Draft " + modelData.requestId
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                }
+                                Text {
+                                    objectName: "draftAmount"
+                                    Layout.fillWidth: true
+                                    text: root.privacyMode ? "Hidden in Privacy Mode"
+                                        : root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
+                                    color: root.primary
+                                    font.pixelSize: 21
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.WrapAnywhere
+                                    textFormat: Text.PlainText
+                                }
+                                Text {
+                                    objectName: "draftDestination"
+                                    Layout.fillWidth: true
+                                    text: (draftCard.foreignPrivate ? "Recipient key · " : "To · ")
+                                        + (root.privacyMode ? "Hidden in Privacy Mode"
+                                            : root.base58FromAccountHex(modelData.destinationAccountId)
+                                                ? root.shortAccount(root.base58FromAccountHex(modelData.destinationAccountId))
+                                                : "Address unavailable")
+                                    color: root.secondary
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WrapAnywhere
+                                    textFormat: Text.PlainText
+                                }
+                                Text {
+                                    objectName: "draftOrigin"
+                                    Layout.fillWidth: true
+                                    visible: !!modelData.adoptedSourceRequestId
+                                    text: "Adopted from app " +
                                         (root.safeAppIdentity(modelData.adoptedSourceApp) || "(identity unavailable)")
                                         + (modelData.adoptedSourceInstance ? " / " + root.safeAppIdentity(modelData.adoptedSourceInstance) : "")
-                                        + " · request " + modelData.adoptedSourceRequestId : "")
-                                    + "\nTo: " + root.publicAddress(modelData.destinationAccountId)
-                                    + "\nAmount: "
-                                    + root.formatBaseUnits(root.le16ToDecimal(modelData.amountLe16Hex))
-                            }
-
-                            DialogActionButton {
-                                objectName: "resumePendingButton"
-                                Layout.fillWidth: true
-                                text: modelData.kind === "public_to_owned_private_native_transfer"
-                                    ? "Review shielding"
-                                    : modelData.kind === "private_to_owned_private_native_transfer"
-                                    ? "Review private transfer"
-                                    : modelData.kind === "private_to_public_native_transfer"
-                                    ? "Review move to public"
-                                    : modelData.kind === "private_to_foreign_public_native_transfer"
-                                    ? "Review send to another user" : "Review and confirm"
-                                // A send by receive keys is not resumed here (the
-                                // keys are not re-entered from the list); it can be
-                                // cancelled, and prepared again with the keys.
-                                visible: modelData.signingSource === "software" && modelData.outcomeUnknown !== true
-                                    && modelData.routeMismatch !== true
-                                    && modelData.kind !== "public_to_foreign_private_native_transfer"
-                                    && modelData.kind !== "private_to_foreign_private_native_transfer"
-                                    && !sendDialog.requestReviewBlocked(modelData.requestId)
-                                enabled: !!root.backend
-                                    && !!root.backend.resumePendingWalletSend
-                                    && !root.backend.sendBusy
-                                    && !root.backend.sendCancelBusy
-                                    && !root.backend.sendRecoveryBusy
-                                    && !root.backend.sendExecuteBusy
-                                    && root.walletState === "open"
-                                    && (sendDialog.accountKind === "public"
-                                        || sendDialog.accountKind === "private")
-                                    && sendDialog.accountId.toLowerCase()
-                                        === root.liveAccountId.toLowerCase()
-
-                                onClicked: {
-                                    var id = Number(modelData.requestId)
-                                    if (!Number.isSafeInteger(id) || id <= 0)
-                                        return
-                                    // The core re-reads and verifies the saved
-                                    // request; a fresh fee review is required.
-                                    sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
-                                    sendInitialKey.text = modelData.destinationInitialKey || ""
-                                    sendAmount.text = root.baseUnitsToTokenText(
-                                        root.le16ToDecimal(modelData.amountLe16Hex))
-                                    sendDialog.executeAttempt = ""
-                                    sendDialog.applyRouteOfKind(String(modelData.kind),
-                                                                String(modelData.destinationAccountId))
-                                    sendDialog.resumedFromDrafts = true
-                                    sendDialog.requestsMode = false
-                                    sendDialog.beginPreparationAttempt()
-                                    sendDialog.reviewing = true
-                                    sendDialog.armAutomaticReview(String(id))
-                                    root.backend.resumePendingWalletSend(id)
-                                    if (sendDialog.preparationError.length)
-                                        sendDialog.autoReviewPending = false
+                                        + " · request " + modelData.adoptedSourceRequestId
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WrapAnywhere
+                                    textFormat: Text.PlainText
                                 }
-                            }
+                                Text {
+                                    objectName: "draftStatus"
+                                    Layout.fillWidth: true
+                                    visible: draftCard.blocked || modelData.routeMismatch === true
+                                        || draftCard.foreignPrivate || modelData.signingSource !== "software"
+                                    text: draftCard.blocked ? "Unknown outcome — check Activity. Do not retry."
+                                        : modelData.routeMismatch === true ? "Recipient route changed; review unavailable."
+                                        : draftCard.foreignPrivate ? "Review requires the recipient’s receive keys again."
+                                        : "Review unavailable for this signing source."
+                                    color: fieldTheme.warning
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                }
+                                GridLayout {
+                                    objectName: "draftActions"
+                                    Layout.fillWidth: true
+                                    visible: !draftCard.blocked
+                                    columns: width < 225 ? 1 : 2
+                                    columnSpacing: 8
+                                    rowSpacing: 6
+                                    DialogActionButton {
+                                        objectName: "resumePendingButton"
+                                        Layout.fillWidth: true
+                                        text: "Review"
+                                        visualRole: "secondary"
+                                        Accessible.name: "Review draft " + modelData.requestId
+                                        // A send by receive keys is not resumed here (the
+                                        // keys are not re-entered from the list); it can be
+                                        // cancelled, and prepared again with the keys.
+                                        visible: modelData.signingSource === "software" && modelData.outcomeUnknown !== true
+                                            && modelData.routeMismatch !== true
+                                            && modelData.kind !== "public_to_foreign_private_native_transfer"
+                                            && modelData.kind !== "private_to_foreign_private_native_transfer"
+                                            && !sendDialog.requestReviewBlocked(modelData.requestId)
+                                        enabled: !!root.backend
+                                            && !!root.backend.resumePendingWalletSend
+                                            && !root.backend.sendBusy
+                                            && !root.backend.sendCancelBusy
+                                            && !root.backend.sendRecoveryBusy
+                                            && !root.backend.sendExecuteBusy
+                                            && root.walletState === "open"
+                                            && (sendDialog.accountKind === "public"
+                                                || sendDialog.accountKind === "private")
+                                            && sendDialog.accountId.toLowerCase()
+                                                === root.liveAccountId.toLowerCase()
 
-                            DialogActionButton {
-                                objectName: "cancelPendingButton"
-                                Layout.fillWidth: true
-                                text: "Cancel pending request"
-                                visible: modelData.outcomeUnknown !== true && !sendDialog.requestReviewBlocked(modelData.requestId)
-                                enabled: !!root.backend
-                                    && !root.backend.sendCancelBusy
-                                    && !root.backend.sendRecoveryBusy
-                                    && !root.backend.sendBusy
-                                    && root.walletState === "open"
-                                    && sendDialog.accountId.toLowerCase()
-                                        === root.liveAccountId.toLowerCase()
+                                        onClicked: {
+                                            var id = Number(modelData.requestId)
+                                            if (!Number.isSafeInteger(id) || id <= 0)
+                                                return
+                                            // The core re-reads and verifies the saved
+                                            // request; a fresh fee review is required.
+                                            sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
+                                            sendInitialKey.text = modelData.destinationInitialKey || ""
+                                            sendAmount.text = root.baseUnitsToTokenText(
+                                                root.le16ToDecimal(modelData.amountLe16Hex))
+                                            sendDialog.executeAttempt = ""
+                                            sendDialog.applyRouteOfKind(String(modelData.kind),
+                                                                        String(modelData.destinationAccountId))
+                                            sendDialog.resumedFromDrafts = true
+                                            sendDialog.requestsMode = false
+                                            sendDialog.beginPreparationAttempt()
+                                            sendDialog.reviewing = true
+                                            sendDialog.armAutomaticReview(String(id))
+                                            root.backend.resumePendingWalletSend(id)
+                                            if (sendDialog.preparationError.length)
+                                                sendDialog.autoReviewPending = false
+                                        }
+                                    }
 
-                                onClicked: {
-                                    cancelPendingDialog.request = modelData
-                                    cancelPendingDialog.accountId =
-                                        sendDialog.accountId
-                                    cancelPendingDialog.open()
+                                    DialogActionButton {
+                                        objectName: "cancelPendingButton"
+                                        Layout.fillWidth: true
+                                        text: "Cancel draft"
+                                        visualRole: "dangerSecondary"
+                                        Accessible.name: "Cancel draft " + modelData.requestId
+                                        visible: modelData.outcomeUnknown !== true && !sendDialog.requestReviewBlocked(modelData.requestId)
+                                        enabled: !!root.backend
+                                            && !root.backend.sendCancelBusy
+                                            && !root.backend.sendRecoveryBusy
+                                            && !root.backend.sendBusy
+                                            && root.walletState === "open"
+                                            && sendDialog.accountId.toLowerCase()
+                                                === root.liveAccountId.toLowerCase()
+
+                                        onClicked: {
+                                            cancelPendingDialog.request = modelData
+                                            cancelPendingDialog.accountId =
+                                                sendDialog.accountId
+                                            cancelPendingDialog.open()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -10357,7 +10491,7 @@ Rectangle {
                               + (root.base58FromAccountHex(sendDialog.accountId) ? "\nSender account ID · " + sendDialog.accountId : "")
                               + "\nZone · " + (root.zoneBinding.zoneId || "Not verified")
                               + (sendDialog.feeReview ? "\nFee payer address · "
-                                + root.transactionDisplayAddress(sendDialog.feeReview.payer) : "")
+                                + root.transactionDisplayAddress(root.reviewedFeePayerId(sendDialog.feeReview.payer)) : "")
                         color: root.secondary
                         font.pixelSize: 11
                         wrapMode: Text.WrapAnywhere
@@ -10592,9 +10726,11 @@ Rectangle {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: sendDialog.reviewIndeterminateCode.length > 0
-                        text: "Unknown outcome · Fee check could not be verified. No confirmation was requested. "
-                            + root.unknownOutcomeCodeText(sendDialog.reviewIndeterminateCode)
-                            + " Do not resend. This request cannot be reviewed, confirmed, retried or cancelled until status is verified; check Activity."
+                        text: (sendDialog.reviewIndeterminateCode === "fee_review_unverified"
+                            ? "Fee check unverified · The fee check could not be verified. Do not retry; review Activity. "
+                            : "Unknown outcome · Fee check could not be verified. "
+                                + root.unknownOutcomeCodeText(sendDialog.reviewIndeterminateCode) + " ")
+                            + "This request cannot be reviewed, confirmed, retried or cancelled until status is verified; check Activity."
                         color: fieldTheme.warning
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -10741,7 +10877,15 @@ Rectangle {
                         ? "Close · check Activity" : "Save for later"
                 visible: !sendDialog.executePending
                 enabled: !sendDialog.executePending
-                onClicked: sendDialog.close()
+                onClicked: {
+                    // Save is already a durable Core preparation; request its
+                    // verified pending list now, before leaving foreground.
+                    // Do not optimistically mark a draft from UI state.
+                    if (text === "Save for later" && root.backend &&
+                            root.backend.refreshPendingWalletTransactions)
+                        root.backend.refreshPendingWalletTransactions()
+                    sendDialog.close()
+                }
             }
 
             // Durably resolves exactly this unsubmitted request (Field Core
@@ -13045,6 +13189,8 @@ Rectangle {
         property bool opened: false
         property string reviewedSnapshot: ""
         property string reviewAction: ""
+        onReviewActionChanged: if (connectionScroll.contentItem)
+            connectionScroll.contentItem.contentY = 0
         property string requestId: ""
         property string moduleName: ""
         property string moduleInstance: ""
@@ -13326,12 +13472,13 @@ Rectangle {
         }
 
         Rectangle {
+            id: connectionDialog
+            objectName: "connectionDialog"
             anchors.centerIn: parent
             width: Math.min(560, parent.width - 32)
             height: Math.min(720, parent.height - 32,
-                Math.max(220, connectionContent.implicitHeight + 142
-                    + (connectionErrorText.visible ? connectionErrorText.implicitHeight + 8 : 0)
-                    + (connectionOutcomeText.visible ? connectionOutcomeText.implicitHeight + 8 : 0)))
+                Math.max(220, connectionContent.implicitHeight + connectionHeader.implicitHeight
+                    + (connectionFooter.visible ? connectionFooter.implicitHeight + 14 : 0) + 54))
             radius: 12
             color: fieldTheme.dialog
             border.color: root.line
@@ -13342,6 +13489,8 @@ Rectangle {
                 spacing: 14
 
                 RowLayout {
+                    id: connectionHeader
+                    objectName: "connectionHeader"
                     Layout.fillWidth: true
 
                     ConnectionText {
@@ -13359,52 +13508,71 @@ Rectangle {
                     }
                 }
 
-                ConnectionText {
-                    objectName: "connectionWalletScope"
-                    text: "Wallet · " + connectedAppsPanel.safe(root.currentWalletLabel)
-                    color: root.secondary
-                }
-
-                DialogActionButton {
-                    objectName: "connectionAdvancedToggle"
-                    Layout.fillWidth: true
-                    text: connectedAppsPanel.advancedOpen ? "Hide advanced details" : "Advanced details"
-                    onClicked: connectedAppsPanel.advancedOpen = !connectedAppsPanel.advancedOpen
-                }
-
-                ConnectionText {
-                    id: connectionErrorText
-                    objectName: "connectionErrorText"
-                    visible: backend && backend.connectionError !== ""
-                    text: visible ? connectedAppsPanel.errorText(backend.connectionError) : ""
-                    color: fieldTheme.error
-                }
-
-                ConnectionText {
-                    id: connectionOutcomeText
-                    objectName: "connectionOutcomeText"
-                    readonly property var outcome:
-                        backend ? connectedAppsPanel.parse(backend.connectionResult, {}) : ({})
-                    visible: outcome.state === "applied" || outcome.state === "unknown"
-                    text: outcome.state === "applied"
-                          ? connectedAppsPanel.appliedText(outcome)
-                          : "Outcome unknown: " + connectedAppsPanel.outcomeLabel(outcome)
-                            + " may or may not have been applied. It will not be retried."
-                            + " Check the list before deciding what to do next."
-                    color: root.secondary
-                }
-
                 ScrollView {
                     id: connectionScroll
+                    objectName: "connectionScroll"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    Layout.minimumHeight: 0
                     clip: true
+                    rightPadding: 10
                     contentWidth: availableWidth
+                    contentHeight: connectionContent.implicitHeight
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ScrollBar {
+                        objectName: "connectionScrollBar"
+                        policy: connectionScroll.contentHeight > connectionScroll.availableHeight
+                            ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        width: 8
+                        background: Rectangle { radius: 4; color: fieldTheme.inset }
+                        contentItem: Rectangle {
+                            implicitWidth: 5
+                            radius: 3
+                            color: root.line
+                        }
+                    }
 
                     ColumnLayout {
                         id: connectionContent
+                        objectName: "connectionContent"
                         width: connectionScroll.availableWidth
+                        height: implicitHeight
                         spacing: 10
+                        ConnectionText {
+                            objectName: "connectionWalletScope"
+                            text: "Wallet · " + connectedAppsPanel.safe(root.currentWalletLabel)
+                            color: root.secondary
+                        }
+
+                        DialogActionButton {
+                            objectName: "connectionAdvancedToggle"
+                            Layout.fillWidth: true
+                            text: connectedAppsPanel.advancedOpen ? "Hide advanced details" : "Advanced details"
+                            onClicked: connectedAppsPanel.advancedOpen = !connectedAppsPanel.advancedOpen
+                        }
+
+                        ConnectionText {
+                            id: connectionErrorText
+                            objectName: "connectionErrorText"
+                            visible: backend && backend.connectionError !== ""
+                            text: visible ? connectedAppsPanel.errorText(backend.connectionError) : ""
+                            color: fieldTheme.error
+                        }
+
+                        ConnectionText {
+                            id: connectionOutcomeText
+                            objectName: "connectionOutcomeText"
+                            readonly property var outcome:
+                                backend ? connectedAppsPanel.parse(backend.connectionResult, {}) : ({})
+                            visible: outcome.state === "applied" || outcome.state === "unknown"
+                            text: outcome.state === "applied"
+                                  ? connectedAppsPanel.appliedText(outcome)
+                                  : "Outcome unknown: " + connectedAppsPanel.outcomeLabel(outcome)
+                                    + " may or may not have been applied. It will not be retried."
+                                    + " Check the list before deciding what to do next."
+                            color: root.secondary
+                        }
+
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -13680,44 +13848,6 @@ Rectangle {
                                 text: "Private account access is separate consent. Only the listed permissions are granted; every transfer still requires your approval in Send."
                                 color: fieldTheme.warning
                             }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-
-                                FieldActionButton {
-                                    text: "Back"
-                                    onClicked: connectedAppsPanel.clearReview()
-                                }
-
-                                Item { Layout.fillWidth: true }
-
-                                FieldActionButton {
-                                    objectName: "rejectConnectionButton"
-                                    text: "Reject"
-                                    enabled: connectedAppsPanel.reviewCurrent
-                                    onClicked: {
-                                        backend.rejectConnection(
-                                            connectedAppsPanel.reviewedSnapshot,
-                                            connectedAppsPanel.requestId)
-                                        connectedAppsPanel.clearReview()
-                                    }
-                                }
-
-                                FieldActionButton {
-                                    objectName: "approveConnectionButton"
-                                    text: "Approve"
-                                    enabled: connectedAppsPanel.reviewCurrent &&
-                                             connectedAppsPanel.accountAvailable()
-                                    onClicked: {
-                                        backend.approveConnection(
-                                            connectedAppsPanel.reviewedSnapshot,
-                                            connectedAppsPanel.requestId,
-                                            connectedAppsPanel.selectedAccount,
-                                            connectedAppsPanel.selectedKind)
-                                        connectedAppsPanel.clearReview()
-                                    }
-                                }
-                            }
                         }
 
                         // Explicit confirmation bound to the reviewed inventory.
@@ -13739,30 +13869,80 @@ Rectangle {
                             ConnectionText {
                                 text: "Disconnecting revokes this application's permissions for every granted account in the current wallet and zone."
                             }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    id: connectionFooter
+                    objectName: "connectionFooter"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    visible: connectedAppsPanel.reviewAction !== ""
+                    spacing: 0
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
+                    RowLayout {
+                        objectName: "connectionRequestFooter"
+                        visible: connectedAppsPanel.reviewAction === "request" && connectedAppsPanel.reviewedRequest !== null
+                        Layout.fillWidth: true
 
-                            RowLayout {
-                                Layout.fillWidth: true
+                        FieldActionButton {
+                            objectName: "connectionBackButton"
+                            text: "Back"
+                            onClicked: connectedAppsPanel.clearReview()
+                        }
 
-                                FieldActionButton {
-                                    objectName: "cancelDisconnectButton"
-                                    text: "Cancel"
-                                    onClicked: connectedAppsPanel.clearReview()
-                                }
+                        Item { Layout.fillWidth: true }
 
-                                Item { Layout.fillWidth: true }
+                        FieldActionButton {
+                            objectName: "rejectConnectionButton"
+                            text: "Reject"
+                            enabled: connectedAppsPanel.reviewCurrent
+                            onClicked: {
+                                backend.rejectConnection(
+                                    connectedAppsPanel.reviewedSnapshot,
+                                    connectedAppsPanel.requestId)
+                                connectedAppsPanel.clearReview()
+                            }
+                        }
 
-                                FieldActionButton {
-                                    objectName: "confirmDisconnectButton"
-                                    text: "Confirm disconnect"
-                                    enabled: connectedAppsPanel.reviewCurrent
-                                    onClicked: {
-                                        backend.disconnectApp(
-                                            connectedAppsPanel.reviewedSnapshot,
-                                            connectedAppsPanel.moduleName,
-                                            connectedAppsPanel.moduleInstance)
-                                        connectedAppsPanel.clearReview()
-                                    }
-                                }
+                        FieldActionButton {
+                            objectName: "approveConnectionButton"
+                            text: "Approve"
+                            enabled: connectedAppsPanel.reviewCurrent &&
+                                     connectedAppsPanel.accountAvailable()
+                            onClicked: {
+                                backend.approveConnection(
+                                    connectedAppsPanel.reviewedSnapshot,
+                                    connectedAppsPanel.requestId,
+                                    connectedAppsPanel.selectedAccount,
+                                    connectedAppsPanel.selectedKind)
+                                connectedAppsPanel.clearReview()
+                            }
+                        }
+                    }
+                    RowLayout {
+                        objectName: "connectionDisconnectFooter"
+                        visible: connectedAppsPanel.reviewAction === "disconnect" && connectedAppsPanel.reviewedApp !== null
+                        Layout.fillWidth: true
+
+                        FieldActionButton {
+                            objectName: "cancelDisconnectButton"
+                            text: "Cancel"
+                            onClicked: connectedAppsPanel.clearReview()
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        FieldActionButton {
+                            objectName: "confirmDisconnectButton"
+                            text: "Confirm disconnect"
+                            enabled: connectedAppsPanel.reviewCurrent
+                            onClicked: {
+                                backend.disconnectApp(
+                                    connectedAppsPanel.reviewedSnapshot,
+                                    connectedAppsPanel.moduleName,
+                                    connectedAppsPanel.moduleInstance)
+                                connectedAppsPanel.clearReview()
                             }
                         }
                     }

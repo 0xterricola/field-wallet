@@ -304,7 +304,8 @@ Item {
         function refreshApprovals() {}
         property int draftCancellationCalls: 0
         function cancelPendingWalletTransaction(id) { draftCancellationCalls++ }
-        function refreshPendingWalletTransactions() {}
+        property int pendingDraftRefreshes: 0
+        function refreshPendingWalletTransactions() { pendingDraftRefreshes++ }
         function createPrivateAccount() { privateCreates++ }
         function createPublicAccount() { publicCreates++ }
         function renameAccount(id, name) {}
@@ -540,6 +541,68 @@ Item {
             } finally {
                 panel.closePanel()
                 fakeBackend.accountsJson = original
+            }
+        }
+
+        function test_connectionCompactViewportKeepsFooterAndScrollsFinalCard() {
+            var originalWidth = fixture.width, originalHeight = fixture.height
+            var originalAccounts = fakeBackend.accountsJson
+            var inventory = []
+            for (var i = 1; i <= 8; ++i)
+                inventory.push({accountId: String(i).repeat(64), accountKind: "public", name: "Public account " + i})
+            fakeBackend.accountsJson = JSON.stringify(inventory)
+            fixture.width = 480
+            fixture.height = 400
+            var panel = openConnectionTestPanel()
+            try {
+                var dialog = findChild(panel, "connectionDialog")
+                var scroll = findChild(panel, "connectionScroll")
+                var bar = findChild(panel, "connectionScrollBar")
+                var body = scroll.contentItem
+                var snapshot = JSON.parse(fakeBackend.connectionSnapshotJson)
+                snapshot.apps[0].grants = inventory.slice(0, 6).map(function(account) {
+                    return {accountId: account.accountId, accountKind: account.accountKind,
+                        capabilities: ["account.identity.read", "account.balance.read"]}
+                })
+                fakeBackend.connectionSnapshotJson = JSON.stringify(snapshot)
+                tryVerify(function() { return scroll.contentHeight > scroll.availableHeight && bar.visible })
+                body.contentY = body.contentHeight - body.height
+                var disconnect = findChild(panel, "reviewDisconnectButton")
+                tryVerify(function() {
+                    var p = disconnect.mapToItem(scroll, 0, 0)
+                    return p.y >= 0 && p.y + disconnect.height <= scroll.height + 1
+                })
+                mouseClick(disconnect)
+                tryCompare(panel, "reviewAction", "disconnect")
+                var footer = findChild(panel, "connectionFooter")
+                var confirm = findChild(panel, "confirmDisconnectButton")
+                function fits(button) {
+                    var p = button.mapToItem(dialog, 0, 0)
+                    return button.visible && p.x >= 0 && p.y >= 0 && p.x + button.width <= dialog.width + 1
+                        && p.y + button.height <= dialog.height + 1
+                }
+                tryVerify(function() { return fits(confirm) && fits(findChild(panel, "cancelDisconnectButton")) })
+                mouseClick(findChild(panel, "cancelDisconnectButton"))
+                tryCompare(panel, "reviewAction", "")
+                panel.reviewRequest(panel.requests[0])
+                tryVerify(function() { return scroll.contentHeight > scroll.availableHeight })
+                var approve = findChild(panel, "approveConnectionButton")
+                verify(!approve.enabled)
+                var y = footer.mapToItem(dialog, 0, 0).y
+                body.contentY = body.contentHeight - body.height
+                tryVerify(function() { return fits(approve) && fits(findChild(panel, "rejectConnectionButton")) && fits(findChild(panel, "connectionBackButton")) })
+                compare(footer.mapToItem(dialog, 0, 0).y, y)
+                findChild(panel, "connectionAdvancedToggle").clicked()
+                tryVerify(function() { return fits(approve) && fits(findChild(panel, "rejectConnectionButton")) })
+                verify(!approve.enabled)
+                compare(fakeBackend.connectionActionCount, 0)
+                mouseClick(findChild(panel, "connectionBackButton"))
+                tryCompare(panel, "reviewAction", "")
+            } finally {
+                panel.closePanel()
+                fixture.width = originalWidth
+                fixture.height = originalHeight
+                fakeBackend.accountsJson = originalAccounts
             }
         }
 
@@ -986,7 +1049,12 @@ Item {
         }
 
         function activityEntry(id, outcome, hash, pollable) {
-            return {requestId: String(id), outcome: outcome,
+            // Activity is a verified Core surface; use canonical fixture IDs.
+            if (fakeBackend.accountId === "aaaaaaaaaaaaaaaa") {
+                fakeBackend.accountId = "aa".repeat(32)
+                fakeBackend.accountsJson = JSON.stringify([{accountId: fakeBackend.accountId, accountKind: "public"}])
+            }
+            return {requestId: String(id), outcome: outcome, kind: "public_native_transfer",
                     accountId: fakeBackend.accountId, destinationAccountId: "22".repeat(32),
                     amountLe16Hex: "e8030000000000000000000000000000",
                     txHash: hash, pollable: pollable, feeReviewed: false}
@@ -1298,7 +1366,7 @@ Item {
                 var banner = findChild(view, "activityUnknownOutcomeBanner")
                 verify(banner.visible)
                 compare(findChild(view, "activityUnknownOutcomeText").text,
-                        "1 request has an unknown outcome in this wallet. It may have been sent: do not send it again.")
+                        "1 request has an unknown outcome for this account. It may have been sent: do not send it again.")
                 tryVerify(function() { return banner.mapToItem(view, 0, 0).y < list.mapToItem(view, 0, 0).y })
 
                 tryVerify(function() { return list.itemAtIndex(0) !== null })
@@ -1590,8 +1658,8 @@ Item {
             tryCompare(send, "opened", true)
             var rows = findChild(view, "recoveredPendingRepeater")
             tryCompare(rows, "count", 1)
-            verify(rows.itemAt(0).children[0].text.indexOf("Adopted from app app_a") >= 0)
-            verify(rows.itemAt(0).children[0].text.indexOf("Unknown outcome") >= 0)
+            verify(findChild(rows.itemAt(0), "draftOrigin").text.indexOf("Adopted from app app_a") >= 0)
+            verify(findChild(rows.itemAt(0), "draftStatus").text.indexOf("Unknown outcome") >= 0)
             verify(!findChild(rows.itemAt(0), "resumePendingButton").visible)
             verify(!findChild(rows.itemAt(0), "cancelPendingButton").visible)
             send.close()
@@ -1675,7 +1743,7 @@ Item {
             view.walletHomeVisible = false
         }
 
-        function test_activityIsAccountScopedWithWalletWideWarnings() {
+        function test_activityIsAccountScopedWithScopedWarnings() {
             var mine = activityEntry(1, "included", "", false)
             var incoming = activityEntry(2, "submitted", "", false)
             incoming.accountId = "33".repeat(32)
@@ -1692,19 +1760,63 @@ Item {
                 var allAccounts = findChild(toggle, "activityScopeAllAccounts")
                 verify(thisAccount.selected && thisAccount.Accessible.checked)
                 verify(!allAccounts.selected)
-                // The unknown outcome of another account still warns, wallet-wide.
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                // An unrelated account must not inherit the warning.
+                tryVerify(function() { return !findChild(view, "activityUnknownOutcomeBanner").visible })
                 mouseClick(allAccounts)
                 tryCompare(list, "count", 3)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
                 verify(allAccounts.selected && allAccounts.Accessible.checked && !thisAccount.selected)
                 mouseClick(thisAccount)
                 tryCompare(list, "count", 2)
                 // An account with no requests says so, without inventing any.
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 0)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                // A verified payer or owned recipient is an involved account.
+                other.feePayerId = fakeBackend.accountId
+                other.initialFeeCheckUnverified = true
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 1)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(findChild(view, "activityUnknownOutcomeText").text.indexOf("Fee check unverified") === 0)
+                compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
+                delete other.feePayerId
+                other.destinationAccountId = fakeBackend.accountId
+                other.kind = "private_to_public_native_transfer"
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 1)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                other.kind = "private_to_foreign_private_native_transfer"
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 0)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                other.feePayerScopeUnknown = true
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 0)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(findChild(view, "activityUnknownOutcomeText").text.indexOf("account scope is unavailable") >= 0)
+                delete other.feePayerScopeUnknown
+                delete other.kind
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 0)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(findChild(view, "activityUnknownOutcomeText").text.indexOf("account scope is unavailable") >= 0)
                 var empty = findChild(view, "activityEmpty")
                 verify(empty.visible)
                 verify(empty.text.indexOf("No requests for this account") === 0)
+                // Private selected source or owned private destination remains involved.
+                fakeBackend.accountKind = "private"
+                fakeBackend.accountId = "44".repeat(32)
+                other.kind = "private_to_public_native_transfer"
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 1)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                fakeBackend.accountId = "55".repeat(32)
+                other.kind = "public_to_owned_private_native_transfer"
+                other.destinationAccountId = fakeBackend.accountId
+                fakeBackend.walletTransactionsJson = JSON.stringify([other])
+                tryCompare(list, "count", 1)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
             } finally {
                 view.activityAllAccounts = false
                 fakeBackend.walletTransactionsJson = "[]"
@@ -3010,12 +3122,12 @@ Item {
             return JSON.stringify({requestId: "42", kind: "public", maxCharge: maximum,
                 tip: "0", payer: "P", limitChosenBy: "network_exact", estimateUnavailable: false, feeAtHead: "900", reserveAtHead: "900", height: "5"})
         }
-        function openReviewedSend(kind) {
+        function openReviewedSend(kind, sourceId) {
             fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
                 pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
                 genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
             var send = findChild(view, "sendDialog")
-            send.accountId = "aaaaaaaaaaaaaaaa"
+            send.accountId = sourceId || "aaaaaaaaaaaaaaaa"
             send.accountKind = kind || "public"
             send.open()
             findChild(view, "sendRecipientField").text = sendRecipientId
@@ -3024,7 +3136,7 @@ Item {
             send.preparationRequested = true
             fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
                 kind: send.expectedTransferKind,
-                accountId: "aaaaaaaaaaaaaaaa", destinationAccountId: sendRecipientId,
+                accountId: send.accountId, destinationAccountId: sendRecipientId,
                 amountLe16Hex: "00010000000000000000000000000000",
                 signingSource: "software", status: "pending"})
             if (send.expectedTransferKind === "public_native_transfer") {
@@ -3517,6 +3629,77 @@ Item {
             }
         }
 
+        function test_populatedDraftCardsScrollAndHaveDistinctInteractiveActions() {
+            var w = fixture.width, h = fixture.height
+            var oldAccounts = fakeBackend.accountsJson, oldId = fakeBackend.accountId
+            var source = "aa".repeat(32), dest = "dd".repeat(32)
+            fixture.width = 520
+            fixture.height = 430
+            fakeBackend.accountId = source
+            fakeBackend.accountsJson = JSON.stringify([{accountId: source, accountKind: "public", name: "Public account 2"}])
+            var records = []
+            for (var i = 1; i <= 5; ++i)
+                records.push({requestId: String(i), accountId: source, destinationAccountId: dest,
+                    amountLe16Hex: "00010000000000000000000000000000", status: "pending",
+                    signingSource: "software", kind: "public_native_transfer"})
+            fakeBackend.sendPendingTransactionsJson = JSON.stringify(records)
+            var dialog = findChild(view, "sendDialog")
+            dialog.accountId = source
+            dialog.accountKind = "public"
+            dialog.requestsMode = true
+            dialog.open()
+            try {
+                var rows = findChild(view, "recoveredPendingRepeater")
+                tryCompare(rows, "count", 5)
+                var last = rows.itemAt(4)
+                verify(last.border.width > 0 && last.radius > 0)
+                compare(findChild(last, "draftAmount").text, view.formatBaseUnits("256"))
+                compare(findChild(last, "draftDestination").text, "To · " + view.shortAccount(view.base58FromAccountHex(dest)))
+                var review = findChild(last, "resumePendingButton")
+                var cancel = findChild(last, "cancelPendingButton")
+                compare(review.text, "Review")
+                compare(cancel.text, "Cancel draft")
+                compare(cancel.Accessible.name, "Cancel draft 5")
+                var scroll = findChild(view, "sendScroll")
+                tryVerify(function() { return scroll.contentHeight > scroll.availableHeight })
+                var flick = scroll.contentItem
+                flick.contentY = flick.contentHeight - flick.height
+                tryVerify(function() {
+                    var p = cancel.mapToItem(scroll, 0, 0)
+                    return p.y >= 0 && p.y + cancel.height <= scroll.height + 1
+                })
+                var rp = review.mapToItem(last, 0, 0), cp = cancel.mapToItem(last, 0, 0)
+                verify(Math.abs(rp.y - cp.y) < 2 && rp.x + review.width <= cp.x)
+                verify(cancel.background.color !== review.background.color)
+                var offscreenCancel = findChild(rows.itemAt(0), "cancelPendingButton")
+                var normal = offscreenCancel.background.color
+                compare(normal, Qt.color("#1AF281A0"))
+                var reviewPoint = review.mapToItem(view, review.width / 2, review.height / 2)
+                var cancelPoint = cancel.mapToItem(view, cancel.width / 2, cancel.height / 2)
+                mouseMove(view, reviewPoint.x, reviewPoint.y, 50)
+                wait(100)
+                mouseMove(view, cancelPoint.x, cancelPoint.y, 50)
+                tryVerify(function() { return cancel.hoverActive && cancel.background.color !== normal })
+                cancel.forceActiveFocus()
+                tryVerify(function() { return cancel.activeFocus && cancel.background.border.width === 2 })
+                var calls = fakeBackend.draftCancellationCalls
+                mousePress(cancel, cancel.width / 2, cancel.height / 2)
+                verify(cancel.down)
+                verify(cancel.background.color !== normal)
+                mouseRelease(cancel, cancel.width / 2, cancel.height / 2)
+                tryVerify(function() { return findChild(view, "confirmPendingCancellation").visible })
+                compare(fakeBackend.draftCancellationCalls, calls)
+                // Cancel opens an explicit confirmation; no mutation without it.
+                findChild(view, "cancelPendingDialog").close()
+                compare(fakeBackend.draftCancellationCalls, calls)
+            } finally {
+                dialog.close()
+                fixture.width = w; fixture.height = h
+                fakeBackend.accountsJson = oldAccounts; fakeBackend.accountId = oldId
+                fakeBackend.sendPendingTransactionsJson = "[]"
+            }
+        }
+
         function test_deshieldingPendingRequestResumesWithItsOwnLabel() {
             var originalAccounts = fakeBackend.accountsJson
             var originalPending = fakeBackend.sendPendingTransactionsJson
@@ -3540,7 +3723,8 @@ Item {
                 tryVerify(function() { return repeater.count === 1 })
                 var resume = findChild(repeater.itemAt(0), "resumePendingButton")
                 verify(resume !== null)
-                compare(resume.text, "Review move to public")
+                compare(resume.text, "Review")
+                verify(findChild(repeater.itemAt(0), "draftRoute").text.indexOf("Deshield") === 0)
                 verify(resume.visible)
             } finally {
                 fakeBackend.sendPendingTransactionsJson = originalPending
@@ -4004,6 +4188,90 @@ Item {
             }
         }
 
+        function test_reviewedFeePayerResolvesCanonicalOwnedIdentity() {
+            var pub = "aa".repeat(32), priv = "bb".repeat(32), other = "cc".repeat(32)
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: pub, accountKind: "public", name: "Public account 2"},
+                {accountId: priv, accountKind: "private", name: "Private account 1"}])
+            fakeBackend.accountId = pub
+            fakeBackend.accountKind = "public"
+            var payer = view.base58FromAccountHex(pub)
+            var label = "Public account 2 · " + view.shortAccount(payer)
+            compare(view.reviewedFeePayerLabel(payer, pub, "public"), label)
+            compare(view.reviewedFeePayerLabel(pub, pub, "public"), label)
+            // Both public Send and Shield use a public sender as payer.
+            compare(view.reviewedFeePayerLabel(payer, pub, "public"), label)
+            var privateLabel = "Private account 1 · " + view.shortAccount(view.base58FromAccountHex(priv))
+            compare(view.reviewedFeePayerLabel(view.base58FromAccountHex(priv), priv, "private"), privateLabel)
+            // Assert actual summary rows in each route, not just helper output.
+            var send = openReviewedSend("public", pub)
+            try {
+                var review = JSON.parse(fakeBackend.sendFeeReviewJson)
+                review.payer = payer
+                fakeBackend.sendFeeReviewJson = JSON.stringify(review)
+                tryVerify(function() { return send.confirmationSummary.indexOf("Fee payer · " + label) >= 0 })
+                send.advancedReviewOpen = true
+                verify(findChild(view, "sendAdvancedIdentity").text.indexOf("Fee payer address · " + payer) >= 0)
+                var inventory = JSON.parse(fakeBackend.accountsJson)
+                inventory.push({accountId: sendRecipientId, accountKind: "private", name: "Private destination"})
+                fakeBackend.accountsJson = JSON.stringify(inventory)
+                var prepared = JSON.parse(fakeBackend.sendPreparedJson)
+                prepared.kind = "public_to_owned_private_native_transfer"
+                fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0",
+                    feeAtHead: "900", payer: payer, height: "5"})
+                tryVerify(function() { return send.confirmationSummary.indexOf("Fee payer · " + label) >= 0 })
+            } finally { send.close(); tryCompare(send, "opened", false) }
+            fakeBackend.accountId = priv
+            fakeBackend.accountKind = "private"
+            send = openReviewedSend("private", priv)
+            try {
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
+                    maxCharge: "5000", tip: "0", feeAtHead: "4000",
+                    payer: view.base58FromAccountHex(priv), height: "5"})
+                tryVerify(function() { return send.confirmationSummary.indexOf("Fee payer · " + privateLabel + " (private reserve)") >= 0 })
+            } finally { send.close(); tryCompare(send, "opened", false) }
+            compare(view.reviewedFeePayerLabel(view.base58FromAccountHex(other), pub, "public"),
+                "Fee payer does not match sender")
+            compare(view.reviewedFeePayerLabel("ab…cd", pub, "public"), "Account unavailable")
+            compare(view.reviewedFeePayerLabel(payer, pub, "private"), "Account unavailable")
+            view.privacyMode = true
+            compare(view.reviewedFeePayerLabel(payer, pub, "public"), "Hidden in Privacy Mode")
+        }
+
+        function test_saveForLaterImmediatelyRefreshesOnlyVerifiedDrafts() {
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            var drafts = findChild(view, "draftsButton")
+            var requests = findChild(view, "pendingProviderApprovalButton")
+            var dialog = openReviewedSend()
+            try {
+                var close = findChild(view, "sendCloseButton")
+                compare(close.text, "Save for later")
+                var prior = fakeBackend.pendingDraftRefreshes
+                clickSendAction(close)
+                tryCompare(dialog, "opened", false)
+                compare(fakeBackend.pendingDraftRefreshes, prior + 1)
+                verify(!drafts.pending && !requests.pending)
+                // A verified Core pending-list reply lights immediately, not an
+                // optimistic signal from the Save click itself.
+                var pending = {requestId: "42", accountId: fakeBackend.accountId,
+                    destinationAccountId: sendRecipientId, amountLe16Hex: "00010000000000000000000000000000",
+                    signingSource: "software", status: "pending", kind: "public_native_transfer"}
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([pending])
+                tryVerify(function() { return drafts.pending && !requests.pending })
+                pending.outcomeUnknown = true
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([pending])
+                tryVerify(function() { return !drafts.pending })
+                pending.outcomeUnknown = false
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([pending])
+                tryVerify(function() { return drafts.pending })
+                // A confirmed cancellation returns a fresh empty list.
+                fakeBackend.sendPendingTransactionsJson = "[]"
+                tryVerify(function() { return !drafts.pending && !requests.pending })
+            } finally { dialog.close() }
+        }
+
         function test_sendAndDraftSourceLabelsUseBoundAccountAndCanonicalAddress() {
             var originalAccounts = fakeBackend.accountsJson
             var oldId = fakeBackend.accountId
@@ -4363,7 +4631,9 @@ Item {
             fakeBackend.sendReviewError = "review: indeterminate: fee_review_unverified"
             var notice = findChild(view, "sendReviewIndeterminate")
             tryVerify(function() { return notice.visible })
+            verify(notice.text.indexOf("Fee check unverified") === 0)
             verify(notice.text.indexOf("cannot be reviewed, confirmed, retried or cancelled") >= 0)
+            verify(notice.text.toLowerCase().indexOf("nothing was sent") < 0)
             verify(!findChild(view, "sendReviewRefusal").visible)
             verify(!findChild(view, "sendReviewFeeButton").visible)
             verify(!send.canConfirm)
@@ -5252,8 +5522,8 @@ Item {
             send.open()
             var repeater = findChild(view, "recoveredPendingRepeater")
             tryVerify(function() { return repeater.count === 1 })
-            var text = repeater.itemAt(0).children[0].text
-            verify(text.indexOf("Amount: 1.5 TestToken") >= 0, text)
+            var text = findChild(repeater.itemAt(0), "draftAmount").text
+            compare(text, "1.5 TestToken")
             verify(text.indexOf("002f6859") < 0)
             verify(text.indexOf("LE16") < 0)
             send.close()

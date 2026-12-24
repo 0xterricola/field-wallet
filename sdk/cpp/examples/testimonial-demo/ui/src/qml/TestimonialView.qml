@@ -164,7 +164,7 @@ Rectangle {
 
     readonly property string stageText: {
         switch (stage) {
-        case "idle": return "Write your testimonial, then open and unlock Field Wallet before connecting."
+        case "idle": return "Connect Field Wallet to choose an account and submit your testimonial for review."
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
         case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "

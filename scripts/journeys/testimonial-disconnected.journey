@@ -1,0 +1,14 @@
+# Synthetic text only, no connection or proposal initiated.
+timeout 30000
+step Open Testimonial
+click sidebar.app.testimonial_ui
+expectvisible connectButton
+expectgone proposeButton
+step Enter harmless test text before connecting
+set textInput Journey smoke test
+expect textBytes :: this.text === '18 / 512 bytes'
+expectgone proposeButton
+step Clear the composer
+set textInput
+expect textBytes :: this.text === '0 / 512 bytes'
+expectgone proposeButton

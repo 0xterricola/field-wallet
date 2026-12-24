@@ -592,3 +592,13 @@ and look at the environment of the shell that starts Basecamp.
   default Basecamp stops you, but you would bypass the user's approval, and
   hardened mode refuses you.
 - **Do not rely on the JSON-RPC Bridge to reach Field.**
+
+Activity warnings are scoped to recorded involved accounts (source, a known
+owned/current public recipient, and a validated recorded fee payer); All
+accounts shows every journal record. Ambiguous account scope remains a neutral
+wallet-level warning. This is display-only and never changes wallet-wide
+execution guards. A newly journaled initial fee check may carry the optional
+`initialFeeCheckUnverified` presentation marker when its phase is known and
+no pollable hash exists. An old unknown record is not reclassified or cleared
+by absence of a hash, a generic FFI error, restarting, or this marker. The
+record remains indeterminate, with no retry/cancel/review authorization.

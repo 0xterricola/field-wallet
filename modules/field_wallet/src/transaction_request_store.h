@@ -113,6 +113,9 @@ struct TransactionRequest {
         TransactionRequestStatus::Pending;
 
     std::string result;
+    // Presentation only: set by the initial fee-check path when its result
+    // is durably indeterminate. Never used to authorize retry or recovery.
+    bool initial_fee_check_unverified = false;
 
     // Dry-run fee review for this exact request (gate 4). Requests without
     // one, including every request written before journal v5, are not
@@ -1076,7 +1079,8 @@ public:
 
     bool markIndeterminate(
         std::uint64_t id,
-        const std::string& result)
+        const std::string& result,
+        bool initial_fee_check_unverified = false)
     {
         const auto it = requests_.find(id);
 
@@ -1090,6 +1094,9 @@ public:
             TransactionRequestStatus::Indeterminate;
 
         it->second.result = result;
+        it->second.initial_fee_check_unverified = initial_fee_check_unverified &&
+            it->second.origin == TransactionOrigin::Wallet &&
+            !pollableTxHash(it->second).has_value();
 
         return true;
     }
@@ -1119,6 +1126,7 @@ public:
             return false;
 
         it->second.status = TransactionRequestStatus::Included;
+        it->second.initial_fee_check_unverified = false;
         return true;
     }
 
@@ -1201,6 +1209,11 @@ public:
     bool restore(
         const TransactionRequest& request)
     {
+        if (request.initial_fee_check_unverified &&
+            (request.status != TransactionRequestStatus::Indeterminate ||
+             request.origin != TransactionOrigin::Wallet ||
+             pollableTxHash(request).has_value()))
+            return false;
         const bool program_call =
             request.kind == TransactionRequestKind::PublicProgramCallReview;
         if (program_call) {

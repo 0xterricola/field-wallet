@@ -57,7 +57,7 @@ Item {
         }
 
         function test_connectThenWaitForApprovalInField() {
-            verify(findChild(view, "stageText").text.indexOf("open and unlock Field Wallet") > 0)
+            compare(findChild(view, "stageText").text, "Connect Field Wallet to choose an account and submit your testimonial for review.")
             verify(findChild(view, "textInput").enabled)
             findChild(view, "textInput").text = "Draft before connect"
             verify(visibleAndEnabled("connectButton"))

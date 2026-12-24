@@ -755,14 +755,16 @@ public:
 
     bool markIndeterminate(
         std::uint64_t id,
-        const std::string& result)
+        const std::string& result,
+        bool initial_fee_check_unverified = false)
     {
         return persistMutation(
-            [&result, id](
+            [&result, id, initial_fee_check_unverified](
                 TransactionRequestStore& store) {
                 return store.markIndeterminate(
                     id,
-                    result);
+                    result,
+                    initial_fee_check_unverified);
             });
     }
 

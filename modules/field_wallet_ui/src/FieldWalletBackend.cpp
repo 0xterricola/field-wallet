@@ -383,6 +383,15 @@ FieldWalletBackend::FieldWalletBackend(
     connect(m_autoSyncTimer, &QTimer::timeout, this, [this] { runAutoSync(); });
     connect(this, &FieldWalletBackend::walletStateChanged, this, [this] { resetAutoSync(); });
     connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { resetAutoSync(); });
+    connect(this, &FieldWalletBackend::sendReviewBusyChanged, this, [this] {
+        if (!sendReviewBusy() && m_sendRecoveryRefreshQueued) {
+            const auto generation = m_sendContextGeneration;
+            QTimer::singleShot(0, this, [this, generation] {
+                if (generation == m_sendContextGeneration && m_sendRecoveryRefreshQueued)
+                    refreshPendingWalletTransactions();
+            });
+        }
+    });
     connect(this, &FieldWalletBackend::accountIdChanged, this, [this] {
         ++m_executionStatusGeneration;
         if (!m_autoSyncInFlight && !m_foregroundActive)
@@ -2655,8 +2664,11 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
-    if (sendRecoveryBusy())
+    if (sendRecoveryBusy() || sendReviewBusy()) {
+        m_sendRecoveryRefreshQueued = true;
         return;
+    }
+    m_sendRecoveryRefreshQueued = false;
 
     setSendRecoveryError(QString());
     setSendPendingTransactionsJson(QStringLiteral("[]"));
@@ -2694,6 +2706,14 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
                     return;
                 }
 
+                // A Save/cancel/execute while the first list was in flight
+                // could invalidate its snapshot. Discard it and issue one
+                // fresh list for the same verified context.
+                if (m_sendRecoveryRefreshQueued) {
+                    setSendRecoveryBusy(false);
+                    refreshPendingWalletTransactions();
+                    return;
+                }
                 QJsonObject response;
 
                 if (!outcome.ok() ||
@@ -2810,6 +2830,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     // Every wallet or account context change also drops Receive details.
     clearReceiveDetails();
     ++m_sendContextGeneration;
+    m_sendRecoveryRefreshQueued = false;
     clearRemoteActivity();
     m_sendPreparedForContext = false;
     setSendRecipientKeysError(QString());
@@ -4358,6 +4379,25 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         shown.insert(QStringLiteral("txHash"), hash.toLower());
         shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
         shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
+        const QJsonValue phase = r.value(QStringLiteral("initialFeeCheckUnverified"));
+        if (!phase.isUndefined() && (!phase.isBool() ||
+            (phase.toBool() && (outcome != QStringLiteral("indeterminate") || !hash.isEmpty()))))
+            return std::nullopt;
+        shown.insert(QStringLiteral("initialFeeCheckUnverified"), phase.toBool());
+        const QJsonValue payer = r.value(QStringLiteral("feePayer"));
+        if (!payer.isUndefined()) {
+            const QString text = payer.toString();
+            if (!payer.isString()) {
+                shown.insert(QStringLiteral("feePayerScopeUnknown"), true);
+            } else if (!text.isEmpty()) {
+                auto canonical = isHex64(text) ? std::optional<QString>(text.toLower())
+                    : field_wallet_ui::accountIdHexFromBase58(text);
+                if (canonical)
+                    shown.insert(QStringLiteral("feePayerId"), *canonical);
+                else
+                    shown.insert(QStringLiteral("feePayerScopeUnknown"), true);
+            }
+        }
         // Route and recipient side (absent on older cores). A present but
         // malformed recipient receipt fails the whole history; a foreign
         // private credit is never reported as confirmable by the sender.

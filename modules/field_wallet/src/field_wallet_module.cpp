@@ -5842,7 +5842,8 @@ std::string FieldWalletModule::wallet_review_transfer_with_buffer(
         // transaction hash: possibly broadcast. The full reply (with any
         // hash) is journaled; if that fails, the durable Executing record
         // and the quarantine sidecar keep it blocked.
-        if (!transaction_state_.markIndeterminate(request_id, lez_result) &&
+        if (!transaction_state_.markIndeterminate(request_id, lez_result,
+                preview.code == "fee_review_unverified") &&
             !transaction_state_.quarantine(request_id, lez_result))
             out["quarantine"] = "not_durable";
         out["ok"] = false;

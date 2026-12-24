@@ -2825,6 +2825,71 @@ private slots:
         QCOMPARE(trackedView(backend).size(), 0);
     }
 
+    void pendingDraftRefreshCoalescesAndRejectsStaleAccountReplies() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        st.deferSendRecovery = true;
+        auto finish = [&] {
+            QVERIFY(!st.pendingSendRecovery.empty());
+            auto callback = std::move(st.pendingSendRecovery.front());
+            st.pendingSendRecovery.erase(st.pendingSendRecovery.begin());
+            callback();
+        };
+        const int start = st.sendRecoveryReads;
+        backend.refreshPendingWalletTransactions(); // old empty snapshot
+        st.sendRecoveryReply = mockPendingRecovery(publicId, QString(64, 'd'), "e8030000000000000000000000000000");
+        backend.refreshPendingWalletTransactions(); // Save wants a new read
+        backend.refreshPendingWalletTransactions(); // coalesces
+        QCOMPARE(st.sendRecoveryReads, start + 1);
+        QCOMPARE(backend.sendPendingTransactionsJson(), QString("[]"));
+        finish();
+        QCOMPARE(st.sendRecoveryReads, start + 2);
+        QCOMPARE(backend.sendPendingTransactionsJson(), QString("[]"));
+        finish();
+        QCOMPARE(QJsonDocument::fromJson(backend.sendPendingTransactionsJson().toUtf8()).array().size(), 1);
+        // Save/refresh response from the previous account cannot light the new account.
+        backend.refreshPendingWalletTransactions();
+        backend.selectAccount(privateId);
+        st.sendRecoveryReply.clear();
+        backend.refreshPendingWalletTransactions();
+        finish();
+        QCOMPARE(backend.sendPendingTransactionsJson(), QString("[]"));
+        finish();
+        QCOMPARE(backend.sendPendingTransactionsJson(), QString("[]"));
+        QVERIFY(!backend.sendRecoveryBusy());
+    }
+
+    void saveRefreshWaitsForReviewAndClearsOnConfirmedCancellation() {
+        auto& st = account_test::state;
+        FieldWalletBackend backend;
+        prepareShieldingSend(backend);
+        const int before = st.sendRecoveryReads;
+        backend.reviewWalletSend(42);
+        QVERIFY(backend.sendReviewBusy());
+        st.sendRecoveryReply = account_test::encode({{"ok", true}, {"requests", QJsonArray{
+            QJsonObject{{"requestId", 42}, {"kind", "public_to_owned_private_native_transfer"},
+                        {"accountId", st.sendSender}, {"destinationAccountId", st.sendRecipient},
+                        {"amountLe16Hex", st.sendAmount}, {"signingSource", "software"}, {"status", "pending"}}}}});
+        backend.refreshPendingWalletTransactions();
+        QCOMPARE(st.sendRecoveryReads, before);
+        st.pendingReview();
+        QTRY_COMPARE(st.sendRecoveryReads, before + 1);
+        QCOMPARE(QJsonDocument::fromJson(backend.sendPendingTransactionsJson().toUtf8()).array().size(), 1);
+        st.sendStatusReply = account_test::encode({{"ok", true}, {"requestId", 42},
+            {"kind", "public_to_owned_private_native_transfer"}, {"accountId", st.sendSender},
+            {"destinationAccountId", st.sendRecipient}, {"amountLe16Hex", st.sendAmount},
+            {"signingSource", "software"}, {"status", "pending"}});
+        backend.cancelPendingWalletTransaction(42);
+        QCOMPARE(st.sendCancellations, 0);
+        st.sendRecoveryReply.clear(); // Core confirmed cancellation and no pending row
+        account_test::finishSendStatus();
+        QCOMPARE(st.sendCancellations, 1);
+        QCOMPARE(backend.sendPendingTransactionsJson(), QString("[]"));
+        QCOMPARE(st.sendRecoveryReads, before + 2);
+    }
+
     void pendingShieldingRequestsAreListedWithTheirRoute() {
         auto& st = account_test::state;
         const QString recipient(64, 'd');
@@ -3909,6 +3974,45 @@ private slots:
         QCOMPARE(shown[1].toObject().value("outcome").toString(), QString("included"));
         QCOMPARE(shown[2].toObject().value("outcome").toString(), QString("indeterminate"));
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
+    }
+
+    void walletHistoryValidatesFeeCheckPhaseAndPayer() {
+        auto e = history_test::historyEntry("indeterminate", "", false);
+        e["initialFeeCheckUnverified"] = true;
+        e["feePayer"] = QString(32, '1'); // canonical Base58 zero account
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{e}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        const auto entries = QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(entries.size(), 1);
+        QVERIFY(entries[0].toObject().value("initialFeeCheckUnverified").toBool());
+        QCOMPARE(entries[0].toObject().value("feePayerId").toString(), QString(64, '0'));
+        for (const auto& mutation : QList<QJsonObject>{
+                QJsonObject{{"initialFeeCheckUnverified", "true"}},
+                QJsonObject{{"outcome", "submitted"}},
+                QJsonObject{{"txHash", QString(64, 'a')}}}) {
+            init();
+            auto invalid = e;
+            for (auto it = mutation.begin(); it != mutation.end(); ++it)
+                invalid[it.key()] = it.value();
+            account_test::state.transactionsReply = account_test::encode(
+                {{"ok", true}, {"requests", QJsonArray{invalid}}});
+            FieldWalletBackend refused;
+            refused.refreshWalletTransactions();
+            QVERIFY(!refused.walletTransactionsError().isEmpty());
+        }
+        init();
+        e["feePayer"] = "bad";
+        account_test::state.transactionsReply = account_test::encode(
+            {{"ok", true}, {"requests", QJsonArray{e}}});
+        FieldWalletBackend unknown;
+        unknown.refreshWalletTransactions();
+        QVERIFY(unknown.walletTransactionsError().isEmpty());
+        const auto record = QJsonDocument::fromJson(unknown.walletTransactionsJson().toUtf8()).array()[0].toObject();
+        QVERIFY(record.value("feePayerScopeUnknown").toBool());
+        QVERIFY(!record.contains("feePayerId"));
     }
 
     // History (Activity, CLI history/poll): an included foreign private send

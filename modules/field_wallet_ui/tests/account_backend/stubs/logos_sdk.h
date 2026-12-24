@@ -131,6 +131,9 @@ struct State {
 
 
     QString sendRecoveryReply;
+    bool deferSendRecovery = false;
+    int sendRecoveryReads = 0;
+    std::vector<std::function<void()>> pendingSendRecovery;
     int sendCancellations = 0;
     qulonglong lastSendCancellationId = 0;
 
@@ -634,12 +637,18 @@ struct TestFieldWallet {
         Callback cb,
         Timeout)
     {
+        ++account_test::state.sendRecoveryReads;
         const QString reply =
             account_test::state.sendRecoveryReply.isEmpty()
                 ? QStringLiteral(R"({"ok":true,"requests":[]})")
                 : account_test::state.sendRecoveryReply;
 
-        cb(logos::AsyncResult<QString>{reply, {}});
+        if (account_test::state.deferSendRecovery)
+            account_test::state.pendingSendRecovery.emplace_back([cb, reply]() mutable {
+                cb(logos::AsyncResult<QString>{reply, {}});
+            });
+        else
+            cb(logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>

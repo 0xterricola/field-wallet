@@ -286,6 +286,9 @@ private:
     // journal shows them Pending.
     QHash<QString, QJsonObject> m_unresolvedReviews;
     QSet<QString> m_reconcilingReviews;
+    // Coalesce a pending-list refresh requested while a review/list RPC is
+    // busy. Context invalidation drops it; no optimistic local draft record.
+    bool m_sendRecoveryRefreshQueued = false;
     void markReviewUnresolved(
         qulonglong requestId,
         const QString& key,
