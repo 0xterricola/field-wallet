@@ -207,9 +207,12 @@ def demo(run, fixture, amount, maximum, observe, sleep=time.sleep, poll_attempts
             and review.get("amountBaseUnits") == str(amount)
             and review_fee.get("requestId") == request
             and same_account(review_fee.get("payer"), a)
-            and review_fee.get("kind") == "public" and review_fee.get("estimateUnavailable") is True
-            and review_fee.get("tip") == "0" and review_fee.get("limitChosenBy") == "user"
-            and "feeAtHead" not in review_fee,
+            and review_fee.get("kind") == "public" and review_fee.get("estimateUnavailable") is False
+            and review_fee.get("tip") == "0" and review_fee.get("limitChosenBy") == "network_exact"
+            and scalar(review_fee.get("feeAtHead"), POS)
+            and review_fee.get("reserveAtHead") == review_fee.get("feeAtHead")
+            and int(review_fee["feeAtHead"]) <= maximum
+            and review_fee.get("quoteZone") == fixture["zoneId"],
             "unsigned review did not bind the requested intent and maximum; nothing will be approved")
 
     # Again immediately before the one approval: still the same chain.

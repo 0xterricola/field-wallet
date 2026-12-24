@@ -59,7 +59,7 @@ Review and approval must use the same session and wallet. Keep credentials out
 of command arguments, terminal logs and shared evidence.
 
 ```text
-send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS --max-fee BASE_UNITS
+send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS [--fee-buffer PERCENT | --max-fee BASE_UNITS]
 approve REQUEST_ID --accept-max-charge BASE_UNITS
 poll REQUEST_ID
 ```
@@ -69,7 +69,10 @@ amounts.
 
 - `send` prepares the request and shows unsigned review terms. Exit 2 with
   `approval_required` is expected; nothing was submitted. The network fee
-  estimate is unavailable. Review the amount, payer and maximum fee.
+  quote requires two distinct admitted public accounts in the verified zone.
+  The default buffer is 10%; choose another whole percentage or an exact
+  maximum that covers the same verified reserve. Review the amount, payer,
+  network reserve and maximum fee.
 - `approve` requires the exact maximum shown at review. The CLI checks the saved
   request and its fee terms before dispatching once. A submitted transaction
   hash does not mean the transfer was included.
@@ -93,10 +96,10 @@ approve REQUEST_ID --accept-reserve BASE_UNITS      (private sender)
 | your private | your or another user's admitted public account | deshielding | `--accept-reserve` |
 | your private | `--to-keys` another user's private account | foreign private | `--accept-reserve` |
 
-- `send` without `--max-fee` runs Field's unsigned, unproven dry-run fee review
-  of the prepared request and writes a local review receipt (exit 2,
-  `approval_required`, with `approveWith`). A public sender to a public account
-  is a Public Send and needs `--max-fee` (`public_send_requires_max_fee`).
+- These routes run an unsigned, unproven dry-run fee review and write a local
+  review receipt (exit 2, `approval_required`, with `approveWith`). A public
+  sender can choose a whole-number `--fee-buffer PERCENT` (default 10%).
+  Private-funded routes show a reserve, not a maximum; no buffer applies.
 - `--to-keys FILE`: a small regular file with the recipient's PUBLIC receive
   keys, two lines (nullifier public key, then viewing public key). Incomplete
   or malformed keys are refused (`recipient_keys_invalid`) before anything is

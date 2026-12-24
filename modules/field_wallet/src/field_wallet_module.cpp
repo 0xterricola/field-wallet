@@ -1,3 +1,5 @@
+#include "native_fee_buffer.h"
+#include <limits>
 #include <cstdio>
 #include <chrono>
 #include "transaction_signing_policy.h"
@@ -5595,6 +5597,14 @@ std::string FieldWalletModule::wallet_review_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
         return *refused;
+    return wallet_review_transfer_with_buffer(request_id, 10, "");
+}
+
+std::string FieldWalletModule::wallet_review_transfer_with_buffer(
+    uint64_t request_id, uint64_t buffer_percent, const std::string& exact_maximum)
+{
+    if (auto refused = refuseIfNotOperational("wallet_review_transfer_with_buffer"))
+        return *refused;
 
 #if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD) && !defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
     // Local devnet: one provisioned fixture wallet, Public Send only.
@@ -5685,6 +5695,13 @@ std::string FieldWalletModule::wallet_review_transfer(
         (private_transfer && !field::supportedExecutionRoute(request->kind))) {
         out["ok"] = false;
         out["code"] = "fee_preview_route_unsupported";
+        return diagnosticDump("review_transfer", out);
+    }
+
+    if ((!exact_maximum.empty() && (!shielding || !field::isUserMaximumFee(exact_maximum))) ||
+        (shielding && buffer_percent > std::numeric_limits<unsigned>::max())) {
+        out["ok"] = false;
+        out["code"] = "fee_buffer_invalid";
         return diagnosticDump("review_transfer", out);
     }
 
@@ -5820,7 +5837,37 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    if (!transaction_state_.completeUnsentPreview(request_id, wallet_scope, *preview.review)) {
+    auto adjusted = shielding
+        ? field::shieldingReviewWithBuffer(*preview.review, static_cast<unsigned>(buffer_percent))
+        : preview.review;
+    if (!adjusted) {
+        const bool restored = transaction_state_.abortUnsentExecution(request_id);
+        out["ok"] = false;
+        out["code"] = restored ? "fee_buffer_invalid" : "persistence_failed";
+        if (!restored)
+            out["status"] = "indeterminate";
+        return diagnosticDump("review_transfer", out);
+    }
+    if (shielding) {
+        if (!exact_maximum.empty())
+            adjusted->fee.max_fee = exact_maximum;
+        logos::CallError balance_error;
+        const auto sender_balance = modules().lez_core.get_balance(
+            request->account_id, true, &balance_error);
+        const auto policy = field::executionFeeSafetyPolicy(request->kind);
+        const char* reason = balance_error.ok()
+            ? field::publicFeeSafetyError(*request, *adjusted, *adjusted, sender_balance, policy)
+            : "balance_unavailable";
+        if (reason) {
+            const bool restored = transaction_state_.abortUnsentExecution(request_id);
+            out["ok"] = false;
+            out["code"] = restored ? reason : "persistence_failed";
+            if (!restored)
+                out["status"] = "indeterminate";
+            return diagnosticDump("review_transfer", out);
+        }
+    }
+    if (!transaction_state_.completeUnsentPreview(request_id, wallet_scope, *adjusted)) {
         // Still Executing in memory and on disk: blocked, and recovered as
         // Indeterminate after a restart. Try to return it to Pending.
         const bool restored = transaction_state_.abortUnsentExecution(request_id);
@@ -5831,7 +5878,7 @@ std::string FieldWalletModule::wallet_review_transfer(
         return diagnosticDump("review_transfer", out);
     }
 
-    const field::FeeReview& review = *preview.review;
+    const field::FeeReview& review = *adjusted;
     nlohmann::json shown = {
         {"kind", review.fee.kind == field::FeeKind::Public ? "public" : "private"},
         {"maxCharge", field::maxCharge(review)},
@@ -5840,6 +5887,15 @@ std::string FieldWalletModule::wallet_review_transfer(
         {"feeAtHead", review.report.fee_at_head},
         {"height", review.report.fee_state_height},
     };
+    if (shielding) {
+        shown["reserveAtHead"] = review.report.reserve_at_head;
+        shown["bufferPercent"] = std::to_string(buffer_percent);
+        shown["gasLimit"] = review.fee.gas_limit;
+        const auto next = field::shieldingNextReserveCeiling(review);
+        if (next)
+            shown["nextReserveCeiling"] = *next;
+        shown["nextReserveCeilingUnavailable"] = !next;
+    }
     // A public max_fee is an enforceable cap. A private fee's reserve is not:
     // the submission re-prices it and refunds the surplus privately, so it is
     // shown as the reviewed reserve, never as a maximum.
@@ -5856,6 +5912,24 @@ std::string FieldWalletModule::wallet_review_transfer(
     out["ok"] = true;
     out["feeReview"] = shown;
     return diagnosticDump("review_transfer", out);
+}
+
+std::optional<field::AdmittedPublicFeeQuote> FieldWalletModule::admittedPublicSendFee(
+    const field::TransactionRequest& request, const std::string& fee_state)
+{
+    const auto zone = verified_zone_id_;
+    const auto scope = activeWalletScope();
+    if (zone.empty() || scope.empty() || scope != request.wallet_storage_path ||
+        request.account_id == request.destination_account_id)
+        return std::nullopt;
+    logos::CallError sender_error, recipient_error;
+    const auto sender = modules().lez_core.get_account_public(request.account_id, &sender_error);
+    const auto recipient = modules().lez_core.get_account_public(
+        request.destination_account_id, &recipient_error);
+    if (!sender_error.ok() || !recipient_error.ok() ||
+        zone != verified_zone_id_ || scope != activeWalletScope())
+        return std::nullopt;
+    return field::admittedPublicFeeQuote(sender, recipient, fee_state);
 }
 
 std::string FieldWalletModule::wallet_review_transfer_unsigned(
@@ -5918,7 +5992,11 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
         out["code"] = "fee_route_unsupported";
         return diagnosticDump("review_transfer_unsigned", out);
     }
-    if (!field::isUserMaximumFee(max_fee)) {
+    const bool with_buffer = max_fee.rfind("buffer:", 0) == 0;
+    const std::string buffer = with_buffer ? max_fee.substr(7) : std::string();
+    if (with_buffer ? (!field::isU64Decimal(buffer) ||
+                   std::stoull(buffer) > std::numeric_limits<unsigned>::max())
+                : !field::isUserMaximumFee(max_fee)) {
         out["ok"] = false;
         out["code"] = "fee_maximum_invalid";
         return diagnosticDump("review_transfer_unsigned", out);
@@ -5951,6 +6029,26 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
     review.payer = payer.value_or("");
     review.max_fee = max_fee;
     review.fee_state_height = height->get<std::string>();
+    std::optional<field::AdmittedPublicFeeQuote> quote;
+    {
+        quote = admittedPublicSendFee(*request, fee_state);
+        const auto cap = !quote ? std::nullopt : with_buffer
+            ? field::bufferedNativeFeeMaximum(quote->reserve, static_cast<unsigned>(std::stoull(buffer)))
+            : field::detail::parseU128Decimal(max_fee);
+        if (!cap || *cap == 0) {
+            out["ok"] = false;
+            out["code"] = "public_fee_quote_unavailable";
+            return diagnosticDump("review_transfer_unsigned", out);
+        }
+        if (*cap < *field::detail::parseU128Decimal(quote->reserve)) {
+            out["ok"] = false;
+            out["code"] = "fee_exceeds_review";
+            return diagnosticDump("review_transfer_unsigned", out);
+        }
+        review.max_fee = field::nativeFeeDecimal(*cap);
+        review.quote_nonce = quote->nonce;
+        review.quote_zone = verified_zone_id_;
+    }
 
     logos::CallError balance_error;
     const std::string sender_balance =
@@ -5981,6 +6079,16 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
         {"equivalentUnresolved",
          transaction_state_.equivalentUnresolvedTransfer(request_id).has_value()},
     };
+    if (quote) {
+        out["feeReview"]["limitChosenBy"] = with_buffer ? "network_buffer" : "network_exact";
+        out["feeReview"]["estimateUnavailable"] = false;
+        out["feeReview"]["bufferPercent"] = buffer;
+        out["feeReview"]["reserveAtHead"] = quote->reserve;
+        out["feeReview"]["feeAtHead"] = quote->reserve;
+        out["feeReview"]["nextReserveCeiling"] = quote->nextCeiling;
+        out["feeReview"]["quoteNonce"] = quote->nonce;
+        out["feeReview"]["quoteZone"] = review.quote_zone;
+    }
     return diagnosticDump("review_transfer_unsigned", out);
 }
 
@@ -7572,6 +7680,23 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             ? "balance_unavailable"
             : field::userMaximumReviewError(
                   *request, *request->user_maximum_review, sender_balance);
+        const auto& approval = *request->user_maximum_review;
+        if (!fee_error && approval.quote_nonce.empty())
+            fee_error = "fee_review_required";
+        if (!fee_error) {
+            logos::CallError fresh_error;
+            const auto fee_state = modules().lez_core.get_fee_state(&fresh_error);
+            const auto fresh = fresh_error.ok()
+                ? admittedPublicSendFee(*request, fee_state) : std::nullopt;
+            if (!fresh || approval.quote_zone != verified_zone_id_ ||
+                fresh->nonce != approval.quote_nonce)
+                fee_error = "fee_review_changed";
+            else if (std::stoull(fresh->height) < std::stoull(approval.fee_state_height))
+                fee_error = "fee_state_regressed";
+            else if (*field::detail::parseU128Decimal(fresh->reserve) >
+                     *field::detail::parseU128Decimal(approval.max_fee))
+                fee_error = "fee_exceeds_review";
+        }
         if (!fee_error)
             fee_error = testnetGate();
         if (fee_error) {

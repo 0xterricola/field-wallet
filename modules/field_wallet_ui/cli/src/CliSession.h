@@ -40,7 +40,7 @@ private:
     CommandResult send(const QStringList& args);
     CommandResult sendReviewed(const QStringList& args);
     CommandResult approveReviewed(const QStringList& args);
-    bool reviewDryRun(qulonglong requestId, const QString& senderKind, const QString& payer,
+    bool reviewDryRun(qulonglong requestId, const QString& senderKind, const QString& payer, quint32 buffer, const QString& maximum,
                       QJsonObject& review, CommandResult& failure);
     CommandResult approve(const QStringList& args);
     CommandResult poll(const QStringList& args);

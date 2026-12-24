@@ -201,7 +201,7 @@ LOGOS_TEST(local_devnet_checks_sit_before_every_effect)
              {"wallet_create", "create"}, {"wallet_switch", "switch"},
              {"wallet_bind_zone", "bind_zone"},
              {"wallet_prepare_shielding_transfer", "prepare_shielding_transfer"},
-             {"wallet_review_transfer", "review_transfer"}}) {
+             {"wallet_review_transfer_with_buffer", "review_transfer"}}) {
         const std::string b = body(name);
         // The two reviewed-route entries stay open only in the devnet
         // all-routes variant (disposable loopback chain, never packaged).
@@ -516,7 +516,7 @@ LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
     // No wallet, zone or fee review change can interleave with an execution.
     for (const char* name : {"wallet_open", "wallet_switch", "wallet_create",
                              "wallet_create_named", "wallet_restore_named",
-                             "wallet_bind_zone", "wallet_review_transfer"}) {
+                             "wallet_bind_zone", "wallet_review_transfer_with_buffer"}) {
         const std::string body = functionBody(
             std::string("std::string FieldWalletModule::") + name + "(");
         const std::size_t guard = body.find("refuseIfNotOperational(");
@@ -559,7 +559,7 @@ LOGOS_TEST(public_fee_safety_brackets_the_final_dry_run)
     LOGOS_ASSERT_TRUE(dry_run < full_check);
     LOGOS_ASSERT_TRUE(full_check < submit);
     // The production policy is the only one used.
-    LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::executionFeeSafetyPolicy(request->kind)"), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(impl, "field::executionFeeSafetyPolicy(request->kind)"), std::size_t(1));
 }
 
 LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
@@ -583,7 +583,7 @@ LOGOS_TEST(account_creation_takes_the_exclusive_slot_before_wallet_checks)
 LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
 {
     const std::string review = functionBody(
-        "std::string FieldWalletModule::wallet_review_transfer(");
+        "std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     LOGOS_ASSERT_FALSE(review.empty());
     const std::size_t slot = review.find("field::ExclusiveOperation exclusive(transaction_state_);");
     const std::size_t route = review.find("fee_preview_route_unsupported");
@@ -611,8 +611,10 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
         review.find("auto preview_params = field::publicPreviewFeeParamsJson();") <
             review.find("simulateLezTransfer("));
     LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
-    // The fee policy (unapproved) does not gate previews.
-    LOGOS_ASSERT_EQ(countOf(review, "FeeSafetyPolicy"), std::size_t(0));
+    LOGOS_ASSERT_TRUE(review.find("shieldingReviewWithBuffer(") <
+                      review.find("transaction_state_.completeUnsentPreview("));
+    LOGOS_ASSERT_TRUE(review.find("field::publicFeeSafetyError(") <
+                      review.find("transaction_state_.completeUnsentPreview("));
     // simulateLezTransfer has no other caller.
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "simulateLezTransfer("), std::size_t(2));
 }
@@ -652,7 +654,7 @@ LOGOS_TEST(equivalent_transfer_protection_guards_preparation_preview_and_executi
     LOGOS_ASSERT_TRUE(prepare.find("\"equivalent_transfer_unresolved\"") != std::string::npos);
 
     for (const char* signature : {
-             "std::string FieldWalletModule::wallet_review_transfer(",
+             "std::string FieldWalletModule::wallet_review_transfer_with_buffer(",
              "std::string FieldWalletModule::approval_execute_transaction_impl("}) {
         const std::string body = functionBody(signature);
         LOGOS_ASSERT_FALSE(body.empty());
@@ -736,7 +738,7 @@ LOGOS_TEST(public_send_review_never_signs_before_approval)
 
     // The signing preview is refused for Public Send before any LEZ call.
     const std::string signing = functionBody(
-        "std::string FieldWalletModule::wallet_review_transfer(\n");
+        "std::string FieldWalletModule::wallet_review_transfer_with_buffer(\n");
     LOGOS_ASSERT_FALSE(signing.empty());
     const std::size_t refusal = signing.find(
         "    if (request->kind == field::TransactionRequestKind::PublicNativeTransfer) {\n"
@@ -783,7 +785,10 @@ LOGOS_TEST(public_send_executes_once_at_the_approved_maximum)
     LOGOS_ASSERT_TRUE(recheck != std::string::npos);
     LOGOS_ASSERT_TRUE(user_part.find("modules().lez_core.get_balance(request->account_id, true,") < recheck);
     LOGOS_ASSERT_TRUE(recheck < user_part.find("transaction_state_.abortUnsentExecution(request_id);"));
-    LOGOS_ASSERT_EQ(countOf(user_part, "lez_core."), std::size_t(1));
+    LOGOS_ASSERT_EQ(countOf(user_part, "lez_core."), std::size_t(2));
+    LOGOS_ASSERT_TRUE(user_part.find("admittedPublicSendFee(*request, fee_state)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(user_part.find("fresh->nonce != approval.quote_nonce") != std::string::npos);
+    LOGOS_ASSERT_TRUE(user_part.find("approval.quote_nonce.empty()") != std::string::npos);
     // Barrier first, single submission after it, submitted fee checked.
     LOGOS_ASSERT_TRUE(impl.find("transaction_state_.beginExecution(request_id, true)") < user_branch);
     LOGOS_ASSERT_TRUE(impl.find("field::checkUserMaximumSubmittedFee(") != std::string::npos);
@@ -800,7 +805,7 @@ LOGOS_TEST(no_field_fee_ceiling_or_review_age_remains)
         LOGOS_ASSERT_EQ(countOf(kModuleSource, banned), std::size_t(0));
     }
     LOGOS_ASSERT_EQ(countOf(kModuleSource, "field::executionFeeSafetyPolicy(request->kind)"),
-                    std::size_t(1));
+                    std::size_t(2));
 }
 
 LOGOS_TEST(wallet_request_reports_carry_the_route_kind)

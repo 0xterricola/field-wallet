@@ -217,6 +217,7 @@ Item {
         }
         function reviewWalletSend(id) { reviews++; lastReviewTip = "0" }
         property string lastReviewTip: ""
+        function reviewWalletSendWithBuffer(id, percent) { reviews++; lastReviewTip = "0" }
         function reviewWalletSendWithTip(id, tip) { reviews++; lastReviewTip = tip }
         property int maximumReviews: 0
         property string lastReviewMaximum: ""
@@ -2678,7 +2679,7 @@ Item {
 
         function publicReview(maximum) {
             return JSON.stringify({requestId: "42", kind: "public", maxCharge: maximum,
-                tip: "0", payer: "P", limitChosenBy: "user", estimateUnavailable: true, height: "5"})
+                tip: "0", payer: "P", limitChosenBy: "network_exact", estimateUnavailable: false, feeAtHead: "900", reserveAtHead: "900", height: "5"})
         }
         function openReviewedSend(kind) {
             fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
@@ -2702,7 +2703,7 @@ Item {
                 fakeBackend.sendFeeReviewJson = publicReview("1200")
             } else {
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
             }
             tryVerify(function() { return send.feeReview !== null })
             return send
@@ -2730,6 +2731,13 @@ Item {
                 var prepared = JSON.parse(fakeBackend.sendPreparedJson)
                 prepared.kind = "public_to_owned_private_native_transfer"
                 fakeBackend.sendPreparedJson = JSON.stringify(prepared)
+                fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090",
+                    tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                var selector = findChild(view, "sendShieldingFeeBuffer")
+                selector.text = "25"
+                verify(send.feeReview === null)
+                selector.text = "10"
 
                 verify(send.preparedTransaction !== null)
                 verify(send.feeReview !== null)
@@ -2780,7 +2788,7 @@ Item {
                     maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 verify(send.canConfirm)
-                verify(findChild(view, "sendConfirmSummary").text.indexOf("Temporary reserve") >= 0)
+                verify(findChild(view, "sendConfirmSummary").text.indexOf("Reviewed reserve") >= 0)
                 // Shielding capability alone does not admit it.
                 fakeBackend.walletPrivateTransferAvailable = false
                 fakeBackend.walletShieldingAvailable = true
@@ -2827,10 +2835,11 @@ Item {
                 var summary = findChild(view, "sendConfirmSummary").text
                 verify(summary.indexOf("Leaving private state") === 0)
                 verify(summary.indexOf("recipient address and the amount become public") >= 0)
-                verify(summary.indexOf("Temporary reserve · 0.000005 TestToken") >= 0)
-                verify(summary.indexOf("not a maximum fee") >= 0)
-                verify(summary.indexOf("prices the reserve again") >= 0)
+                verify(summary.indexOf("Reviewed reserve · 0.000005 TestToken") >= 0)
+                verify(summary.indexOf("nothing held during review; not a maximum") >= 0)
+                verify(summary.indexOf("reprices it at submission") >= 0)
                 verify(summary.indexOf("Potential refund · about 0.000001 TestToken") >= 0)
+                verify(summary.indexOf("refunds are not guaranteed") >= 0)
                 verify(summary.indexOf("Amount plus reserve · 0.000005256 TestToken") >= 0)
                 verify(summary.indexOf("Maximum debit · not enforceable for private fees") >= 0)
                 verify(summary.indexOf("does not guarantee the fee charged") >= 0)
@@ -2959,7 +2968,7 @@ Item {
                 verify(findChild(view, "sendReviewRecipient").text.indexOf("must receive") >= 0)
                 verify(findChild(view, "sendReviewRecipient").text.indexOf("0123456789abcdef") >= 0)
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview !== null })
                 tryVerify(function() { return send.canConfirm })
                 var summary = findChild(view, "sendConfirmSummary").text
@@ -3083,7 +3092,7 @@ Item {
                 send.autoReviewPending = false
                 var button = findChild(view, "sendReviewFeeButton")
                 tryCompare(button, "visible", true)
-                compare(button.text, "Review fee")
+                compare(button.text, "Check fee")
                 var none = findChild(view, "sendFeeNotReviewed")
                 tryCompare(none, "visible", true)
                 verify(none.text.indexOf("No fee terms yet") === 0)
@@ -3093,12 +3102,12 @@ Item {
                 fakeBackend.sendReviewError = "review: fee_review_insufficient_funds"
                 tryCompare(none, "visible", false)
                 verify(findChild(view, "sendReviewRefusal").text.indexOf("does not cover") >= 0)
-                compare(button.text, "Review fee")
+                compare(button.text, "Check fee")
                 verify(!send.canConfirm)
                 // Once terms were received, a later re-review says "again".
                 fakeBackend.sendReviewError = ""
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5",
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5",
                     chargeIsMaximum: true})
                 tryVerify(function() { return send.feeReview !== null })
                 verify(findChild(view, "sendConfirmSummary").text.indexOf("Fee payer") >= 0)
@@ -3106,7 +3115,7 @@ Item {
                 tryVerify(function() { return send.canConfirm })
                 fakeBackend.sendReviewError = "review: fee_state_unavailable"
                 tryCompare(button, "visible", true)
-                compare(button.text, "Review fee again")
+                compare(button.text, "Check fee again")
             } finally {
                 fakeBackend.walletForeignPrivateSendAvailable = false
                 fakeBackend.sendReviewError = ""
@@ -3280,7 +3289,7 @@ Item {
             compare(fakeBackend.reviews, 0)
             maximum.text = "0.0000012"
             tryVerify(function() { return review.visible && review.enabled })
-            compare(review.text, "Review fee")
+            compare(review.text, "Check fee")
             clickSendAction(review)
             compare(fakeBackend.reviews, 1)
             compare(fakeBackend.maximumReviews, 1)
@@ -3375,7 +3384,7 @@ Item {
             try {
                 verify(send.canConfirm)
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview === null })
                 verify(!send.canConfirm)
                 fakeBackend.sendFeeReviewJson = publicReview("1200")
@@ -3428,8 +3437,8 @@ Item {
                 fakeBackend.sendFeeReviewJson = publicReview("20001")
                 tryVerify(function() { return send.canConfirm })
                 verify(send.confirmationSummary.indexOf(
-                    "Fee limit (enforced) · " + view.formatBaseUnits("20001")) >= 0)
-                verify(send.confirmationSummary.indexOf("Estimated network fee · Not available") >= 0)
+                    "Enforceable maximum fee · " + view.formatBaseUnits("20001")) >= 0)
+                verify(send.confirmationSummary.indexOf("Estimated network fee · 0.0000009 TestToken") >= 0)
                 send.confirmExecution()
                 compare(fakeBackend.walletExecutes, 1)
                 fakeBackend.finishExecute(send.executeAttempt, "refused", "fee_review_cap_below_reserve")
@@ -3452,12 +3461,12 @@ Item {
                 compare(send.tipBaseUnits, "0")
                 var maximum = findChild(view, "sendMaxFeeField")
                 verify(maximum.visible)
-                verify(findChild(view, "sendMaxFeeNotice").text.indexOf("Network fee estimate unavailable") === 0)
-                verify(findChild(view, "sendConfirmSummary").text.indexOf("Fee limit (enforced) · 0.0000012 TestToken") >= 0)
-                verify(findChild(view, "sendConfirmSummary").text.indexOf("Estimated network fee · Not available") >= 0)
+                verify(findChild(view, "sendMaxFeeNotice").text.indexOf("Field must verify the network fee without signing") === 0)
+                verify(findChild(view, "sendConfirmSummary").text.indexOf("Enforceable maximum fee · 0.0000012 TestToken") >= 0)
+                verify(findChild(view, "sendConfirmSummary").text.indexOf("Estimated network fee · 0.0000009 TestToken") >= 0)
                 // A signing preview is never a Public Send review.
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "1200", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                    maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview === null })
                 verify(!send.canConfirm)
                 fakeBackend.sendFeeReviewJson = publicReview("1200")
@@ -3466,7 +3475,7 @@ Item {
                 maximum.text = "0.000001201"
                 verify(send.feeReview === null)
                 verify(!send.canConfirm)
-                for (var bad of ["", "0", "abc", "-1", "0.0000000001"]) {
+                for (var bad of ["0", "abc", "-1", "0.0000000001"]) {
                     maximum.text = bad
                     compare(send.maximumFeeValue, "")
                     verify(!findChild(view, "sendReviewFeeButton").enabled)
@@ -3558,9 +3567,9 @@ Item {
             verify(summary.text.indexOf("Network · devnet") >= 0)
             // Public Send, reviewed without signing (main): no estimate, an
             // enforced limit at the approved maximum, and the maximum debit.
-            verify(summary.text.indexOf("Estimated network fee · Not available") >= 0)
+            verify(summary.text.indexOf("Estimated network fee · 0.0000009 TestToken") >= 0)
             verify(summary.text.indexOf("Tip · none") >= 0)
-            verify(summary.text.indexOf("Fee limit (enforced) · 0.0000012 TestToken") >= 0)
+            verify(summary.text.indexOf("Enforceable maximum fee · 0.0000012 TestToken") >= 0)
             verify(summary.text.indexOf("Maximum debit · 0.000001456 TestToken") >= 0)
             verify(summary.text.indexOf("Maximum debit · 0.000001456 TestToken") >= 0)
             verify(summary.text.indexOf("Available balance · ") >= 0)
@@ -3598,7 +3607,7 @@ Item {
             compare(rendered.sort().join("\n"), summary.text.split("\n").sort().join("\n"))
             // No arbitrary fee limit or high-fee warning is shown: the only
             // limit is the maximum the user approved.
-            compare(summary.text.split("limit").length - 1, 3)
+            compare(summary.text.split("Enforceable maximum fee").length - 1, 1)
             verify(summary.text.indexOf("high") < 0)
             // Closing the review is not cancelling the request.
             compare(findChild(view, "sendCloseButton").text, "Save for later")
@@ -4557,7 +4566,7 @@ Item {
                     accountId: token.accountId, tokenDefinitionId: token.definitionId,
                     tokenProgramId: token.programId, zoneId: token.zoneId})
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "400000", tip: "0", feeAtHead: "339720",
+                    maxCharge: "400000", bufferPercent: "10", reserveAtHead: "363636", tip: "0", feeAtHead: "339720",
                     payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16606"})
 
                 var summary = findChild(dialog, "tokenInitializationFeeSummary")
@@ -4612,7 +4621,7 @@ Item {
                 reviewButton.clicked()
                 compare(fakeBackend.tokenReviewTip, "1")
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "400001", tip: "1", feeAtHead: "339721",
+                    maxCharge: "400001", bufferPercent: "10", reserveAtHead: "363637", tip: "1", feeAtHead: "339721",
                     payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16607"})
                 tryVerify(function() { return confirm.enabled })
                 verify(!dialog.tipChangedSinceReview)
@@ -4624,7 +4633,7 @@ Item {
                 reviewButton.clicked()
                 compare(fakeBackend.tokenReviewTip, "0")
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
-                    maxCharge: "400000", tip: "0", feeAtHead: "339720",
+                    maxCharge: "400000", bufferPercent: "10", reserveAtHead: "363636", tip: "0", feeAtHead: "339720",
                     payer: "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB", height: "16606"})
                 tryVerify(function() { return confirm.enabled })
                 // The dialog's actions are dark-styled, never the light default.
@@ -4655,7 +4664,7 @@ Item {
 
                 // A private (non-native) fee review is never shown for a holding.
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "private",
-                    maxCharge: "400000", tip: "0", feeAtHead: "339720", payer: "P", height: "1"})
+                    maxCharge: "400000", bufferPercent: "10", reserveAtHead: "363636", tip: "0", feeAtHead: "339720", payer: "P", height: "1"})
                 tryVerify(function() { return summary.text.length === 0 })
             } finally {
                 fakeBackend.sendReviewError = ""

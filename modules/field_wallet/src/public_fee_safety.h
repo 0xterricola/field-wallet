@@ -257,7 +257,7 @@ inline const char* reviewedFeeSafetyError(
 // Private-sender routes after the final dry run with the pinned parameters
 // (headroom, zero tip, the sender as payer) and a read of the sender's
 // private balance: the same fee kind, payer and tip, no refund target, a fee
-// state no older than the review's, a reserve no higher than the reviewed one
+// state no older than the review's, the same reserve as the reviewed one
 // the user approved, and amount + that reserve within the private balance
 // (upstream proves both from the same balance and clamps the reserve only to
 // the whole balance, so a larger sum fails while proving).
@@ -290,8 +290,8 @@ inline const char* privateFeeSafetyError(
     if (!reviewed_reserve.has_value() || !fresh_reserve.has_value() ||
         !at_head.has_value() || *fresh_reserve == 0 || *at_head > *fresh_reserve)
         return "fee_reserve_inconsistent";
-    if (*fresh_reserve > *reviewed_reserve)
-        return "fee_exceeds_review";
+    if (*fresh_reserve != *reviewed_reserve)
+        return "fee_review_changed";
 
     const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);
     const auto balance = detail::parseU128Decimal(sender_balance);

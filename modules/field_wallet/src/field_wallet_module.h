@@ -17,6 +17,7 @@
 #include "account_persistence.h"
 #include "restore_guard.h"
 #include "sync_freshness.h"
+#include "native_fee_buffer.h"
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -261,10 +262,14 @@ public:
     /// broadcasts. Requests must be reviewed before they can execute.
     std::string wallet_review_transfer(uint64_t request_id);
 
-    /// Public Send review without signing: record the maximum fee the user
-    /// approves for this exact pending request (payer, recipient, amount).
-    /// Calls no LEZ transfer and no dry run; reads only the balance and the
-    /// fee-state height. The network fee estimate is unavailable.
+    /// Same unsigned dry run with a user-selected public shielding buffer.
+    std::string wallet_review_transfer_with_buffer(uint64_t request_id, uint64_t buffer_percent,
+                                                    const std::string& exact_maximum);
+
+    /// Unsigned Public Send review of a verified, admitted pair. Quote the
+    /// pinned network fee and persist a cap derived from "buffer:PERCENT"
+    /// or an explicit decimal cap that covers the same verified reserve.
+    /// Calls no LEZ transfer, proof or signing operation.
     std::string wallet_review_transfer_unsigned(
         uint64_t request_id,
         const std::string& max_fee);
@@ -353,6 +358,8 @@ protected:
     void onContextReady() override;
 
 private:
+    std::optional<field::AdmittedPublicFeeQuote> admittedPublicSendFee(
+        const field::TransactionRequest& request, const std::string& fee_state);
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
     // The zone a provider grant must be bound to: the wallet's verified zone,

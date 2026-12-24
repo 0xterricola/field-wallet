@@ -426,15 +426,23 @@ struct TestFieldWallet {
         ++st.unsignedReviews;
         st.lastReviewId = requestId;
         st.lastReviewMaximum = maxFee;
-        const QString reply = st.unsignedReviewReply.isEmpty()
-            ? account_test::encode({
+        const bool modeled = maxFee.startsWith(QStringLiteral("buffer:"));
+        const QString reply = !st.unsignedReviewReply.isEmpty() ? st.unsignedReviewReply :
+            modeled ? account_test::encode({{"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"feeReview", QJsonObject{
+                    {"kind", "public"}, {"maxCharge", "990"}, {"tip", "0"}, {"payer", "Payer1111"},
+                    {"limitChosenBy", "network_buffer"}, {"estimateUnavailable", false},
+                    {"feeAtHead", "900"}, {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
+                    {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
+                    {"bufferPercent", maxFee.mid(7)}, {"height", "1667"}}}})
+            : account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
                 {"feeReview", QJsonObject{
                     {"kind", "public"}, {"maxCharge", maxFee}, {"tip", "0"},
-                    {"payer", "Payer1111"}, {"limitChosenBy", "user"},
-                    {"estimateUnavailable", "official_core_quote_signs_transaction"},
-                    {"height", "1667"}}}})
-            : st.unsignedReviewReply;
+                    {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"},
+                    {"estimateUnavailable", false}, {"feeAtHead", "900"}, {"reserveAtHead", "900"},
+                    {"nextReserveCeiling", "1013"}, {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
+                    {"height", "1667"}}}});
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {
             if (fail) {
@@ -446,8 +454,8 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
-    void wallet_review_transferAsyncResult(
-        qulonglong requestId, Callback cb, Timeout)
+    void wallet_review_transfer_with_bufferAsyncResult(
+        qulonglong requestId, quint64 percent, const QString& maximum, Callback cb, Timeout)
     {
         auto& st = account_test::state;
         ++st.reviews;
@@ -465,9 +473,10 @@ struct TestFieldWallet {
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
                 {"feeReview", QJsonObject{
                     {"kind", privateFee ? "private" : "public"},
-                    {"maxCharge", "1200"}, {"tip", "5"},
+                    {"maxCharge", maximum.isEmpty() ? QString("1200") : maximum}, {"tip", "5"},
                     {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
-                    {"chargeIsMaximum", !privateFee}}}})
+                    {"chargeIsMaximum", !privateFee}, {"bufferPercent", QString::number(percent)},
+                    {"reserveAtHead", "900"}, {"gasLimit", "409764"}}}})
             : st.reviewReply;
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {

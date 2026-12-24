@@ -1331,17 +1331,19 @@ private slots:
         QVERIFY(backend.sendReviewError().isEmpty());
         const auto review = QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8()).object();
         QCOMPARE(review.value("maxCharge").toString(), QString("20001"));
-        QCOMPARE(review.value("estimateUnavailable").toBool(), true);
-        QCOMPARE(review.value("limitChosenBy").toString(), QString("user"));
+        QCOMPARE(review.value("estimateUnavailable").toBool(), false);
+        QCOMPARE(review.value("limitChosenBy").toString(), QString("network_exact"));
         QCOMPARE(review.value("tip").toString(), QString("0"));
-        QVERIFY(!review.contains("feeAtHead"));
+        QCOMPARE(review.value("feeAtHead").toString(), QString("900"));
         QCOMPARE(st.signingReviews, 0);
         QCOMPARE(review.value("equivalentUnresolved").toBool(), false);
 
         // Deliberate repeat: the core's disclosure reaches the review.
         st.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", "20001"}, {"tip", "0"},
-                {"payer", "Payer1111"}, {"limitChosenBy", "user"}, {"estimateUnavailable", "x"},
+                {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"}, {"estimateUnavailable", false},
+                {"feeAtHead", "900"}, {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
+                {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
                 {"height", "5"}, {"equivalentUnresolved", true}}}});
         backend.reviewWalletSendWithMaximum(42, "20001");
         st.pendingReview();
@@ -1910,7 +1912,7 @@ private slots:
             {"ok", true}, {"requestId", 42}, {"feeReview", QJsonObject{
                 {"kind", "private"}, {"maxCharge", "1200"}, {"tip", "0"},
                 {"payer", "P"}, {"feeAtHead", "900"}, {"height", "1"},
-                {"chargeIsMaximum", true}}}});
+                {"chargeIsMaximum", true}, {"bufferPercent", "10"}, {"reserveAtHead", "1100"}, {"gasLimit", "409764"}}}});
         backend.reviewWalletSend(42);
         st.pendingReview();
         // Not a verified review: an unknown outcome, reconciled via the core.

@@ -68,6 +68,7 @@ logos_test(
         test_program_call_review.cpp
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
+        test_native_fee_buffer.cpp
         test_private_source_transfers.cpp
         test_activity_reconciliation.cpp
         test_activity_persistence.cpp

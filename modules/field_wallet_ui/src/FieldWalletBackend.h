@@ -93,6 +93,8 @@ public slots:
     void prepareForeignPrivateSend(QString sender, QString recipientKeys,
         QString amountBaseUnits) override;
 
+    void reviewWalletSendWithBuffer(qulonglong requestId, quint32 percent) override;
+    void reviewShieldingAtMaximum(qulonglong requestId, quint32 percent, QString maximum) override;
     void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
         qulonglong requestId) override;

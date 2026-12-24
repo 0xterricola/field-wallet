@@ -57,6 +57,10 @@ struct DryRunReport {
     std::string headroom_reserve;
     std::string cycles;
     std::string wire_bytes;
+    // Optional quote context from this very dry run; not journaled or used
+    // for execution. Missing data means next-block coverage is unknown.
+    std::string base_fee_exec, base_fee_stor;
+    std::string next_base_fee_exec_ceiling, next_base_fee_stor_ceiling;
 };
 
 struct FeeReview {
@@ -297,8 +301,13 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
         return {std::nullopt, FeeReviewError::MissingReport, {}};
 
     const auto state = report->find("fee_state");
-    if (state != report->end() && state->is_object())
+    if (state != report->end() && state->is_object()) {
         detail::read(*state, "height", parsed.fee_state_height, isU64Decimal);
+        detail::read(*state, "base_fee_exec", parsed.base_fee_exec, isU64Decimal);
+        detail::read(*state, "base_fee_stor", parsed.base_fee_stor, isU64Decimal);
+        detail::read(*state, "next_base_fee_exec_ceiling", parsed.next_base_fee_exec_ceiling, isU64Decimal);
+        detail::read(*state, "next_base_fee_stor_ceiling", parsed.next_base_fee_stor_ceiling, isU64Decimal);
+    }
 
     const auto revert = report->find("revert_reason");
     if (revert == report->end() || !(revert->is_null() || revert->is_string()))
@@ -448,6 +457,8 @@ struct UserMaximumReview {
     std::string payer;              // canonical Base58 id of the sender
     std::string max_fee;            // u128 decimal, nonzero: the approved maximum
     std::string fee_state_height;   // from get_fee_state at review (unsigned read)
+    std::string quote_nonce;        // optional admitted-model sender nonce
+    std::string quote_zone;         // optional admitted-model verified zone
 };
 
 inline bool isUserMaximumFee(const std::string& value)
@@ -458,7 +469,9 @@ inline bool isUserMaximumFee(const std::string& value)
 inline bool userMaximumReviewValid(const UserMaximumReview& review)
 {
     return detail::isAccountText(review.payer) && isUserMaximumFee(review.max_fee) &&
-           isU64Decimal(review.fee_state_height);
+           isU64Decimal(review.fee_state_height) &&
+           ((review.quote_nonce.empty() && review.quote_zone.empty()) ||
+            (isU128Decimal(review.quote_nonce) && detail::isAccountText(review.quote_zone)));
 }
 
 // The only fee parameters of the submission: the approved maximum and a zero
@@ -490,18 +503,27 @@ inline FeeCheck checkUserMaximumSubmittedFee(
 
 inline nlohmann::json userMaximumReviewToJson(const UserMaximumReview& review)
 {
-    return {{"payer", review.payer}, {"max_fee", review.max_fee},
-            {"fee_state_height", review.fee_state_height}};
+    nlohmann::json out = {{"payer", review.payer}, {"max_fee", review.max_fee},
+                          {"fee_state_height", review.fee_state_height}};
+    if (!review.quote_nonce.empty()) {
+        out["quote_nonce"] = review.quote_nonce;
+        out["quote_zone"] = review.quote_zone;
+    }
+    return out;
 }
 
 inline std::optional<UserMaximumReview> userMaximumReviewFromJson(const nlohmann::json& value)
 {
-    if (!value.is_object() || value.size() != 3)
+    if (!value.is_object() || (value.size() != 3 && value.size() != 5))
         return std::nullopt;
     UserMaximumReview review;
     if (!detail::read(value, "payer", review.payer, detail::isAccountText) ||
         !detail::read(value, "max_fee", review.max_fee, isUserMaximumFee) ||
         !detail::read(value, "fee_state_height", review.fee_state_height, isU64Decimal))
+        return std::nullopt;
+    if (value.size() == 5 &&
+        (!detail::read(value, "quote_nonce", review.quote_nonce, isU128Decimal)
+         || !detail::read(value, "quote_zone", review.quote_zone, detail::isAccountText)))
         return std::nullopt;
     return review;
 }

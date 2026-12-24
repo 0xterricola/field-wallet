@@ -412,7 +412,7 @@ LOGOS_TEST(module_routes_foreign_sends_through_the_reviewed_path)
 
     // Review and execution recheck the foreign recipient is not owned and,
     // for foreign deshielding, still admitted.
-    const auto review = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const auto review = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     LOGOS_ASSERT_TRUE(review.find("field::isWalletDeshieldingRoute(*request)") != std::string::npos);
     LOGOS_ASSERT_TRUE(review.find("foreign_shielding\n            ? !destination") != std::string::npos);
     const auto exec = functionBody("std::string FieldWalletModule::approval_execute_transaction_impl(");

@@ -3249,6 +3249,16 @@ bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
 void FieldWalletBackend::reviewWalletSend(
     qulonglong requestId)
 {
+    reviewWalletSendWithBuffer(requestId, 10);
+}
+
+void FieldWalletBackend::reviewWalletSendWithBuffer(qulonglong requestId, quint32 percent)
+{
+    reviewShieldingAtMaximum(requestId, percent, {});
+}
+
+void FieldWalletBackend::reviewShieldingAtMaximum(qulonglong requestId, quint32 percent, QString maximum)
+{
     if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
         return;
 
@@ -3285,9 +3295,9 @@ void FieldWalletBackend::reviewWalletSend(
 
     m_logos
         ->field_wallet
-        .wallet_review_transferAsyncResult(
-            requestId,
-            [this, generation, requestId, key, prepared](
+        .wallet_review_transfer_with_bufferAsyncResult(
+            requestId, percent, maximum,
+            [this, generation, requestId, key, prepared, percent, maximum](
                 logos::AsyncResult<QString> outcome) {
                 QJsonObject result;
                 const bool answered = outcome.ok() &&
@@ -3361,6 +3371,14 @@ void FieldWalletBackend::reviewWalletSend(
                 // core marks as not a maximum; every other route a public cap.
                 const bool privateFee = isPrivateSenderRoute(
                     prepared.value(QStringLiteral("kind")).toString());
+                if (!privateFee && (review.value(QStringLiteral("bufferPercent")).toString() != QString::number(percent)
+                        || !isCanonicalDecimal(review.value(QStringLiteral("reserveAtHead")), 39)
+                        || !isCanonicalDecimal(review.value(QStringLiteral("gasLimit")), 20)
+                        || (!maximum.isEmpty() && review.value(QStringLiteral("maxCharge")).toString() != maximum))) {
+                    markReviewUnresolved(requestId, key, prepared,
+                        QStringLiteral("fee_review_response_malformed"));
+                    return;
+                }
                 const QJsonValue isMaximum = review.value(QStringLiteral("chargeIsMaximum"));
                 if (!id.isDouble() ||
                     kind != (privateFee ? QStringLiteral("private") : QStringLiteral("public")) ||
@@ -3381,6 +3399,16 @@ void FieldWalletBackend::reviewWalletSend(
                 shown.insert(QStringLiteral("tip"), review.value(QStringLiteral("tip")));
                 shown.insert(QStringLiteral("feeAtHead"), review.value(QStringLiteral("feeAtHead")));
                 shown.insert(QStringLiteral("payer"), payer);
+                if (!privateFee) {
+                    shown.insert(QStringLiteral("bufferPercent"), review.value(QStringLiteral("bufferPercent")));
+                    shown.insert(QStringLiteral("reserveAtHead"), review.value(QStringLiteral("reserveAtHead")));
+                    shown.insert(QStringLiteral("gasLimit"), review.value(QStringLiteral("gasLimit")));
+                    const auto next = review.value(QStringLiteral("nextReserveCeiling"));
+                    if (isCanonicalDecimal(next, 39))
+                        shown.insert(QStringLiteral("nextReserveCeiling"), next);
+                    else
+                        shown.insert(QStringLiteral("nextReserveCeilingUnavailable"), true);
+                }
                 shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
                 shown.insert(QStringLiteral("chargeIsMaximum"), !privateFee);
                 shown.insert(QStringLiteral("equivalentUnresolved"),
@@ -3412,7 +3440,12 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
         return;
     }
 
-    if (!isCanonicalDecimal(QJsonValue(maxFee), 39) || maxFee == QStringLiteral("0")) {
+    const bool modeled = maxFee.startsWith(QStringLiteral("buffer:"));
+    const QString buffer = modeled ? maxFee.mid(7) : QString();
+    bool bufferOk = false;
+    const quint32 percent = buffer.toUInt(&bufferOk);
+    if (modeled ? (!bufferOk || buffer != QString::number(percent))
+                : (!isCanonicalDecimal(QJsonValue(maxFee), 39) || maxFee == QStringLiteral("0"))) {
         setSendReviewError(QStringLiteral("review: fee_maximum_invalid"));
         return;
     }
@@ -3431,7 +3464,7 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
         .wallet_review_transfer_unsignedAsyncResult(
             requestId,
             maxFee,
-            [this, generation, requestId, maxFee](logos::AsyncResult<QString> outcome) {
+            [this, generation, requestId, maxFee, modeled, buffer](logos::AsyncResult<QString> outcome) {
                 if (generation != m_sendContextGeneration)
                     return;
                 setSendReviewBusy(false);
@@ -3456,13 +3489,19 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
                 const QJsonObject review =
                     result.value(QStringLiteral("feeReview")).toObject();
                 const QString payer = review.value(QStringLiteral("payer")).toString();
-                if (review.value(QStringLiteral("kind")).toString() != QStringLiteral("public") ||
-                    review.value(QStringLiteral("maxCharge")).toString() != maxFee ||
+                const QString cap = review.value(QStringLiteral("maxCharge")).toString();
+                const bool validTerms = review.value(QStringLiteral("limitChosenBy")).toString() ==
+                        (modeled ? QStringLiteral("network_buffer") : QStringLiteral("network_exact"))
+                    && (modeled ? review.value(QStringLiteral("bufferPercent")).toString() == buffer : cap == maxFee)
+                    && review.value(QStringLiteral("estimateUnavailable")) == QJsonValue(false)
+                    && isCanonicalDecimal(QJsonValue(cap), 39) && cap != QStringLiteral("0")
+                    && isCanonicalDecimal(review.value(QStringLiteral("reserveAtHead")), 39)
+                    && isCanonicalDecimal(review.value(QStringLiteral("nextReserveCeiling")), 39)
+                    && isCanonicalDecimal(review.value(QStringLiteral("quoteNonce")), 39)
+                    && !review.value(QStringLiteral("quoteZone")).toString().isEmpty()
+                    && review.value(QStringLiteral("feeAtHead")) == review.value(QStringLiteral("reserveAtHead"));
+                if (!validTerms || review.value(QStringLiteral("kind")).toString() != QStringLiteral("public") ||
                     review.value(QStringLiteral("tip")).toString() != QStringLiteral("0") ||
-                    review.value(QStringLiteral("limitChosenBy")).toString() !=
-                        QStringLiteral("user") ||
-                    review.value(QStringLiteral("estimateUnavailable")).toString().isEmpty() ||
-                    review.contains(QStringLiteral("feeAtHead")) ||
                     payer.isEmpty() || payer.size() > 64) {
                     setSendReviewError(QStringLiteral("review: fee_review_response_malformed"));
                     return;
@@ -3471,11 +3510,17 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
                 QJsonObject shown;
                 shown.insert(QStringLiteral("requestId"), QString::number(requestId));
                 shown.insert(QStringLiteral("kind"), QStringLiteral("public"));
-                shown.insert(QStringLiteral("maxCharge"), maxFee);
+                shown.insert(QStringLiteral("maxCharge"), cap);
                 shown.insert(QStringLiteral("tip"), QStringLiteral("0"));
                 shown.insert(QStringLiteral("payer"), payer);
-                shown.insert(QStringLiteral("estimateUnavailable"), true);
-                shown.insert(QStringLiteral("limitChosenBy"), QStringLiteral("user"));
+                shown.insert(QStringLiteral("estimateUnavailable"), false);
+                shown.insert(QStringLiteral("limitChosenBy"), review.value(QStringLiteral("limitChosenBy")));
+                {
+                    for (const QString& name : {QStringLiteral("bufferPercent"), QStringLiteral("reserveAtHead"),
+                                               QStringLiteral("nextReserveCeiling"), QStringLiteral("feeAtHead"),
+                                               QStringLiteral("quoteNonce"), QStringLiteral("quoteZone")})
+                        shown.insert(name, review.value(name));
+                }
                 shown.insert(QStringLiteral("height"),
                     review.value(QStringLiteral("height")).toString());
                 shown.insert(QStringLiteral("equivalentUnresolved"),
@@ -3836,7 +3881,8 @@ void FieldWalletBackend::executeWalletSend(
     // maximum the user approved.
     const QString approvedMaximum = review.value(QStringLiteral("maxCharge")).toString();
     if (!isDryRunReviewedRoute(route) &&
-        (review.value(QStringLiteral("estimateUnavailable")) != QJsonValue(true) ||
+        ((review.value(QStringLiteral("limitChosenBy")).toString() != QStringLiteral("network_buffer") &&
+          review.value(QStringLiteral("limitChosenBy")).toString() != QStringLiteral("network_exact")) ||
          !isCanonicalDecimal(QJsonValue(approvedMaximum), 39) ||
          approvedMaximum == QStringLiteral("0"))) {
         refuse(QStringLiteral("fee_review_required"));

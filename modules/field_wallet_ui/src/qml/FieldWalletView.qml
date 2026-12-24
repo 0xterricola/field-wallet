@@ -1753,21 +1753,33 @@ Rectangle {
         }
         lines.push("Estimated network fee · " + formatBaseUnits(review.feeAtHead)
             + " (includes the tip; at the fee state of block " + (review.height || "unknown") + ")")
-        lines.push("Tip · " + formatBaseUnits(review.tip)
-            + (stripLeadingZeros(review.tip || "0") === "0" ? " (none)" : " (paid to the block producer)"))
+        if ((review.limitChosenBy === "network_buffer" || review.limitChosenBy === "network_exact")
+                && stripLeadingZeros(review.tip || "0") === "0")
+            lines.push("Tip · none")
+        else
+            lines.push("Tip · " + formatBaseUnits(review.tip)
+                + (stripLeadingZeros(review.tip || "0") === "0" ? " (none)" : " (paid to the block producer)"))
         if (isPrivate) {
             var refund = subtractDecimal(review.maxCharge, review.feeAtHead)
-            lines.push("Temporary reserve · " + formatBaseUnits(review.maxCharge)
-                + " (not a maximum fee: LEZ prices the reserve again when it submits,"
-                + " so the fee charged can differ from this review)")
+            lines.push("Reviewed reserve · " + formatBaseUnits(review.maxCharge)
+                + " (nothing held during review; not a maximum: LEZ reprices it at submission,"
+                + " so the fee charged may be higher than this review)")
             if (refund.length)
                 lines.push("Potential refund · about " + formatBaseUnits(refund)
-                    + ", returned privately to your account")
+                    + " at the current quote; refunds are not guaranteed")
             lines.push("Total estimated debit · " + formatBaseUnits(addDecimal(amount, review.feeAtHead)))
             lines.push("Amount plus reserve · " + formatBaseUnits(addDecimal(amount, review.maxCharge))
                 + " (what your private balance must cover)")
             lines.push("Maximum debit · not enforceable for private fees")
         } else {
+            if (isDecimalString(review.nextReserveCeiling || ""))
+                lines.push(compareDecimal(review.maxCharge, review.nextReserveCeiling) >= 0
+                    ? "Maximum covers the next-block fee ceiling"
+                    : "Maximum may not cover the next-block fee ceiling")
+            else if (review.nextReserveCeilingUnavailable === true)
+                lines.push("Next-block fee coverage · Not available")
+            if (isDecimalString(review.bufferPercent || ""))
+                lines.push("Fee buffer · " + review.bufferPercent + "% above the network reserve")
             lines.push("Enforceable maximum fee · " + formatBaseUnits(review.maxCharge)
                 + " (LEZ never charges more)")
             if (isDecimalString(review.reserveAtHead || "")) {
@@ -1781,10 +1793,12 @@ Rectangle {
         }
         lines.push("Available balance · " + formatBaseUnits(balance))
         lines.push(isPrivate
-            ? "A final simulation runs before sending, but it does not guarantee the fee"
+            ? "If the reserve changes before submission, nothing is sent and you review again. This does not guarantee the fee"
               + " charged. Any difference from this review is reported after submission."
-            : "A final simulation runs before sending. If the fee terms would exceed or"
-              + " differ from this review, nothing is sent and you review again.")
+            : review.limitChosenBy === "network_buffer" || review.limitChosenBy === "network_exact"
+              ? "Field checks the network fee again before sending. If the fee would exceed the maximum, nothing is sent and you review again."
+              : "A final simulation runs before sending. If the fee terms would exceed or"
+                + " differ from this review, nothing is sent and you review again.")
         return lines.join("\n")
     }
 
@@ -2022,6 +2036,10 @@ Rectangle {
         case "approved_maximum_required":
         case "approved_maximum_mismatch":
             text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
+        case "public_fee_quote_unavailable":
+            text = "Field could not verify this fee without signing. Both public accounts must be present on the verified network. Nothing was sent."; break
+        case "fee_buffer_invalid":
+            text = "The selected fee buffer cannot be represented. Enter a different percentage and check the fee again."; break
         case "fee_state_unavailable":
             text = "The network fee state could not be read. Nothing was signed or sent. Try reviewing again later."; break
         case "balance_unavailable":
@@ -8303,8 +8321,8 @@ Rectangle {
         function armAutomaticReview(resumeId) {
             // Public Send waits for the maximum fee the user approves; the
             // review is then requested explicitly (main's unsigned review).
-            if (expectedTransferKind === "public_native_transfer" && !maximumFeeValue.length)
-                return
+            if (expectedTransferKind === "public_native_transfer")
+                return  // Public Send Check fee is always explicit.
             autoReviewPreviousPrepared = root.backend.sendPreparedJson || ""
             autoReviewResumeId = resumeId
             autoReviewStorage = root.backend.storagePath
@@ -8319,7 +8337,9 @@ Rectangle {
             && preparedTransaction !== null && !preparing
             && (!preparedTransaction.destinationInitialKey || root.externalFirstCreditAvailable)
             && tipBaseUnits.length > 0 && !reviewBlocked
-            && (!publicUnsignedRoute || maximumFeeValue.length > 0)
+            && (!shieldFeeRoute || shieldingBufferValue.length > 0)
+            && (!publicUnsignedRoute || (sendMaxFee.text.trim().length
+                ? maximumFeeValue.length > 0 : shieldingBufferValue.length > 0))
             && !reviewIndeterminateCode.length && !feeReviewBusy
             && !executePending && !executeFinished && !root.backend.sendExecuteBusy
             && root.walletState === "open"
@@ -8341,7 +8361,10 @@ Rectangle {
             if (executeOutcome && executeOutcome.state === "refused")
                 executeAttempt = ""
             if (publicUnsignedRoute)
-                root.backend.reviewWalletSendWithMaximum(id, maximumFeeValue)
+                root.backend.reviewWalletSendWithMaximum(id, maximumFeeValue.length
+                    ? maximumFeeValue : "buffer:" + shieldingBufferValue)
+            else if (shieldFeeRoute)
+                root.backend.reviewWalletSendWithBuffer(id, Number(shieldingBufferValue))
             else
                 root.backend.reviewWalletSendWithTip(id, tipBaseUnits)
         }
@@ -8464,9 +8487,16 @@ Rectangle {
                     return null
                 // Public Send: only the unsigned review at exactly the
                 // maximum entered; a signing preview is never accepted.
-                if (publicUnsignedRoute
-                        && (review.limitChosenBy !== "user" || review.estimateUnavailable !== true
-                            || review.maxCharge !== maximumFeeValue))
+                if (publicUnsignedRoute) {
+                    if (maximumFeeValue.length) {
+                        if (review.limitChosenBy !== "network_exact" || review.estimateUnavailable !== false
+                                || review.maxCharge !== maximumFeeValue)
+                            return null
+                    } else if (sendMaxFee.text.trim().length || review.limitChosenBy !== "network_buffer"
+                               || review.estimateUnavailable !== false || review.bufferPercent !== shieldingBufferValue)
+                        return null
+                }
+                if (shieldFeeRoute && review.bufferPercent !== shieldingBufferValue)
                     return null
                 return review
             } catch (error) {
@@ -8488,6 +8518,16 @@ Rectangle {
         // invalid). Part of the reviewed fee: a different tip needs a new
         // review before confirmation.
         readonly property string tipBaseUnits: "0"
+
+        readonly property bool shieldFeeRoute: !!preparedTransaction &&
+            (preparedTransaction.kind === "public_to_owned_private_native_transfer" ||
+             preparedTransaction.kind === "public_to_foreign_private_native_transfer")
+        readonly property string shieldingBufferValue: {
+            const value = shieldingBuffer.text.trim()
+            if (!/^(0|[1-9][0-9]*)$/.test(value) || Number(value) > 4294967295)
+                return ""
+            return value
+        }
 
         // Public Send (main): reviewed without signing at the user's maximum.
         readonly property bool publicUnsignedRoute:
@@ -8869,6 +8909,7 @@ Rectangle {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            shieldingBuffer.text = "10"
             sendTip.text = ""
             sendMaxFee.text = ""
             sendInitialKey.text = ""
@@ -9664,7 +9705,7 @@ Rectangle {
                             objectName: "sendMaxFeeField"
                             Layout.fillWidth: true
                             visible: sendDialog.publicUnsignedRoute
-                            placeholderText: "Maximum fee you approve (" + root.tokenSymbol + ")"
+                            placeholderText: "Optional exact maximum fee (" + root.tokenSymbol + ")"
                             enabled: !sendDialog.feeReviewBusy && !sendDialog.preparing
                                 && !sendDialog.executePending && !sendDialog.executeFinished
                                 && !sendDialog.reviewBlocked
@@ -9682,11 +9723,39 @@ Rectangle {
                         Text {
                             objectName: "sendMaxFeeNotice"
                             Layout.fillWidth: true
-                            visible: sendMaxFee.visible
-                            text: "Network fee estimate unavailable. LEZ can only estimate this fee by signing the transaction, so nothing is signed until you confirm. "
-                                + "The fee charged can never exceed the maximum you approve; if the network needs more, nothing is sent."
+                            visible: sendMaxFee.visible && sendMaxFee.text.trim().length > 0
+                            text: "Field must verify the network fee without signing. The exact maximum must cover the verified reserve; if it does not, nothing is sent."
                                 + (sendDialog.maximumFeeValue.length
                                     ? " = " + root.groupDigits(sendDialog.maximumFeeValue) + " base units." : "")
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+
+                        TextField {
+                            id: shieldingBuffer
+                            objectName: "sendShieldingFeeBuffer"
+                            Layout.fillWidth: true
+                            visible: sendDialog.shieldFeeRoute || (sendDialog.publicUnsignedRoute && !sendMaxFee.text.trim().length)
+                            enabled: !sendDialog.feeReviewBusy && !sendDialog.executePending
+                                && !sendDialog.executeFinished && !sendDialog.reviewBlocked
+                            text: "10"
+                            placeholderText: "Fee buffer (%)"
+                            selectByMouse: true
+                            color: root.primary
+                            placeholderTextColor: root.secondary
+                            background: Rectangle {
+                                color: fieldTheme.inset
+                                radius: 9
+                                border.color: shieldingBuffer.activeFocus ? fieldTheme.accentBorder : root.line
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: shieldingBuffer.visible
+                            text: "Fee buffer (%) above the network reserve. Use 0, 10, 25, or enter another whole percentage. "
+                                + "A 10% buffer may not cover the full next-block increase."
                             color: root.secondary
                             font.pixelSize: 11
                             wrapMode: Text.Wrap
@@ -9737,7 +9806,7 @@ Rectangle {
                         visible: sendDialog.canReviewFee && !sendDialog.autoReviewPending
                             && (!sendDialog.feeReview || sendDialog.tipChangedSinceReview
                                 || sendDialog.autoReviewTimedOut || !!sendDialog.reviewRefusalText.length)
-                        text: sendDialog.feeEverReviewed ? "Review fee again" : "Review fee"
+                        text: sendDialog.feeEverReviewed ? "Check fee again" : "Check fee"
                         enabled: visible && sendDialog.canReviewFee
                         visualRole: "primary"
                         onClicked: sendDialog.requestFeeReview()

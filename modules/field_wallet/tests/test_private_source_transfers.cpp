@@ -218,9 +218,9 @@ LOGOS_TEST(private_final_check_has_no_field_ceiling_but_binds_the_review)
     LOGOS_ASSERT_EQ(check(large, large, "900000001000"), std::string());
 
     LOGOS_ASSERT_EQ(check(reviewed, privateReview("5000", "101"), "6000"), std::string());
-    LOGOS_ASSERT_EQ(check(reviewed, privateReview("4500", "101"), "6000"), std::string());
-    // The final dry run may not reserve more than the user approved.
-    LOGOS_ASSERT_EQ(check(reviewed, privateReview("5001", "101"), "9000"), std::string("fee_exceeds_review"));
+    LOGOS_ASSERT_EQ(check(reviewed, privateReview("4500", "101"), "6000"), std::string("fee_review_changed"));
+    // The final dry run must match the reserve in either direction.
+    LOGOS_ASSERT_EQ(check(reviewed, privateReview("5001", "101"), "9000"), std::string("fee_review_changed"));
     // A fee state older than the review's cannot confirm it.
     LOGOS_ASSERT_EQ(check(reviewed, privateReview("5000", "99"), "9000"), std::string("fee_state_regressed"));
     // Amount + final reserve must fit the private balance.
@@ -253,7 +253,7 @@ LOGOS_TEST(private_reserve_is_pinned_as_headroom_never_as_a_maximum)
     LOGOS_ASSERT_FALSE(params.contains("max_fee"));
     LOGOS_ASSERT_EQ(params["tip"].get<std::string>(), std::string("0"));
     // The review shown to the user marks a private reserve as not a maximum.
-    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     LOGOS_ASSERT_TRUE(review.find(
         "shown[\"chargeIsMaximum\"] = review.fee.kind == field::FeeKind::Public;") != std::string::npos);
 }
@@ -291,7 +291,7 @@ LOGOS_TEST(private_routes_are_rechecked_before_the_barrier_and_the_submission)
 
     // The review runs the same prerequisites before its barrier, and pays the
     // fee from the private sender.
-    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     const auto r_state = review.find("if (private_transfer && !privateTransferStateCurrent(*request))");
     const auto r_sync = review.find("if (private_transfer && !privateStateSynced())");
     const auto r_admit = review.find("if (deshielding && !deshieldingRecipientAdmitted(*request))");
@@ -314,7 +314,7 @@ LOGOS_TEST(public_send_keeps_its_unsigned_review_and_approved_maximum)
 {
     // Main's Public Send stays reviewed without signing: never dry run in
     // wallet_review_transfer, executed only at the approved maximum.
-    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const std::string review = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     LOGOS_ASSERT_TRUE(review.find("\"public_review_requires_user_maximum\"") != std::string::npos);
     const auto r = privateRequest();
     const std::string approved = "5000";
