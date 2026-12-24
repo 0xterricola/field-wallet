@@ -16,11 +16,11 @@
     "program": "6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP",
     "programHex": "58b9a5faab50416a4b0bdb78b5861d2c62dcb604c49249dc5f7792f76f5bf5e0",
     "entryKind": "deployer",
-    "revision": 1,
+    "revision": 2,
     "bornWithDeploy": true,
     "frozen": false,
     "freshness": "fresh",
-    "authorLabel": "0xterricola",
+    "authorLabel": "lns:terricola",
     "authorLabelProven": false,
     "registeredAtMs": 1798066655964,
     "thirdPartyEntries": 0,
@@ -55,7 +55,8 @@
       "lock_sha256": "7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575",
       "docker_env": [],
       "build_hash": "00c70439fba723eb2b32b9fe585bd687049d4740f15f99b9067f76b23fb0fe68"
-    }
+    },
+    "updatedAtMs": 1798089395967
   },
   "deployment": {
     "what": "DeployAndRegister",
@@ -79,11 +80,11 @@
       },
       "note": "lezreg 0.2.1 output kept by the deployer, outside the repository (testimonial-v2-resume.ePmMYk). Account addresses of the payer, author and signers are omitted here."
     },
-    "registryReadback": "registry.json: lezreg 0.2.1 `show` read the deployer entry back from the testnet registry as fresh (claimed image == live header image), revision 1, no third-party entries.",
+    "registryReadback": "registry.json: lezreg 0.2.1 `show` read the deployer entry back from the testnet registry as fresh (claimed image == live header image), revision 1, no third-party entries. Revision 2 label update confirmed in block 28338: fresh, immutable image, source and IDL unchanged.",
     "idlCompatibility": "verified offline: programs/testimonial-v2/idl.json canonicalizes (RFC 8785) to exactly 808 bytes with the registered sha256; lezreg 0.2.1 idl encode/decode and Field's decoder agree on the publish message (scripts/release/tests/test_testimonial_provenance.py, modules/field_wallet/tests/test_program_idl_review.cpp).",
     "idlRetrieval": {
       "git": "ok: independently retrieved with lezreg 0.2.1 from the pinned Git commit; canonical 808 bytes and registered SHA-256 matched",
-      "storage": "not verified: lezreg idl get --no-git refused because no Storage API was reachable on the Mac; the existing Valcraft SSH route was unavailable. Git fallback is not direct Storage retrieval."
+      "storage": "verified: direct CID download through the existing publisher Storage module, 808 bytes and registered SHA-256 matched; no Git fallback. Independent remote-peer retrieval was not tested."
     },
     "imageId": "independently computed from the checksummed original deployable .bin with lezreg image-id (MATCH); canonical rebuild separately matched the registered and live image ID",
     "canonicalReproduction": {
@@ -119,6 +120,28 @@
         "rebuiltUserElfSha256": "5875b985633c62ee8b9eb3fbeb51459e6e02323fece818c5929a7fd38813245a",
         "recordedSourceFileHashesMatch": true
       }
+    },
+    "storageRetrieval": {
+      "date": "2026-12-23",
+      "tool": "Logos Storage module 3.2.0 downloadToUrl",
+      "cid": "zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu",
+      "sha256": "5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb",
+      "size": 808,
+      "gitFallback": false,
+      "publisherStorageNode": true,
+      "independentRemotePeer": false
     }
+  },
+  "publisherLabelUpdate": {
+    "revision": 2,
+    "label": "lns:terricola",
+    "tx": "0eba43a9b71a35cd23bf75ab6b70246802522cc016a6f30a8ead01d4fe74f530",
+    "block": 28338,
+    "fee": "777840",
+    "feeReserve": "1322451",
+    "freshReadback": true,
+    "imageSourceAndIdlUnchanged": true,
+    "authorMatchesRegisteredLnsOwner": true,
+    "authorLabelProven": false
   }
 }

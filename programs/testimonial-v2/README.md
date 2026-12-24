@@ -11,7 +11,7 @@ in the same transaction (`DeployAndRegister`, tx `c3d169f6…e5f4`, block 28064)
 - program `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, image
   `31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5`;
 - registry `6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP`: deployer entry `field_testimonial`
-  2.0.0, revision 1, fresh;
+  2.0.0, revision 2, fresh, publisher label `lns:terricola`;
 - IDL CID `zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu`, sha256
   `5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb`, 808 bytes (the canonical
   form of `idl.json`);
@@ -22,9 +22,9 @@ the evidence as it stands:
 
 | Evidence | Status |
 |---|---|
-| Registry readback (lezreg 0.2.1 `show`) | Fresh deployer entry, revision 1, no third-party entries |
+| Registry readback (lezreg 0.2.1 `show`) | Fresh deployer entry, revision 2, no third-party entries |
 | IDL via the registry's Git fallback | OK: resolved from the pinned commit, hash matched |
-| IDL via direct Logos Storage retrieval | Not verified: no reachable Storage API; the independently verified Git fallback is not direct retrieval |
+| IDL via direct Logos Storage retrieval | Verified: direct CID download from the publisher Storage node, matching 808 bytes and SHA-256; independent remote-peer retrieval not tested |
 | IDL compatibility | Verified offline: canonical bytes and hash; lezreg codec, the app encoder and this guest agree (`check-registry-codec.py`) |
 | Recorded local build vs deployed image | Equal (`BUILD_RECEIPT.json`); the build used a locally extended builder image |
 | Canonical reproduction on the official builder | **Match** (2026-12-23; rebuilt, registered and live image IDs identical; rebuilt user ELF hash equals the original) |
@@ -43,7 +43,7 @@ home folder and no wallet:
     # The pinned builder is amd64-only; on Apple Silicon use a compatible Docker VM.
     export DOCKER_DEFAULT_PLATFORM=linux/amd64
     P=6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23
-    lezreg --json show "$P" --network testnet              # readback: fresh, revision 1
+    lezreg --json show "$P" --network testnet              # readback: fresh, revision 2
     # Point LEZREG_STORAGE_API at an existing reachable Logos Storage node.
     lezreg --json idl get "$P" --network testnet --no-git -o idl.from-storage.json
     lezreg --json verify "$P" --network testnet             # canonical rebuild (Docker, buildx)

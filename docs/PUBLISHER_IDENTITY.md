@@ -17,11 +17,11 @@ Testimonial V2 is already deployed and registered at
 `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`. Its program image is
 `31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5`.
 Its registered source remains commit `55c1042514e3f89b76aebdd8a760368fd24259d3`.
-Do not redeploy, alter the registered source, or change its image or IDL to update
-publisher identity. If a program display-label update is desired, first resolve
-the name and inspect the existing entry with the pinned lezreg 0.2.1. Review a
-label-only `lezreg --network testnet update <program> --label lns:terricola --dry-run`
-with the existing author wallet before separately authorizing any write. A
+On 2026-12-23, the existing entry was updated to revision 2 with label
+`lns:terricola` in block 28338. The immutable image, registered source and IDL
+were unchanged. The label remains unproven by the registry itself; the LNS
+owner was independently matched to the program author. Do not redeploy or
+repeat the update. A
 registry label is still a claim unless independently bound to the proven author;
 the live IDL, locally reproduced image and publisher verification are different
 checks. No new source verification is implied by identity registration.

@@ -70,7 +70,7 @@ class TestimonialV2ProvenanceTests(unittest.TestCase):
         self.assertEqual(reg["programHex"], b58hex(reg["program"]))
         self.assertEqual(r["program"]["imageId"], b["imageId"])
         self.assertTrue(r["program"]["immutable"])
-        self.assertEqual((reg["entryKind"], reg["revision"], reg["freshness"]), ("deployer", 1, "fresh"))
+        self.assertEqual((reg["entryKind"], reg["revision"], reg["freshness"]), ("deployer", 2, "fresh"))
         self.assertEqual(reg["source"], {"repo": "https://github.com/0xterricola/field-wallet",
             "commit": "55c1042514e3f89b76aebdd8a760368fd24259d3", "dockerRoot": "programs/testimonial-v2",
             "archive": None})
@@ -80,7 +80,7 @@ class TestimonialV2ProvenanceTests(unittest.TestCase):
         self.assertEqual(r["deployment"]["tx"],
                          "c3d169f6797f11c6abec5710da259340fb73a47260d904dad59e40f47b83e5f4")
         self.assertEqual(r["deployment"]["block"], 28064)
-        # Saved evidence is an independent canonical rebuild match; Storage remains unverified.
+        # Saved evidence includes a canonical rebuild at revision 1 and direct Storage retrieval.
         ev = r["evidence"]
         repro = ev["canonicalReproduction"]
         self.assertEqual(repro["status"], "reproduced")
@@ -90,7 +90,10 @@ class TestimonialV2ProvenanceTests(unittest.TestCase):
         self.assertEqual(sha(canonical_bytes), evidence["sha256"])
         canonical = json.loads(canonical_bytes)
         self.assertEqual(canonical["verdict"], "Match")
-        self.assertEqual(canonical["revision"], reg["revision"])
+        self.assertEqual(canonical["revision"], 1)
+        self.assertEqual(reg["authorLabel"], "lns:terricola")
+        self.assertFalse(reg["authorLabelProven"])
+        self.assertTrue(r["publisherLabelUpdate"]["imageSourceAndIdlUnchanged"])
         self.assertTrue(canonical["network_denied"])
         self.assertFalse(canonical["offline"])
         for key in ("claimed", "live", "rebuilt"):
@@ -98,7 +101,11 @@ class TestimonialV2ProvenanceTests(unittest.TestCase):
         self.assertEqual(evidence["rebuiltUserElfSha256"],
                          b["artifacts"]["field_testimonial_v2.user.elf"]["sha256"])
         self.assertTrue(evidence["recordedSourceFileHashesMatch"])
-        self.assertTrue(ev["idlRetrieval"]["storage"].startswith("not verified"))
+        self.assertTrue(ev["idlRetrieval"]["storage"].startswith("verified:"))
+        storage = ev["storageRetrieval"]
+        self.assertEqual((storage["cid"], storage["sha256"], storage["size"]),
+                         (reg["idl"]["cid"], reg["idl"]["sha256"], 808))
+        self.assertFalse(storage["gitFallback"])
         self.assertEqual(reg["idl"]["retrievedFrom"], "git")
         # No account addresses of the deployer in the repository.
         self.assertNotIn("CWTKd6J6w6ktmKAqFrcmPWqJgDtkt99f3gKnN4pfPsRt",

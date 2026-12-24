@@ -8,7 +8,7 @@ LEZ `3478211`).
 | | |
 |---|---|
 | Program | `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, immutable, image `31d20c27…d6c5` |
-| Registry entry | `6yM4pBfz…CiCP`, `field_testimonial` 2.0.0, deployer entry, revision 1, fresh |
+| Registry entry | `6yM4pBfz…CiCP`, `field_testimonial` 2.0.0, deployer entry, revision 2, fresh, `lns:terricola` |
 | IDL | SPEL v2, 808 bytes, sha256 `5900a0d8…71eb`, CID `zDvZRwzm…zhtLu` |
 | Receipt | [programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json](../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json) |
 
