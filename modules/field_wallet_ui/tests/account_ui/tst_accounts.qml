@@ -183,6 +183,9 @@ Item {
         }
         property bool backgroundSyncInFlight: false
         property bool remoteActivityBusy: false
+        property string remoteActivityJson: ""
+        property string remoteActivityError: ""
+        property string remoteActivitySyncStatus: ""
         property bool executionStatusPending: false
         property bool foregroundActive: false
         function setForegroundActive(value) { foregroundActive = value }
@@ -507,6 +510,39 @@ Item {
             return panel
         }
 
+        function test_connectionReviewShowsEligibleAccountCardsWithoutPrivateAddress() {
+            var original = fakeBackend.accountsJson
+            var pub = "aa".repeat(32), pub2 = "bb".repeat(32), priv = "cc".repeat(32)
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: pub, accountKind: "public", name: "Public account 1"},
+                {accountId: pub2, accountKind: "public", name: "Public account 2"},
+                {accountId: priv, accountKind: "private", name: "Private account"}])
+            var panel = openConnectionTestPanel()
+            try {
+                panel.reviewRequest(panel.requests[0])
+                var rows = findChild(panel, "connectionEligibleAccounts")
+                tryCompare(rows, "count", 2)
+                var one = rows.itemAt(0), two = rows.itemAt(1)
+                verify(one.enabled && two.enabled && !one.chosen && !two.chosen)
+                compare(panel.selectedAccount, "")
+                verify(one.text.indexOf("Public account 1") >= 0)
+                verify(two.text.indexOf("Public account 2") >= 0)
+                verify(one.text.indexOf(priv) < 0 && two.text.indexOf(priv) < 0)
+                verify(findChild(one, "ownedRecipientCard").border.width > 0)
+                two.forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                tryVerify(function() { return two.chosen && !one.chosen })
+                compare(panel.selectedAccount, pub2)
+                compare(fakeBackend.connectionActionCount, 0)
+                verify(!findChild(panel, "connectionChoiceAddress").visible)
+                findChild(panel, "connectionAdvancedToggle").clicked()
+                compare(findChild(panel, "connectionChoiceAddress").text, view.base58FromAccountHex(pub2))
+            } finally {
+                panel.closePanel()
+                fakeBackend.accountsJson = original
+            }
+        }
+
         function test_connectionRequiresExplicitAccountSelection() {
             var panel = openConnectionTestPanel()
             panel.reviewRequest(panel.requests[0])
@@ -525,8 +561,10 @@ Item {
             select.clicked()
 
             verify(panel.selectedAccount !== "")
+            verify(!findChild(panel, "connectionChoiceAddress").visible)
+            findChild(panel, "connectionAdvancedToggle").clicked()
             compare(findChild(panel, "connectionChoiceAddress").text,
-                panel.selectedKind + " · " + view.accountAddress(panel.selectedAccount, panel.selectedKind))
+                view.transactionDisplayAddress(panel.selectedAccount))
             tryCompare(approve, "enabled", true)
 
             var reviewed = panel.reviewedSnapshot
@@ -562,6 +600,8 @@ Item {
             var status = findChild(panel, "connectionAppPublisherStatus")
             tryCompare(status, "visible", true)
             compare(status.textFormat, Text.PlainText)
+            compare(status.text, "Publisher verification: unavailable")
+            findChild(panel, "connectionAdvancedToggle").clicked()
             compare(status.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
             compare(view.safeAppIdentity(forged.requests[0].moduleName),
                 "Copycat\\u000aVerified publisher\\u202e")
@@ -597,8 +637,9 @@ Item {
             compare(findChild(panel, "connectionGrantAccount").text,
                     panel.grantAccountLabel(panel.apps[0].grants[0]))
             compare(findChild(panel, "connectionGrantAddress").text,
-                    view.accountAddress(panel.apps[0].grants[0].accountId,
-                                        panel.apps[0].grants[0].accountKind))
+                    view.base58FromAccountHex(panel.apps[0].grants[0].accountId)
+                        ? view.shortAccount(view.base58FromAccountHex(panel.apps[0].grants[0].accountId))
+                        : "Address unavailable")
 
             panel.reviewDisconnect(panel.apps[0])
             compare(fakeBackend.connectionActionCount, 0)
@@ -1038,8 +1079,22 @@ Item {
                     var scope = findChild(activity, "activityScopeToggle")
                     var activityRefresh = findChild(activity, "activityRefreshButton")
                     var assetsRefresh = findChild(assets, "refreshTrackedAssetsButton")
-                    verify(scope.mapToItem(activity, scope.width, 0).x <= activityRefresh.mapToItem(activity, 0, 0).x)
-                    verify(activityRefresh.mapToItem(activity, activityRefresh.width, 0).x <= activity.width)
+                    var header = findChild(activity, "activityHeader")
+                    var title = findChild(activity, "activityHeaderTitle")
+                    verify(header.height <= (header.stacked ? 75 : 34) + 1)
+                    if (header.stacked) {
+                        verify(scope.mapToItem(activity, 0, 0).y >= title.mapToItem(activity, 0, title.height).y)
+                        verify(Math.abs(scope.mapToItem(activity, 0, 0).x - title.mapToItem(activity, 0, 0).x) < 2)
+                    } else {
+                        var titleRight = title.mapToItem(activity, title.width, 0).x
+                        var scopeLeft = scope.mapToItem(activity, 0, 0).x
+                        verify(scopeLeft >= titleRight && scopeLeft - titleRight <= 10)
+                        verify(scope.mapToItem(activity, scope.width, 0).x <= activityRefresh.mapToItem(activity, 0, 0).x)
+                    }
+                    tryVerify(function() {
+                        var refreshRight = activityRefresh.mapToItem(activity, activityRefresh.width, 0).x
+                        return Math.abs(refreshRight - (activity.width - 16)) < 2
+                    })
                     verify(assetsRefresh.mapToItem(assets, assetsRefresh.width, 0).x <= assets.width)
                     if (i === 0) {
                         verify(actions.mapToItem(view, actions.width, 0).x <
@@ -1261,11 +1316,26 @@ Item {
 
         function test_activitySeparatesNetworkScanFromWalletRequests() {
             var activity = findChild(view, "activityPanel")
-            compare(findChild(view, "recentWalletRequestsTitle").text, "Recent wallet requests")
-            compare(findChild(view, "networkScanTitle").text, "Network scan")
-            var requestsTitle = findChild(view, "recentWalletRequestsTitle")
+            compare(findChild(view, "recentWalletRequestsTitle").text, "Recent activity")
+            var note = findChild(view, "activityRecordedOnlyNote")
             var scanTitle = findChild(view, "networkScanTitle")
-            verify(requestsTitle.mapToItem(view, 0, 0).y < scanTitle.mapToItem(view, 0, 0).y)
+            var toggle = findChild(view, "scanDetailsToggle")
+            fakeBackend.remoteActivityJson = JSON.stringify({discoverySdkAvailable: false, transactions: []})
+            verify(note.visible)
+            compare(note.text, "Showing activity recorded by Field. Full on-chain history is not yet available.")
+            verify(!scanTitle.visible && !toggle.visible)
+            verify(!findChild(view, "remoteActivityList").visible)
+            // No declaration or malformed response is also unsupported.
+            fakeBackend.remoteActivityJson = "not json"
+            verify(note.visible && !scanTitle.visible)
+            // A future Core that explicitly advertises discovery still
+            // exposes the separate scan evidence and existing details.
+            fakeBackend.remoteActivityJson = JSON.stringify({discoverySdkAvailable: true, transactions: [],
+                coverage: {firstBlock: "1", lastBlock: "9", inventoryMatches: true}})
+            verify(!note.visible && scanTitle.visible && toggle.visible)
+            compare(scanTitle.text, "Network scan")
+            var requestsTitle = findChild(view, "recentWalletRequestsTitle")
+            tryVerify(function() { return requestsTitle.mapToItem(view, 0, 0).y < scanTitle.mapToItem(view, 0, 0).y })
             // Routine scan metadata lives in details, closed by default.
             var details = findChild(view, "scanDetails")
             verify(!details.visible)
@@ -1277,6 +1347,11 @@ Item {
             revealInWallet(findChild(view, "scanDetailsToggle"))
             mouseClick(findChild(view, "scanDetailsToggle"))
             tryVerify(function() { return !details.visible })
+            view.privacyMode = true
+            verify(!scanTitle.visible && !toggle.visible && !findChild(view, "remoteActivityList").visible)
+            view.privacyMode = false
+            fakeBackend.remoteActivityJson = ""
+            verify(note.visible && !scanTitle.visible)
             // Sync incomplete stays visible in Activity, not in details.
             fakeBackend.syncIncomplete = true
             tryVerify(function() { return findChild(view, "activitySyncIncompleteText").visible })
@@ -1795,6 +1870,7 @@ Item {
                 fakeBackend.accountBusy = false
                 fakeBackend.backgroundSyncInFlight = false
                 fakeBackend.remoteActivityBusy = false
+                fakeBackend.remoteActivityJson = ""
                 fakeBackend.privateSyncState = ""
             }
         }
@@ -2319,7 +2395,7 @@ Item {
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "41", type: "public_program_proposal", accountKind: "public",
                 accountId: "11".repeat(32), publicProgramId: "22".repeat(32),
-                publicProgramAccountCount: 2, publicProgramInstructionBytes: 2,
+                instructionBytes: 2, effectPreview: {kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2},
                 moduleName: "app_a", moduleInstance: "instance"}])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -2373,7 +2449,7 @@ Item {
             fakeBackend.programVerificationCalls = 0
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId:"51", type:"public_program_proposal", accountKind:"public",accountId:"11".repeat(32),
-                publicProgramId:program, publicProgramAccountCount:2, publicProgramInstructionBytes:2,
+                publicProgramId:program, instructionBytes:2,effectPreview:{kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2},
                 moduleName:"app_a", moduleInstance:"instance"}])
             try {
                 var pending=findChild(view,"pendingProviderApprovalButton")
@@ -2396,8 +2472,11 @@ Item {
                 fakeBackend.approvalProgramVerificationJson = JSON.stringify(result)
                 var publisher = findChild(view, "approvalAppPublisherStatus")
                 tryCompare(publisher, "visible", true)
-                compare(publisher.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
+                compare(publisher.text, "Publisher verification: unavailable")
+                compare(findChild(view, "programInstructionSizeLabel").text, "2 instruction bytes")
                 var raw=findChild(view,"programInstructionPreviewText")
+                verify(!raw.visible)
+                findChild(view,"programAdvancedToggle").clicked()
                 tryCompare(raw,"visible",true)
                 compare(raw.text,"Instruction  2 bytes · not decoded\n0a0b")
                 compare(raw.textFormat,Text.PlainText)
@@ -2421,6 +2500,10 @@ Item {
                 verify(findChild(view,"programDecodedNote").text.indexOf("does not authorize") >= 0)
                 verify(!view.approvalExecutable)
                 // Bound to the fresh entry: another IDL hash, or a stale entry, shows nothing decoded.
+                var wrongBytes=JSON.parse(JSON.stringify(verified)); wrongBytes.effectPreview.instructionHex="0c0d"
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(wrongBytes)
+                tryCompare(fields,"visible",false)
+                tryCompare(raw,"visible",false)
                 var mismatch=JSON.parse(JSON.stringify(verified)); mismatch.effectPreview.idlSha256="bb".repeat(32)
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(mismatch)
                 tryCompare(fields,"visible",false)
@@ -2432,7 +2515,7 @@ Item {
                 notAttached.effectPreview={kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2,adapter:null,
                     decoder:"registry_idl",decodeStatus:"idl_not_attached",idlVerified:false,idlSha256:null,decoded:null}
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(notAttached)
-                tryCompare(findChild(view,"programDecodeStatusText"),"text","Not decoded: the app has not provided the registered IDL")
+                tryCompare(findChild(view,"programDecodeStatusText"),"text","Not decoded: registered IDL not attached. In the app, retry the IDL check for this request, then Check Registry here.")
                 compare(fields.visible,false)
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
                 result.registry.status="stale"; fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
@@ -2749,6 +2832,8 @@ Item {
                 panel.reviewRequest(panel.requests[0])
                 verify(panel.privateAccessRequested())
                 compare(panel.requiredAccountKind(), "private")
+                tryCompare(findChild(panel, "connectionEligibleAccounts"), "count", 1)
+                verify(panel.selectedAccount === "")
                 tryCompare(findChild(panel, "privateAccessDisclosure"), "visible", true)
                 verify(panel.capabilityLabel("account.private.access").indexOf("PRIVATE") >= 0)
                 // Selecting the public account does not allow approval.
@@ -3852,6 +3937,73 @@ Item {
             }
         }
 
+        function test_ownedRecipientCardsAreVisibleSelectableAndScopeBound() {
+            var oldAccounts = fakeBackend.accountsJson
+            var oldId = fakeBackend.accountId
+            var oldKind = fakeBackend.accountKind
+            var source = "aa".repeat(32), first = "bb".repeat(32), second = "cc".repeat(32)
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: source, accountKind: "public", name: "Public account"},
+                {accountId: first, accountKind: "private", name: "Private account 1"},
+                {accountId: second, accountKind: "private", name: "Private account 2"},
+                {accountId: "dd".repeat(32), accountKind: "public", name: "Other public"}])
+            fakeBackend.accountId = source
+            fakeBackend.accountKind = "public"
+            var send = findChild(view, "sendDialog")
+            try {
+                send.accountId = source
+                send.accountKind = "public"
+                send.open()
+                tryCompare(send, "opened", true)
+                send.setRecipientChoice("private", "mine")
+                var picker = findChild(view, "sendOwnedAccountRepeater")
+                tryCompare(picker, "count", 2)
+                var one = picker.itemAt(0), two = picker.itemAt(1)
+                verify(one.enabled && two.enabled)
+                verify(!one.chosen && !two.chosen && !send.recipientValid)
+                compare(one.Accessible.checked, false)
+                var card = findChild(one, "ownedRecipientCard")
+                var radio = findChild(one, "ownedRecipientRadio")
+                var dot = findChild(one, "ownedRecipientRadioDot")
+                verify(card.border.width > 0 && card.color.a > 0)
+                verify(card.color !== Qt.color("#FFFFFF"))
+                verify(radio.visible && radio.border.width > 0 && !dot.visible)
+                verify(one.height >= 40)
+                verify(one.text.indexOf("Private account 1") >= 0)
+                verify(one.text.indexOf(first) < 0)
+                clickSendAction(one)
+                tryVerify(function() { return one.chosen && !two.chosen && dot.visible })
+                compare(one.Accessible.checked, true)
+                compare(dot.color, view.cyan)
+                compare(radio.border.color, view.cyan)
+                compare(send.recipientAccountId, first)
+                compare(findChild(view, "sendOwnedRecipientAddress").text, view.base58FromAccountHex(first))
+                two.forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                tryVerify(function() { return two.chosen && !one.chosen })
+                compare(send.recipientAccountId, second)
+                fakeBackend.accountId = "dd".repeat(32)
+                verify(!one.enabled && !two.enabled)
+                compare(card.color, Qt.color("#080F1B"))
+                fakeBackend.accountId = source
+                verify(one.enabled && two.enabled)
+                view.privacyMode = true
+                verify(!one.enabled && !two.enabled)
+                verify(one.text.indexOf(first) < 0)
+                view.privacyMode = false
+                send.setRecipientChoice("public", "mine")
+                tryCompare(picker, "count", 1)
+                verify(!picker.itemAt(0).chosen && !send.recipientValid)
+                compare(picker.itemAt(0).text.indexOf("Other public"), 0)
+            } finally {
+                send.close()
+                view.privacyMode = false
+                fakeBackend.accountsJson = oldAccounts
+                fakeBackend.accountId = oldId
+                fakeBackend.accountKind = oldKind
+            }
+        }
+
         function test_sendAndDraftSourceLabelsUseBoundAccountAndCanonicalAddress() {
             var originalAccounts = fakeBackend.accountsJson
             var oldId = fakeBackend.accountId
@@ -3881,7 +4033,7 @@ Item {
                 send.setRecipientChoice("public", "mine")
                 var picker = findChild(view, "sendOwnedAccountRepeater")
                 tryCompare(picker, "count", 1)
-                mouseClick(picker.itemAt(0))
+                clickSendAction(picker.itemAt(0))
                 compare(send.recipientAccountId, other)
                 compare(findChild(view, "sendOwnedRecipientAddress").text, view.base58FromAccountHex(other))
                 view.privacyMode = true
@@ -5329,6 +5481,59 @@ Item {
             tryVerify(function() { return findChild(item, "cancelPendingButton").visible })
             verify(findChild(item, "resumePendingButton").visible)
         }
+        function test_privatePrepareStaleSyncShowsActionableRefusalWithoutFeeOrSubmission() {
+            var oldAccounts = fakeBackend.accountsJson
+            var oldId = fakeBackend.accountId
+            var oldKind = fakeBackend.accountKind
+            var source = "aa".repeat(32)
+            var recipient = "bb".repeat(32)
+            fakeBackend.accountId = source
+            fakeBackend.accountKind = "private"
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: source, accountKind: "private", name: "Private account"},
+                {accountId: recipient, accountKind: "public", name: "Public account"}])
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletDeshieldingAvailable = true
+            var send = findChild(view, "sendDialog")
+            try {
+                send.accountId = source
+                send.accountKind = "private"
+                send.open()
+                tryCompare(send, "opened", true)
+                send.setRecipientChoice("public", "mine")
+                var picker = findChild(view, "sendOwnedAccountRepeater")
+                tryCompare(picker, "count", 1)
+                clickSendAction(picker.itemAt(0))
+                findChild(view, "sendAmountField").text = "0.00001"
+                var before = fakeBackend.prepareCalls.length
+                var reviews = fakeBackend.reviews
+                var executions = fakeBackend.walletExecutes
+                clickSendAction(findChild(view, "sendPrepareButton"))
+                compare(fakeBackend.prepareCalls.length, before + 1)
+                fakeBackend.sendError = "Private balance needs syncing. Close this review, select Sync, then try again."
+                var error = findChild(view, "sendPreparationError")
+                tryVerify(function() { return error.visible })
+                compare(error.text, fakeBackend.sendError)
+                verify(!send.canConfirm && send.preparedTransaction === null)
+                verify(!findChild(view, "sendConfirmButton").visible)
+                verify(!findChild(view, "sendReviewFeeButton").visible)
+                wait(50)
+                compare(fakeBackend.prepareCalls.length, before + 1)
+                compare(fakeBackend.reviews, reviews)
+                compare(fakeBackend.walletExecutes, executions)
+                clickSendAction(findChild(view, "sendCloseButton"))
+                tryCompare(send, "opened", false)
+            } finally {
+                send.close()
+                fakeBackend.sendError = ""
+                fakeBackend.walletDeshieldingAvailable = false
+                fakeBackend.accountsJson = oldAccounts
+                fakeBackend.accountId = oldId
+                fakeBackend.accountKind = oldKind
+            }
+        }
+
         function test_equivalentTransferRefusalIsExplained() {
             var send = findChild(view, "sendDialog")
             send.accountId = "aaaaaaaaaaaaaaaa"

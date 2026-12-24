@@ -168,7 +168,7 @@ Rectangle {
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
         case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
-            + "Open Field Wallet and choose Requests beside Receive to review it. "
+            + "Open Requests in Field Wallet to review it. "
             + "Official LEZ Core 0.8.1 cannot publish it."
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
@@ -186,12 +186,12 @@ Rectangle {
         if (!appState || stage !== "awaiting_approval" || typeof appState.idlStatus !== "string")
             return ""
         switch (appState.idlStatus) {
-        case "attached": return "Field Wallet holds the program's registered IDL and can decode this request for review."
+        case "attached": return "Registered IDL attached for review."
         case "none": return ""
-        case "registry_not_fresh": return "Field Wallet could not confirm the program in the LEZ Program Registry. It will show the raw bytes."
-        case "program_idl_mismatch": return "Field Wallet did not accept this app's IDL copy. It will show the raw bytes."
+        case "registry_not_fresh": return "IDL not verified yet. Retry the IDL check for this same request."
+        case "program_idl_mismatch": return "IDL does not match the registry. Field shows only raw bytes."
         }
-        return "Field Wallet will show the raw bytes until it can check the registered IDL. Refresh status to try again."
+        return "IDL not verified yet. Retry the IDL check for this same request."
     }
 
     readonly property string errorText: {
@@ -308,7 +308,8 @@ Rectangle {
                 }
                 ActionButton {
                     objectName: "refreshStatusButton"
-                    text: "Refresh status"
+                    text: root.stage === "awaiting_approval" && root.appState && root.appState.idlStatus !== "attached"
+                        ? "Retry IDL check" : "Refresh status"
                     visible: root.appState && root.appState.requestId !== "" &&
                         root.stage !== "idle" && root.stage !== "awaiting_connection"
                     enabled: !!root.backend && !root.busy

@@ -4056,6 +4056,9 @@ std::string FieldWalletModule::provider_attach_program_idl(
 {
     if (auto refused = refuseIfNotOperational("provider_attach_program_idl"))
         return *refused;
+    const auto idlRefusal = [](const char* code) {
+        return diagnosticDump("attach_program_idl", nlohmann::json{{"ok", false}, {"code", code}});
+    };
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("provider_attach_program_idl");
@@ -4063,19 +4066,19 @@ std::string FieldWalletModule::provider_attach_program_idl(
         return syncIncompleteRefusal("provider_attach_program_idl");
     if (!provider_state_.ready() || !transaction_state_.ready() ||
         !wallet_open_ || zone_bound_pending_reopen_)
-        return connectionRefusal("provider_not_ready");
+        return idlRefusal("provider_not_ready");
     const auto caller = logos::currentCaller();
     if (!field::isDappCallerEligible(caller) ||
         field::isTrustedApprovalCaller(caller))
-        return connectionRefusal("caller_not_eligible");
+        return idlRefusal("caller_not_eligible");
     const auto key = field::callerKey(caller);
     if (!key)
-        return connectionRefusal("caller_not_eligible");
+        return idlRefusal("caller_not_eligible");
     if (idl_hex.empty() || idl_hex.size() % 2 != 0 ||
         !field::isProgramIdentityHex(idl_hex, idl_hex.size()))
-        return connectionRefusal("program_idl_invalid");
+        return idlRefusal("program_idl_invalid");
     if (idl_hex.size() > 2 * field::kProgramIdlMaxBytes)
-        return connectionRefusal("program_idl_too_large");
+        return idlRefusal("program_idl_too_large");
     const auto scope = activeWalletScope();
     const auto zone = verified_zone_id_;
     // Only this app's own pending review, still authorized: no IDL is stored
@@ -4087,22 +4090,22 @@ std::string FieldWalletModule::provider_attach_program_idl(
         request->program_zone_id != zone ||
         !field::authorizedGrant(caller, provider_state_.permissions(),
             request->account_id, field::Capability::PublicProgramPropose, scope, zone))
-        return connectionRefusal("request_not_found");
+        return idlRefusal("request_not_found");
     std::string bytes;
     bytes.reserve(idl_hex.size() / 2);
     for (std::size_t i = 0; i < idl_hex.size(); i += 2)
         bytes.push_back(static_cast<char>(std::stoi(idl_hex.substr(i, 2), nullptr, 16)));
     const auto lookup = programRegistryLookup(*request);
     if (std::string_view(lookup.status) != "fresh" || !lookup.entry)
-        return nlohmann::json{{"ok", false}, {"code", "registry_not_fresh"},
-            {"registryStatus", lookup.status}}.dump();
+        return diagnosticDump("attach_program_idl", nlohmann::json{{"ok", false}, {"code", "registry_not_fresh"},
+            {"registryStatus", lookup.status}});
     if (const char* refused = field::registeredIdlRefusal(lookup.entry->idl, bytes))
-        return connectionRefusal(std::string_view(refused) == "idl_too_large"
+        return idlRefusal(std::string_view(refused) == "idl_too_large"
             ? "program_idl_too_large" : "program_idl_mismatch");
     if (!storeProgramIdl(lookup.entry->idl, bytes))
-        return connectionRefusal("program_idl_store_failed");
-    return nlohmann::json{{"ok", true}, {"requestId", request_id},
-        {"idlSha256", lookup.entry->idl.sha256}, {"idlSize", lookup.entry->idl.size}}.dump();
+        return idlRefusal("program_idl_store_failed");
+    return diagnosticDump("attach_program_idl", nlohmann::json{{"ok", true}, {"requestId", request_id},
+        {"idlSha256", lookup.entry->idl.sha256}, {"idlSize", lookup.entry->idl.size}});
 }
 
 // Review the registry claim and exact instruction bytes for any program.
@@ -5623,6 +5626,8 @@ std::string FieldWalletModule::wallet_review_transfer(
 {
     if (auto refused = refuseIfNotOperational("wallet_review_transfer"))
         return *refused;
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("wallet_review_transfer");
     return wallet_review_transfer_with_buffer(request_id, 10, "");
 }
 

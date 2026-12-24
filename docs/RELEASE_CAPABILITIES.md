@@ -129,11 +129,12 @@ boundary still applies.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is labelled as the sequencer's report and is never shown as success. |
-| Account-scoped Activity | Tested | Shows the selected account's own requests, outgoing and known incoming local requests; **Show all accounts** lists the whole wallet. Unknown-outcome and sync warnings stay wallet-wide. No remote incoming history or recipient credit is invented. |
+| Account-scoped Activity | Tested | Shows the selected account's own requests, outgoing and known incoming local requests; **All accounts** lists the whole wallet. Unknown-outcome and sync warnings stay wallet-wide. No remote incoming history or recipient credit is invented. |
 | Transaction hash and explorer link | Tested | **Copy hash** for a reported 64-hex hash; **Copy explorer link** (`https://explorer.testnet.lez.logos.co/transaction/<hash>`, no 0x) only for the verified official testnet zone; other zones get no link. An unverified possible hash is copied only as such. Nothing is opened, fetched or sent; hidden in Privacy Mode. Inclusion is not proof of applied or final execution. |
 | Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
 | Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
-| Execution receipts (success or revert) | Unsupported | Not exposed by the wallet FFI. Requested upstream. |
+| Execution receipts (success or revert) | Unsupported on pinned Core | Remote transaction/receipt lookups are open upstream ([Core #97](https://github.com/logos-blockchain/logos-execution-zone-module/pull/97), [LEZ FFI #1221](https://github.com/logos-blockchain/logos-execution-zone/pull/1221)); neither is in the pinned official release. |
+| Full on-chain history | Unsupported on pinned Core | Remote chain discovery is open upstream ([Core #98](https://github.com/logos-blockchain/logos-execution-zone-module/pull/98), [LEZ FFI #1223](https://github.com/logos-blockchain/logos-execution-zone/pull/1223)). As of 2026-12-24 these PRs are open; no compatible official release is established. Field displays its recorded activity and hides the network scan controls until the Core explicitly advertises the capability. |
 
 ## Hardware and integrations
 

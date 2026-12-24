@@ -131,18 +131,19 @@ Item {
         function test_reviewHappensInFieldAndStatusFollows() {
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
             var stage = findChild(view, "stageText")
-            verify(stage.text.indexOf("Open Field Wallet and choose Requests beside Receive to review it.") > 0)
+            verify(stage.text.indexOf("Open Requests in Field Wallet to review it.") > 0)
             verify(stage.text.indexOf("Official LEZ Core 0.8.1 cannot publish it.") > 0)
             // The registered IDL lets Field decode the request; without it Field shows raw bytes.
             var idl = findChild(view, "idlStatusText")
             compare(idl.visible, false)
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "attached"})
-            compare(idl.text, "Field Wallet holds the program's registered IDL and can decode this request for review.")
+            compare(idl.text, "Registered IDL attached for review.")
             compare(idl.textFormat, Text.PlainText)
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "registry_not_fresh"})
-            verify(idl.text.indexOf("raw bytes") > 0)
+            verify(idl.text.indexOf("same request") > 0)
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "transport_failure"})
-            verify(idl.text.indexOf("Refresh status to try again") > 0)
+            verify(idl.text.indexOf("Retry the IDL check") > 0)
+            compare(findChild(view, "refreshStatusButton").text, "Retry IDL check")
             verify(!findChild(view, "proposeButton").visible)       // no second proposal
             verify(!findChild(view, "textInput").enabled)
             findChild(view, "refreshStatusButton").clicked()

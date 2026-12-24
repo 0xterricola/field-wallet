@@ -3041,6 +3041,20 @@ void FieldWalletBackend::prepareWalletSend(
                     return;
                 }
 
+                // A private-source freshness refusal is returned before a
+                // request is created. Do not retry, sync or sign here; tell
+                // the user how to refresh from the wallet's Assets panel.
+                if (adoptedFrom == 0 && outcome.ok() &&
+                    parseObject(outcome.value, prepared) &&
+                    prepared.value(QStringLiteral("ok")) == QJsonValue(false) &&
+                    prepared.value(QStringLiteral("code")).toString() ==
+                        QStringLiteral("private_sync_stale")) {
+                    setPrivateSyncState(QStringLiteral("stale"));
+                    fail(QStringLiteral(
+                        "Private balance needs syncing. Close this review, select Sync, then try again."));
+                    return;
+                }
+
                 if (adoptedFrom != 0 && outcome.ok() &&
                     parseObject(outcome.value, prepared) &&
                     !prepared.value(QStringLiteral("ok")).toBool()) {

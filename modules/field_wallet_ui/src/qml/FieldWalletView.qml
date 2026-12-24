@@ -368,12 +368,39 @@ Rectangle {
                     !preview || preview.kind !== "raw_instruction" ||
                     typeof preview.instructionHex !== "string" ||
                     !/^([0-9a-f]{2})+$/.test(preview.instructionHex) ||
-                    preview.instructionBytes !== preview.instructionHex.length / 2)
+                    preview.instructionBytes !== preview.instructionHex.length / 2 ||
+                    (activeApproval.effectPreview && typeof activeApproval.effectPreview.instructionHex === "string"
+                     && activeApproval.effectPreview.instructionHex !== preview.instructionHex))
                 return null
             return preview
         } catch (error) {
             return null
         }
+    }
+
+    readonly property var programRawPreview: {
+        if (!publicProgramApproval || !approvalVisible)
+            return null
+        if (programInstructionPreview)
+            return programInstructionPreview
+        // Once verification was attempted, an invalid/mismatched response
+        // must not masquerade as the earlier preview.
+        if (programVerificationKey !== "" && backend && backend.approvalProgramVerificationJson)
+            return null
+        var preview = activeApproval.effectPreview
+        if (!preview || preview.kind !== "raw_instruction" ||
+                typeof preview.instructionHex !== "string" ||
+                !/^([0-9a-f]{2})+$/.test(preview.instructionHex) ||
+                preview.instructionHex.length > 4096 ||
+                preview.instructionBytes !== preview.instructionHex.length / 2)
+            return null
+        return preview
+    }
+    readonly property string programInstructionSizeText: {
+        var count = programRawPreview ? programRawPreview.instructionBytes
+            : publicProgramApproval ? activeApproval.instructionBytes : undefined
+        return Number.isInteger(count) && count > 0 && count <= 2048
+            ? count + " instruction bytes" : "Instruction size unavailable"
     }
 
     // Decoded fields of the instruction under review, only as Field Core reports
@@ -403,7 +430,7 @@ Rectangle {
         switch (preview.decodeStatus) {
         case "decoded": return "Decoded with the registered IDL (SHA-256 verified)"
         case "registry_not_fresh": return "Not decoded: no fresh registry entry for this program"
-        case "idl_not_attached": return "Not decoded: the app has not provided the registered IDL"
+        case "idl_not_attached": return "Not decoded: registered IDL not attached. In the app, retry the IDL check for this request, then Check Registry here."
         case "idl_hash_mismatch":
         case "idl_size_mismatch": return "Not decoded: the provided IDL does not match the registry"
         case "idl_too_large": return "Not decoded: the registered IDL is too large to review"
@@ -463,15 +490,18 @@ Rectangle {
     function registryClaimLine(r, part) {
         var c = r && (r.status === "fresh" || r.status === "stale") ? r.claim : null
         if (!c || typeof c !== "object") return ""
-        var clip = function(v, n) { return typeof v === "string" ? (v.length > n ? v.slice(0, n) + "…" : v) : "" }
+        var plain = function(v) { return typeof v === "string" ? safeAppIdentity(v) : "" }
         if (part === "source")
-            return "Claimed source · " + (c.sourceRepo ? clip(c.sourceRepo, 64) : "archive only")
-                + (c.sourceCommit ? " @ " + clip(c.sourceCommit, 12) : "")
-                + (c.sourceRoot ? " · " + clip(c.sourceRoot, 48) : "")
+            return "Claimed source · " + (c.sourceRepo ? plain(c.sourceRepo) : "archive only")
+                + (c.sourceCommit ? "\nCommit · " + plain(c.sourceCommit) : "")
+                + (c.sourceRoot ? "\nRoot · " + plain(c.sourceRoot) : "")
+                + (c.imageId ? "\nImage ID · " + plain(c.imageId) : "")
         var b = c.build || {}
-        return "Claimed build · " + clip(b.binary, 48) + " · " + clip(b.builderImageTag, 48)
-            + " · builder " + clip(b.builderImageDigest, 12) + " · lock " + clip(b.lockSha256, 12)
-            + (b.features && b.features.length ? " · features " + b.features.length : "")
+        return "Claimed build · " + plain(b.binary)
+            + "\nBuilder · " + plain(b.builderImageTag)
+            + "\nBuilder digest · " + plain(b.builderImageDigest)
+            + "\nLock SHA-256 · " + plain(b.lockSha256)
+            + (Array.isArray(b.features) && b.features.length ? "\nFeatures · " + b.features.map(plain).join(", ") : "")
     }
 
     // Publisher identity is not a program registry claim or an authorization.
@@ -504,8 +534,8 @@ Rectangle {
             activeApproval.amountLe16Hex,
             activeApproval.type,
             activeApproval.publicProgramId,
-            activeApproval.publicProgramAccountCount,
-            activeApproval.publicProgramInstructionBytes,
+            activeApproval.instructionBytes,
+            activeApproval.effectPreview ? activeApproval.effectPreview.instructionHex : "",
             zoneBinding ? zoneBinding.zoneId : "",
             zoneBinding ? zoneBinding.pendingReopen : true
         ]) : ""
@@ -1921,6 +1951,10 @@ Rectangle {
 
     readonly property bool remoteActivityBusy:
         !!(root.backend && root.backend.remoteActivityBusy)
+    // Only the Core-provided capability field opens the chain-history UI.
+    // A missing/failed response is never interpreted as a supported scan.
+    readonly property bool remoteActivityDiscoveryAvailable:
+        !!root.remoteActivity && root.remoteActivity.discoverySdkAvailable === true
 
     function remoteActivityDescription(entry) {
         if (entry.inclusionConflict || entry.receiptConflict ||
@@ -2747,6 +2781,74 @@ Rectangle {
                     font.pixelSize: 11
                     anchors.verticalCenter: parent.verticalCenter
                 }
+            }
+        }
+    }
+
+    // Account rows are distinct cards, not the adjoining compact
+    // segments above. An unselected account must look selectable even
+    // without a mouse hover, and choosing one never changes the route.
+    component OwnedRecipientButton: Button {
+        id: row
+        property bool chosen: false
+        implicitHeight: Math.max(40, contentItem.implicitHeight + topPadding + bottomPadding)
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 8
+        bottomPadding: 8
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: chosen
+        Accessible.name: text
+        background: Rectangle {
+            objectName: "ownedRecipientCard"
+            radius: 8
+            color: !row.enabled ? fieldTheme.inset
+                : row.down ? fieldTheme.pressed
+                : row.chosen ? fieldTheme.accentSoft
+                : row.hovered ? fieldTheme.hover : fieldTheme.inset
+            border.width: row.activeFocus ? 2 : 1
+            border.color: row.activeFocus ? fieldTheme.focus
+                : !row.enabled ? fieldTheme.border
+                : row.chosen ? fieldTheme.accent
+                : row.hovered ? fieldTheme.borderInteractive : fieldTheme.borderStrong
+        }
+        contentItem: RowLayout {
+            spacing: 9
+            Rectangle {
+                objectName: "ownedRecipientRadio"
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 16
+                Layout.alignment: Qt.AlignVCenter
+                radius: 8
+                color: "transparent"
+                border.width: 1
+                border.color: !row.enabled ? fieldTheme.textMuted
+                    : row.chosen ? fieldTheme.accent : fieldTheme.textSecondary
+                Rectangle {
+                    objectName: "ownedRecipientRadioDot"
+                    anchors.centerIn: parent
+                    width: 8
+                    height: 8
+                    radius: 4
+                    color: row.enabled ? fieldTheme.accent : fieldTheme.textMuted
+                    visible: row.chosen
+                }
+            }
+            Text {
+                objectName: "ownedRecipientLabel"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: row.text
+                textFormat: Text.PlainText
+                color: !row.enabled ? fieldTheme.textMuted
+                    : row.chosen ? fieldTheme.accent : fieldTheme.text
+                font.pixelSize: 12
+                font.weight: row.chosen ? Font.DemiBold : Font.Normal
+                wrapMode: Text.WrapAnywhere
+                verticalAlignment: Text.AlignVCenter
             }
         }
     }
@@ -3757,6 +3859,8 @@ Rectangle {
                     return n
                 }
                 property bool scanDetailsOpen: false
+                readonly property bool showNetworkScan: root.remoteActivityDiscoveryAvailable && !root.privacyMode
+                onShowNetworkScanChanged: if (!showNetworkScan) scanDetailsOpen = false
 
                 ColumnLayout {
                     id: activityColumn
@@ -3766,18 +3870,38 @@ Rectangle {
                     anchors.margins: 16
                     spacing: 10
 
-                    RowLayout {
+                    GridLayout {
+                        id: activityHeader
+                        objectName: "activityHeader"
                         Layout.fillWidth: true
+                        Layout.fillHeight: false
+                        Layout.minimumHeight: stacked ? 75 : 34
+                        Layout.preferredHeight: stacked ? 75 : 34
+                        Layout.maximumHeight: stacked ? 75 : 34
+                        columnSpacing: 8
+                        rowSpacing: 7
+                        // Reserve the widest Refresh state to avoid shifting
+                        // the selector when a refresh begins.
+                        readonly property bool stacked: activityColumn.width <
+                            activityTitle.implicitWidth + activityScopeChoices.implicitWidth + 4 + 110 + 24
+                        columns: stacked ? 2 : 4
 
                         Text {
+                            id: activityTitle
+                            objectName: "activityHeaderTitle"
+                            Layout.row: 0
+                            Layout.column: 0
                             text: "Activity"
                             color: root.primary
                             font.pixelSize: 16
                             font.weight: Font.DemiBold
                         }
-                        Item { Layout.fillWidth: true }
                         Rectangle {
                             objectName: "activityScopeToggle"
+                            Layout.row: activityHeader.stacked ? 1 : 0
+                            Layout.column: activityHeader.stacked ? 0 : 1
+                            Layout.columnSpan: activityHeader.stacked ? 2 : 1
+                            Layout.alignment: Qt.AlignLeft
                             visible: root.walletState === "open" && !!root.liveAccountId
                             Layout.preferredWidth: activityScopeChoices.implicitWidth + 4
                             Layout.preferredHeight: 34
@@ -3804,8 +3928,18 @@ Rectangle {
                                 }
                             }
                         }
+                        Item {
+                            visible: !activityHeader.stacked
+                            Layout.row: 0
+                            Layout.column: 2
+                            Layout.fillWidth: true
+                        }
                         DashboardRefreshButton {
                             objectName: "activityRefreshButton"
+                            Layout.row: 0
+                            Layout.column: activityHeader.stacked ? 1 : 3
+                            Layout.fillWidth: false
+                            Layout.alignment: Qt.AlignRight
                             actionLabel: "Refresh activity"
                             tooltipLabel: "Refresh recorded activity (not a network scan)"
                             busyLabel: "Activity operation in progress"
@@ -3867,7 +4001,7 @@ Rectangle {
 
                     Text {
                         objectName: "recentWalletRequestsTitle"
-                        text: "Recent wallet requests"
+                        text: "Recent activity"
                         color: root.primary
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -3879,7 +4013,7 @@ Rectangle {
                             && !(root.backend && root.backend.walletTransactionsError)
                         text: root.activityEntries.length === 0 || root.activityAllAccounts
                             ? "No wallet transactions yet."
-                            : "No requests for this account. Use Show all accounts to see the whole wallet."
+                            : "No requests for this account. Select All accounts to see the whole wallet."
                         color: root.secondary
                         font.pixelSize: 11
                     }
@@ -4033,11 +4167,28 @@ Rectangle {
                         }
                     }
 
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
+                    Text {
+                        objectName: "activityRecordedOnlyNote"
+                        Layout.fillWidth: true
+                        visible: !root.remoteActivityDiscoveryAvailable
+                        text: "Showing activity recorded by Field. Full on-chain history is not yet available."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: root.line
+                        visible: activityPanel.showNetworkScan
+                    }
 
                     // Network scan: separate from this wallet's own requests.
                     RowLayout {
                         Layout.fillWidth: true
+                        visible: activityPanel.showNetworkScan
                         spacing: 8
                         Text {
                             objectName: "networkScanTitle"
@@ -4083,7 +4234,7 @@ Rectangle {
                     Text {
                         objectName: "remoteActivityWarning"
                         Layout.fillWidth: true
-                        visible: text.length > 0
+                        visible: activityPanel.showNetworkScan && text.length > 0
                         wrapMode: Text.WordWrap
                         color: fieldTheme.warning
                         font.pixelSize: 11
@@ -4102,6 +4253,7 @@ Rectangle {
                         objectName: "remoteActivityList"
                         id: remoteActivityList
                         Layout.fillWidth: true
+                        visible: activityPanel.showNetworkScan
                         Layout.preferredHeight: count > 0 ? Math.min(140, Math.max(40, contentHeight)) : 0
                         clip: true
                         spacing: 8
@@ -4125,7 +4277,7 @@ Rectangle {
                     ColumnLayout {
                         objectName: "scanDetails"
                         Layout.fillWidth: true
-                        visible: activityPanel.scanDetailsOpen
+                        visible: activityPanel.showNetworkScan && activityPanel.scanDetailsOpen
                         spacing: 8
 
                         Text {
@@ -4174,8 +4326,8 @@ Rectangle {
                                     ? "Working…" : "Sync history"
                                 enabled: root.walletState === "open" &&
                                     !!root.remoteActivity &&
-                                    root.remoteActivity.discoverySdkAvailable &&
-                                    !root.remoteActivityBusy &&
+                                    root.remoteActivityDiscoveryAvailable &&
+                                    !root.backgroundSyncBusy && !root.privacyMode && !root.remoteActivityBusy &&
                                     (!root.remoteActivity.coverage ||
                                      root.remoteActivity.coverage.inventoryMatches)
                                 onClicked: root.backend.syncRemoteActivity(
@@ -4196,7 +4348,8 @@ Rectangle {
                                 enabled: root.walletState === "open" &&
                                     !!root.remoteActivity &&
                                     !!root.remoteActivity.coverage &&
-                                    !root.remoteActivityBusy
+                                    root.remoteActivityDiscoveryAvailable && !root.backgroundSyncBusy
+                                    && !root.privacyMode && !root.remoteActivityBusy
                                 onClicked: root.backend.rescanRemoteActivity(
                                     root.remoteActivity.coverage.firstBlock)
                             }
@@ -9598,19 +9751,22 @@ Rectangle {
                     ColumnLayout {
                         objectName: "sendOwnedPicker"
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: 6
                         visible: sendDialog.recipientOwner === "mine" && sendDialog.adoptedFromRequest === ""
                         Repeater {
                             objectName: "sendOwnedAccountRepeater"
                             model: sendDialog.eligibleOwnedAccounts
-                            delegate: ChoiceButton {
+                            delegate: OwnedRecipientButton {
                                 required property var modelData
                                 objectName: "sendOwnedAccountOption"
                                 Layout.fillWidth: true
-                                implicitHeight: 30
+                                readonly property string recipientAddress: root.base58FromAccountHex(modelData.accountId)
+                                enabled: !sendDialog.reviewing && !root.privacyMode && recipientAddress.length > 0
+                                    && sendDialog.accountId.toLowerCase() === root.liveAccountId.toLowerCase()
+                                    && sendDialog.accountKind === root.liveAccountKind
                                 chosen: root.accountIdFromAddress(sendRecipient.text) === String(modelData.accountId).toLowerCase()
                                 text: root.transactionAccountLabel(modelData.accountId, modelData.accountKind)
-                                onClicked: sendRecipient.text = root.base58FromAccountHex(modelData.accountId)
+                                onClicked: sendRecipient.text = recipientAddress
                             }
                         }
                         Text {
@@ -10436,9 +10592,9 @@ Rectangle {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: sendDialog.reviewIndeterminateCode.length > 0
-                        text: "Unknown outcome · The fee simulation could not be verified as not sent. "
+                        text: "Unknown outcome · Fee check could not be verified. No confirmation was requested. "
                             + root.unknownOutcomeCodeText(sendDialog.reviewIndeterminateCode)
-                            + " This request cannot be reviewed, confirmed, retried or cancelled; check Activity."
+                            + " Do not resend. This request cannot be reviewed, confirmed, retried or cancelled until status is verified; check Activity."
                         color: fieldTheme.warning
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -12031,7 +12187,13 @@ Rectangle {
             objectName: "providerApprovalDialog"
             readonly property bool narrow: width < 470
             width: Math.min(480, Math.max(0, parent.width - 24))
-            readonly property int preferredHeight: root.publicProgramApproval ? 560
+            property bool programAdvancedOpen: false
+            Connections {
+                target: root
+                function onProviderApprovalKeyChanged() { providerApprovalDialogBox.programAdvancedOpen = false }
+                function onApprovalVisibleChanged() { if (!root.approvalVisible) providerApprovalDialogBox.programAdvancedOpen = false }
+            }
+            readonly property int preferredHeight: root.publicProgramApproval ? 0
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
@@ -12056,7 +12218,7 @@ Rectangle {
                     title: root.publicProgramApproval ? "Program request" : "Transaction request"
                     subtitle: root.activeApproval
                         ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
-                            + (root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
+                            + (!root.publicProgramApproval && root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
                         : ""
                 }
 
@@ -12093,7 +12255,9 @@ Rectangle {
                     Text {
                         objectName: "approvalAppPublisherStatus"
                         Layout.fillWidth: true
-                        text: root.appPublisherStatus + "\n" + root.appPublisherExplanation
+                        text: root.appPublisherStatus
+                            + (!root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
+                                ? "\n" + root.appPublisherExplanation : "")
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: root.secondary
@@ -12103,7 +12267,7 @@ Rectangle {
                     Rectangle {
                         Layout.fillWidth: true
 
-                        Layout.preferredHeight: 90
+                        Layout.preferredHeight: root.publicProgramApproval ? 68 : 90
                         radius: 15
                         color: fieldTheme.inset
                         border.width: 1
@@ -12122,9 +12286,9 @@ Rectangle {
 
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                objectName: "programInstructionSizeLabel"
                                 text: root.publicProgramApproval
-                                    ? root.activeApproval.publicProgramAccountCount + " accounts · "
-                                        + root.activeApproval.publicProgramInstructionBytes + " instruction bytes"
+                                    ? root.programInstructionSizeText
                                     : root.activeApproval
                                     ? root.formatBaseUnits(root.le16ToDecimal(root.activeApproval.amountLe16Hex))
                                     : ""
@@ -12144,17 +12308,25 @@ Rectangle {
                         }
                     }
 
+                        DialogActionButton {
+                            objectName: "programAdvancedToggle"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval
+                            text: providerApprovalDialogBox.programAdvancedOpen ? "Hide advanced details" : "Advanced details"
+                            onClicked: providerApprovalDialogBox.programAdvancedOpen = !providerApprovalDialogBox.programAdvancedOpen
+                        }
+
                         Text {
                             objectName: "programInstructionPreviewText"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval &&
-                                !!root.programInstructionPreview
+                            visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
+                                && !!root.programRawPreview
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
-                            text: root.publicProgramApproval && root.programInstructionPreview
-                                ? "Instruction  " + root.programInstructionPreview.instructionBytes
+                            text: root.publicProgramApproval && root.programRawPreview
+                                ? "Instruction  " + root.programRawPreview.instructionBytes
                                     + " bytes · " + (root.programDecoded ? "decoded below" : "not decoded") + "\n"
-                                    + root.programInstructionPreview.instructionHex
+                                    + root.programRawPreview.instructionHex
                                 : ""
                             color: root.primary
                             font.family: "Monospace"
@@ -12164,13 +12336,13 @@ Rectangle {
                         Text {
                             objectName: "programDecodeStatusText"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval && !!root.programInstructionPreview
+                            visible: root.publicProgramApproval
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
                             text: root.publicProgramApproval && root.programInstructionPreview ? (root.programDecoded
                                 ? root.idlDecodeStatusText({decodeStatus: "decoded"})
                                 : root.idlDecodeStatusText(root.programInstructionPreview.decodeStatus === "decoded"
-                                    ? {decodeStatus: "idl_malformed"} : root.programInstructionPreview)) : ""
+                                    ? {decodeStatus: "idl_malformed"} : root.programInstructionPreview)) : "Not decoded. Check Registry to review the instruction."
                             color: root.secondary
                             font.pixelSize: 10
                         }
@@ -12244,15 +12416,15 @@ Rectangle {
                                         textFormat: Text.PlainText
                                         color: root.secondary
                                         text: root.approvalRegistry && root.approvalRegistry.claim && root.approvalRegistry.claim.idl
-                                            ? "Registry IDL · " + String(root.approvalRegistry.claim.idl.sha256 || "").slice(0, 16)
-                                                + "… · " + String(root.approvalRegistry.claim.idl.size) + " bytes"
+                                            ? "Registry IDL · " + String(root.approvalRegistry.claim.idl.size || "?") + " bytes"
+                                                + (providerApprovalDialogBox.programAdvancedOpen ? "\nSHA-256 · " + String(root.approvalRegistry.claim.idl.sha256 || "") : "")
                                             : ""
                                     }
                                     Text {
                                         objectName: "approvalRegistryClaimSource"
                                         Layout.fillWidth: true
-                                        visible: text.length > 0
-                                        elide: Text.ElideRight
+                                        visible: providerApprovalDialogBox.programAdvancedOpen && text.length > 0
+                                        wrapMode: Text.WrapAnywhere
                                         textFormat: Text.PlainText
                                         color: root.secondary
                                         font.pixelSize: 10
@@ -12261,8 +12433,8 @@ Rectangle {
                                     Text {
                                         objectName: "approvalRegistryClaimBuild"
                                         Layout.fillWidth: true
-                                        visible: text.length > 0
-                                        elide: Text.ElideRight
+                                        visible: providerApprovalDialogBox.programAdvancedOpen && text.length > 0
+                                        wrapMode: Text.WrapAnywhere
                                         textFormat: Text.PlainText
                                         color: root.secondary
                                         font.pixelSize: 10
@@ -12277,7 +12449,7 @@ Rectangle {
                                         textFormat: Text.PlainText
                                         color: root.secondary
                                         font.pixelSize: 10
-                                        text: "Registered by the program's author. Not a verified rebuild."
+                                        text: "Registry claim by author · not a verified rebuild."
                                     }
                                 }
 
@@ -12285,10 +12457,8 @@ Rectangle {
 
                         text: root.activeApproval
                             ? "From     "
-                                + root.shortAccount(root.accountAddress(
-                                    root.activeApproval.accountId,
-                                    root.activeApproval.accountKind))
-                                + "  (" + root.activeApproval.accountKind + ")"
+                                + root.transactionAccountLabel(root.activeApproval.accountId,
+                                    root.activeApproval.accountKind)
                             : ""
                         color: root.primary
                         font.family: "Monospace"
@@ -12300,7 +12470,13 @@ Rectangle {
 
                         wrapMode: Text.WrapAnywhere
                         text: root.publicProgramApproval
-                            ? "Program  " + String(root.activeApproval.publicProgramId)
+                            ? "Program · " + (providerApprovalDialogBox.programAdvancedOpen
+                                ? String(root.activeApproval.publicProgramId)
+                                : root.shortAccount(root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable"))
+                                + (providerApprovalDialogBox.programAdvancedOpen
+                                    ? "\nApp module · " + root.safeAppIdentity(root.activeApproval.moduleName)
+                                    + "\nInstance · " + root.safeAppIdentity(root.activeApproval.moduleInstance || "(default)")
+                                    + "\nSender address · " + root.transactionDisplayAddress(root.activeApproval.accountId) : "")
                             : root.appTransferForeignKeys
                             ? "To       another user's private account (receive keys "
                                 + String(root.activeApproval.destinationAccountId).slice(0, 12) + "…)"
@@ -12318,7 +12494,7 @@ Rectangle {
                     }
 
                     Text {
-
+                        visible: !root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
                         text: root.activeApproval
                             ? "Type     "
                                 + String(root.activeApproval.type)
@@ -12874,6 +13050,7 @@ Rectangle {
         property string moduleInstance: ""
         property string selectedAccount: ""
         property string selectedKind: ""
+        property bool advancedOpen: false
 
         readonly property string snapshotText:
             backend ? backend.connectionSnapshotJson : "{}"
@@ -12916,7 +13093,7 @@ Rectangle {
                 var account = inventory[i]
                 if (account.accountId === grant.accountId &&
                         account.accountKind === grant.accountKind && account.name)
-                    return safe(account.name) + " · " + kind + " account"
+                    return safe(account.name)
             }
             return kind + " account"
         }
@@ -12994,6 +13171,7 @@ Rectangle {
             moduleInstance = ""
             selectedAccount = ""
             selectedKind = ""
+            advancedOpen = false
         }
 
         function openPanel() {
@@ -13150,7 +13328,10 @@ Rectangle {
         Rectangle {
             anchors.centerIn: parent
             width: Math.min(560, parent.width - 32)
-            height: Math.min(720, parent.height - 32)
+            height: Math.min(720, parent.height - 32,
+                Math.max(220, connectionContent.implicitHeight + 142
+                    + (connectionErrorText.visible ? connectionErrorText.implicitHeight + 8 : 0)
+                    + (connectionOutcomeText.visible ? connectionOutcomeText.implicitHeight + 8 : 0)))
             radius: 12
             color: fieldTheme.dialog
             border.color: root.line
@@ -13184,7 +13365,15 @@ Rectangle {
                     color: root.secondary
                 }
 
+                DialogActionButton {
+                    objectName: "connectionAdvancedToggle"
+                    Layout.fillWidth: true
+                    text: connectedAppsPanel.advancedOpen ? "Hide advanced details" : "Advanced details"
+                    onClicked: connectedAppsPanel.advancedOpen = !connectedAppsPanel.advancedOpen
+                }
+
                 ConnectionText {
+                    id: connectionErrorText
                     objectName: "connectionErrorText"
                     visible: backend && backend.connectionError !== ""
                     text: visible ? connectedAppsPanel.errorText(backend.connectionError) : ""
@@ -13192,6 +13381,7 @@ Rectangle {
                 }
 
                 ConnectionText {
+                    id: connectionOutcomeText
                     objectName: "connectionOutcomeText"
                     readonly property var outcome:
                         backend ? connectedAppsPanel.parse(backend.connectionResult, {}) : ({})
@@ -13212,8 +13402,9 @@ Rectangle {
                     contentWidth: availableWidth
 
                     ColumnLayout {
+                        id: connectionContent
                         width: connectionScroll.availableWidth
-                        spacing: 12
+                        spacing: 10
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -13260,11 +13451,13 @@ Rectangle {
                                     spacing: 5
 
                                     ConnectionText {
-                                        text: "Module: " + connectedAppsPanel.safe(modelData.moduleName)
+                                        text: connectedAppsPanel.safe(modelData.moduleName)
+                                        font.bold: true
                                         color: root.cyan
                                     }
 
                                     ConnectionText {
+                                        visible: connectedAppsPanel.advancedOpen || modelData.moduleInstance !== ""
                                         text: "Instance: " + (modelData.moduleInstance === ""
                                             ? "(default)" : connectedAppsPanel.safe(modelData.moduleInstance))
                                         color: root.secondary
@@ -13312,11 +13505,13 @@ Rectangle {
                                     spacing: 5
 
                                     ConnectionText {
-                                        text: "Module: " + connectedAppsPanel.safe(applicationRow.modelData.moduleName)
+                                        text: connectedAppsPanel.safe(applicationRow.modelData.moduleName)
+                                        font.bold: true
                                         color: root.cyan
                                     }
 
                                     ConnectionText {
+                                        visible: connectedAppsPanel.advancedOpen || applicationRow.modelData.moduleInstance !== ""
                                         text: "Instance: " + (applicationRow.modelData.moduleInstance === ""
                                             ? "(default)" : connectedAppsPanel.safe(applicationRow.modelData.moduleInstance))
                                         color: root.secondary
@@ -13342,8 +13537,11 @@ Rectangle {
                                             }
                                             ConnectionText {
                                                 objectName: "connectionGrantAddress"
-                                                text: connectedAppsPanel.safe(root.accountAddress(
-                                                    grantRow.modelData.accountId, grantRow.modelData.accountKind))
+                                                text: connectedAppsPanel.advancedOpen
+                                                    ? root.transactionDisplayAddress(grantRow.modelData.accountId)
+                                                    : root.base58FromAccountHex(grantRow.modelData.accountId)
+                                                        ? root.shortAccount(root.base58FromAccountHex(grantRow.modelData.accountId))
+                                                        : "Address unavailable"
                                                 color: root.secondary
                                             }
 
@@ -13393,12 +13591,13 @@ Rectangle {
 
                             ConnectionText {
                                 text: connectedAppsPanel.reviewedRequest
-                                      ? "Module: " + connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleName)
+                                      ? connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleName)
                                       : ""
                                 color: root.cyan
                             }
 
                             ConnectionText {
+                                visible: connectedAppsPanel.advancedOpen || (!!connectedAppsPanel.reviewedRequest && connectedAppsPanel.reviewedRequest.moduleInstance !== "")
                                 text: connectedAppsPanel.reviewedRequest
                                       ? "Instance: " + (connectedAppsPanel.reviewedRequest.moduleInstance === ""
                                           ? "(default)" : connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleInstance))
@@ -13407,7 +13606,8 @@ Rectangle {
 
                             ConnectionText {
                                 objectName: "connectionAppPublisherStatus"
-                                text: root.appPublisherStatus + "\n" + root.appPublisherExplanation
+                                text: root.appPublisherStatus
+                                    + (connectedAppsPanel.advancedOpen ? "\n" + root.appPublisherExplanation : "")
                                 color: root.secondary
                             }
 
@@ -13428,7 +13628,7 @@ Rectangle {
                             }
 
                             ConnectionText {
-                                text: "Approve all requested permissions or reject this request."
+                                text: "Approve these permissions or reject."
                                 color: root.secondary
                             }
 
@@ -13438,53 +13638,46 @@ Rectangle {
                             }
 
                             Repeater {
-                                model: connectedAppsPanel.accounts
+                                objectName: "connectionEligibleAccounts"
+                                model: connectedAppsPanel.accounts.filter(function(a) {
+                                    return a.accountKind === connectedAppsPanel.requiredAccountKind()
+                                })
 
-                                delegate: ColumnLayout {
-                                    id: accountChoice
+                                delegate: OwnedRecipientButton {
                                     required property var modelData
+                                    objectName: "chooseConnectionAccountButton"
                                     Layout.fillWidth: true
-                                    spacing: 4
-
-                                    ConnectionText {
-                                        text: connectedAppsPanel.safe(
-                                            accountChoice.modelData.displayName ||
-                                            accountChoice.modelData.name ||
-                                            accountChoice.modelData.accountKind + " account")
-                                        font.bold: true
-                                    }
-
-                                    ConnectionText {
-                                        objectName: "connectionChoiceAddress"
-                                        text: connectedAppsPanel.safe(accountChoice.modelData.accountKind) +
-                                              " · " + connectedAppsPanel.safe(root.accountAddress(
-                                                  accountChoice.modelData.accountId, accountChoice.modelData.accountKind))
-                                        color: root.secondary
-                                    }
-
-                                    FieldActionButton {
-                                        objectName: "chooseConnectionAccountButton"
-                                        text: connectedAppsPanel.selectedAccount === accountChoice.modelData.accountId
-                                              ? "Selected" : "Select"
-                                        enabled: connectedAppsPanel.reviewCurrent &&
-                                            accountChoice.modelData.accountKind ===
-                                                connectedAppsPanel.requiredAccountKind()
-                                        onClicked: {
-                                            connectedAppsPanel.selectedAccount = accountChoice.modelData.accountId
-                                            connectedAppsPanel.selectedKind = accountChoice.modelData.accountKind
-                                        }
+                                    chosen: connectedAppsPanel.selectedAccount === modelData.accountId
+                                        && connectedAppsPanel.selectedKind === modelData.accountKind
+                                    enabled: connectedAppsPanel.reviewCurrent
+                                        && modelData.accountKind === connectedAppsPanel.requiredAccountKind()
+                                    text: root.transactionAccountLabel(modelData.accountId, modelData.accountKind)
+                                    onClicked: {
+                                        connectedAppsPanel.selectedAccount = modelData.accountId
+                                        connectedAppsPanel.selectedKind = modelData.accountKind
                                     }
                                 }
+                            }
+                            ConnectionText {
+                                objectName: "connectionAccountEligibilityNote"
+                                text: connectedAppsPanel.requiredAccountKind() === "private"
+                                    ? "Only private accounts are eligible for this separate consent."
+                                    : "Only public accounts are eligible for this request."
+                                color: root.secondary
+                                font.pixelSize: 11
+                            }
+                            ConnectionText {
+                                objectName: "connectionChoiceAddress"
+                                visible: connectedAppsPanel.advancedOpen && connectedAppsPanel.selectedAccount.length > 0
+                                text: root.transactionDisplayAddress(connectedAppsPanel.selectedAccount)
+                                color: root.secondary
                             }
 
                             ConnectionText {
                                 objectName: "privateAccessDisclosure"
                                 Layout.fillWidth: true
                                 visible: connectedAppsPanel.privateAccessRequested()
-                                text: "This app asks for access to one of your private accounts. If you"
-                                    + " approve, it can see that account's address, and its balance or"
-                                    + " propose transfers from or to it only if listed above. Every"
-                                    + " transfer still needs your review and approval in Send."
+                                text: "Private account access is separate consent. Only the listed permissions are granted; every transfer still requires your approval in Send."
                                 color: fieldTheme.warning
                             }
 

@@ -213,11 +213,13 @@ public:
         const auto outcome = client_.getTransactionStatus(request_id_);
         if (const auto* e = std::get_if<Error>(&outcome))
             return fail(e->code);   // the stage is kept: nothing is resent
-        if (stage_ == Stage::AwaitingApproval && idl_status_ != "attached")
-            attachIdl();
         switch (std::get<1>(outcome).status) {
         case TransactionStatus::Pending:
-        case TransactionStatus::InWalletReview: stage_ = Stage::AwaitingApproval; break;
+        case TransactionStatus::InWalletReview:
+            stage_ = Stage::AwaitingApproval;
+            if (idl_status_ != "attached")
+                attachIdl(); // same proposal, only after confirming it is still pending
+            break;
         case TransactionStatus::Executing: stage_ = Stage::Publishing; break;
         case TransactionStatus::Submitted:
         case TransactionStatus::Succeeded: stage_ = Stage::Submitted; break;

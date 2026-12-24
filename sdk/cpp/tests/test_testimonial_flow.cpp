@@ -140,6 +140,18 @@ int main()
         setStatus(client, TransactionStatus::Rejected);
         check(flow.refreshStatus() && client.attachments == 4, "no attachment after rejection");
     }
+    {   // A terminal response never attaches again, even if the original
+        // IDL attachment was refused. Nothing is re-proposed.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        client.attachment = Error{ErrorKind::WalletRefusal, "registry_not_fresh"};
+        TestimonialFlow flow(client);
+        flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        check(flow.propose(kZone, "original", "") && client.attachments == 1, "initial attachment refused");
+        setStatus(client, TransactionStatus::Rejected);
+        check(flow.refreshStatus() && flow.stage() == Stage::Rejected &&
+              client.attachments == 1 && client.proposals == 1, "no retry after terminal status");
+    }
     {   // Rejection frees the app to propose again (a new request).
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};

@@ -1874,6 +1874,29 @@ private slots:
     // A private account sends only to this wallet's own accounts: another
     // owned private account (owned private transfer) or an owned public one
     // (deshielding). Anything else is refused before the core.
+    void stalePrivatePreparationRefusalExplainsSyncWithoutRetry() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.sendPrepareReply = account_test::encode({{"ok", false}, {"code", "private_sync_stale"}});
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        backend.prepareWalletSend(privateId, publicId, "256");
+        QCOMPARE(st.deshieldingPrepares, 1);
+        account_test::finishSendPrepare();
+        QCOMPARE(backend.sendError(), QString(
+            "Private balance needs syncing. Close this review, select Sync, then try again."));
+        QCOMPARE(backend.privateSyncState(), QString("stale"));
+        QVERIFY(backend.sendPreparedJson().isEmpty());
+        QVERIFY(backend.sendFeeReviewJson().isEmpty());
+        QVERIFY(!backend.sendBusy());
+        QCOMPARE(st.sendStatusQueries, 0);
+        QCOMPARE(st.reviews, 0);
+        QCOMPARE(st.walletExecutes, 0);
+        QCOMPARE(st.deshieldingPrepares, 1); // no automatic retry
+        st.sendPrepareReply.clear();
+    }
+
     void privateSenderRoutesFollowTheOwnedRecipient() {
         auto& st = account_test::state;
         const QString otherPrivate(64, 'e');
