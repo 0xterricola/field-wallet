@@ -26,12 +26,11 @@ any redistribution of it rests on the upstream terms named in its section.
    logos-view-module, logos-lidl) are compiled into, or generate part of, every package (§6b).
    The other two are catalog CI only. No license is inferred for any of them.
 2. **`keycard.rs` (§2):** whether any of it is copied or adapted from LEZ is not established.
-3. **Testimonial guest bytes (§3c, §3d):**
-   - **v1 (historical fixture):** the licenses and required notices of the crates compiled into
-     the ELF, and the rights in the locally extended builder image layer, are not inventoried.
-   - **v2 (built locally, not deployed):** the declared licenses of all 239 crates in its
-     `Cargo.lock` are listed (Appendix A). Which of them are compiled into a v2 ELF, and the
-     notices that ELF would require, still need an artifact-specific review.
+3. **Testimonial V2 program (§3):** deployed and registered; the repository ships no compiled
+   guest bytes. The declared licenses of all 239 crates in its `Cargo.lock` are listed
+   (Appendix A). Which of them are compiled into the deployed program, the notices it would
+   require, and the rights in the locally extended builder image layer still need an
+   artifact-specific review.
 4. **Images (§4):** the authorship and rights of the six images are not recorded. Five of them
    ship inside packages.
 5. **Mirrors (§5):** the Logos SDK test stubs, the Basecamp-derived color fallbacks, and the
@@ -97,96 +96,21 @@ helper, and it calls LEZ wallet and Keycard APIs. Whether any of it was copied o
 sources is not established. Until the maintainer confirms, it is outside the blanket grant (it is
 legacy and not used by the official Core 0.8.1 build).
 
-## 3. Testimonial program: source, deployment record and compiled bytes
+## 3. Testimonial V2 program (`programs/testimonial-v2/`): deployed and registered
 
-### 3a. Guest source and build recipe (`programs/testimonial/`), covered by the grant
-
-These files were restored unchanged from Field revision `54e970a33b323b7266d00c1c36382c785b9a93e4`
-("implement authorized on-chain publication guest"):
-
-| File | License marker |
-|---|---|
-| `field_testimonial.rs` | `SPDX-License-Identifier: MIT OR Apache-2.0` |
-| `protocol.rs` | `SPDX-License-Identifier: MIT OR Apache-2.0` |
-| `build-guest.sh` (pinned recipe: LEZ `v0.4.1` at `3478211`, `cargo risczero build`) | `SPDX-License-Identifier: MIT OR Apache-2.0` |
-| `configure-fetch.py` | no marker |
-| `README.md` | no marker |
-
-All five are Field's own work and covered by the grant. Two files lack a marker; the README grant
-applies to them.
-
-### 3b. Deployment record (`programs/testimonial/deployments/lez-testnet-v1/`)
-
-Copied from the accepted deployment record, public data only:
-
-- **Record files:** `manifest.json` (SHA256
-  `745faa25fbef586836a8de2588e7df0ac949460cd1606fdd6305c93d8635373b`, historically pinned in the reference app fixture), `SHA256SUMS`, `README.md` and `evidence/*-receipt.json` (public
-  transaction receipts). These are records produced by Field's deployment and covered by the grant.
-- **Build environment files:** `artifacts/upstream-revision.txt`, `artifacts/builder-provenance.txt`
-  and `artifacts/cargo-build-config.toml` describe the build environment, and are covered by the
-  grant.
-- **`artifacts/upstream-Cargo.lock` is third-party.** It is the unmodified `Cargo.lock` of
-  logos-execution-zone at `347821138182b9daf09b5a8472ef003d959f51b2` (byte-identical, SHA256
-  `9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986`), under LEZ's MIT license
-  (§1). It is not covered by the grant.
-
-The build binaries (`.elf`, `.bin`, segments) and the duplicate guest sources listed in
-`SHA256SUMS` are intentionally left out. No wallet files, credentials or keys are included.
-
-### 3c. Testimonial v1 compiled bytes (historical fixture), excluded
-
-File: `sdk/cpp/examples/testimonial-demo/reference/testimonial_reference_bytes.inc`. It is a
-historical test fixture of the reference app; Field itself no longer includes it at run time.
-
-This is a byte array of the accepted Testimonial user ELF:
-- program `9B9sGMaPD1TRye4GDAMVNTrw3BjFBRbc8qfJTKasYRJg`;
-- zone `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`;
-- image ID `f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e9`.
-
-The historical reference binary combines the Field guest (3a) with LEZ guest crates (MIT, Vac), RISC Zero guest runtime
-crates and Rust `core`/`alloc`, so it is **excluded from the blanket grant**.
-
-**Verified, without rebuilding** (`scripts/release/tests/test_testimonial_provenance.py`):
-- **ELF:** the embedded bytes are the recorded user ELF (SHA256
-  `dde98ef035715fb1c54f7fd812ba2c9ea7a0af6a4ba66903ac0e33e185c55a7a`, 215,668 bytes).
-- **Segments:** split in order, they give the three recorded segment hashes.
-- **Field's pin:** Field records the same zone, program, loader, image, ELF, segment accounts and
-  manifest hash.
-- **Sources and lock:** the tracked guest sources and the Cargo.lock match the manifest.
-- **Builder** (recorded, not re-run):
-  - base image `risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…`, locally extended with
-    `git` and `ca-certificates` as `r0.1.97.0-field-git` (image `sha256:73cdefe7…`);
-  - rustc `1.97.0-dev (e638c6cfe 2026-07-15)`.
-
-This shows the pinned bytecode matches the record.
-
-**Recorded source rebuild (2026-12-21):**
-`programs/testimonial/deployments/lez-testnet-v1/reproduction/2026-12-21-nocache/` records a
-Docker `--no-cache` rebuild of the guest sources in a fresh LEZ `3478211` clone, with the recorded
-Cargo.lock and build config. Its outputs equal the deployment's:
-- R0BF `971fb44a…`;
-- user ELF `dde98ef0…`;
-- kernel ELF `7ffd942e…`;
-- image `f33b1a7b…`.
-
-The historical reference-app fixture pins the receipt, and the provenance test checks it.
-`build.log` is the run's log, with only the home-directory prefix and colour codes removed. The
-rebuild used the same locally extended builder image as the deployment, so it is not a third-party
-reproduction. The deployment manifest, which is pinned by hash, is unchanged and still states
-`independent_reproduction: false`. This historical evidence stays with the reference app; Field no longer embeds the ELF or displays a built-in reference match. The registry shows author claims separately from any verified rebuild.
-
-**Open:**
-- the licenses and required notices of every crate from that `Cargo.lock` that is compiled into the
-  ELF (RISC Zero runtime and others);
-- the rights in the locally extended builder image layer (the base image's license, and the
-  packages added);
-- a third-party reproduction on a builder image that is not locally extended.
-
-### 3d. Testimonial v2 guest (`programs/testimonial-v2/`): built locally, not deployed
+The Testimonial V2 guest is deployed, immutable, on the official LEZ testnet as program
+`6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23` (image
+`31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5`), with a deployer entry in the
+LEZ Program Registry at revision 1 that pins source commit
+`55c1042514e3f89b76aebdd8a760368fd24259d3` and the IDL `5900a0d8…71eb` (808 bytes)
+([deployment receipt](programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)). The
+repository ships the source, the IDL and the receipts; no compiled guest bytes.
 
 - **Sources:** `field_testimonial_v2.rs`, `protocol.rs`, `idl.json`, `lezreg.toml`,
-  `check-registry-codec.py` and `README.md` are Field's own work. `Cargo.toml` declares
-  `license = "MIT OR Apache-2.0"`, so they are covered by the grant.
+  `check-registry-codec.py`, `README.md`, `BUILD_RECEIPT.json` and `deployments/` are Field's own
+  work. `Cargo.toml` declares `license = "MIT OR Apache-2.0"`, so they are covered by the grant.
+  The Testimonial app's copy of the IDL (`sdk/cpp/examples/testimonial-demo/src/testimonial_idl.hpp`)
+  is the same Field-authored document.
 - **Dependencies:** `Cargo.toml` pins `lee_core` (LEZ `347821138182b9daf09b5a8472ef003d959f51b2`,
   MIT, §1), `risc0-zkvm = 3.1.0` and `borsh = 1.5.7`. Its `Cargo.lock` resolves 241 packages:
   - the guest itself;
@@ -201,14 +125,14 @@ reproduction. The deployment manifest, which is pinned by hash, is unchanged and
     (BSD-3-Clause). `unicode-ident` adds `Unicode-3.0` to `MIT OR Apache-2.0`.
   - Two crates also offer `LGPL-2.1-or-later` as one of three choices.
 - **Unverified:** the lockfile also covers build scripts, proc-macros and host-only crates, so the
-  set compiled into the guest ELF is smaller and not yet known. Also unverified: whether any
-  Apache-2.0 crate ships a `NOTICE` file that the artifact would have to carry. The local ELF
-  and image ID are recorded in [BUILD_RECEIPT.json](programs/testimonial-v2/BUILD_RECEIPT.json);
-  the artifact-specific notice review remains open. No program account or registry entry exists.
-- **Builder:** `lezreg.toml` names the official `risczero/risc0-guest-builder:r0.1.97.0`
-  (digest `7ae0a27f…`) as the intended canonical builder. The successful local build used the
-  same extended V1 image (`73cdefe7…`); equivalence to the intended canonical builder is not yet
-  verified. The builder is a build tool, not shipped.
+  set compiled into the deployed guest is smaller and not yet known. Also unverified: whether any
+  Apache-2.0 crate ships a `NOTICE` file that the deployed program would have to carry. The
+  artifact-specific notice review of the deployed bytes remains open.
+- **Builder:** the registry entry names the official `risczero/risc0-guest-builder:r0.1.97.0`
+  (digest `7ae0a27f…`). The deployed build used a locally extended image (`73cdefe7…`,
+  [BUILD_RECEIPT.json](programs/testimonial-v2/BUILD_RECEIPT.json)); a canonical reproduction on
+  the official builder has not succeeded, so equivalence is not established. The builder is a
+  build tool, not shipped.
 
 ## 4. Images (open provenance)
 
@@ -364,7 +288,7 @@ not yet listed here (outstanding item 6).
 - nix-bundle-lgx: `6ff94dba57e584b77a25c980ea0fb8a08ee3a7f2`, `LICENSE-MIT` and
   `LICENSE-APACHE-v2` present;
 - logos-lidl's generator;
-- the RISC Zero guest builder images (§3c, §3d);
+- the RISC Zero guest builder images (§3);
 - `logos-modules-release-base` and `logos-modules-release-action` (catalog CI, §6a).
 
 Their code is not redistributed, except where it generates output that ships. That case is
@@ -374,7 +298,6 @@ covered above under the generator's status.
 
 These are repository test data and are never packaged:
 - the lez-program-registry vectors (§5, Apache-2.0);
-- the Testimonial v1 reference bytes (§3c, historical);
 - the offline Logos SDK test stubs (§5).
 
 ### 6g. Upstream license texts and copyright notices
@@ -487,7 +410,7 @@ duplicating it.
 
 From `programs/testimonial-v2/Cargo.lock`: 239 crates.io packages, with their declared licenses
 taken from crates.io metadata on 2026-12-23. This is not proof that a crate is compiled into a
-v2 artifact (§3d).
+deployed V2 program (§3).
 
 | Declared license (crates.io, as published) | Crates | Packages |
 |---|---|---|

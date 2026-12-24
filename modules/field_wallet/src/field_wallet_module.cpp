@@ -43,6 +43,7 @@
 #include "program_registry_evidence.h"
 #include "program_call_review.h"
 #include "program_instruction_preview.h"
+#include "program_idl_review.h"
 #include "app_transfer_authority.h"
 #include "foreign_transfer.h"
 #include "token_effect_preview.h"
@@ -3979,7 +3980,7 @@ std::string FieldWalletModule::provider_propose_program_call(
 // trusted get_account_public reader and context check as the artifact match.
 // Registry status is reported beside artifactStatus, never merged into it:
 // a registry entry is the author's claim about source and build.
-nlohmann::json FieldWalletModule::programRegistryEvidence(
+field::ProgramRegistryLookup FieldWalletModule::programRegistryLookup(
     const field::TransactionRequest& request)
 {
     const auto current = [this, &request]() {
@@ -3993,9 +3994,106 @@ nlohmann::json FieldWalletModule::programRegistryEvidence(
             std::string(account), &error);
         return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
     };
-    const auto& pin = field::kLezProgramRegistryTestnet;
-    return field::programRegistryJson(pin, field::lookupProgramRegistry(pin,
-        request.program_zone_id, request.program_id, read, current));
+    return field::lookupProgramRegistry(field::kLezProgramRegistryTestnet,
+        request.program_zone_id, request.program_id, read, current);
+}
+
+nlohmann::json FieldWalletModule::programRegistryEvidence(
+    const field::TransactionRequest& request)
+{
+    return field::programRegistryJson(field::kLezProgramRegistryTestnet,
+        programRegistryLookup(request));
+}
+
+// Registered IDLs, content-addressed under the instance data folder
+// (program-idl/<sha256>.json). Public program metadata, not wallet data: a
+// file is used only if it still hashes to the on-chain reference.
+std::optional<std::string> FieldWalletModule::storedProgramIdl(
+    const field::RegistryContentRef& ref)
+{
+    if (instancePersistencePath().empty() || !field::isProgramIdentityHex(ref.sha256, 64) ||
+        ref.size > field::kProgramIdlMaxBytes)
+        return std::nullopt;
+    const auto path = std::filesystem::path(instancePersistencePath()) / "program-idl" /
+        (ref.sha256 + ".json");
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(path, error);
+    if (error || !std::filesystem::is_regular_file(status) ||
+        std::filesystem::file_size(path, error) != ref.size || error)
+        return std::nullopt;
+    std::ifstream in(path, std::ios::binary);
+    std::string bytes(ref.size, '\0');
+    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+        return std::nullopt;
+    if (field::registeredIdlRefusal(ref, bytes))
+        return std::nullopt;
+    return bytes;
+}
+
+bool FieldWalletModule::storeProgramIdl(const field::RegistryContentRef& ref,
+                                        const std::string& bytes)
+{
+    if (field::registeredIdlRefusal(ref, bytes) || instancePersistencePath().empty())
+        return false;
+    if (storedProgramIdl(ref))
+        return true;
+    const std::filesystem::path anchor(instancePersistencePath());
+    return field::writeFileDurablyUnder(anchor, anchor / "program-idl" / (ref.sha256 + ".json"),
+                                        bytes) && storedProgramIdl(ref).has_value();
+}
+
+std::string FieldWalletModule::provider_attach_program_idl(
+    uint64_t request_id, const std::string& idl_hex)
+{
+    if (auto refused = refuseIfNotOperational("provider_attach_program_idl"))
+        return *refused;
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if (!exclusive.acquired())
+        return operationInProgressRefusal("provider_attach_program_idl");
+    if (sync_incomplete_)
+        return syncIncompleteRefusal("provider_attach_program_idl");
+    if (!provider_state_.ready() || !transaction_state_.ready() ||
+        !wallet_open_ || zone_bound_pending_reopen_)
+        return connectionRefusal("provider_not_ready");
+    const auto caller = logos::currentCaller();
+    if (!field::isDappCallerEligible(caller) ||
+        field::isTrustedApprovalCaller(caller))
+        return connectionRefusal("caller_not_eligible");
+    const auto key = field::callerKey(caller);
+    if (!key)
+        return connectionRefusal("caller_not_eligible");
+    if (idl_hex.empty() || idl_hex.size() % 2 != 0 ||
+        !field::isProgramIdentityHex(idl_hex, idl_hex.size()))
+        return connectionRefusal("program_idl_invalid");
+    if (idl_hex.size() > 2 * field::kProgramIdlMaxBytes)
+        return connectionRefusal("program_idl_too_large");
+    const auto scope = activeWalletScope();
+    const auto zone = verified_zone_id_;
+    // Only this app's own pending review, still authorized: no IDL is stored
+    // for a request the app cannot see.
+    const auto request = transaction_state_.find(request_id);
+    if (!request || request->kind != field::TransactionRequestKind::PublicProgramCallReview ||
+        request->status != field::TransactionRequestStatus::Pending ||
+        request->caller_key != *key || request->wallet_storage_path != scope ||
+        request->program_zone_id != zone ||
+        !field::authorizedGrant(caller, provider_state_.permissions(),
+            request->account_id, field::Capability::PublicProgramPropose, scope, zone))
+        return connectionRefusal("request_not_found");
+    std::string bytes;
+    bytes.reserve(idl_hex.size() / 2);
+    for (std::size_t i = 0; i < idl_hex.size(); i += 2)
+        bytes.push_back(static_cast<char>(std::stoi(idl_hex.substr(i, 2), nullptr, 16)));
+    const auto lookup = programRegistryLookup(*request);
+    if (std::string_view(lookup.status) != "fresh" || !lookup.entry)
+        return nlohmann::json{{"ok", false}, {"code", "registry_not_fresh"},
+            {"registryStatus", lookup.status}}.dump();
+    if (const char* refused = field::registeredIdlRefusal(lookup.entry->idl, bytes))
+        return connectionRefusal(std::string_view(refused) == "idl_too_large"
+            ? "program_idl_too_large" : "program_idl_mismatch");
+    if (!storeProgramIdl(lookup.entry->idl, bytes))
+        return connectionRefusal("program_idl_store_failed");
+    return nlohmann::json{{"ok", true}, {"requestId", request_id},
+        {"idlSha256", lookup.entry->idl.sha256}, {"idlSize", lookup.entry->idl.size}}.dump();
 }
 
 // Review the registry claim and exact instruction bytes for any program.
@@ -4015,15 +4113,19 @@ std::string FieldWalletModule::approval_verify_program_source(
         !field::isProviderRequestForStorage(*request, activeWalletScope()) ||
         request->program_zone_id != verified_zone_id_)
         return connectionRefusal("request_not_found");
-    auto registry = programRegistryEvidence(*request);
+    const auto lookup = programRegistryLookup(*request);
+    auto registry = field::programRegistryJson(field::kLezProgramRegistryTestnet, lookup);
+    std::optional<std::string> idl;
+    if (std::string_view(lookup.status) == "fresh" && lookup.entry)
+        idl = storedProgramIdl(lookup.entry->idl);
     return nlohmann::json{{"ok", true}, {"requestId", request_id},
         {"accountId", request->account_id},
         {"zoneId", request->program_zone_id},
         {"programId", request->program_id},
         {"artifactStatus", "registry_only"}, {"registry", std::move(registry)},
         {"sourceRebuild", {{"status", "none"}, {"localRebuild", false}}},
-        {"effectPreview", field::programEffectPreview(request->program_zone_id,
-            request->program_id, request->program_instruction_hex)},
+        {"effectPreview", field::programIdlPreview(lookup, idl,
+            request->program_instruction_hex)},
         {"executionAuthorized", false},
         {"publicationAvailable", false},
         {"publicationBlocker", field::kGenericExecutionBlocker},

@@ -1,79 +1,95 @@
-# Testimonial (reference mini-app, sandbox only)
+# Testimonial (app for the registered Testimonial V2 program)
 
-A separate Basecamp module that proposes a Testimonial through Field Wallet's
-provider SDK. It is not part of Field's release package. It is an ordinary
-consumer of Field's app-neutral program-call API: Field has no Testimonial
-endpoint.
-Publication remains disabled on stock Core 0.8.1: its generic transaction
-adapter does not preserve explicit actor authorization. Do not install this
-example as a working publication route.
+A separate Basecamp application, `testimonial` and `testimonial_ui` (0.2.0), that writes a
+Testimonial and sends it to Field Wallet for review. It is an ordinary consumer of Field's
+app-neutral provider SDK: Field has no Testimonial endpoint, program ID, decoder or IDL.
 
-Flow:
+The program is Testimonial V2, deployed immutable on the official LEZ testnet and registered in
+the LEZ Program Registry:
 
-1. `connect()` asks Field for `account.identity.read` and
-   `public_program.propose`. Approve the connection in Field.
-2. `refresh_connection()` until the stage is `connected`; this loads the
-   public accounts Field authorized for this app.
+| | |
+|---|---|
+| Program | `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23` (hex `57543e36…d0ec`) |
+| Zone | `52a0e231…1bcb` (LEZ testnet) |
+| Image | `31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5` |
+| Registry | `6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP`, deployer entry `field_testimonial` 2.0.0, revision 1 |
+| IDL | SPEL v2, 808 bytes, sha256 `5900a0d8…71eb`, CID `zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu` |
+| Source | `programs/testimonial-v2` at `55c1042514e3f89b76aebdd8a760368fd24259d3` |
+
+See [the deployment receipt](../../../../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)
+for the deploy transaction, the registry readback and what is still unverified.
+
+**Publishing is not available on official LEZ Core 0.8.1**: its generic transaction adapter does
+not preserve the signer's actor authorization. Field keeps every Testimonial request review-only.
+
+## Flow
+
+1. `connect()` asks Field for `account.identity.read` and `public_program.propose`. Approve the
+   connection in Field (**Connected apps**).
+2. `refresh_connection()` until the stage is `connected`; this loads the public accounts Field
+   authorized for this app.
 3. `select_account(id)` picks one of them.
-4. `propose(text, username)` checks the input, encodes the Testimonial v1
+4. `propose(text, username)` checks the input as the program would, encodes the V2 `publish`
    instruction in the app (`src/testimonial_encoding.hpp`) and calls
-   `provider_propose_program_call` with the testnet zone, the Testimonial
-   program ID and those bytes. Stage: `awaiting_approval`.
-5. Field presents the app origin, registry status and exact raw instruction.
-   No application-specific decoding is embedded in Field; the existing program
-   uses a historical custom wire format. The registry-compatible replacement is
-   [Testimonial v2](../../../../programs/testimonial-v2/README.md), built locally
-   but not yet deployed or bound to this app. Publish remains disabled on stock
-   Core 0.8.1; this route does not estimate or approve a fee. The disposable
-   proof used the exact upstream
-   authorization correction `c4a403de` on pinned LEZ `3478211`; that local
-   override is not a release dependency pin.
-6. `refresh_status()` reports the pending or rejected review in this branch.
-   After an app restart, reconnect to the same account to recover the pending
-   request ID (`provider_get_my_pending_program_call`). A temporary `operation_in_progress` refusal keeps the same
-   request for a later read; it never resends. Future submitted and included
-   states require a separately accepted publication route and effect proof.
+   `provider_propose_program_call` with the testnet zone, the program ID and those exact bytes.
+   Stage: `awaiting_approval`.
+5. The app attaches the program's registered IDL (`src/testimonial_idl.hpp`) with
+   `provider_attach_program_idl`. Field reads the program's registry entry and keeps the bytes only
+   if the entry is fresh and they hash to its IDL reference. `idlStatus` reports `attached`, or why
+   not (for example `registry_not_fresh`); a refusal never touches the proposal, and the next
+   `refresh_status()` tries again.
+6. In Field, **Requests** shows the app, the account, the exact bytes, the fields decoded with the
+   registered IDL (submission ID, timestamp, text, username), and the registry check. It is review
+   only; the user can reject it.
+7. `refresh_status()` reads the request's state; it never resends. After an app restart, reconnect
+   to recover the pending request (`provider_get_my_pending_program_call`); the IDL is attached
+   again. A temporary `operation_in_progress` refusal keeps the same request. An unclear proposal
+   reply is an unknown outcome: the app never proposes it again.
 
-Files:
+The app never signs, never sees or sets a fee, and never resends.
 
-- `src/testimonial_flow.hpp`: the flow, unit tested in
-  `sdk/cpp/tests/test_testimonial_flow.cpp`.
-- `src/testimonial_encoding.hpp`: the app's own instruction encoder, checked
-  against Field's review adapter in `sdk/cpp/tests/test_testimonial_encoding.cpp`.
-- `src/testimonial.h/.cpp`: the Logos module wrapper (JSON results).
-  The isolated fixture built this module and exercised its SDK proposal path
-  with generated Logos bindings. This branch provides Field's read-only path;
-  Basecamp acceptance remains outstanding.
-- `metadata.json`, `CMakeLists.txt`, `flake.nix`, `flake.lock`, `build.sh`:
-  the module packaging; the lock is field_wallet_ui's with local paths.
+## Wire format
 
-View (`ui/`, a separate `ui_qml` module, `testimonial_ui`):
+The registered IDL's `publish` message (standard Borsh): tag `2`, `submission_id` `[u8; 32]`
+(SHA-256 of `LP-0021:github.com/0xterricola/field-wallet`), `timestamp_ms` `u64` LE, `text`
+`string` (u32 LE length, at most 512 bytes), `username` `option<string>` (at most 64 bytes). Text is
+strict UTF-8, not blank, without control or bidi-override characters; the program refuses
+anything else, and so does the app.
 
-- `ui/src/qml/TestimonialView.qml`: connect, check connection, account
-  picker (only accounts Field authorized), text (512-byte limit), optional
-  username (64-byte limit), Propose, Refresh status. No fee, cap, approval or
-  signing controls: Field Wallet owns review and approval.
-- `ui/src/TestimonialBackend.*` + `.rep`: one module call per button,
-  one call at a time, never retried. A lost proposal reply locks Propose
-  until a read-only Refresh shows what the module holds.
-- Tests: `ui/tests/qml/tst_testimonial.qml` (qmltestrunner) and
-  `ui/tests/backend` (CTest, stubbed module).
+## Files
 
-Still needs fixed Core and Basecamp acceptance:
+- `src/testimonial_encoding.hpp`: the app's encoder and the program binding.
+- `src/testimonial_idl.hpp`: the registered IDL, exactly the canonical bytes the registry names.
+- `src/testimonial_flow.hpp`: the flow, unit tested in `sdk/cpp/tests/test_testimonial_flow.cpp`.
+- `src/testimonial.h/.cpp`: the Logos module wrapper (JSON results with `stage` and `idlStatus`).
+- `ui/`: the `ui_qml` module `testimonial_ui`: `ui/src/qml/TestimonialView.qml` (connect, account
+  picker, text with its 512-byte limit, optional username, Propose, Refresh status, the IDL status;
+  no fee, cap, approval or signing controls) and `ui/src/TestimonialBackend.*` (one module call per
+  button, never retried).
+- `metadata.json`, `ui/metadata.json`, `ui/icon.png`, `CMakeLists.txt`, `flake.nix`, `flake.lock`,
+  `build.sh`, `ui/build.sh`: packaging. The locks carry `modules/field_wallet_ui/flake.lock`'s
+  reviewed pins (`scripts/release/tests/test_testimonial_flake_locks.py`).
 
-- Build both modules from a checkout: `nix build .#lgx-portable` in this
-  directory and in `ui/` (what the catalog action runs), or `build.sh --package
-  <dir>` / `ui/build.sh --package <dir>`, which run the same build and verify
-  the `.lgx`. Inputs resolve inside the committed source:
-  - Field Core from `modules/field_wallet`;
-  - the SDK headers from `sdk/cpp/include`;
-  - the Testimonial core module as the UI's sibling.
+## Tests
 
-  The committed `flake.lock` files carry the reviewed pins of
-  `modules/field_wallet_ui/flake.lock`
-  (`scripts/release/tests/test_testimonial_flake_locks.py` keeps them equal). See
-  `docs/TESTIMONIAL_APP_ORIGIN_INTEGRATION.md` for the acceptance boundary.
-- Ship a fixed official Core package before implementing or enabling Publish.
-  Then validate both modules with Field in a disposable Basecamp profile.
-- Offline UI tests and generated-binding compilation do not replace visual
-  or runtime acceptance in Basecamp.
+- `sdk/cpp/tests/test_testimonial_encoding.cpp`: the app's bytes equal the registry codec's
+  (lezreg 0.2.1 vectors), its IDL copy is the registered one, and Field's generic review decodes
+  what the app proposes.
+- `sdk/cpp/tests/test_testimonial_flow.cpp`: connection, account selection, proposal, IDL
+  attachment, restart recovery, unknown outcomes and refusals.
+- `ui/tests/backend` (CTest, stubbed module) and `ui/tests/qml/tst_testimonial.qml`
+  (qmltestrunner).
+- `programs/testimonial-v2/check-registry-codec.py <lezreg>`: lezreg, this encoder and the
+  deployed guest's parser agree byte for byte.
+- `scripts/release/tests/test_testimonial_provenance.py`: the receipt, the build evidence, the IDL
+  and this app agree.
+
+## Build
+
+From a checkout: `nix build .#lgx-portable` here and in `ui/` (what the catalog action runs), or
+`build.sh --package <dir>` / `ui/build.sh --package <dir>`, which run the same build and verify
+the `.lgx`. `scripts/release/build-packages.sh <dir> --with-testimonial` builds this pair with the
+Field release pair and checks every package, including its license notices. Offline tests do not
+replace acceptance of the installed pair in Basecamp.
+
+Licensing: `MIT OR Apache-2.0`; see [THIRD_PARTY_NOTICES.md](../../../../THIRD_PARTY_NOTICES.md).

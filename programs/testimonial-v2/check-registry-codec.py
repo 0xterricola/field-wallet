@@ -14,9 +14,9 @@ with tempfile.TemporaryDirectory(prefix='testimonial-v2-codec-') as td:
     work=pathlib.Path(td)
     home=work/'isolated';home.mkdir()
     env=dict(os.environ,HOME=str(home),LEE_WALLET_HOME_DIR=str(home),LEZREG_CONFIG_DIR=str(home),LEZREG_NO_GIT='1')
-    cpp=work/'encoder.cpp';cpp.write_text('''#include "testimonial_v2_encoding.hpp"
+    cpp=work/'encoder.cpp';cpp.write_text('''#include "testimonial_encoding.hpp"
 #include <iostream>
-int main(int argc,char** argv){if(argc!=4)return 2;auto s=field::testimonial_v2::encodeInstruction(argv[2],argv[3],std::stoull(argv[1])); if(!s)return 1;std::cout<<*s;}
+int main(int argc,char** argv){if(argc!=4)return 2;auto s=field::testimonial::encodeInstruction(argv[2],argv[3],std::stoull(argv[1])); if(!s)return 1;std::cout<<*s;}
 ''')
     rust=work/'decode.rs';rust.write_text(f'''#[path = {json.dumps(str(here/'protocol.rs'))}]
 mod protocol;

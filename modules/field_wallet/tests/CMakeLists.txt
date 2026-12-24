@@ -63,6 +63,7 @@ logos_test(
         test_transaction_request_store.cpp
         test_transaction_state.cpp
         test_program_registry.cpp
+        test_program_idl_review.cpp
         test_execution_eligibility.cpp
         test_program_call_review.cpp
         test_execution_serialization.cpp

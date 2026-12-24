@@ -386,7 +386,6 @@ at your option (SPDX: `MIT OR Apache-2.0`). Copyright 2026 0xterricola.
 Some files are not covered by that grant, including:
 
 - the patches applied to upstream LEZ code;
-- the compiled Testimonial program bytes;
 - the images.
 
 They are listed, with their known notices and the questions still open, in

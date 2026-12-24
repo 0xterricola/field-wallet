@@ -121,7 +121,10 @@ private slots:
         for (const QString bad : {QString("not json"),
                  QString(R"({"ok":true,"stage":"published","accounts":[],"selectedAccount":"","requestId":""})"),
                  QString(R"({"ok":true,"stage":"connected","accounts":["xyz"],"selectedAccount":"","requestId":""})"),
-                 QString(R"({"ok":true,"stage":"connected","accounts":[],"selectedAccount":"","requestId":7})")}) {
+                 QString(R"({"ok":true,"stage":"connected","accounts":[],"selectedAccount":"","requestId":7})"),
+                 QString(R"({"ok":true,"stage":"connected","accounts":[],"selectedAccount":"","requestId":"","idlStatus":5})"),
+                 QString(R"({"ok":true,"stage":"connected","accounts":[],"selectedAccount":"","requestId":"","idlStatus":")") +
+                     QString(65, 'x') + QString(R"("})")}) {
             testimonial_test::state.reply = bad;
             b.loadAccounts();
             QCOMPARE(shown(b).value("stage").toString(), QString("connected"));

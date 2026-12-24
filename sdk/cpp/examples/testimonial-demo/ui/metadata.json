@@ -1,11 +1,11 @@
 {
   "name": "testimonial_ui",
   "display_name": "Testimonial",
-  "version": "0.1.0-sandbox",
+  "version": "0.2.0",
   "type": "ui_qml",
   "category": "example",
-  "description": "Proposes a Testimonial through Field Wallet for review. Publishing is unavailable on official LEZ Core 0.8.1.",
-  "author": "0xterricola",
+  "description": "Writes a Testimonial for the registered Testimonial V2 program and sends it to Field Wallet for review. Publishing is unavailable on official LEZ Core 0.8.1.",
+  "author": "lns:terricola",
   "main": "testimonial_ui_plugin",
   "view": "qml/TestimonialView.qml",
   "dependencies": [

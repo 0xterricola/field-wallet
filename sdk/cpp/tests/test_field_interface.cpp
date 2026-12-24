@@ -167,26 +167,37 @@ int main()
           "balance decodes Field's reply");
 
     // provider_propose_program_call: an app's exact bytes for any public
-    // program, persisted for review, never executed here. Two different apps:
-    // the Testimonial reference app and a second, unrelated program.
+    // program, persisted for review, never executed here. Two unrelated programs
+    // use the same call; the SDK names neither.
     recorder.replies["provider_propose_program_call"] =
         json{{"ok", true}, {"requestId", 21}}.dump();
     {
-        const std::string testimonialProgram =
-            "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779";
+        const std::string firstProgram(64, '5');
         const auto proposal = client.requestProgramCall(
-            {account, zone, testimonialProgram, "01f0b5"});
+            {account, zone, firstProgram, "02f0b5"});
         const auto* value = std::get_if<sdk::PublicProgramProposal>(&proposal);
         check(value && value->requestId == "21",
               "program call proposal decodes Field's reply");
         check(recorder.args == std::vector<std::string>{
-                  account, zone, testimonialProgram, "01f0b5"},
+                  account, zone, firstProgram, "02f0b5"},
               "program call arguments reach Field in its declared order");
         const std::string otherProgram(64, '7');
         const auto second = client.requestProgramCall({account, zone, otherProgram, "02aa55"});
         check(std::holds_alternative<sdk::PublicProgramProposal>(second) &&
                   recorder.args == std::vector<std::string>{account, zone, otherProgram, "02aa55"},
               "a second, unrelated program uses the same app-neutral call");
+    }
+
+    // provider_attach_program_idl: the request ID, then the exact IDL bytes as hex.
+    recorder.replies["provider_attach_program_idl"] =
+        json{{"ok", true}, {"requestId", 21}, {"idlSha256", std::string(64, 'b')},
+             {"idlSize", 2}}.dump();
+    {
+        const auto attached = client.attachProgramIdl("21", "{}");
+        const auto* value = std::get_if<sdk::ProgramIdlAttachment>(&attached);
+        check(value && value->idlSha256 == std::string(64, 'b') && value->idlSize == 2 &&
+                  recorder.args == std::vector<std::string>{"21", "7b7d"},
+              "IDL attachment arguments reach Field in its declared order");
     }
 
     recorder.replies["provider_get_my_pending_program_call"] =

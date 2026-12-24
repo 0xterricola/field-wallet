@@ -3,8 +3,7 @@
 // LP-0021 readiness on official Core 0.8.1 (mock evidence): the
 // private-payment inbox against the exact PR #101 contract (unavailable on
 // stock Core), the reviewed receipt state machine, the disabled generic
-// program execution gate, the token transfer effect preview, and the
-// Testimonial submission identifier's derivation.
+// program execution gate and the token transfer effect preview.
 
 #include "generic_execution_gate.h"
 #include "private_inbox.h"
@@ -154,7 +153,3 @@ LOGOS_TEST(token_transfer_effect_preview_names_asset_amount_recipient_and_progra
     LOGOS_ASSERT_TRUE(kModuleSource.find("{\"effectPreview\", field::tokenTransferEffectPreview(") !=
                       std::string::npos);
 }
-
-// LP-0021 asks that testimonials identify the submission. Every record
-// carries SHA-256("LP-0021:github.com/0xterricola/field-wallet"); the
-// deployed program is not changed.

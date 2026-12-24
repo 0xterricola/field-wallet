@@ -1,0 +1,11 @@
+{
+  "archive_sha256": "69a70c1fd65211823576fda9227617f3b530336caf5f8e3812834809d9628e8a",
+  "claimed": "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5",
+  "live": "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5",
+  "network_denied": true,
+  "offline": false,
+  "rebuilt": "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5",
+  "revision": 1,
+  "services": "third-party services: Docker Hub (risczero/risc0-guest-builder), crates.io (cargo fetch), and the entry's git forge. Use --offline with --image-tar, --vendor-tar and --archive-file to avoid all three.",
+  "verdict": "Match"
+}

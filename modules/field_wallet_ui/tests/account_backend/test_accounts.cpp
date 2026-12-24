@@ -524,16 +524,15 @@ private slots:
         auto& st = account_test::state;
         FieldWalletBackend backend;
         backend.refreshWallet();
-        const QString program = "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779";
+        const QString program(64, '5');
         st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 7},
             {"programId", program}, {"zoneId", QString(64, 'c')},
             {"artifactStatus", "artifact_match_immutable"}, {"executionAuthorized", false},
             {"publicationBlocker", "official_core_actor_authorization_unavailable"},
             {"effectPreview", QJsonObject{{"kind", "raw_instruction"},
                 {"instructionHex", "0a0b"}, {"instructionBytes", 2},
-                {"adapter", "testimonial_v1_reference"}, {"decodeStatus", "decoded"},
-                {"decoded", QJsonObject{{"kind", "testimonial_publication"},
-                    {"text", "Great wallet"}, {"username", QJsonValue()}}}}}});
+                {"adapter", "some_builtin_adapter"}, {"decodeStatus", "decoded"},
+                {"decoded", QJsonObject{{"kind", "smuggled"}, {"text", "Great wallet"}}}}}});
         backend.verifyApprovalProgramSource("7", program, QString(64, 'c'));
         auto shown = QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
         QCOMPARE(shown.value("ok").toBool(), true);
@@ -542,43 +541,121 @@ private slots:
         QCOMPARE(preview.value("instructionHex").toString(), QString("0a0b"));
         QVERIFY(preview.value("adapter").isNull());
         QVERIFY(preview.value("decoded").isNull());
-        // Any program: the raw bytes pass through generically; a decoded effect
-        // only with an adapter, and a malformed preview is dropped, never guessed.
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("no_adapter"));
+        // Any program: the raw bytes pass through generically; decoded fields only
+        // as a registry-verified IDL decode bound to the fresh entry shown beside
+        // it, and a malformed preview is dropped, never guessed.
         const QString other(64, '7');
-        const auto withPreview = [&](QJsonObject p) {
-            st.programSourceReply = account_test::encode({{"ok", true}, {"requestId", 9},
+        const QString idlSha(64, 'e');
+        const QJsonObject freshRegistry{{"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
+            {"claim", QJsonObject{{"name", "example"}, {"idl", QJsonObject{{"cidHex", "01"},
+                {"sha256", idlSha}, {"size", 808}}}}}};
+        const auto withPreview = [&](QJsonObject p, QJsonObject r) {
+            QJsonObject reply{{"ok", true}, {"requestId", 9},
                 {"programId", other}, {"zoneId", QString(64, 'c')},
-                {"artifactStatus", "no_pinned_artifact"}, {"executionAuthorized", false},
-                {"effectPreview", p}});
+                {"artifactStatus", "registry_only"}, {"executionAuthorized", false},
+                {"effectPreview", p}};
+            if (!r.isEmpty()) reply.insert("registry", r);
+            st.programSourceReply = account_test::encode(reply);
             backend.verifyApprovalProgramSource("9", other, QString(64, 'c'));
             return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
         };
         const QJsonObject raw{{"kind", "raw_instruction"}, {"instructionHex", "0122"},
             {"instructionBytes", 2}, {"adapter", QJsonValue()}, {"decodeStatus", "no_adapter"},
             {"decoded", QJsonValue()}};
-        shown = withPreview(raw);
+        const QJsonObject rawShown{{"kind", "raw_instruction"}, {"instructionHex", "0122"},
+            {"instructionBytes", 2}, {"adapter", QJsonValue()}, {"decoder", QJsonValue()},
+            {"decodeStatus", "no_adapter"}, {"idlVerified", false}, {"idlSha256", QJsonValue()},
+            {"decoded", QJsonValue()}};
+        shown = withPreview(raw, QJsonObject());
         QCOMPARE(shown.value("ok").toBool(), true);
-        QCOMPARE(shown.value("artifactStatus").toString(), QString("no_pinned_artifact"));
-        QCOMPARE(shown.value("effectPreview").toObject(), raw);
-        auto smuggled = raw;   // a decoded effect without an adapter is dropped
-        smuggled.insert("decoded", QJsonObject{{"kind", "testimonial_publication"}, {"text", "x"}});
+        QCOMPARE(shown.value("artifactStatus").toString(), QString("registry_only"));
+        QCOMPARE(shown.value("effectPreview").toObject(), rawShown);
+        auto smuggled = raw;   // a decoded effect without the registry decoder is dropped
+        smuggled.insert("decoded", QJsonObject{{"kind", "anything"}, {"text", "x"}});
         smuggled.insert("decodeStatus", "decoded");
-        QCOMPARE(withPreview(smuggled).value("effectPreview").toObject(), raw);
+        QCOMPARE(withPreview(smuggled, freshRegistry).value("effectPreview").toObject(), rawShown);
         auto badHex = raw;
         badHex.insert("instructionHex", "01ZZ");
-        QVERIFY(!withPreview(badHex).contains("effectPreview"));
+        QVERIFY(!withPreview(badHex, QJsonObject()).contains("effectPreview"));
         auto wrongLength = raw;
         wrongLength.insert("instructionBytes", 3);
-        QVERIFY(!withPreview(wrongLength).contains("effectPreview"));
+        QVERIFY(!withPreview(wrongLength, QJsonObject()).contains("effectPreview"));
         auto upper = raw;
         upper.insert("instructionHex", "01AA");
-        QVERIFY(!withPreview(upper).contains("effectPreview"));
-        auto undecodable = raw;
-        undecodable.insert("adapter", "testimonial_v1_reference");
-        undecodable.insert("decodeStatus", "undecodable");
-        preview = withPreview(undecodable).value("effectPreview").toObject();
-        QCOMPARE(preview.value("decodeStatus").toString(), QString("no_adapter"));
+        QVERIFY(!withPreview(upper, QJsonObject()).contains("effectPreview"));
+
+        // A registry-verified decode, as Field Core reports it.
+        const QJsonArray rows{QJsonObject{{"path", "text"}, {"type", "string"},
+            {"value", "I use Field Wallet"}, {"escaped", false}}};
+        QJsonObject verified = raw;
+        verified.insert("decoder", "registry_idl");
+        verified.insert("decodeStatus", "decoded");
+        verified.insert("idlVerified", true);
+        verified.insert("executionAuthorized", false);
+        verified.insert("idl", QJsonObject{{"sha256", idlSha}, {"size", 808}, {"format", "spel-v2"}});
+        verified.insert("decoded", QJsonObject{{"message", "publish"}, {"tag", 2}, {"fields", rows}});
+        preview = withPreview(verified, freshRegistry).value("effectPreview").toObject();
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("decoded"));
+        QCOMPARE(preview.value("idlVerified").toBool(), true);
+        QCOMPARE(preview.value("idlSha256").toString(), idlSha);
+        QCOMPARE(preview.value("decoded").toObject().value("message").toString(), QString("publish"));
+        QCOMPARE(preview.value("decoded").toObject().value("fields").toArray(), rows);
+        // Unbound or inconsistent decodes are reduced to raw bytes.
+        const auto refused = [&](QJsonObject p, QJsonObject r) {
+            const auto shownPreview = withPreview(p, r).value("effectPreview").toObject();
+            return shownPreview.value("decoded").isNull() &&
+                shownPreview.value("idlVerified") == QJsonValue(false) &&
+                shownPreview.value("decodeStatus").toString() != QString("decoded");
+        };
+        auto stale = freshRegistry;
+        stale.insert("status", "stale");
+        QVERIFY(refused(verified, stale));
+        QVERIFY(refused(verified, QJsonObject()));                       // no registry shown beside it
+        auto otherIdl = freshRegistry;
+        otherIdl.insert("claim", QJsonObject{{"idl", QJsonObject{{"sha256", QString(64, 'f')}, {"size", 808}}}});
+        QVERIFY(refused(verified, otherIdl));
+        auto otherSize = freshRegistry;
+        otherSize.insert("claim", QJsonObject{{"idl", QJsonObject{{"sha256", idlSha}, {"size", 809}}}});
+        QVERIFY(refused(verified, otherSize));
+        auto unverified = verified;
+        unverified.insert("idlVerified", false);
+        QVERIFY(refused(unverified, freshRegistry));
+        auto authorizes = verified;
+        authorizes.insert("executionAuthorized", true);
+        QVERIFY(refused(authorizes, freshRegistry));
+        auto withAdapter = verified;
+        withAdapter.insert("adapter", "builtin");
+        QVERIFY(refused(withAdapter, freshRegistry));
+        QJsonArray tooMany;
+        for (int i = 0; i < 129; ++i) tooMany.append(rows.first());
+        auto big = verified;
+        big.insert("decoded", QJsonObject{{"message", "publish"}, {"tag", 2}, {"fields", tooMany}});
+        QVERIFY(refused(big, freshRegistry));
+        QJsonObject badField;
+        badField.insert("path", "text");
+        badField.insert("value", 5);
+        QJsonArray badFields;
+        badFields.append(badField);
+        QJsonObject badDecoded;
+        badDecoded.insert("message", "publish");
+        badDecoded.insert("tag", 2);
+        badDecoded.insert("fields", badFields);
+        auto badRow = verified;
+        badRow.insert("decoded", badDecoded);
+        QVERIFY(refused(badRow, freshRegistry));
+        // A known non-decoded status is shown as such; an unknown one is not.
+        auto notAttached = raw;
+        notAttached.insert("decoder", "registry_idl");
+        notAttached.insert("decodeStatus", "idl_not_attached");
+        notAttached.insert("executionAuthorized", false);
+        preview = withPreview(notAttached, freshRegistry).value("effectPreview").toObject();
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("idl_not_attached"));
         QVERIFY(preview.value("decoded").isNull());
+        notAttached.insert("decodeStatus", "trust_me");
+        preview = withPreview(notAttached, freshRegistry).value("effectPreview").toObject();
+        QCOMPARE(preview.value("decodeStatus").toString(), QString("no_adapter"));
+        shown = withPreview(raw, QJsonObject());
         QCOMPARE(shown.value("executionAuthorized").toBool(true), false);
         QVERIFY(!shown.contains("registry"));
         // Registry evidence passes through beside artifactStatus only with a known

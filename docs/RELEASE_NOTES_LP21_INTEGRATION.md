@@ -60,4 +60,4 @@ was changed.
 
 ## Post-integration cleanup
 
-Field does not include a Testimonial composer, program identifier, decoder or ELF. Program reviews are generic, read-only and show exact instructions and registry claims. Preview journal v7 is unsupported and must be preserved without rewrite when refused. Testimonial stays a separate app; its historical v1 custom-wire IDL descriptor is prepared but not registered. No new on-chain program or deployment is claimed.
+Field does not include a Testimonial composer, program identifier, decoder or ELF. Program reviews are generic, read-only and show exact instructions and registry claims; decoded fields come only from a program's registered IDL, hash-checked against its fresh LEZ Program Registry entry. Preview journal v7 is unsupported and must be preserved without rewrite when refused. Testimonial stays a separate app, bound to the Testimonial V2 program deployed and registered on the LEZ testnet (`6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, [receipt](../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)).

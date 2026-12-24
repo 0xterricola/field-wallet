@@ -61,6 +61,9 @@ except Exception as e:
     sys.exit(f"unreadable manifest: {e}")
 if m.get("name") != sys.argv[2] or not m.get("version"):
     sys.exit(f"manifest names {m.get('name')!r} version {m.get('version')!r}")
+if sys.argv[2] in {"field_wallet", "field_wallet_ui", "testimonial", "testimonial_ui"}:
+    if m.get("author") != "lns:terricola":
+        sys.exit("catalog module must declare lns:terricola as author")
 print(f"      manifest: name={m.get('name')} version={m.get('version')} type={m.get('type')} "
       f"manifestVersion={m.get('manifestVersion')} deps={m.get('dependencies')} main={m.get('main')}")
 PY

@@ -2,11 +2,13 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Testimonial (sandbox reference mini-app). The app connects to Field
-// Wallet, picks one of the public accounts Field authorized, and proposes a
-// text and optional username. Field Wallet owns everything after that: the
-// source check, the maximum fee, the review and the single approval. This
-// view never shows or sets a fee, never signs and never resends.
+// Testimonial, for the registered Testimonial V2 program on the LEZ testnet.
+// The app connects to Field Wallet, picks one of the public accounts Field
+// authorized, and proposes a text and optional username as the exact V2
+// instruction, with the program's registered IDL attached so Field can decode
+// it. Field Wallet owns everything after that: the registry check, the review
+// and any approval. On official LEZ Core 0.8.1 the request stays review-only.
+// This view never shows or sets a fee, never signs and never resends.
 Rectangle {
     id: root
     implicitWidth: 560
@@ -166,7 +168,8 @@ Rectangle {
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
         case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
-            + "Open Field Wallet and choose Requests beside Receive."
+            + "Open Field Wallet and choose Requests beside Receive to review it. "
+            + "Official LEZ Core 0.8.1 cannot publish it."
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
         case "included": return "The sequencer reports it in a block. Confirm the effect with the "
@@ -177,6 +180,20 @@ Rectangle {
         return ""
     }
 
+    // Whether Field holds the program's registered IDL for this request, so it
+    // can decode the exact bytes in its review. Informational only.
+    readonly property string idlStatusText: {
+        if (!appState || stage !== "awaiting_approval" || typeof appState.idlStatus !== "string")
+            return ""
+        switch (appState.idlStatus) {
+        case "attached": return "Field Wallet holds the program's registered IDL and can decode this request for review."
+        case "none": return ""
+        case "registry_not_fresh": return "Field Wallet could not confirm the program in the LEZ Program Registry. It will show the raw bytes."
+        case "program_idl_mismatch": return "Field Wallet did not accept this app's IDL copy. It will show the raw bytes."
+        }
+        return "Field Wallet will show the raw bytes until it can check the registered IDL. Refresh status to try again."
+    }
+
     readonly property string errorText: {
         if (!appState || appState.ok !== false || !appState.error)
             return ""
@@ -185,11 +202,16 @@ Rectangle {
             return "The proposal's reply was lost. Refresh to see what the app holds before doing anything else."
         case "permission_denied": return "Field Wallet has not granted this account to the app."
         case "account_not_authorized": return "That account is not authorized for this app."
-        case "testimonial_proposal_pending": return "A proposal from this app is already waiting in Field Wallet."
-        case "testimonial_already_submitted": return "This account has already published a testimonial."
-        case "testimonial_outcome_unknown_do_not_resend":
-            return "Field Wallet holds a publication of unknown outcome for this account."
-        case "testimonial_requires_testnet_zone": return "Field Wallet is not on the testnet zone."
+        case "program_proposal_pending":
+        case "proposal_in_progress": return "A proposal from this app is already waiting in Field Wallet."
+        case "outcome_unknown_do_not_resend":
+            return "Field Wallet holds a proposal of unknown outcome. This app will not send it again."
+        case "program_zone_mismatch": return "Field Wallet is not on the LEZ testnet zone."
+        case "testimonial_text_empty": return "Write the testimonial text."
+        case "testimonial_text_too_long": return "The text is longer than 512 bytes."
+        case "testimonial_text_invalid": return "The text has characters the program refuses."
+        case "testimonial_username_too_long": return "The username is longer than 64 bytes."
+        case "testimonial_username_invalid": return "The username has characters the program refuses."
         case "connection_not_approved": return "The connection was not approved."
         case "provider_not_ready":
         case "wallet_not_open": return "Open and unlock Field Wallet to continue. Your draft stays here while you switch apps."
@@ -220,8 +242,8 @@ Rectangle {
                 wrapMode: Text.Wrap
                 color: root.secondary
                 font.pixelSize: 11
-                text: "Sandbox reference app. A proposal does not publish your text. "
-                    + "Field Wallet reviews the request. Publication is disabled with stock Core 0.8.1."
+                text: "Sends your testimonial to Field Wallet for review. A proposal does not publish your text. "
+                    + "Publishing is unavailable with official LEZ Core 0.8.1."
             }
 
             Text {
@@ -233,6 +255,16 @@ Rectangle {
                     : root.stage === "unknown" ? fieldTheme.warning : root.primary
                 font.pixelSize: 13
                 text: root.stageText
+            }
+            Text {
+                objectName: "idlStatusText"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: root.secondary
+                font.pixelSize: 11
+                text: root.idlStatusText
             }
             Text {
                 objectName: "errorText"

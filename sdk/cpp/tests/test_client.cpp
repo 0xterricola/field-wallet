@@ -71,6 +71,15 @@ struct MockWallet {
         observedProgramCall = {account, zone, program, instruction};
         return invoke("program_call", error);
     }
+    std::uint64_t observedIdlRequest = 0;
+    std::string observedIdlHex;
+    std::string provider_attach_program_idl(std::uint64_t id, const std::string& idl_hex,
+        MockCallError* error)
+    {
+        observedIdlRequest = id;
+        observedIdlHex = idl_hex;
+        return invoke("attach_program_idl", error);
+    }
     std::string observedPendingProgram;
     std::string provider_get_my_pending_program_call(const std::string& program,
         MockCallError* error)
@@ -407,6 +416,35 @@ int main()
     before = wallet.calls;
     check(hasError(client.getPendingProgramCall("x"), ErrorKind::InvalidInput) &&
         wallet.calls == before, "invalid pending program ID not dispatched");
+
+    // The registered IDL: sent as exact bytes (lowercase hex) for one request;
+    // only an answer naming that request and a well-formed reference is accepted.
+    {
+        const std::string idl = "{\"version\":\"2\"}";
+        const std::string sha(64, 'a');
+        wallet.response = R"({"ok":true,"requestId":21,"idlSha256":")" + sha + R"(","idlSize":15})";
+        const auto attached = client.attachProgramIdl("21", idl);
+        const auto* value = std::get_if<ProgramIdlAttachment>(&attached);
+        check(value && value->requestId == "21" && value->idlSha256 == sha && value->idlSize == 15 &&
+              wallet.observedIdlRequest == 21 &&
+              wallet.observedIdlHex == "7b2276657273696f6e223a2232227d",
+              "registered IDL attached as exact bytes");
+        wallet.response = R"({"ok":true,"requestId":22,"idlSha256":")" + sha + R"(","idlSize":15})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::InvalidResponse),
+              "an attachment for another request is not accepted");
+        wallet.response = R"({"ok":true,"requestId":21,"idlSha256":"zz","idlSize":15})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::InvalidResponse),
+              "a malformed IDL reference is not accepted");
+        wallet.response = R"({"ok":false,"code":"program_idl_mismatch"})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::WalletRefusal),
+              "a mismatched IDL is refused by Field");
+        before = wallet.calls;
+        check(hasError(client.attachProgramIdl("0", idl), ErrorKind::InvalidInput) &&
+              hasError(client.attachProgramIdl("21", ""), ErrorKind::InvalidInput) &&
+              hasError(client.attachProgramIdl("21", std::string(kProgramIdlMaxBytes + 1, ' ')),
+                       ErrorKind::InvalidInput) &&
+              wallet.calls == before, "invalid IDL attachments are not dispatched");
+    }
 
     std::cout << "PASS: " << passed << '/'
               << passed << " assertions\n";

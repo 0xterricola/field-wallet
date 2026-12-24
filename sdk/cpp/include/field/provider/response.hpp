@@ -533,6 +533,33 @@ decodeProgramCallProposal(std::string_view wire)
     return decodeTransferProposal(wire);
 }
 
+// provider_attach_program_idl: {"ok":true,"requestId":N,"idlSha256":hex,
+// "idlSize":N} for exactly the request asked about, or a refusal. Attaching
+// is idempotent (content-addressed), so a refusal or a lost reply changes
+// nothing that matters: the review then shows the raw bytes.
+inline Result<ProgramIdlAttachment>
+decodeProgramIdlAttachment(std::string_view wire, std::string_view expectedId)
+{
+    const auto response = detail::parseResponse(wire);
+    if (!response)
+        return detail::invalidResponse();
+    if (auto error = detail::refusal(*response))
+        return *error;
+    if (response->size() != 4 || !response->contains("requestId") ||
+        !response->contains("idlSha256") || !response->contains("idlSize"))
+        return detail::invalidResponse();
+    const auto id = detail::requestId((*response)["requestId"]);
+    const auto& sha = (*response)["idlSha256"];
+    const auto& size = (*response)["idlSize"];
+    if (!id || *id != expectedId || !sha.is_string() || sha.get<std::string>().size() != 64 ||
+        sha.get<std::string>().find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !size.is_number_unsigned() || size.get<std::uint64_t>() == 0 ||
+        size.get<std::uint64_t>() > kProgramIdlMaxBytes)
+        return detail::invalidResponse();
+    return ProgramIdlAttachment{*id, sha.get<std::string>(),
+                                static_cast<std::uint32_t>(size.get<std::uint64_t>())};
+}
+
 inline Result<std::optional<std::string>>
 decodePendingProgramCall(std::string_view wire)
 {

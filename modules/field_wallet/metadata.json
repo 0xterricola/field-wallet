@@ -3,7 +3,7 @@
   "display_name": "Field Wallet",
   "version": "0.2.0",
   "description": "Privacy-preserving wallet provider and approval layer for Logos Execution Zones",
-  "author": "0xterricola",
+  "author": "lns:terricola",
   "type": "core",
   "category": "wallet",
   "interface": "universal",

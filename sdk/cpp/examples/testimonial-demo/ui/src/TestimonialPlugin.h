@@ -24,7 +24,7 @@ public:
     ~TestimonialPlugin() override;
 
     QString name() const override { return QStringLiteral("testimonial_ui"); }
-    QString version() const override { return QStringLiteral("0.1.0-sandbox"); }
+    QString version() const override { return QStringLiteral("0.2.0"); }
 
     Q_INVOKABLE void initLogos(LogosAPI* api);
 

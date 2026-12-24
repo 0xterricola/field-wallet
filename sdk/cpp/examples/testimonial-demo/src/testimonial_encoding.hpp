@@ -1,22 +1,24 @@
 #pragma once
 
-// Testimonial v1 message encoding, owned by the Testimonial reference app.
+// Testimonial V2 message encoding, owned by the Testimonial app.
 //
 // Field Wallet's SDK is app-neutral: an app sends Field a public program call
 // as the exact instruction bytes it encoded (field::provider::ProgramIntent),
 // and Field reviews those bytes without rewriting them. This header is the
 // Testimonial app's own encoder for its program; nothing here is part of the
-// SDK. Field ships a separate, independent reference decoder for this program
-// (reference/testimonial_effect.h, a test-only decoder), and a
-// source-tree test checks that the two agree.
+// SDK or of Field.
 //
-// Instruction layout (program protocol v1): version byte 1, the 32-byte
-// submission identifier, u64 LE timestamp in milliseconds, u16 LE length +
-// UTF-8 text, a username tag (0 none, 1 present) and, when present, u16 LE
-// length + UTF-8 username.
+// Instruction layout: the registered SPEL v2 IDL's `publish` message
+// (programs/testimonial-v2/idl.json), standard Borsh: tag 2, submission_id
+// [u8; 32], timestamp_ms u64 LE, text string (u32 LE length + UTF-8),
+// username option<string> (0, or 1 + u32 LE length + UTF-8). Byte for byte
+// the registry codec's encoding (lezreg 0.2.1 `idl encode`, checked by
+// programs/testimonial-v2/check-registry-codec.py) and what the deployed
+// guest (programs/testimonial-v2/protocol.rs) parses.
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,12 +27,15 @@
 
 namespace field::testimonial {
 
-// The deployed Testimonial v1 program on the LEZ testnet zone.
+// The LEZ testnet zone and the deployed, registered Testimonial V2 program
+// (6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23, immutable; registry revision 1;
+// programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json).
 inline constexpr std::string_view kTestnetZoneId =
     "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
 inline constexpr std::string_view kProgramId =
-    "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779";
+    "57543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec";
 
+// LP-0021 submission identifier: SHA-256("LP-0021:github.com/0xterricola/field-wallet").
 inline constexpr std::size_t kTextMaxBytes = 512;
 inline constexpr std::size_t kUsernameMaxBytes = 64;
 inline constexpr std::array<std::uint8_t, 32> kSubmissionId{
@@ -100,15 +105,16 @@ inline std::optional<std::string> encodeInstruction(const std::string& text,
                                                     const std::string& username,
                                                     std::uint64_t timestamp_ms)
 {
-    if (inputRefusal(text, username) || timestamp_ms == 0)
+    if (inputRefusal(text, username) || timestamp_ms == 0 ||
+        timestamp_ms > std::numeric_limits<std::uint64_t>::max() - 3600000ULL)
         return std::nullopt;
-    std::vector<std::uint8_t> bytes{1};
+    std::vector<std::uint8_t> bytes{2};
     bytes.insert(bytes.end(), kSubmissionId.begin(), kSubmissionId.end());
     for (unsigned i = 0; i != 8; ++i)
         bytes.push_back(static_cast<std::uint8_t>(timestamp_ms >> (8 * i)));
     const auto add = [&bytes](const std::string& value) {
-        bytes.push_back(static_cast<std::uint8_t>(value.size()));
-        bytes.push_back(static_cast<std::uint8_t>(value.size() >> 8));
+        for (unsigned i = 0; i < 4; ++i)
+            bytes.push_back(static_cast<std::uint8_t>(value.size() >> (8 * i)));
         bytes.insert(bytes.end(), value.begin(), value.end());
     };
     add(text);

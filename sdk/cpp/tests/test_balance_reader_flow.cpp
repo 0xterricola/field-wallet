@@ -40,6 +40,7 @@ struct Wallet {
                                               const std::string&, CallError*) { return reply("program_call", "{}"); }
     std::string provider_get_transaction_status(const std::string&, CallError*) { return reply("tx", "{}"); }
     std::string provider_get_my_pending_program_call(const std::string&, CallError*) { return reply("pending", "{}"); }
+    std::string provider_attach_program_idl(std::uint64_t, const std::string&, CallError*) { return reply("attach_idl", "{}"); }
     std::string provider_propose_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
     std::string provider_propose_public_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }
     std::string provider_propose_private_to_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError*) { return reply("transfer", "{}"); }

@@ -18,7 +18,8 @@ Follow the [canonical catalog guide](https://github.com/0xterricola/terricola-mo
 2. In the catalog's **Field release (official action)** workflow, run `build-only` for each of the four modules independently. Collect two fresh matching manifest sets with the catalog's reviewed-set tool.
 3. Verify the exact unsigned package contents and applicable notices; sign the reviewed set offline with the existing release identity. Record the signed set using the catalog's prescribed handoff.
 4. Only after the publication gates and maintainer approval, run the catalog's protected `publish` mode. It verifies the signed set against the rebuilt packages and updates the index through the official action.
-5. Verify a fresh Basecamp installation of all four modules from the catalog. Do not confuse local installation from LGX files with a published catalog release.
+5. Complete [publisher identity and LNS attestations](PUBLISHER_IDENTITY.md) against the exact signed packages and published catalog.
+6. Verify a fresh Basecamp installation of all four modules from the catalog. Do not confuse local installation from LGX files with a published catalog release.
 
 The Field source repository's local package build and release-candidate checks remain useful for development and acceptance, not as an alternate publication route. No manual GitHub release assembly is required.
 

@@ -29,4 +29,4 @@ features = []
 [deploy]
 # author = "<account>"   # the proven author (default: the program's header key)
 immutable = true
-# program = "<id>"     # set by `lezreg publish` after the first deploy
+program = "6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23"   # deployed and registered 2026-12-23 (deployments/lez-testnet/RECEIPT.json)

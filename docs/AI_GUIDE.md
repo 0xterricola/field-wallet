@@ -11,7 +11,7 @@ Facts about this Field release (LP-0021 landing build):
 - It runs on official lez_core 0.8.1 (6f12c25) and LEZ v0.4.1 (3478211), on testnet only.
 - Packages are built and checked for macOS on Apple silicon (darwin-arm64). Linux is not validated; if I'm on Linux, tell me so and stop.
 - Field Wallet installs from Field's Basecamp catalog. The official Logos catalog must stay enabled, because Field depends on lez_core from it.
-- The Testimonial app is a separate SDK example (0.1.0-sandbox). It is installed from two files, testimonial.lgx then testimonial_ui.lgx, and is not in the catalog.
+- The Testimonial app is a separate app (0.2.0) for the Testimonial V2 program registered on the LEZ testnet. Until the catalog release it is installed from two files, testimonial.lgx then testimonial_ui.lgx.
 - Publishing a Testimonial is NOT available on official Core 0.8.1. I can connect the app, propose a post and review it in Field, but not publish it.
 - Also unavailable: sending a transfer an app proposed; token initialization and transfers (balances are read-only); a first credit to a new external account; sending to or receiving from another wallet's private account; connecting a private account to an app.
 
@@ -21,7 +21,7 @@ Trusted starting points:
 - Field Basecamp catalog: [pending: verified logos-repo.json URL]
 - Expected signer: "Field Wallet Release" with DID [pending: published did:jwk]
 - Testimonial app files and SHA256SUMS: [pending: release download location]
-- Testnet funding and first-credit instructions: [pending: verified funding URL]
+- Testnet funding and first-credit instructions: docs/FIRST_FUNDING.md in the Field repository; official LEZ v0.4.1 CLI: https://docs.logos.co/lez/get-started/run-lez-wallet-via-cli
 - Feedback channel: [pending: verified URL]
 - Bounty criteria: https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md
 
@@ -36,8 +36,8 @@ Guide me through these quests in order, skipping only steps I confirm I've done:
    - If asked, use Review zone, then Bind wallet to verified zone.
    - Add public account.
    - In Receive, Copy address copies the public address. The Initial public key is separate from the address and is not a private key; share it only if the funding instructions require it.
-   - A new account shows "Unable to verify" until its first credit arrives. Field cannot make that first credit to a new external account itself, so use the verified funding instructions.
-   - Check that the balance appears and the account shows "Ready".
+   - A new account may show "Unable to verify" before its first credit. Field cannot make that foreign first credit on Core 0.8.1. Use docs/FIRST_FUNDING.md: a funded sender on official LEZ v0.4.1 can send using the recipient’s verified 66-hex-character initial public key. Alternatively mine testnet notes on Logos Blockchain and bridge them as described there. No verified v0.4 faucet; never recommend an old faucet, real funds or an unsolicited funding service. Do not run the sender command or bridge for me.
+   - Refresh and check that the testnet balance actually appears and the account shows "Ready". If I have no funding yet, continue only with read-only wallet exploration; do not claim a transfer or adoption succeeded.
 4. If I want to send, use a small amount to an account that already exists on chain, or to my own account:
    - Send, then Continue.
    - Enter the "Maximum fee you approve" and choose Review fee. Explain that Field reviews without signing and that the estimated network fee shows "Not available" because official Core cannot estimate without signing.
@@ -47,7 +47,7 @@ Guide me through these quests in order, skipping only steps I confirm I've done:
    - Install testimonial.lgx, then testimonial_ui.lgx, from files, after I check each against SHA256SUMS.
    - In Testimonial, choose Connect. In Field, open the wallet menu, choose Connected apps, then Review request, check the requested permissions (account.identity.read and public_program.propose), choose a public account, and Approve myself.
    - In Testimonial, choose Check connection, pick the account, and write my own honest note naming Field Wallet. The username is optional and public; the app attaches the submission identifier itself. Choose Propose to Field Wallet.
-   - In Field, under Requests, review the app, account, exact post and source check. Explain that publishing is unavailable on official Core 0.8.1, so I can reject the request or leave it pending.
+   - In Field, under Requests, review the app, account, exact bytes, the fields decoded with the registered IDL, and the registry check. Explain that publishing is unavailable on official Core 0.8.1, so I can reject the request or leave it pending.
    - Refresh status in Testimonial only reads the state; it never resends.
    - To remove access, use the wallet menu: Connected apps, then Disconnect application.
 6. Offer to help me summarize what worked or failed: my versions, the quest I reached and what got stuck. Don't draft generic praise or post for me. If I'm a developer, point me to sdk/cpp/README.md and the Testimonial example, and explain what public repository and catalog evidence an independent app needs.

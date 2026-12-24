@@ -1,5 +1,6 @@
 #include "../examples/testimonial-demo/src/testimonial_flow.hpp"
 #include "../examples/testimonial-demo/src/testimonial_encoding.hpp"
+#include "../examples/testimonial-demo/src/testimonial_idl.hpp"
 
 #include <iostream>
 
@@ -25,7 +26,11 @@ const std::string kPrivate(64, 'c');
 const std::string kZone(64, 'd');
 
 struct FakeClient {
-    int connections = 0, proposals = 0, statusReads = 0;
+    int connections = 0, proposals = 0, statusReads = 0, attachments = 0;
+    std::string attachedRequest, attachedIdl;
+    Result<ProgramIdlAttachment> attachment = ProgramIdlAttachment{"21",
+        std::string(field::testimonial::kRegisteredIdlSha256),
+        static_cast<std::uint32_t>(field::testimonial::kRegisteredIdlBytes)};
     std::vector<Capability> requested;
     ProgramIntent lastIntent;
     std::string pendingProgram;
@@ -49,6 +54,8 @@ struct FakeClient {
     { ++statusReads; return status; }
     Result<std::optional<std::string>> getPendingProgramCall(std::string_view program)
     { pendingProgram = std::string(program); return pending; }
+    Result<ProgramIdlAttachment> attachProgramIdl(std::string_view id, std::string_view idl)
+    { ++attachments; attachedRequest = std::string(id); attachedIdl = std::string(idl); return attachment; }
 };
 
 void setStatus(FakeClient& c, TransactionStatus s) { c.status = TransactionOutcome{"21", s}; }
@@ -64,7 +71,7 @@ int main()
         check(flow.connect() && flow.stage() == Stage::AwaitingConnection, "connection requested");
         check(client.requested == std::vector<Capability>{Capability::AccountIdentityRead,
                                                           Capability::PublicProgramPropose},
-              "asks only for identity and Testimonial proposal");
+              "asks only for identity and program-call proposal");
         check(flow.refreshConnection() && flow.stage() == Stage::AwaitingConnection,
               "pending connection keeps waiting");
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
@@ -81,6 +88,9 @@ int main()
               client.lastIntent.instructionHex ==
                   *field::testimonial::encodeInstruction("Field works", "terricola", 1766400000000),
               "the app encodes its own instruction and proposes it as a generic program call");
+        check(client.attachments == 1 && client.attachedRequest == "21" &&
+              client.attachedIdl == field::testimonial::kRegisteredIdl && flow.idlStatus() == "attached",
+              "the registered IDL is attached to that request, exactly");
         // Duplicate approval/proposal from the app: refused locally.
         check(!flow.propose(kZone, "Field works", "terricola") &&
               flow.lastError() == "proposal_in_progress" && client.proposals == 1,
@@ -106,6 +116,30 @@ int main()
         check(flow.refreshStatus() && flow.stage() == Stage::Included, "included");
         check(!flow.propose(kZone, "again", "") && client.proposals == 1, "no proposal after inclusion");
     }
+    {   // A refused or lost IDL attachment never touches the proposal; status reads retry it.
+        FakeClient client;
+        client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
+        client.attachment = Error{ErrorKind::WalletRefusal, "registry_not_fresh"};
+        TestimonialFlow flow(client);
+        flow.connect(); flow.refreshConnection(); flow.selectAccount(kPublic);
+        check(flow.propose(kZone, "Field works", "") && flow.stage() == Stage::AwaitingApproval &&
+              flow.idlStatus() == "registry_not_fresh" && client.proposals == 1,
+              "an IDL refusal keeps the queued proposal");
+        client.attachment = Error{ErrorKind::TransportFailure, "transport_failure"};
+        check(flow.refreshStatus() && flow.idlStatus() == "transport_failure" &&
+              client.attachments == 2 && client.proposals == 1,
+              "a status read retries the attachment, never the proposal");
+        client.attachment = ProgramIdlAttachment{"21", std::string(64, 'f'), 808};
+        check(flow.refreshStatus() && flow.idlStatus() == "idl_reference_changed",
+              "an attachment naming another IDL hash is not reported as attached");
+        client.attachment = ProgramIdlAttachment{"21",
+            std::string(field::testimonial::kRegisteredIdlSha256), 808};
+        check(flow.refreshStatus() && flow.idlStatus() == "attached" && client.attachments == 4,
+              "the attachment succeeds later");
+        check(flow.refreshStatus() && client.attachments == 4, "once attached, not sent again");
+        setStatus(client, TransactionStatus::Rejected);
+        check(flow.refreshStatus() && client.attachments == 4, "no attachment after rejection");
+    }
     {   // Rejection frees the app to propose again (a new request).
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};
@@ -128,6 +162,8 @@ int main()
               restarted.requestId() == "21" && client.proposals == 0 &&
               client.pendingProgram == field::testimonial::kProgramId,
               "restart recovers the same pending request for its program without proposing");
+        check(client.attachments == 1 && client.attachedRequest == "21" &&
+              restarted.idlStatus() == "attached", "the recovered request gets the registered IDL");
         check(restarted.refreshStatus() && restarted.stage() == Stage::AwaitingApproval &&
               client.statusReads == 1 && client.proposals == 0,
               "restart refreshes the same request without resending");

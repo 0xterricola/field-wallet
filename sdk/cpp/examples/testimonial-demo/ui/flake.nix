@@ -1,5 +1,5 @@
 {
-  description = "Testimonial UI - QML view + C++ backend (sandbox reference mini-app)";
+  description = "Testimonial UI - QML view + C++ backend for the registered Testimonial V2 program";
 
   nixConfig = {
     extra-substituters = [ "https://cache.nix.logos.co/public" ];

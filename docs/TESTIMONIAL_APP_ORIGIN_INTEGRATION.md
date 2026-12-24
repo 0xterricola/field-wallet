@@ -1,25 +1,72 @@
-> Historical implementation record. The registry cleanup supersedes the built-in decoder, artifact match and wallet-side composer. See `PROVIDER.md` for the current generic review contract.
+# Testimonial V2 app-origin integration
 
-# Testimonial app-origin integration
+The separate Testimonial app proposes calls to the Testimonial V2 program, which is deployed and
+registered on the official LEZ testnet. Field reviews them generically, using the LEZ Program
+Registry as the source of truth, and keeps them review-only on official Core 0.8.1 (`6f12c25`,
+LEZ `3478211`).
 
-Base: `e451d2bd85687ce927d7ce1bd1823dff3d3295a4` (main after PR #18). This branch keeps the official Core 0.8.1 pin at `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` and pinned LEZ `3478211`. It does not enable Testimonial publication.
+| | |
+|---|---|
+| Program | `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, immutable, image `31d20c27…d6c5` |
+| Registry entry | `6yM4pBfz…CiCP`, `field_testimonial` 2.0.0, deployer entry, revision 1, fresh |
+| IDL | SPEL v2, 808 bytes, sha256 `5900a0d8…71eb`, CID `zDvZRwzm…zhtLu` |
+| Receipt | [programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json](../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json) |
 
-## Implemented
+## What each side does
 
-- The separate Testimonial module and QML view use generated Field bindings through the typed provider SDK. It requests `account.identity.read` and `public_program.propose`, shows only granted public accounts, encodes the Testimonial v1 instruction itself (`testimonial_encoding.hpp`) and proposes it through the app-neutral `provider_propose_program_call`. The app does not sign, set a fee, or submit.
+**Testimonial app** (`sdk/cpp/examples/testimonial-demo`): requests `account.identity.read` and
+`public_program.propose`, lists only the public accounts Field granted, encodes the V2 `publish`
+instruction itself, proposes it with `provider_propose_program_call`, and attaches the program's
+registered IDL with `provider_attach_program_idl`. It never signs, sets a fee or resends; an unclear
+proposal reply locks it as an unknown outcome. After a restart it recovers the pending request with
+`provider_get_my_pending_program_call` and attaches the IDL again.
 
-- Field has no Testimonial-specific endpoint. It validates the generic program call (zone named by the app equals the verified zone, zone-bound `public_program.propose` grant, 64-hex program ID, instruction 1 to 2048 bytes, not a trusted token deployment) and durably records a pending review request before returning its ID. The journal (v8; v7 Testimonial records migrate losslessly) binds caller, wallet, account, zone, program and exact instruction. A second pending request from the same app for the same program in the same wallet is refused. After reconnecting, the app recovers its pending request ID with `provider_get_my_pending_program_call` without resubmitting.
+**Field** has no Testimonial endpoint, program ID, decoder or IDL:
 
-- The review shows the raw instruction; the `testimonial_v1_reference` adapter, bound to the testnet zone and program, decodes the post and username. Undecodable bytes are shown raw. Bytecode, registry and recorded source-rebuild evidence stay separate (`approval_verify_program_source`).
+1. It validates the generic call (the app's zone is the wallet's verified zone, a zone-bound
+   `public_program.propose` grant, a 64-hex program ID, 1 to 2048 instruction bytes, not a trusted
+   token deployment) and durably records a pending review bound to the caller, wallet, account,
+   zone, program and exact instruction.
+2. For an attached IDL, it resolves the program's registry deployer entry (the registry's pinned
+   image is checked before and after the read) and keeps the bytes only if the entry is fresh and
+   their SHA-256 and size equal the entry's IDL reference.
+3. The review shows the exact bytes, the registry status and author claims (never a verified
+   rebuild), and, when the stored IDL still hashes to the fresh entry, the decoded fields. Anything
+   malformed, unknown, stale, mismatched, truncated or oversized is shown raw with its reason.
+4. Execution stays unavailable: the decoded review states that the IDL describes the data and does
+   not authorize publishing.
 
-- Review remains read-only. Source and review endpoints require the trusted approval caller. The publish control is disabled and no Testimonial signing or submission call is exposed. A fee estimate is unavailable because stock Core's quote path signs a transaction. The read-only review API reports the unavailable estimate and publication blocker.
+## Official Core gate
 
-## Stock Core gate
+Official Core 0.8.1's generic transaction adapter drops explicit actor authorization, which the
+program requires. Publication stays disabled until an official Core release preserves it, and
+Field's approval, fee and effect-verification route for program calls is separately reviewed and
+accepted.
 
-Official Core 0.8.1's generic transaction adapter drops explicit actor authorization. A prior disposable local proof used upstream correction `c4a403de` with pinned LEZ `3478211` and matched the applied receipt, post, submission ID, and approved fee. That correction is not in released Core or Field's pins. The proof did not exercise Basecamp. Publication must remain disabled until a fixed official Core package is integrated and Field's approval, exact maximum fee, submission, and effect verification route is separately reviewed and accepted. An estimate or reserve is not an enforceable maximum.
+## Release
 
-## Validation boundaries
+1. Build `scripts/release/build-packages.sh <dir> --with-testimonial` from the committed revision.
+   It builds `field_wallet`, `field_wallet_ui`, `testimonial` and `testimonial_ui`, runs `lgx verify`
+   and `check-lgx.sh` on each (portability, devnet exclusion, inspector absence and the license
+   notices in `variants/<platform>/notices/`), and pins the Testimonial icon by hash.
+2. Install the four packages in a disposable Basecamp profile and run the acceptance checklist
+   below.
+3. Publication through the Terricola catalog follows [RELEASE_CATALOG.md](RELEASE_CATALOG.md) and
+   stays held until the publication gates and maintainer approval.
 
-Offline Core tests cover grant narrowing and zone scope, journal restart and duplicate refusal, malformed instruction and wrong-zone rejection, and source mismatch. SDK tests cover strict decoding, busy status reconciliation, and app restart recovery. Backend and QML tests cover Requests rendering, account selection, source result correlation, and disabled execution. A generated-binding compilation of the separate app checks ABI compatibility. These tests do not prove a live Basecamp flow or publication on released Core.
+## Acceptance on stock Core (disposable Basecamp profile)
 
-After an official Core fix is released, use one disposable Basecamp session to connect the separate app, grant one public account, submit one SDK proposal, inspect app origin and exact content in Field, establish source identity and an enforceable fee maximum, prove no signing or submission before explicit approval, approve once, then independently match the applied receipt, post state, fixture zone, submission ID, and charged fee. Inclusion alone is insufficient. Treat any CLI-host shutdown timeout as a separate runtime issue.
+- Connect: the app's request names only `account.identity.read` and `public_program.propose`;
+  only public accounts can be chosen; the app lists only the granted account.
+- Propose: the app shows `awaiting_approval` and "Field Wallet holds the program's registered IDL";
+  nothing is signed, and no fee is shown in the app.
+- Review in Field: the app, the account, the exact bytes, the decoded `publish` fields (submission
+  ID `f0b52a48…c0fc`, timestamp, text, username) and "Registry image matches · Not executable".
+  Approval and publishing are unavailable.
+- Generic decoding: a second program with a registered IDL decodes the same way; a program without
+  a fresh entry, or a wrong IDL copy, shows raw bytes only with the reason.
+- Cancellation: rejecting the request in Field moves the app to `rejected` and nothing is sent;
+  disconnecting the app closes its pending proposals.
+- Recovery: restarting the app recovers the same request and never proposes again.
+
+These checks are not run by the offline tests.

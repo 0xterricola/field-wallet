@@ -41,7 +41,9 @@ bool isValidTestimonialState(const QString& reply)
     if (!o.value("ok").isBool() || !o.value("stage").isString() ||
         !stages.contains(o.value("stage").toString()) || !o.value("accounts").isArray() ||
         !o.value("selectedAccount").isString() || !o.value("requestId").isString() ||
-        (o.contains("error") && !o.value("error").isString()))
+        (o.contains("error") && !o.value("error").isString()) ||
+        (o.contains("idlStatus") && (!o.value("idlStatus").isString() ||
+            o.value("idlStatus").toString().size() > 64)))
         return false;
     for (const auto& account : o.value("accounts").toArray())
         if (!account.isString() || !canonicalAccount(account.toString()))
@@ -56,7 +58,8 @@ TestimonialBackend::TestimonialBackend(LogosAPI* logosAPI, QObject* parent)
       m_logos(new LogosModules(m_logosAPI))
 {
     setStateJson(compact(QJsonObject{{"ok", true}, {"stage", "idle"},
-        {"accounts", QJsonArray{}}, {"selectedAccount", ""}, {"requestId", ""}}));
+        {"accounts", QJsonArray{}}, {"selectedAccount", ""}, {"requestId", ""},
+        {"idlStatus", "none"}}));
     setBusy(false);
     setProposalLocked(false);
 }

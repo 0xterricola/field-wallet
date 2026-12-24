@@ -1,16 +1,23 @@
 #pragma once
 
-// Testimonial reference mini-app: the app-side flow, independent of Qt and
+// Testimonial app: the app-side flow, independent of Qt and
 // of the Logos runtime so it can be unit tested. The Basecamp module
-// (testimonial_module.*) drives it from its QML view.
+// (testimonial.h/.cpp) drives it from its QML view.
 //
 //   connect -> (user approves the connection in Field) -> pick one of the
-//   authorized public accounts -> propose text/username -> (user reviews,
-//   sets the cap and approves once in Field) -> poll the status.
+//   authorized public accounts -> propose text/username -> attach the
+//   registered IDL -> (user reviews the exact, decoded bytes in Field) ->
+//   poll the status. On official LEZ Core 0.8.1 Field keeps the request
+//   review-only: it cannot be approved or published there.
 //
-// The app owns its message format: it encodes the Testimonial instruction
+// The app owns its message format: it encodes the Testimonial V2 instruction
 // itself (testimonial_encoding.hpp) and proposes it through the app-neutral
-// SDK call, requestProgramCall. Field reviews the exact bytes; the app never
+// SDK call, requestProgramCall. It then attaches the program's registered IDL
+// (testimonial_idl.hpp, attachProgramIdl), which Field checks against the
+// LEZ Program Registry and uses only to decode the exact bytes for the user.
+// Attaching is idempotent and never changes the proposal: if it fails, the
+// review shows the raw bytes and the app tries again on the next status read.
+// Field reviews the exact bytes; the app never
 // sees a fee, never signs and never resends: an unclear proposal reply is an
 // unknown outcome, and a proposal that Field holds (pending, executing,
 // submitted, included or unknown) blocks another one. Only a rejected
@@ -26,6 +33,7 @@
 #include <field/provider/client.hpp>
 
 #include "testimonial_encoding.hpp"
+#include "testimonial_idl.hpp"
 
 #include <chrono>
 #include <functional>
@@ -90,6 +98,9 @@ public:
     const std::vector<std::string>& accounts() const { return accounts_; }
     const std::string& selectedAccount() const { return selected_; }
     const std::string& requestId() const { return request_id_; }
+    // "none" (no open proposal), "attached", or why Field has not kept the
+    // registered IDL yet (its refusal code). Shown to the user; never blocks.
+    const std::string& idlStatus() const { return idl_status_; }
 
     // Asks Field for account identity and Testimonial proposal permission.
     bool connect()
@@ -187,6 +198,8 @@ public:
         }
         request_id_ = std::get<1>(queued).requestId;
         stage_ = Stage::AwaitingApproval;
+        idl_status_ = "not_attached";
+        attachIdl();
         return ok();
     }
 
@@ -200,6 +213,8 @@ public:
         const auto outcome = client_.getTransactionStatus(request_id_);
         if (const auto* e = std::get_if<Error>(&outcome))
             return fail(e->code);   // the stage is kept: nothing is resent
+        if (stage_ == Stage::AwaitingApproval && idl_status_ != "attached")
+            attachIdl();
         switch (std::get<1>(outcome).status) {
         case TransactionStatus::Pending:
         case TransactionStatus::InWalletReview: stage_ = Stage::AwaitingApproval; break;
@@ -228,8 +243,22 @@ private:
         if (id) {
             request_id_ = *id;
             stage_ = Stage::AwaitingApproval;
+            idl_status_ = "not_attached";
+            attachIdl();
         }
         return ok();
+    }
+    // Field keeps the bytes only if they are the program's registered IDL.
+    void attachIdl()
+    {
+        const auto attached = client_.attachProgramIdl(request_id_, kRegisteredIdl);
+        if (const auto* e = std::get_if<Error>(&attached)) {
+            idl_status_ = e->code;
+            return;
+        }
+        const auto& a = std::get<1>(attached);
+        idl_status_ = a.idlSha256 == kRegisteredIdlSha256 && a.idlSize == kRegisteredIdlBytes
+            ? "attached" : "idl_reference_changed";
     }
     bool isAuthorized(const std::string& account_id) const
     {
@@ -249,6 +278,7 @@ private:
     std::vector<std::string> accounts_;
     std::string selected_;
     std::string request_id_;
+    std::string idl_status_ = "none";
 };
 
 } // namespace field::testimonial

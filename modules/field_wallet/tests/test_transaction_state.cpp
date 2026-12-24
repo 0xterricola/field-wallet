@@ -174,25 +174,25 @@ field::TransactionRequest programCall(const std::string& caller, const std::stri
 }
 } // namespace
 
-// App-neutral: the Testimonial app and an unrelated app each queue one call to
+// App-neutral: two unrelated apps each queue one call to
 // their own program; both survive a restart byte for byte, each blocks only
 // its own duplicate, and neither can enter execution.
 LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplicate)
 {
     const auto dir = cleanDir("field_program_call_restart");
-    const auto testimonial = programCall("testimonial", std::string(64, '7'),
+    const auto example = programCall("example_app", std::string(64, '7'),
         "01020304");
     const auto poll = programCall("poll_vote", std::string(64, '9'), "01" + std::string(64, '5') + "02");
 
     field::TransactionState first;
     first.initialize(dir);
-    const auto a = first.createProgramCallReview(testimonial);
+    const auto a = first.createProgramCallReview(example);
     const auto b = first.createProgramCallReview(poll);
     LOGOS_ASSERT_TRUE(a.id.has_value() && b.id.has_value() && *a.id != *b.id);
-    const auto duplicate = first.createProgramCallReview(testimonial);
+    const auto duplicate = first.createProgramCallReview(example);
     LOGOS_ASSERT_FALSE(duplicate.id.has_value());
     LOGOS_ASSERT_EQ(std::string(duplicate.code), std::string("program_proposal_pending"));
-    auto differentAccount = testimonial;
+    auto differentAccount = example;
     differentAccount.account_id = std::string(64, 'b');
     LOGOS_ASSERT_FALSE(first.createProgramCallReview(differentAccount).id.has_value());
     // The same app may have open reviews for different programs.
@@ -203,7 +203,7 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
     field::TransactionState restarted;
     restarted.initialize(dir);
     LOGOS_ASSERT_TRUE(restarted.ready());
-    for (const auto& [id, original] : {std::pair{*a.id, testimonial}, std::pair{*b.id, poll}}) {
+    for (const auto& [id, original] : {std::pair{*a.id, example}, std::pair{*b.id, poll}}) {
         const auto restored = restarted.find(id);
         LOGOS_ASSERT_TRUE(restored.has_value());
         LOGOS_ASSERT_TRUE(restored->kind == field::TransactionRequestKind::PublicProgramCallReview);
@@ -213,7 +213,7 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
         LOGOS_ASSERT_EQ(restored->caller_key, original.caller_key);
         LOGOS_ASSERT_FALSE(restarted.beginExecution(id));
     }
-    LOGOS_ASSERT_FALSE(restarted.createProgramCallReview(testimonial).id.has_value());
+    LOGOS_ASSERT_FALSE(restarted.createProgramCallReview(example).id.has_value());
 
     std::ifstream in(dir / "transactions.json");
     const std::string raw(std::istreambuf_iterator<char>{in},
@@ -232,7 +232,7 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
         tampered["requests"][0][key] = value;
         LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
     }
-    {   // A v8 record may not carry the v7 keys, nor a program call with amounts.
+    {   // An unknown kind, or a program call with amounts, status or origin it cannot have.
         auto tampered = saved;
         tampered["requests"][0]["kind"] = "unrecognized_legacy_kind";
         LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
@@ -251,37 +251,30 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
     std::filesystem::remove_all(dir, ec);
 }
 
-// Old preview format is deliberately rejected; current format remains generic.
-LOGOS_TEST(v7_preview_journal_is_refused_without_migration)
+// Journals are read only in their supported versions: an unsupported version
+// or an unknown request kind is refused, never migrated or reinterpreted.
+LOGOS_TEST(unsupported_journal_versions_and_kinds_are_refused_without_migration)
 {
-    const auto instruction = std::string("010203");
-    const auto request = programCall("testimonial", std::string(64, '7'),
-                                     instruction);
+    const auto request = programCall("example_app", std::string(64, '7'), "010203");
     field::TransactionRequestStore store;
     LOGOS_ASSERT_TRUE(store.createProgramCallReview(request).has_value());
-    auto v8 = nlohmann::json::parse(field::transactionStoreToJsonString(store));
-    auto v7 = v8;
-    v7["version"] = 7;
-    auto& record = v7["requests"][0];
-    record["kind"] = "testimonial_review";
-    record["testimonialZoneId"] = record["programZoneId"];
-    record["testimonialProgramId"] = record["programId"];
-    record["testimonialInstructionHex"] = record["programInstructionHex"];
+    const auto v8 = nlohmann::json::parse(field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_TRUE(field::transactionStoreFromJsonString(v8.dump()).has_value());
+    for (const int version : {0, 7, 9, 100}) {
+        auto other = v8;
+        other["version"] = version;
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(other.dump()).has_value());
+    }
+    for (const char* kind : {"program_call", "public_program_call", "", "PUBLIC_PROGRAM_CALL_REVIEW"}) {
+        auto other = v8;
+        other["requests"][0]["kind"] = kind;
+        LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(other.dump()).has_value());
+    }
+    auto renamed = v8;   // the generic fields under any other names
+    auto& record = renamed["requests"][0];
+    record["callZoneId"] = record["programZoneId"];
     record.erase("programZoneId");
-    record.erase("programId");
-    record.erase("programInstructionHex");
-
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(v7.dump()).has_value());
-
-    auto mixed = v7;   // v7 kind name with the v8 field names
-    mixed["requests"][0]["programZoneId"] = mixed["requests"][0]["testimonialZoneId"];
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(mixed.dump()).has_value());
-    auto oldNameInV8 = v8;   // the v7 kind name in a v8 journal
-    oldNameInV8["requests"][0]["kind"] = "testimonial_review";
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(oldNameInV8.dump()).has_value());
-    auto newNameInV7 = v7;   // the v8 kind name in a v7 journal
-    newNameInV7["requests"][0]["kind"] = "public_program_call_review";
-    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(newNameInV7.dump()).has_value());
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(renamed.dump()).has_value());
 }
 
 LOGOS_TEST(transaction_state_recovers_executing_as_indeterminate) {

@@ -23,8 +23,10 @@ zone-bound connection (least-privilege scopes, below) and its status,
 authorized account discovery and balances, native transfer proposals, generic
 public program proposals with pending-request recovery, and read-only request
 status. It names no application: an app owns its own instruction encoding
-(the Testimonial and poll-vote examples each do), and Field derives what a
-call does only through an explicit review adapter bound to a verified program.
+(the Testimonial and poll-vote examples each do). Field decodes a program call
+only with that program's registered IDL: the app may attach the IDL bytes, and
+Field keeps them only if they hash to the IDL reference of the program's fresh
+LEZ Program Registry entry. A decoded call is still review-only.
 It has no disconnect, public actor reads or source verification, because Field
 does not offer those to apps; source review happens in Field's own approval
 view. Two checks hold the SDK to Field's real interface: `test_field_interface`
@@ -43,6 +45,7 @@ Field.
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
 | `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
 | `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. Review only: execution is unavailable on official Core 0.8.1 (see below). |
+| `attachProgramIdl` | `provider_attach_program_idl` | Attaches the program's registered IDL (its exact canonical bytes, up to 120 KiB) to this app's pending program-call review. Field reads the program's registry entry and keeps the bytes only when the entry is fresh and their SHA-256 and size equal its IDL reference (`registry_not_fresh`, `program_idl_mismatch` otherwise). Idempotent; never an approval. The review then shows the decoded fields beside the exact bytes. |
 | `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
 | `requestCapability` | `provider_request_capability` | Retired. Field always answers `connection_required`; use `requestConnection`. |
@@ -65,10 +68,10 @@ The SDK and example tests run without a live Field module. They are not
 evidence of a live Basecamp connection. The steps a user follows are in
 [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md).
 
-The separate [Testimonial example](examples/testimonial-demo/README.md) writes
-text in its own app, encodes the Testimonial v1 instruction itself
-(`testimonial_encoding.hpp`) and asks Field to review it as a generic program
-call. [examples/poll-vote](examples/poll-vote/poll_vote_flow.hpp) is a second,
+The separate [Testimonial app](examples/testimonial-demo/README.md) writes
+text in its own app, encodes the Testimonial V2 instruction itself
+(`testimonial_encoding.hpp`), asks Field to review it as a generic program
+call and attaches the program's registered IDL (`testimonial_idl.hpp`). [examples/poll-vote](examples/poll-vote/poll_vote_flow.hpp) is a second,
 unrelated consumer of the same API.
 
 ## Connection scopes

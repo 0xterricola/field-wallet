@@ -2042,10 +2042,23 @@ QJsonArray candidateApprovalShape(const QJsonArray& requests)
     return out;
 }
 
-// The core preview is raw bytes only. Never forward a purported decoded effect.
-std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview)
+// The core preview always carries the exact raw bytes. Decoded fields are
+// forwarded only as Field Core reports them for a registry-verified IDL: status
+// "decoded", idlVerified, the same IDL hash as the FRESH registry entry shown
+// beside it, and bounded rows. Anything else is reduced to the raw bytes and a
+// known reason; a purported decoded effect is never passed on.
+std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview,
+                                                 const QJsonObject& registry)
 {
     static const QRegularExpression hex(QStringLiteral("^(?:[0-9a-f]{2})+$"));
+    static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
+    static const QStringList statuses{
+        QStringLiteral("decoded"), QStringLiteral("registry_not_fresh"),
+        QStringLiteral("idl_not_attached"), QStringLiteral("idl_too_large"),
+        QStringLiteral("idl_size_mismatch"), QStringLiteral("idl_hash_mismatch"),
+        QStringLiteral("idl_malformed"), QStringLiteral("idl_format_unsupported"),
+        QStringLiteral("idl_type_unsupported"), QStringLiteral("instruction_unknown_message"),
+        QStringLiteral("instruction_malformed"), QStringLiteral("instruction_too_complex")};
     const QString bytes = preview.value(QStringLiteral("instructionHex")).toString();
     if (preview.value(QStringLiteral("kind")).toString() != QStringLiteral("raw_instruction") ||
         bytes.size() > 4096 || !hex.match(bytes).hasMatch() ||
@@ -2056,9 +2069,65 @@ std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview)
         {QStringLiteral("instructionHex"), bytes},
         {QStringLiteral("instructionBytes"), bytes.size() / 2},
         {QStringLiteral("adapter"), QJsonValue::Null},
+        {QStringLiteral("decoder"), QJsonValue::Null},
         {QStringLiteral("decodeStatus"), QStringLiteral("no_adapter")},
+        {QStringLiteral("idlVerified"), false},
+        {QStringLiteral("idlSha256"), QJsonValue::Null},
         {QStringLiteral("decoded"), QJsonValue::Null},
     };
+    const QString status = preview.value(QStringLiteral("decodeStatus")).toString();
+    if (preview.value(QStringLiteral("decoder")).toString() != QStringLiteral("registry_idl") ||
+        !preview.value(QStringLiteral("adapter")).isNull() ||
+        preview.value(QStringLiteral("executionAuthorized")) != QJsonValue(false) ||
+        !statuses.contains(status))
+        return out;
+    out.insert(QStringLiteral("decoder"), QStringLiteral("registry_idl"));
+    out.insert(QStringLiteral("decodeStatus"), status);
+    if (status != QStringLiteral("decoded"))
+        return out;
+
+    // A decoded preview must be bound to the fresh registry entry beside it.
+    const QJsonObject idl = preview.value(QStringLiteral("idl")).toObject();
+    const QString idlSha = idl.value(QStringLiteral("sha256")).toString();
+    const QJsonObject claimIdl = registry.value(QStringLiteral("claim")).toObject()
+        .value(QStringLiteral("idl")).toObject();
+    const QJsonObject decoded = preview.value(QStringLiteral("decoded")).toObject();
+    const QJsonArray fields = decoded.value(QStringLiteral("fields")).toArray();
+    const auto refuse = [&out]() {
+        out.insert(QStringLiteral("decodeStatus"), QStringLiteral("idl_malformed"));
+        return out;
+    };
+    if (preview.value(QStringLiteral("idlVerified")) != QJsonValue(true) ||
+        !sha.match(idlSha).hasMatch() ||
+        registry.value(QStringLiteral("status")).toString() != QStringLiteral("fresh") ||
+        claimIdl.value(QStringLiteral("sha256")).toString() != idlSha ||
+        idl.value(QStringLiteral("size")).toInteger(-1) != claimIdl.value(QStringLiteral("size")).toInteger(-2) ||
+        !decoded.value(QStringLiteral("message")).isString() ||
+        decoded.value(QStringLiteral("message")).toString().size() > 128 ||
+        decoded.value(QStringLiteral("tag")).toInteger(-1) < 0 ||
+        decoded.value(QStringLiteral("tag")).toInteger(-1) > 255 ||
+        !decoded.value(QStringLiteral("fields")).isArray() || fields.size() > 128)
+        return refuse();
+    QJsonArray rows;
+    for (const auto& value : fields) {
+        const QJsonObject r = value.toObject();
+        if (!r.value(QStringLiteral("path")).isString() || !r.value(QStringLiteral("type")).isString() ||
+            !r.value(QStringLiteral("value")).isString() || !r.value(QStringLiteral("escaped")).isBool() ||
+            r.value(QStringLiteral("path")).toString().size() > 1024 ||
+            r.value(QStringLiteral("type")).toString().size() > 256 ||
+            r.value(QStringLiteral("value")).toString().toUtf8().size() > 4096)
+            return refuse();
+        rows.append(QJsonObject{{QStringLiteral("path"), r.value(QStringLiteral("path"))},
+            {QStringLiteral("type"), r.value(QStringLiteral("type"))},
+            {QStringLiteral("value"), r.value(QStringLiteral("value"))},
+            {QStringLiteral("escaped"), r.value(QStringLiteral("escaped"))}});
+    }
+    out.insert(QStringLiteral("idlVerified"), true);
+    out.insert(QStringLiteral("idlSha256"), idlSha);
+    out.insert(QStringLiteral("decoded"), QJsonObject{
+        {QStringLiteral("message"), decoded.value(QStringLiteral("message"))},
+        {QStringLiteral("tag"), decoded.value(QStringLiteral("tag"))},
+        {QStringLiteral("fields"), rows}});
     return out;
 }
 
@@ -6425,7 +6494,8 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                     rebuild.value(QStringLiteral("localRebuild")) == QJsonValue(false))
                     shown.insert(QStringLiteral("sourceRebuild"), rebuild);
                 if (const auto preview = reviewedEffectPreview(
-                        result.value(QStringLiteral("effectPreview")).toObject()))
+                        result.value(QStringLiteral("effectPreview")).toObject(),
+                        shown.value(QStringLiteral("registry")).toObject()))
                     shown.insert(QStringLiteral("effectPreview"), *preview);
             } else {
                 shown.insert(QStringLiteral("ok"), false);

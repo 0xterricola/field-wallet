@@ -58,27 +58,7 @@ Item {
             approvalProgramVerificationBusy = false
         }
 
-        // Wallet-owned Testimonial
         property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true}'
-        property string testimonialReviewJson: ""
-        property string testimonialPublicationJson: ""
-        property bool testimonialBusy: false
-        property bool testimonialCheckBusy: false
-        property int testimonialClears: 0
-        property var testimonialReviewArgs: []
-        property var testimonialPublishArgs: []
-        property string testimonialCheckedId: ""
-        function clearTestimonialReview() { testimonialClears++; testimonialReviewJson = "" }
-        function reviewWalletTestimonial(text, username, cap) { testimonialReviewArgs = [text, username, cap] }
-        property int testimonialPublishes: 0
-        function publishTestimonial(id, cap) { testimonialPublishes++; testimonialPublishArgs = [id, cap] }
-        property var appTestimonialReviewArgs: []
-        property int appTestimonialReviews: 0
-        function reviewAppTestimonial(id, program, zone, payer, text, username, cap) {
-            appTestimonialReviews++
-            appTestimonialReviewArgs = [id, program, zone, payer, text, username, cap]
-        }
-        function checkTestimonialPublication(id) { testimonialCheckedId = id }
 
         function verifyApprovalProgramSource(requestId, programId, zoneId) {
             programVerificationCalls++
@@ -389,12 +369,6 @@ Item {
         }
 
         function init() {
-            fakeBackend.testimonialReviewJson = ""
-            fakeBackend.testimonialPublicationJson = ""
-            fakeBackend.testimonialBusy = false
-            fakeBackend.testimonialReviewArgs = []
-            fakeBackend.testimonialPublishArgs = []
-            fakeBackend.testimonialCheckedId = ""
             fakeBackend.connectionSnapshotJson = "{}"
             fakeBackend.connectionBusy = false
             fakeBackend.connectionError = ""
@@ -566,6 +540,27 @@ Item {
         // Least privilege: an app that asks for identity and balance is shown
         // exactly those two scopes, never program proposals or transfers, and
         // only public accounts can be chosen.
+        function test_connectionPublisherClaimCannotVerifyCaller() {
+            var panel = openConnectionTestPanel()
+            var forged = JSON.parse(fakeBackend.connectionSnapshotJson)
+            forged.requests[0].author = "lns:terricola"
+            forged.requests[0].publisher = "terricola"
+            forged.requests[0].publisherVerified = true
+            forged.requests[0].publisherStatus = "verified"
+            forged.requests[0].moduleName = "Copycat\nVerified publisher\u202e"
+            fakeBackend.connectionSnapshotJson = JSON.stringify(forged)
+            tryVerify(function() { return panel.requests[0].moduleName === forged.requests[0].moduleName })
+            panel.reviewRequest(panel.requests[0])
+            var status = findChild(panel, "connectionAppPublisherStatus")
+            tryCompare(status, "visible", true)
+            compare(status.textFormat, Text.PlainText)
+            compare(status.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
+            compare(view.safeAppIdentity(forged.requests[0].moduleName),
+                "Copycat\\u000aVerified publisher\\u202e")
+            compare(fakeBackend.connectionActionCount, 0)
+            verify(!findChild(panel, "approveConnectionButton").enabled)
+        }
+
         function test_connectionReviewShowsOnlyTheRequestedScopes() {
             var panel = openConnectionTestPanel()
             panel.reviewRequest(panel.requests[0])
@@ -976,7 +971,6 @@ Item {
             var panels = findChild(view, "walletPanels")
             var send = findChild(view, "sendButton")
             var receive = findChild(view, "receiveButton")
-            compare(findChild(view, "composeTestimonialButton"), null)
             var requests = findChild(view, "pendingProviderApprovalButton")
             compare(requests.text, "Requests")
             verify(requests.visible && !requests.enabled)
@@ -2106,15 +2100,6 @@ Item {
 
 
 
-        readonly property string kTestimonialProgram:
-            "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
-
-
-
-
-        // Official Core 0.8.1: a verified Testimonial is shown for review
-        // only; publication is refused in plain words and never retried.
-
         // Field Core records each tracked token's zone; one tracked in
         // another zone is not listed. Field Core's program capability name
         // is labelled like the candidate's.
@@ -2163,11 +2148,51 @@ Item {
                     effectPreview:{kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2,adapter:"untrusted",decoded:{text:"not trusted"}}}
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
                 tryCompare(label,"text","Registry image matches · Not executable")
+                result.publisher = "terricola"
+                result.publisherVerified = true
+                result.registry.claim.publisherVerified = true
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(result)
+                var publisher = findChild(view, "approvalAppPublisherStatus")
+                tryCompare(publisher, "visible", true)
+                compare(publisher.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
                 var raw=findChild(view,"programInstructionPreviewText")
                 tryCompare(raw,"visible",true)
                 compare(raw.text,"Instruction  2 bytes · not decoded\n0a0b")
                 compare(raw.textFormat,Text.PlainText)
+                compare(findChild(view,"programDecodedFieldsText").visible,false)
+                compare(findChild(view,"programDecodeStatusText").text,"Not decoded")
                 verify(!view.approvalExecutable)
+                // A registry-verified decode bound to the fresh entry's IDL hash: shown,
+                // as plain text, escaped values marked, never as an approval.
+                var verified=JSON.parse(JSON.stringify(result))
+                verified.effectPreview={kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2,adapter:null,
+                    decoder:"registry_idl",decodeStatus:"decoded",idlVerified:true,idlSha256:"aa".repeat(32),
+                    decoded:{message:"publish",tag:2,fields:[{path:"text",type:"string",value:"a\\u{202e}b",escaped:true},
+                        {path:"username",type:"option<string>",value:"none",escaped:false}]}}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(verified)
+                var fields=findChild(view,"programDecodedFieldsText")
+                tryCompare(fields,"visible",true)
+                compare(fields.textFormat,Text.PlainText)
+                compare(fields.text,"publish (tag 2)\ntext (string) [escaped]: a\\u{202e}b\nusername (option<string>): none")
+                compare(raw.text,"Instruction  2 bytes · decoded below\n0a0b")
+                compare(findChild(view,"programDecodeStatusText").text,"Decoded with the registered IDL (SHA-256 verified)")
+                verify(findChild(view,"programDecodedNote").text.indexOf("does not authorize") >= 0)
+                verify(!view.approvalExecutable)
+                // Bound to the fresh entry: another IDL hash, or a stale entry, shows nothing decoded.
+                var mismatch=JSON.parse(JSON.stringify(verified)); mismatch.effectPreview.idlSha256="bb".repeat(32)
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(mismatch)
+                tryCompare(fields,"visible",false)
+                compare(findChild(view,"programDecodeStatusText").text,"Not decoded: the registered IDL is malformed")
+                var staleDecode=JSON.parse(JSON.stringify(verified)); staleDecode.registry.status="stale"
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(staleDecode)
+                tryCompare(fields,"visible",false)
+                var notAttached=JSON.parse(JSON.stringify(result))
+                notAttached.effectPreview={kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2,adapter:null,
+                    decoder:"registry_idl",decodeStatus:"idl_not_attached",idlVerified:false,idlSha256:null,decoded:null}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(notAttached)
+                tryCompare(findChild(view,"programDecodeStatusText"),"text","Not decoded: the app has not provided the registered IDL")
+                compare(fields.visible,false)
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
                 result.registry.status="stale"; fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
                 tryCompare(label,"text","Registry stale · Not executable")
                 result.registry.status="not_registered"; fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
@@ -2175,7 +2200,6 @@ Item {
                 result.zoneId="bc".repeat(32); fakeBackend.approvalProgramVerificationJson=JSON.stringify(result)
                 tryCompare(raw,"visible",false)
                 verify(!view.approvalExecutable)
-                verify(findChild(view,"testimonialComposerPopup")===null)
             } finally {
                 fakeBackend.approvalTransactionsJson="[]"
                 fakeBackend.clearApprovalProgramVerification()
@@ -2197,7 +2221,8 @@ Item {
             var payer = "11".repeat(32)
             var a = {requestId: "77", accountId: payer, zoneId: zone, adoptable: true,
                 destinationAccountId: sendRecipientId, amountLe16Hex: "e8030000000000000000000000000000",
-                type: "public_native_transfer", accountKind: "public", moduleName: "shop", moduleInstance: ""}
+                type: "public_native_transfer", accountKind: "public", moduleName: "shop", moduleInstance: "",
+                publisher: "terricola", author: "lns:terricola", publisherVerified: true, publisherStatus: "verified"}
             try {
                 fakeBackend.adoptCalls = []
                 fakeBackend.prepareCalls = []
@@ -2208,6 +2233,10 @@ Item {
                 tryVerify(function() { return view.approvalVisible })
                 var button = findChild(view, "approvalReviewInSendButton")
                 var hint = findChild(view, "approvalReviewInSendHint")
+                var publisher = findChild(view, "approvalAppPublisherStatus")
+                tryCompare(publisher, "visible", true)
+                compare(publisher.textFormat, Text.PlainText)
+                compare(publisher.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
                 // Another account is selected: switch first.
                 tryCompare(button, "visible", true)
                 verify(!button.enabled)
@@ -2226,6 +2255,10 @@ Item {
                 compare(send.adoptedFromRequest, "77")
                 compare(findChild(view, "sendAdoptedFromApp").text,
                         "Requested by shop. You review and send it; the app cannot.")
+                var adoptedPublisher = findChild(view, "sendAppPublisherStatus")
+                tryCompare(adoptedPublisher, "visible", true)
+                compare(adoptedPublisher.text, publisher.text)
+                compare(adoptedPublisher.textFormat, Text.PlainText)
                 var recipient = findChild(view, "sendRecipientField")
                 var amount = findChild(view, "sendAmountField")
                 compare(recipient.text, sendRecipientAddress)

@@ -131,7 +131,18 @@ Item {
         function test_reviewHappensInFieldAndStatusFollows() {
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
             var stage = findChild(view, "stageText")
-            verify(stage.text.indexOf("Open Field Wallet and choose Requests beside Receive.") > 0)
+            verify(stage.text.indexOf("Open Field Wallet and choose Requests beside Receive to review it.") > 0)
+            verify(stage.text.indexOf("Official LEZ Core 0.8.1 cannot publish it.") > 0)
+            // The registered IDL lets Field decode the request; without it Field shows raw bytes.
+            var idl = findChild(view, "idlStatusText")
+            compare(idl.visible, false)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "attached"})
+            compare(idl.text, "Field Wallet holds the program's registered IDL and can decode this request for review.")
+            compare(idl.textFormat, Text.PlainText)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "registry_not_fresh"})
+            verify(idl.text.indexOf("raw bytes") > 0)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "transport_failure"})
+            verify(idl.text.indexOf("Refresh status to try again") > 0)
             verify(!findChild(view, "proposeButton").visible)       // no second proposal
             verify(!findChild(view, "textInput").enabled)
             findChild(view, "refreshStatusButton").clicked()
@@ -173,8 +184,12 @@ Item {
         }
 
         function test_refusalsAreNamedAndPlainText() {
-            state("connected", {ok: false, error: "testimonial_proposal_pending", accounts: [a], selectedAccount: a})
+            state("connected", {ok: false, error: "program_proposal_pending", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").text, "A proposal from this app is already waiting in Field Wallet.")
+            state("connected", {ok: false, error: "program_zone_mismatch", accounts: [a], selectedAccount: a})
+            compare(findChild(view, "errorText").text, "Field Wallet is not on the LEZ testnet zone.")
+            state("connected", {ok: false, error: "testimonial_text_invalid", accounts: [a], selectedAccount: a})
+            compare(findChild(view, "errorText").text, "The text has characters the program refuses.")
             state("connected", {ok: false, error: "<b>odd</b>", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").textFormat, Text.PlainText)
             verify(findChild(view, "errorText").text.indexOf("<b>odd</b>") > 0)

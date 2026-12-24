@@ -1,12 +1,11 @@
 # Field Wallet: Getting Started and Quests
 
 **Release draft: do not distribute yet.** These steps match the LP-0021 landing build: official
-`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). Four details stay blank until the release
+`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). Three details stay blank until the release
 is published and checked on a fresh install:
 
 - the Field catalog URL;
 - the release signer's DID;
-- testnet funding instructions for a new account;
 - the feedback link.
 
 A missing detail is shown as `[pending: …]`. Treat it as missing, not as a link.
@@ -59,10 +58,15 @@ Anything published on chain is public.
 5. Open **Receive**. **Copy address** copies the public address. Field also shows a verified
    **Initial public key** (**Copy initial public key**). This key is not your address and not a
    private key. Share it only if the funding instructions ask for it.
-6. Fund the account by following `[pending: verified first-funding instructions]`. Field cannot
-   make the first credit to a new external account itself (see
-   [Not available on official Core](#not-available-on-official-core-081)).
-7. **Done when** Field shows the testnet balance and the account is **Ready**.
+6. Follow [First funding on the official testnet](FIRST_FUNDING.md). There is no verified
+   public faucet for this testnet release. The shortest route is a transfer from an already
+   funded testnet sender using the official LEZ v0.4.1 CLI and your verified initial public key;
+   you can also mine testnet notes on Logos Blockchain and bridge them. Field on Core 0.8.1
+   cannot initiate that foreign first credit itself.
+7. Refresh the account. **Done when** the actual testnet credit is reflected in the balance
+   and Field shows **Ready**. If you cannot get funding, you can still explore the wallet
+   without funds; stop before any send. A locally funded developer demo is not public testnet
+   acceptance.
 
 ## Quest 4 · Send a small testnet amount
 
@@ -111,9 +115,9 @@ and app requests. **Cancel request** closes one durably; it is never sent afterw
 
 ## Quest 5 · Connect the Testimonial app and review a post
 
-The Testimonial app is an SDK example (`0.1.0-sandbox`). It is not in the catalog. **Publishing a
-post is not available on official Core 0.8.1.** You can connect, propose and review, but not
-publish.
+The Testimonial app (`0.2.0`) writes to the Testimonial V2 program, deployed and registered on the
+LEZ testnet. Until the catalog release, install it from files. **Publishing a post is not available
+on official Core 0.8.1.** You can connect, propose and review, but not publish.
 
 1. Install it from files, in this order, in the Package Manager:
    1. `testimonial.lgx`
@@ -134,11 +138,15 @@ publish.
 5. Write a short, honest note that names Field Wallet. **Username (optional)** is public if you set
    it. Choose **Propose to Field Wallet**. The app attaches the submission identifier itself; do
    not type it in. "Proposed" means the request is waiting for review, not that it was published.
+   The app also hands Field the program's registered IDL so Field can decode the request; the
+   app shows whether Field accepted it.
 6. In Field Wallet, open **Requests** and review:
    - the app;
    - the account;
-   - the exact post;
-   - the program source check.
+   - the exact instruction bytes, and the fields Field decoded from them with the registered IDL
+     (submission ID, timestamp, text, username);
+   - the registry check: the program is registered, fresh (it runs the image its entry claims),
+     and its IDL hash matches.
 
    Field explains that publishing is not available on official LEZ Core 0.8.1. **Reject** the
    request, or leave it pending.

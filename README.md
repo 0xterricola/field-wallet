@@ -137,8 +137,8 @@ Field Wallet's original code is licensed under either of the [MIT license](LICEN
 [Apache License, Version 2.0](LICENSE-APACHE), at your option (SPDX: `MIT OR Apache-2.0`).
 Copyright 2026 0xterricola.
 
-Some files are not covered by that grant: the patches applied to upstream LEZ code, the
-historical Testimonial reference bytes and the images. Dependencies keep their own licenses.
+Some files are not covered by that grant: the patches applied to upstream LEZ code and the
+images. Dependencies keep their own licenses.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) is the one inventory of all of these. It lists
 what each package bundles and what the host provides, the upstream license texts, and the
 questions still open. Unless you state otherwise, any

@@ -32,6 +32,7 @@ struct ProbeField {
     std::string provider_propose_program_call(const std::string& a, const std::string& z, const std::string& p,
                                               const std::string& i, logos::CallError* e) { return reply("program_call", {a, z, p, i}, e); }
     std::string provider_get_my_pending_program_call(const std::string& p, logos::CallError* e) { return reply("pending", {p}, e); }
+    std::string provider_attach_program_idl(std::uint64_t id, const std::string& h, logos::CallError* e) { return reply("attach_idl", {std::to_string(id), h}, e); }
     std::string provider_get_transaction_status(std::uint64_t id, logos::CallError* e) { return reply("status", {std::to_string(id)}, e); }
 #define T(name) std::string name(const std::string& a, const std::string& z, const std::string& r, \
                                  const std::string& m, logos::CallError* e) { return reply(#name, {a, z, r, m}, e); }

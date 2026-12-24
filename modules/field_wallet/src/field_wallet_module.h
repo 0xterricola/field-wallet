@@ -7,6 +7,7 @@
 
 #include <logos_module_context.h>
 #include "wallet_lifecycle_gate.h"
+#include "program_registry_evidence.h"
 #include "process_lock.h"
 #include "logos_sdk.h"
 #include "provider_state.h"
@@ -231,6 +232,12 @@ public:
     /// Recover this app's pending review for one program after an app restart.
     std::string provider_get_my_pending_program_call(const std::string& program_id);
 
+    /// Attach the IDL bytes (hex) for this app's pending program-call review.
+    /// Kept only when they hash to the IDL reference of the program's fresh
+    /// registry deployer entry; used to decode the review. Never authorizes
+    /// execution.
+    std::string provider_attach_program_idl(uint64_t request_id, const std::string& idl_hex);
+
     /// List pending dApp capability requests for Field Wallet UI.
     std::string approval_list_requests();
 
@@ -352,6 +359,9 @@ private:
     // or none (no access at all) while the zone binding awaits reopen.
     std::string providerGrantZone() const;
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
+    field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request);
+    std::optional<std::string> storedProgramIdl(const field::RegistryContentRef& ref);
+    bool storeProgramIdl(const field::RegistryContentRef& ref, const std::string& bytes);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.

@@ -33,7 +33,10 @@ make_pkg() {  # make_pkg NAME OUT [no-manifest] [no-lib] [inspector] [wrong-name
   local d="$T/src-$name-$RANDOM"; mkdir -p "$d/variants/darwin-arm64"
   case " $* " in *" no-manifest "*) ;; *)
     local mname="$name"; case " $* " in *" wrong-name "*) mname="other";; esac
-    printf '{"name":"%s","version":"1.0.0","main":{"darwin-arm64":"variants/darwin-arm64/%s_plugin.dylib"}}\n' "$mname" "$name" > "$d/manifest.json";;
+    local author=""
+    case "$name" in field_wallet|field_wallet_ui|testimonial|testimonial_ui) author=',"author":"lns:terricola"';; esac
+    case " $* " in *" wrong-author "*) author=',"author":"lns:someone-else"';; *" no-author "*) author='';; esac
+    printf '{"name":"%s","version":"1.0.0","main":{"darwin-arm64":"variants/darwin-arm64/%s_plugin.dylib"}%s}\n' "$mname" "$name" "$author" > "$d/manifest.json";;
   esac
   case " $* " in *" no-lib "*) echo text > "$d/variants/darwin-arm64/readme.txt" ;; *)
     printf 'binary' > "$d/variants/darwin-arm64/${name}_plugin.dylib";;
@@ -88,6 +91,10 @@ for name in field_wallet field_wallet_ui testimonial testimonial_ui; do
   expect 0 "$name with canonical notices passes" -- runrel "$name" "$T/$name-notices.lgx"
   grep -q "^PASS  $name: THIRD_PARTY_NOTICES.md present and canonical" "$T/out.txt" \
     || { echo "FAIL  $name: notices pass not reported"; FAILS=1; }
+  make_pkg "$name" "$T/$name-other-author.lgx" notices wrong-author
+  expect nonzero "$name with another publisher fails" -- runrel "$name" "$T/$name-other-author.lgx"
+  make_pkg "$name" "$T/$name-no-author.lgx" notices no-author
+  expect nonzero "$name without publisher fails" -- runrel "$name" "$T/$name-no-author.lgx"
   make_pkg "$name" "$T/$name-nonotices.lgx"
   expect nonzero "$name without notices fails" -- runrel "$name" "$T/$name-nonotices.lgx"
   must_not_pass_all "present and canonical"
@@ -95,6 +102,13 @@ for name in field_wallet field_wallet_ui testimonial testimonial_ui; do
   expect nonzero "$name with an edited THIRD_PARTY_NOTICES.md fails" -- runrel "$name" "$T/$name-edited.lgx"
   make_pkg "$name" "$T/$name-missing.lgx" missing-notice
   expect nonzero "$name missing LICENSE-APACHE fails" -- runrel "$name" "$T/$name-missing.lgx"
+done
+# Source author is the claim that the package build must carry into the manifest.
+for f in modules/field_wallet/metadata.json modules/field_wallet_ui/metadata.json \
+         sdk/cpp/examples/testimonial-demo/metadata.json sdk/cpp/examples/testimonial-demo/ui/metadata.json; do
+  if python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["author"] == "lns:terricola"' "$ROOT/$f"; then
+    echo "ok    $f declares lns:terricola"
+  else echo "FAIL  $f does not declare lns:terricola"; FAILS=1; fi
 done
 # The Native Routes probe is not catalogued; notices are not required there.
 make_pkg native_routes_probe "$T/probe.lgx"

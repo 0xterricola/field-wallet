@@ -372,6 +372,56 @@ Rectangle {
         }
     }
 
+    // Decoded fields of the instruction under review, only as Field Core reports
+    // them for a registry-verified IDL: status "decoded", idlVerified, and the
+    // same IDL hash as the FRESH registry entry shown beside it. A verified IDL
+    // describes the data; it never authorizes or enables execution.
+    readonly property var programDecoded: {
+        var preview = programInstructionPreview
+        var r = approvalRegistry
+        if (!preview || !r || r.status !== "fresh" || !r.claim || !r.claim.idl ||
+                preview.decoder !== "registry_idl" || preview.decodeStatus !== "decoded" ||
+                preview.idlVerified !== true || typeof preview.idlSha256 !== "string" ||
+                preview.idlSha256 !== r.claim.idl.sha256 || !preview.decoded ||
+                typeof preview.decoded.message !== "string" || !Array.isArray(preview.decoded.fields) ||
+                preview.decoded.fields.length > 128)
+            return null
+        for (var i = 0; i < preview.decoded.fields.length; ++i) {
+            var f = preview.decoded.fields[i]
+            if (!f || typeof f.path !== "string" || typeof f.type !== "string" ||
+                    typeof f.value !== "string" || typeof f.escaped !== "boolean")
+                return null
+        }
+        return preview.decoded
+    }
+    function idlDecodeStatusText(preview) {
+        if (!preview) return ""
+        switch (preview.decodeStatus) {
+        case "decoded": return "Decoded with the registered IDL (SHA-256 verified)"
+        case "registry_not_fresh": return "Not decoded: no fresh registry entry for this program"
+        case "idl_not_attached": return "Not decoded: the app has not provided the registered IDL"
+        case "idl_hash_mismatch":
+        case "idl_size_mismatch": return "Not decoded: the provided IDL does not match the registry"
+        case "idl_too_large": return "Not decoded: the registered IDL is too large to review"
+        case "idl_malformed": return "Not decoded: the registered IDL is malformed"
+        case "idl_format_unsupported":
+        case "idl_type_unsupported": return "Not decoded: the IDL uses a format or type Field cannot decode"
+        case "instruction_unknown_message": return "Not decoded: the instruction is not a message in the registered IDL"
+        case "instruction_malformed": return "Not decoded: the instruction does not match the registered IDL"
+        case "instruction_too_complex": return "Not decoded: too many values to review"
+        }
+        return "Not decoded"
+    }
+    function programDecodedText(decoded) {
+        if (!decoded) return ""
+        var lines = [decoded.message + " (tag " + decoded.tag + ")"]
+        for (var i = 0; i < decoded.fields.length; ++i) {
+            var f = decoded.fields[i]
+            lines.push(f.path + " (" + f.type + ")" + (f.escaped ? " [escaped]" : "") + ": " + f.value)
+        }
+        return lines.join("\n")
+    }
+
     // Program registry evidence for the request under review, kept apart from the
     // bytecode match: a registry entry is its author's claim about source and
     // build, never a verified rebuild. Bound to the same request, program and
@@ -418,6 +468,24 @@ Rectangle {
         return "Claimed build · " + clip(b.binary, 48) + " · " + clip(b.builderImageTag, 48)
             + " · builder " + clip(b.builderImageDigest, 12) + " · lock " + clip(b.lockSha256, 12)
             + (b.features && b.features.length ? " · features " + b.features.length : "")
+    }
+
+    // Publisher identity is not a program registry claim or an authorization.
+    // No stock runtime binds the host caller to verified package bytes today.
+    // Deliberately ignore all publisher/author fields in app request payloads.
+    readonly property string appPublisherStatus: "Publisher verification: unavailable"
+    readonly property string appPublisherExplanation:
+        "The installed app has not been verified against an LNS publisher."
+
+    // Render control characters and directional formatting explicitly.
+    // Identity values sent to Core stay unchanged.
+    function safeAppIdentity(value) {
+        return String(value === undefined || value === null ? "" : value)
+            .replace(/[\\\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+                function(character) {
+                    return "\\u" +
+                        ("0000" + character.charCodeAt(0).toString(16)).slice(-4)
+                })
     }
 
     property string openedProviderApprovalKey: ""
@@ -2131,8 +2199,8 @@ Rectangle {
         sendDialog.accountId = liveAccountId
         sendDialog.accountKind = String(a.accountKind)
         sendDialog.adoptedFromRequest = String(a.requestId)
-        sendDialog.adoptedFromApp = String(a.moduleName) +
-            (a.moduleInstance ? " / " + String(a.moduleInstance) : "")
+        sendDialog.adoptedFromApp = root.safeAppIdentity(a.moduleName) +
+            (a.moduleInstance ? " / " + root.safeAppIdentity(a.moduleInstance) : "")
         sendDialog.open()
         sendDialog.applyRouteOfKind(
             keys ? String(a.type)
@@ -9266,6 +9334,17 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
+                    Text {
+                        objectName: "sendAppPublisherStatus"
+                        Layout.fillWidth: true
+                        visible: sendDialog.adoptedFromRequest !== ""
+                        text: root.appPublisherStatus + "\n" + root.appPublisherExplanation
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+
                     TextField {
                         id: sendRecipient
                         objectName: "sendRecipientField"
@@ -11405,8 +11484,8 @@ Rectangle {
                     objectName: "providerApprovalHeader"
                     title: root.publicProgramApproval ? "Program request" : "Transaction request"
                     subtitle: root.activeApproval
-                        ? "Requested by " + root.activeApproval.moduleName
-                            + (root.activeApproval.moduleInstance ? " / " + root.activeApproval.moduleInstance : "")
+                        ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
+                            + (root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
                         : ""
                 }
 
@@ -11430,6 +11509,16 @@ Rectangle {
                         // overflow would re-wrap the text in a loop.
                         width: Math.max(0, approvalViewport.width - 12)
                         spacing: 12
+
+                    Text {
+                        objectName: "approvalAppPublisherStatus"
+                        Layout.fillWidth: true
+                        text: root.appPublisherStatus + "\n" + root.appPublisherExplanation
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
 
                     Rectangle {
                         Layout.fillWidth: true
@@ -11482,14 +11571,51 @@ Rectangle {
                                 !!root.programInstructionPreview
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
-                            text: visible
+                            text: root.publicProgramApproval && root.programInstructionPreview
                                 ? "Instruction  " + root.programInstructionPreview.instructionBytes
-                                    + " bytes · not decoded\n"
+                                    + " bytes · " + (root.programDecoded ? "decoded below" : "not decoded") + "\n"
                                     + root.programInstructionPreview.instructionHex
                                 : ""
                             color: root.primary
                             font.family: "Monospace"
                             font.pixelSize: 10
+                        }
+
+                        Text {
+                            objectName: "programDecodeStatusText"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !!root.programInstructionPreview
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            text: root.publicProgramApproval && root.programInstructionPreview ? (root.programDecoded
+                                ? root.idlDecodeStatusText({decodeStatus: "decoded"})
+                                : root.idlDecodeStatusText(root.programInstructionPreview.decodeStatus === "decoded"
+                                    ? {decodeStatus: "idl_malformed"} : root.programInstructionPreview)) : ""
+                            color: root.secondary
+                            font.pixelSize: 10
+                        }
+
+                        Text {
+                            objectName: "programDecodedFieldsText"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !!root.programDecoded
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: visible ? root.programDecodedText(root.programDecoded) : ""
+                            color: root.primary
+                            font.family: "Monospace"
+                            font.pixelSize: 10
+                        }
+
+                        Text {
+                            objectName: "programDecodedNote"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !!root.programDecoded
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            text: "The registered IDL describes these bytes. It does not authorize or enable publishing."
+                            color: root.secondary
+                            font.pixelSize: 9
                         }
 
                         DialogActionButton {
@@ -11525,7 +11651,10 @@ Rectangle {
                                         wrapMode: Text.WordWrap
                                         textFormat: Text.PlainText
                                         color: root.secondary
-                                        text: visible ? String(root.approvalRegistry.claim.name || "").slice(0,32) + " · " + String(root.approvalRegistry.claim.version || "").slice(0,32) : ""
+                                        text: root.approvalRegistry && root.approvalRegistry.claim
+                                            ? root.safeAppIdentity(root.approvalRegistry.claim.name || "").slice(0,32)
+                                                + " · " + root.safeAppIdentity(root.approvalRegistry.claim.version || "").slice(0,32)
+                                            : ""
                                     }
                                     Text {
                                         objectName: "approvalRegistryIdlStatus"
@@ -11534,7 +11663,10 @@ Rectangle {
                                         wrapMode: Text.WordWrap
                                         textFormat: Text.PlainText
                                         color: root.secondary
-                                        text: "Registry IDL reference only · instruction not decoded"
+                                        text: root.approvalRegistry && root.approvalRegistry.claim && root.approvalRegistry.claim.idl
+                                            ? "Registry IDL · " + String(root.approvalRegistry.claim.idl.sha256 || "").slice(0, 16)
+                                                + "… · " + String(root.approvalRegistry.claim.idl.size) + " bytes"
+                                            : ""
                                     }
                                     Text {
                                         objectName: "approvalRegistryClaimSource"
@@ -12193,16 +12325,7 @@ Rectangle {
             }
         }
 
-        // Render control characters and directional formatting
-        // explicitly. Identity values sent to Core remain unchanged.
-        function safe(value) {
-            return String(value === undefined || value === null ? "" : value)
-                .replace(/[\\\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
-                    function(character) {
-                        return "\\u" +
-                            ("0000" + character.charCodeAt(0).toString(16)).slice(-4)
-                    })
-        }
+        function safe(value) { return root.safeAppIdentity(value) }
 
         function grantAccountLabel(grant) {
             var kind = grant.accountKind === "private" ? "Private" :
@@ -12566,6 +12689,11 @@ Rectangle {
                                         color: root.secondary
                                     }
 
+                                    ConnectionText {
+                                        text: root.appPublisherStatus
+                                        color: root.secondary
+                                    }
+
                                     FieldActionButton {
                                         text: "Review request"
                                         objectName: "reviewConnectionRequestButton"
@@ -12610,6 +12738,11 @@ Rectangle {
                                     ConnectionText {
                                         text: "Instance: " + (applicationRow.modelData.moduleInstance === ""
                                             ? "(default)" : connectedAppsPanel.safe(applicationRow.modelData.moduleInstance))
+                                        color: root.secondary
+                                    }
+
+                                    ConnectionText {
+                                        text: root.appPublisherStatus
                                         color: root.secondary
                                     }
 
@@ -12689,6 +12822,12 @@ Rectangle {
                                       ? "Instance: " + (connectedAppsPanel.reviewedRequest.moduleInstance === ""
                                           ? "(default)" : connectedAppsPanel.safe(connectedAppsPanel.reviewedRequest.moduleInstance))
                                       : ""
+                            }
+
+                            ConnectionText {
+                                objectName: "connectionAppPublisherStatus"
+                                text: root.appPublisherStatus + "\n" + root.appPublisherExplanation
+                                color: root.secondary
                             }
 
                             ConnectionText {

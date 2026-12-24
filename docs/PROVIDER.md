@@ -246,7 +246,28 @@ received it. Worked example: `sdk/cpp/examples/native-routes`.
 
 App program calls are generic: the app encodes the instruction; Field shows
 the exact raw bytes, live registry freshness and the author's source/build claim.
-No app-specific decoder or embedded reference artifact is shipped. Registry IDL references are not decoded by this release; they are claims, not execution evidence.
+No app-specific decoder or embedded reference artifact is shipped.
+
+Field decodes a call only with the program's registered IDL, using the LEZ
+Program Registry as the source of truth:
+
+1. The app attaches the IDL bytes to its pending request with
+   `provider_attach_program_idl(request_id, idl_hex)`. Field resolves the program's
+   deployer entry (pinned registry identity, checked around the read) and keeps
+   the bytes only when the entry is fresh (its claimed image is the live image)
+   and their SHA-256 and size equal the entry's IDL reference. They are stored
+   content-addressed and hashed again at every review.
+2. In review, Field decodes the exact instruction by the IDL's own field list
+   (SPEL v2 `messages` with a one-byte tag, or SPEL v1 instructions with a
+   one-byte discriminator; Borsh primitives, strings, options, vectors, arrays,
+   structs and enums, the registry codec's rules). Text that is invisible or
+   reorders other text is shown escaped.
+3. Anything else is shown raw with its reason: no fresh entry, no attached IDL,
+   a hash or size mismatch, an IDL over 120 KiB, malformed or unsupported IDLs,
+   an unknown message tag, truncated or trailing bytes, or more than 128
+   decoded values. Nothing undecodable is presented as verified.
+
+A verified IDL describes the data. It is never an authorization to execute.
 Execution of program calls and token writes stays unavailable on official
 Core 0.8.1 (actor authorization is not preserved).
 

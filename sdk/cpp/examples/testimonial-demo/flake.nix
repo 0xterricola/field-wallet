@@ -1,5 +1,5 @@
 {
-  description = "Testimonial reference mini-app (Field Wallet provider SDK)";
+  description = "Testimonial app for the registered Testimonial V2 program (Field Wallet provider SDK)";
 
   nixConfig = {
     extra-substituters = [

@@ -166,6 +166,32 @@ public:
         return decodeTransactionOutcome(*wire, requestId);
     }
 
+    // Attaches the program's registered IDL (its exact canonical bytes) to this
+    // app's pending program-call review, so Field can decode the instruction for
+    // the user. Field checks the bytes against the program's fresh registry
+    // entry; the app's copy is never trusted. Idempotent and safe to repeat
+    // after a restart. Not an approval: nothing is signed or sent.
+    Result<ProgramIdlAttachment> attachProgramIdl(std::string_view requestId,
+                                                  std::string_view idlBytes)
+    {
+        const auto id = parseRequestId(requestId);
+        if (!id || *id == 0)
+            return Error{ErrorKind::InvalidInput, "invalid_request_id"};
+        if (idlBytes.empty() || idlBytes.size() > kProgramIdlMaxBytes)
+            return Error{ErrorKind::InvalidInput, "invalid_program_idl"};
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string hex;
+        hex.reserve(idlBytes.size() * 2);
+        for (const unsigned char c : idlBytes) {
+            hex += digits[c >> 4];
+            hex += digits[c & 15];
+        }
+        const auto wire = connectionCall([&] { return transport_.attachProgramIdl(*id, hex); });
+        if (!wire)
+            return transportFailure();
+        return decodeProgramIdlAttachment(*wire, requestId);
+    }
+
     // This app's pending review for one program, if any (read-only), so an
     // app can recover after a restart instead of proposing again.
     Result<std::optional<std::string>> getPendingProgramCall(std::string_view programId)

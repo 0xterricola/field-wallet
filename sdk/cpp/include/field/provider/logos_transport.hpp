@@ -83,6 +83,15 @@ public:
         });
     }
 
+    std::optional<std::string>
+    attachProgramIdl(std::uint64_t id, std::string_view idlHex)
+    {
+        return call([&](auto* error) {
+            return modules_.field_wallet.provider_attach_program_idl(
+                id, std::string(idlHex), error);
+        });
+    }
+
     std::optional<std::string> getPendingProgramCall(std::string_view programId)
     {
         return call([&](auto* error) {
