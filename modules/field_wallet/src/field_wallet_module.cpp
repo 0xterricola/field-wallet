@@ -500,7 +500,7 @@ struct SyncProgress {
 };
 
 bool syncWalletToChainTipInBatches(
-    LogosModules& logos_modules, int sync_timeout_ms, SyncProgress* progress = nullptr)
+    LogosModules& logos_modules, int sync_timeout_ms, SyncProgress* progress = nullptr, bool one_batch = false)
 {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() +
@@ -514,7 +514,7 @@ bool syncWalletToChainTipInBatches(
 
     logos::CallError height_error;
     const int64_t tip = logos_modules.lez_core.get_current_block_height(
-        &height_error, 120000);
+        &height_error, std::max(1, std::min(120000, remaining())));
 
     if (!height_error.ok() || tip <= 0)
         return false;
@@ -575,9 +575,12 @@ bool syncWalletToChainTipInBatches(
             if (batch == 1 || observed >= tip)
                 return false;
 
+            const bool advanced = observed > cursor;
             cursor = observed;
             if (progress)
                 progress->reached = cursor;
+            if (one_batch && advanced)
+                break;
             batch = std::max<int64_t>(1, batch / 2);
             continue;
         }
@@ -595,6 +598,8 @@ bool syncWalletToChainTipInBatches(
             static_cast<long long>(cursor),
             static_cast<long long>(tip));
 
+        if (one_batch)
+            break;
         batch = std::min(kMaximumBatch, batch * 2);
     }
 
@@ -2870,7 +2875,7 @@ std::string FieldWalletModule::wallet_auto_sync(
     // Background: bounded so it never holds the wallet for long; verified
     // partial progress is saved and the next call continues from it.
     struct Bounded {
-        Bounded() { t_sync_mode = SyncMode{90 * 1000, true}; }
+        Bounded() { t_sync_mode = SyncMode{30 * 1000, true}; }
         ~Bounded() { t_sync_mode = SyncMode{}; }
     } bounded;
     return wallet_sync(expected_storage_path);
@@ -2933,13 +2938,15 @@ std::string FieldWalletModule::wallet_sync(
     try {
         // Incremental synchronization only; never restore or rescan keys.
         SyncProgress progress;
-        const bool at_tip = syncWalletToChainTipInBatches(modules(), mode.timeout_ms, &progress);
+        const bool at_tip = syncWalletToChainTipInBatches(modules(), mode.timeout_ms, &progress, mode.bounded);
         if (!at_tip && !(mode.bounded && progress.start >= 0 && progress.reached > progress.start))
             return failed("chain_sync_failed");
 
         // Verified progress, at the tip or (bounded) short of it, is saved.
         logos::CallError save_error;
-        const int64_t saved = modules().lez_core.save(&save_error);
+        const int64_t saved = mode.bounded
+            ? modules().lez_core.save(&save_error, 60000)
+            : modules().lez_core.save(&save_error);
         if (!save_error.ok() || saved != kWalletFfiSuccess ||
             !syncSavedWalletStorage(modules(), wallet))
             return failed("sync_persistence_unverified");

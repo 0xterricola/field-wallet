@@ -383,6 +383,11 @@ FieldWalletBackend::FieldWalletBackend(
     connect(m_autoSyncTimer, &QTimer::timeout, this, [this] { runAutoSync(); });
     connect(this, &FieldWalletBackend::walletStateChanged, this, [this] { resetAutoSync(); });
     connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { resetAutoSync(); });
+    connect(this, &FieldWalletBackend::accountIdChanged, this, [this] {
+        ++m_executionStatusGeneration;
+        if (!m_autoSyncInFlight && !m_foregroundActive)
+            scheduleAutoSync(20 * 1000);
+    });
 }
 
 // A wallet open, close or switch ends every earlier auto-sync: its result is
@@ -391,7 +396,7 @@ void FieldWalletBackend::resetAutoSync()
 {
     ++m_autoSyncGeneration;
     m_autoSyncFailures = 0;
-    m_autoSyncInFlight = false;
+    ++m_executionStatusGeneration;
     if (m_autoSyncTimer)
         m_autoSyncTimer->stop();
     setPrivateSyncState(QString());
@@ -404,7 +409,7 @@ void FieldWalletBackend::resetAutoSync()
 
 void FieldWalletBackend::scheduleAutoSync(int delay_ms)
 {
-    if (m_autoSyncTimer && walletState() == QStringLiteral("open"))
+    if (m_autoSyncTimer && (!m_foregroundActive || m_autoSyncAwaitingStatus) && walletState() == QStringLiteral("open"))
         m_autoSyncTimer->start(delay_ms);
 }
 
@@ -429,7 +434,8 @@ void FieldWalletBackend::applyPrivateSync(const QJsonValue& value)
 bool FieldWalletBackend::autoSyncAllowed() const
 {
     if (walletState() != QStringLiteral("open") || storagePath().isEmpty() ||
-        !accountsLoaded() || syncIncomplete() ||
+        accountKind() != QStringLiteral("private") || m_foregroundActive ||
+        m_executionStatusInFlight || m_autoSyncAwaitingStatus || !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
         sendExecuteBusy() || approvalBusy() ||
@@ -447,6 +453,13 @@ void FieldWalletBackend::runAutoSync()
 {
     if (walletState() != QStringLiteral("open"))
         return;
+    if (m_autoSyncAwaitingStatus) {
+        // Only a nonblocking status check is allowed after a lost sync
+        // response, even if a foreground dialog is now waiting.
+        refreshExecutionAvailability();
+        scheduleAutoSync(60 * 1000);
+        return;
+    }
     if (!autoSyncAllowed()) {
         if (!m_autoSyncInFlight)
             scheduleAutoSync(60 * 1000);   // try again later; not a failure
@@ -455,15 +468,29 @@ void FieldWalletBackend::runAutoSync()
     const quint64 generation = m_autoSyncGeneration;
     const QString expectedStorage = storagePath();
     m_autoSyncInFlight = true;
+    setBackgroundSyncInFlight(true);
     const QString stateBefore = privateSyncState();
     setPrivateSyncState(QStringLiteral("syncing"));
     m_logos->field_wallet.wallet_auto_syncAsyncResult(
         expectedStorage,
         [this, generation, expectedStorage, stateBefore](logos::AsyncResult<QString> outcome) {
             // A closed or switched wallet: nothing from this sync applies.
-            if (generation != m_autoSyncGeneration || storagePath() != expectedStorage)
-                return;
             m_autoSyncInFlight = false;
+            if (!outcome.ok()) {
+                // A transport failure is not proof the remote sync stopped.
+                // Withdraw displayed authorization and do not launch another
+                // sync until a fresh, explicitly available status is observed.
+                m_autoSyncAwaitingStatus = true;
+                applyExecutionAvailability(QString());
+            }
+            setBackgroundSyncInFlight(m_autoSyncAwaitingStatus);
+            if (generation != m_autoSyncGeneration || storagePath() != expectedStorage) {
+                refreshExecutionAvailability();
+                return;
+            }
+            // Async status is recovered after every completion, never while
+            // the exclusive synchronization operation is in flight.
+            QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
             QJsonObject result;
             const bool parsed = outcome.ok() && parseObject(outcome.value, result);
             const QString code = result.value(QStringLiteral("code")).toString();
@@ -474,7 +501,7 @@ void FieldWalletBackend::runAutoSync()
                     // Show the synchronized balance of the selected private
                     // account, unless the user started something meanwhile.
                     if (accountKind() == QStringLiteral("private") && !accountId().isEmpty() &&
-                        autoSyncAllowed()) {
+                        !m_foregroundActive && !m_executionStatusInFlight && autoSyncAllowed()) {
                         const QString account = accountId();
                         QJsonObject balance;
                         if (parseObject(m_logos->field_wallet.wallet_get_balance(account), balance) &&
@@ -486,7 +513,7 @@ void FieldWalletBackend::runAutoSync()
                 } else {
                     // Verified progress short of the tip: continue soon.
                     setPrivateSyncState(QStringLiteral("syncing"));
-                    scheduleAutoSync(30 * 1000);
+                    scheduleAutoSync(5 * 1000);
                 }
                 return;
             }
@@ -640,6 +667,8 @@ bool FieldWalletBackend::applyExternalWalletRefusal(
 
 void FieldWalletBackend::refreshWallet()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     invalidateSendPreparation();
     if (accountBusy())
         return;
@@ -1193,6 +1222,8 @@ void FieldWalletBackend::createWallet(
     QString password,
     QString sequencerAddr)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (accountBusy())
         return;
 
@@ -1284,6 +1315,8 @@ void FieldWalletBackend::createNamedWallet(
     QString password,
     QString sequencerAddr)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (accountBusy())
         return;
 
@@ -1379,6 +1412,8 @@ void FieldWalletBackend::restoreNamedWallet(
     QString password,
     QString sequencerAddr)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (accountBusy() ||
         walletBusy() ||
         walletSwitchBusy()) {
@@ -1541,6 +1576,8 @@ void FieldWalletBackend::openWalletAttempt(
     QString storagePath,
     QString password)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const QString code =
         openWalletWithOutcome(configPath, storagePath, std::move(password));
     // Published last, after walletState and walletError: the caller's id
@@ -1629,6 +1666,8 @@ void FieldWalletBackend::switchWallet(
     QString storagePath,
     QString password)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     invalidateSendPreparation();
     if (accountBusy())
         return;
@@ -1761,6 +1800,8 @@ void FieldWalletBackend::clearRecoveryPhrase()
 
 void FieldWalletBackend::confirmWalletBackup(QString storagePath)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     setWalletError(QString());
 
     // After a restart the phrase cannot be shown again; this records the
@@ -1781,6 +1822,8 @@ void FieldWalletBackend::confirmWalletBackup(QString storagePath)
 
 void FieldWalletBackend::selectAccount(QString selectedAccountId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     invalidateSendPreparation();
     if (accountBusy() || walletBusy() || walletSwitchBusy() ||
         walletState() != QStringLiteral("open") || !accountsLoaded()) {
@@ -1856,6 +1899,8 @@ void FieldWalletBackend::createPrivateAccount()
 
 void FieldWalletBackend::createAccount(bool isPrivate)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (accountBusy() || walletBusy() || walletSwitchBusy() ||
         walletState() != QStringLiteral("open") || !accountsLoaded()) {
         return;
@@ -1926,6 +1971,8 @@ void FieldWalletBackend::createAccount(bool isPrivate)
 
 void FieldWalletBackend::refreshKeycard()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (keycardBusy())
         return;
 
@@ -1965,6 +2012,8 @@ void FieldWalletBackend::refreshKeycard()
 
 void FieldWalletBackend::connectKeycard(QString pin)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (keycardBusy())
         return;
 
@@ -2169,6 +2218,8 @@ std::optional<qulonglong> approvalRequestId(const QString& text)
 
 void FieldWalletBackend::refreshApprovals()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (approvalBusy())
         return;
 
@@ -2246,6 +2297,8 @@ void FieldWalletBackend::refreshApprovals()
 
 void FieldWalletBackend::rejectTransaction(QString requestText)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const auto id = approvalRequestId(requestText);
     if (!id)
         return;
@@ -2300,6 +2353,8 @@ void FieldWalletBackend::rejectTransaction(QString requestText)
 void FieldWalletBackend::cancelPendingWalletTransaction(
     qulonglong requestId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendCancelBusy() || sendExecuteBusy())
         return;
 
@@ -2507,6 +2562,8 @@ void FieldWalletBackend::clearCanceledPreparation(qulonglong requestId)
 // and re-resolves tracked tokens; a private account synchronizes first.
 void FieldWalletBackend::refreshAssets()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
         walletBusy() || walletSwitchBusy() || accountBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
@@ -2596,6 +2653,8 @@ void FieldWalletBackend::syncPrivateBalance()
 
 void FieldWalletBackend::refreshPendingWalletTransactions()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendRecoveryBusy())
         return;
 
@@ -2803,6 +2862,8 @@ void FieldWalletBackend::prepareWalletSend(
     QString recipient,
     QString amountBaseUnits)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendBusy() || sendExecuteBusy())
         return;
 
@@ -3188,6 +3249,8 @@ void FieldWalletBackend::clearRecipientKeysError()
 void FieldWalletBackend::prepareForeignPrivateSend(
     QString sender, QString recipientKeys, QString amountBaseUnits)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const auto keys = field_wallet_ui::parsePrivateReceiveKeys(recipientKeys);
     if (!keys) {
         // At the key input, not as a preparation or review failure.
@@ -3205,6 +3268,8 @@ void FieldWalletBackend::prepareForeignPrivateSend(
 void FieldWalletBackend::adoptProviderTransfer(
     QString requestId, QString sender, QString recipient, QString amountBaseUnits)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const auto parsed = approvalRequestId(requestId);
     if (!parsed) {
         setSendError(QStringLiteral("Invalid app request."));
@@ -3259,6 +3324,8 @@ void FieldWalletBackend::reviewWalletSendWithBuffer(qulonglong requestId, quint3
 
 void FieldWalletBackend::reviewShieldingAtMaximum(qulonglong requestId, quint32 percent, QString maximum)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
         return;
 
@@ -3426,6 +3493,8 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
     qulonglong requestId,
     QString maxFee)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendReviewBusy() || sendExecuteBusy() || !m_sendPreparedForContext)
         return;
 
@@ -3564,6 +3633,8 @@ void FieldWalletBackend::markReviewUnresolved(
 void FieldWalletBackend::reconcileWalletReview(
     qulonglong requestId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const QString key = storagePath() + QLatin1Char('#') + QString::number(requestId);
     if (!m_unresolvedReviews.contains(key))
         return;
@@ -3668,12 +3739,40 @@ void FieldWalletBackend::reconcileWalletReview(
             Timeout(30000));
 }
 
+void FieldWalletBackend::setForegroundActive(bool active)
+{
+    m_foregroundActive = active;
+    if (active && m_autoSyncTimer && !m_autoSyncAwaitingStatus)
+        m_autoSyncTimer->stop();
+    else if (!active && !m_autoSyncInFlight)
+        scheduleAutoSync(20 * 1000);
+}
+
 void FieldWalletBackend::refreshExecutionAvailability()
 {
-    // Execution availability can change during a wallet session.
-    // Only explicit booleans true with no blocker permit confirmation.
+    if (m_autoSyncInFlight || m_executionStatusInFlight || sendExecuteBusy())
+        return;
+    m_executionStatusInFlight = true;
+    setExecutionStatusPending(true);
+    const quint64 generation = ++m_executionStatusGeneration;
+    const QString scope = storagePath(), account = accountId();
+    m_logos->field_wallet.wallet_statusAsyncResult(
+        [this, generation, scope, account](logos::AsyncResult<QString> outcome) {
+            m_executionStatusInFlight = false;
+            setExecutionStatusPending(false);
+            if (generation != m_executionStatusGeneration || scope != storagePath() || account != accountId()) {
+                if (walletState() == QStringLiteral("open"))
+                    refreshExecutionAvailability();
+                return;
+            }
+            applyExecutionAvailability(outcome.ok() ? outcome.value : QString());
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::applyExecutionAvailability(const QString& raw)
+{
     QJsonObject status;
-    const bool statusParsed = parseObject(m_logos->field_wallet.wallet_status(), status);
+    const bool statusParsed = parseObject(raw, status);
     if (statusParsed && status.value(QStringLiteral("ok")) == QJsonValue(true)) {
         // Read only: never changes the last synced time.
         if (status.contains(QStringLiteral("privateSync")))
@@ -3733,6 +3832,10 @@ void FieldWalletBackend::refreshExecutionAvailability()
         available && field_wallet_ui::kReleaseForeignDeshielding &&
         execution.value(QStringLiteral("foreignDeshieldingSubmissionEnabled")) == QJsonValue(true));
     setWalletExecutionAvailable(available);
+    if (available && m_autoSyncAwaitingStatus) {
+        m_autoSyncAwaitingStatus = false;
+        setBackgroundSyncInFlight(m_autoSyncInFlight);
+    }
     if (available)
         setWalletExecutionBlocker(QString());
     else if (!submission.toBool())
@@ -3769,6 +3872,11 @@ void FieldWalletBackend::executeWalletSend(
     QString attemptId,
     qulonglong requestId)
 {
+    executeWalletSendImpl(attemptId, requestId, false);
+}
+
+void FieldWalletBackend::executeWalletSendImpl(QString attemptId, qulonglong requestId, bool freshStatus)
+{
     if (attemptId.isEmpty() || attemptId.size() > 64)
         return;
 
@@ -3798,7 +3906,34 @@ void FieldWalletBackend::executeWalletSend(
     // The isolation checkpoint may have been revoked since the last
     // UI refresh. Read current availability before dispatching either
     // wallet Send or token holding initialization.
-    refreshExecutionAvailability();
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || m_executionStatusInFlight) {
+        refuse(QStringLiteral("wallet_sync_or_status_pending"));
+        return;
+    }
+    // A distinct, fresh asynchronous check is consumed by exactly this
+    // attempt. Neither a cached positive display nor an unrelated poll may
+    // authorize the send. Context changes discard the pending attempt.
+    if (!freshStatus) {
+        m_executionStatusInFlight = true;
+        setExecutionStatusPending(true);
+        const auto generation = ++m_executionStatusGeneration;
+        const auto sendGeneration = m_sendContextGeneration;
+        const auto scope = storagePath(), account = accountId();
+        m_logos->field_wallet.wallet_statusAsyncResult(
+            [this, generation, sendGeneration, scope, account, requestId, attemptId](logos::AsyncResult<QString> outcome) {
+                m_executionStatusInFlight = false;
+                setExecutionStatusPending(false);
+                if (generation != m_executionStatusGeneration || sendGeneration != m_sendContextGeneration ||
+                    scope != storagePath() || account != accountId() || m_autoSyncInFlight) {
+                    publishExecuteOutcome(attemptId, requestId, QStringLiteral("refused"),
+                                          QStringLiteral("wallet_context_changed"));
+                    return;
+                }
+                applyExecutionAvailability(outcome.ok() ? outcome.value : QString());
+                executeWalletSendImpl(attemptId, requestId, true);
+            }, Timeout(30000));
+        return;
+    }
 
     if (!walletExecutionAvailable()) {
         refuse(walletExecutionBlocker().isEmpty()
@@ -3995,6 +4130,8 @@ void FieldWalletBackend::executeWalletSend(
 void FieldWalletBackend::resumePendingWalletSend(
     qulonglong requestId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (sendBusy() || sendExecuteBusy() || sendReviewBusy() || sendCancelBusy())
         return;
 
@@ -4231,6 +4368,8 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
 
 void FieldWalletBackend::inspectWalletHistory(QString attempt)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (attempt.isEmpty() || attempt.size() > 64 || walletState() != QStringLiteral("open"))
         return;
 
@@ -4323,6 +4462,8 @@ void FieldWalletBackend::clearRemoteActivity()
 
 void FieldWalletBackend::refreshRemoteActivity()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (remoteActivityBusy())
         return;
 
@@ -4377,6 +4518,8 @@ void FieldWalletBackend::rescanRemoteActivity(QString firstBlock)
 void FieldWalletBackend::syncRemoteActivityImpl(
     QString firstBlock, bool rescan)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (remoteActivityBusy())
         return;
 
@@ -4451,6 +4594,8 @@ void FieldWalletBackend::syncRemoteActivityImpl(
 
 void FieldWalletBackend::refreshWalletTransactions()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     refreshRemoteActivity();
     const quint64 generation = m_sendContextGeneration;
 
@@ -4508,6 +4653,8 @@ void FieldWalletBackend::refreshWalletTransactions()
 void FieldWalletBackend::pollWalletTransaction(
     qulonglong requestId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (walletPollBusy())
         return;
 
@@ -4698,6 +4845,8 @@ void FieldWalletBackend::publishReceiveUnavailable(
 // never as another account's details.
 void FieldWalletBackend::refreshReceiveDetails(QString requestedAccountId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     ++m_receiveGeneration;
     const quint64 generation = m_receiveGeneration;
     const quint64 context = m_sendContextGeneration;
@@ -4753,6 +4902,8 @@ void FieldWalletBackend::refreshReceiveDetails(QString requestedAccountId)
 
 void FieldWalletBackend::refreshZoneBinding()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const quint64 generation = m_sendContextGeneration;
 
     m_logos
@@ -4785,6 +4936,8 @@ void FieldWalletBackend::refreshZoneBinding()
 
 void FieldWalletBackend::bindWalletZone(QString zoneId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (zoneBindingBusy())
         return;
 
@@ -4843,6 +4996,8 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
 // is advertised and nothing reaches Field Core here.
 void FieldWalletBackend::executeTransaction(QString requestText, QString confirmationToken)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     Q_UNUSED(confirmationToken);
     if (approvalBusy() || !approvalRequestId(requestText))
         return;
@@ -4857,6 +5012,8 @@ void FieldWalletBackend::executeTransaction(QString requestText, QString confirm
 
 void FieldWalletBackend::executeApproval(qulonglong requestId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (approvalBusy())
         return;
 
@@ -4905,6 +5062,8 @@ void FieldWalletBackend::executeKeycardTransaction(
     QString requestText,
     QString pin)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const auto parsed = approvalRequestId(requestText);
     if (approvalBusy() || !parsed || !walletProviderTransferAvailable()) {
         pin.fill(QChar('\0'));
@@ -5106,6 +5265,8 @@ void FieldWalletBackend::clearTokenDiscovery()
 
 void FieldWalletBackend::discoverToken(QString requestedAccount, QString requestedDefinition)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     clearTokenDiscovery();
     const quint64 generation = m_tokenDiscoveryGeneration;
     const QString account = requestedAccount.trimmed().toLower();
@@ -5170,6 +5331,8 @@ void FieldWalletBackend::discoverToken(QString requestedAccount, QString request
 
 void FieldWalletBackend::trackDiscoveredToken()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const QJsonObject token = QJsonDocument::fromJson(tokenDiscoveryJson().toUtf8()).object();
     const QString account = token.value(QStringLiteral("accountId")).toString();
     const QString zone = token.value(QStringLiteral("zoneId")).toString();
@@ -5246,6 +5409,8 @@ void FieldWalletBackend::removeTrackedAsset(
 
 void FieldWalletBackend::refreshTrackedAssets()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const quint64 generation = ++m_assetRefreshGeneration;
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
@@ -5393,6 +5558,8 @@ void FieldWalletBackend::publishAccountReadiness()
 // unable_to_verify; nothing is ever shown as absent.
 void FieldWalletBackend::refreshAccountReadiness()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     invalidateAccountReadiness();
     const quint64 generation = m_readinessGeneration;
 
@@ -5502,6 +5669,8 @@ void FieldWalletBackend::refreshAccountReadiness()
 // that answered the inventory's readiness, if any.
 void FieldWalletBackend::refreshRecipientReadiness(QString recipient)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     ++m_recipientReadinessGeneration;
     const quint64 generation = m_recipientReadinessGeneration;
     const auto normalized = field_wallet_ui::accountIdHexFromAddress(recipient);
@@ -5608,6 +5777,8 @@ void FieldWalletBackend::publishReceivePrivateKeys(
 // the keys re-parse exactly; anything else is unavailable.
 void FieldWalletBackend::refreshReceivePrivateKeys(QString requestedAccountId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     // Official LEZ Core 0.8.1 has no call to list or receive pending messages,
     // so another wallet could not receive with these keys, and Field Core
     // exposes no private receive-keys endpoint. The export stays closed and
@@ -5641,6 +5812,8 @@ void FieldWalletBackend::publishReceiveInitialKey(
 // derives it; anything else is unavailable, never a guessed key.
 void FieldWalletBackend::refreshReceiveInitialKey(QString requestedAccountId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     ++m_receiveKeyGeneration;
     const quint64 generation = m_receiveKeyGeneration;
     const QString id = requestedAccountId.trimmed().toLower();
@@ -5922,6 +6095,8 @@ bool FieldWalletBackend::connectionContextAvailable() const
 
 void FieldWalletBackend::refreshConnections()
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (connectionBusy() || !connectionContextAvailable())
         return;
 
@@ -6041,6 +6216,8 @@ void FieldWalletBackend::connectionAction(
     QString action, QString reviewedSnapshot, QString target,
     QString instance, QString accountId, QString accountKind)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     if (connectionBusy())
         return;
 
@@ -6253,6 +6430,8 @@ void FieldWalletBackend::clearTokenTransferPreflight()
 void FieldWalletBackend::preflightTokenTransfer(
     QString recipientAddress, QString amountRaw)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     clearTokenTransferPreflight();
 
     const quint64 generation = m_tokenPreflightGeneration;
@@ -6475,6 +6654,8 @@ void FieldWalletBackend::prepareWalletSendWithInitialKey(
 // asks for your maximum fee), and app transfers are not sent in this release.
 void FieldWalletBackend::reviewProviderTransfer(QString requestId, QString tip)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     Q_UNUSED(tip);
     setApprovalFeeReviewJson(QString::fromUtf8(QJsonDocument(QJsonObject{
         {QStringLiteral("ok"), false},
@@ -6496,6 +6677,8 @@ void FieldWalletBackend::clearProviderReview()
 void FieldWalletBackend::verifyApprovalProgramSource(
     QString requestText, QString programId, QString zoneId)
 {
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+        return;
     const auto parsed = approvalRequestId(requestText);
     if (!parsed || approvalProgramVerificationBusy() || walletState() != QStringLiteral("open"))
         return;

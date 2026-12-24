@@ -181,6 +181,10 @@ Item {
         function prepareForeignPrivateSend(a, keys, amount) {
             foreignPrepareCalls = foreignPrepareCalls.concat([[a, keys, amount]])
         }
+        property bool backgroundSyncInFlight: false
+        property bool executionStatusPending: false
+        property bool foregroundActive: false
+        function setForegroundActive(value) { foregroundActive = value }
         property string walletExecutionBlocker: "submission_disabled"
         property int executionAvailabilityRefreshes: 0
         property var queuedExecutionStatus: null
@@ -3249,6 +3253,42 @@ Item {
                 compare(fakeBackend.prepareCalls.length, 0, invalid[j])
                 send.close()
                 tryCompare(send, "opened", false)
+            }
+        }
+
+        function test_composerWaitsForBackgroundSyncThenPreparesNormally() {
+            fakeBackend.walletExecutionAvailable = false
+            fakeBackend.walletExecutionBlocker = "execution_status_unavailable"
+            fakeBackend.backgroundSyncInFlight = true
+            var send = findChild(view, "sendDialog")
+            send.accountId = fakeBackend.accountId
+            send.accountKind = "public"
+            send.open()
+            try {
+                findChild(view, "sendRecipientField").text = sendRecipientId
+                findChild(view, "sendAmountField").text = "0.000000256"
+                var next = findChild(view, "sendPrepareButton")
+                var prior = fakeBackend.executionAvailabilityRefreshes
+                tryVerify(function() { return fakeBackend.foregroundActive })
+                verify(findChild(view, "sendSyncWaiting").visible)
+                verify(!findChild(view, "sendSubmissionNotice").visible)
+                verify(!next.enabled)
+                compare(fakeBackend.prepareCalls.length, 0)
+                compare(fakeBackend.executionAvailabilityRefreshes, prior)
+                fakeBackend.executionStatusPending = true
+                fakeBackend.backgroundSyncInFlight = false
+                verify(!next.enabled)
+                fakeBackend.walletExecutionAvailable = true
+                fakeBackend.walletExecutionBlocker = ""
+                fakeBackend.executionStatusPending = false
+                tryVerify(function() { return next.enabled })
+                verify(!findChild(view, "sendSyncWaiting").visible)
+                clickSendAction(next)
+                compare(fakeBackend.prepareCalls.length, 1)
+            } finally {
+                fakeBackend.backgroundSyncInFlight = false
+                fakeBackend.executionStatusPending = false
+                send.close()
             }
         }
 

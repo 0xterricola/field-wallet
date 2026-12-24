@@ -160,6 +160,7 @@ public slots:
     void disconnectApp(QString reviewedSnapshot, QString moduleName,
                        QString moduleInstance) override;
     void refreshExecutionAvailability() override;
+    void setForegroundActive(bool active) override;
     void rejectTransaction(QString requestId) override;
     void executeTransaction(QString requestId, QString confirmationToken) override;
     void executeKeycardTransaction(QString requestId, QString pin) override;
@@ -177,6 +178,12 @@ private:
     quint64 m_autoSyncGeneration = 0;
     int m_autoSyncFailures = 0;
     bool m_autoSyncInFlight = false;
+    bool m_autoSyncAwaitingStatus = false;
+    bool m_foregroundActive = false;
+    bool m_executionStatusInFlight = false;
+    quint64 m_executionStatusGeneration = 0;
+    void applyExecutionAvailability(const QString& raw);
+    void executeWalletSendImpl(QString attemptId, qulonglong requestId, bool freshStatus);
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
     quint64 m_connectionGeneration = 0;

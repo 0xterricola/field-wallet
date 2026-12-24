@@ -1407,6 +1407,22 @@ private slots:
         QCOMPARE(st.approvalExecutes, 0);
     }
 
+    void delayedFinalStatusRefusalNeverSubmits() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        FieldWalletBackend backend;
+        prepareReviewedSend(backend);
+        st.deferStatus = true;
+        st.executionGatesOpen = false;
+        backend.executeWalletSend("attempt-1", 42);
+        QCOMPARE(st.approvedExecutes, 0);
+        QVERIFY(backend.executionStatusPending());
+        st.pendingStatus();
+        QVERIFY(!backend.executionStatusPending());
+        QCOMPARE(executeOutcome(backend).value("state").toString(), QString("refused"));
+        QCOMPARE(st.approvedExecutes, 0);
+    }
+
     void publicSendUnknownOutcomeBlocksResending() {
         auto& st = account_test::state;
         st.executionGatesOpen = true;
@@ -2634,15 +2650,101 @@ private slots:
         st.inventories[st.storage].append(account_test::account(privateId, "private"));
         FieldWalletBackend backend;
         backend.refreshWallet();
+        backend.selectAccount(privateId);
         st.deferAutoSync = true;
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 1);
-        // The wallet is switched while the sync is in flight.
+        // No context mutation while sync owns the host; retry only once settled.
+        backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
+        QCOMPARE(backend.storagePath(), QString("/test/vault-a/storage.json"));
+        st.pendingAutoSync();
         backend.switchWallet("ignored", "/test/vault-b/storage.json", {});
         QCOMPARE(backend.storagePath(), QString("/test/vault-b/storage.json"));
-        st.pendingAutoSync();
         QCOMPARE(backend.privateLastSyncedMs(), 0.0);
         QVERIFY(backend.privateSyncState() != QString("synced"));
+    }
+
+    void foregroundComposerAndAsyncStatusDoNotContendWithSync() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 0); // a public selection never auto-syncs
+        backend.selectAccount(privateId);
+        backend.setForegroundActive(true);
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 0);
+        backend.setForegroundActive(false);
+        st.deferAutoSync = true;
+        backend.runAutoSync();
+        QVERIFY(backend.backgroundSyncInFlight());
+        backend.setForegroundActive(true);
+        const int calls = st.statusCalls;
+        backend.refreshExecutionAvailability();
+        backend.refreshWallet();
+        backend.prepareWalletSend(privateId, QString(64, 'd'), "1");
+        QCOMPARE(st.statusCalls, calls);
+        QCOMPARE(st.sendPrepares, 0);
+        st.pendingAutoSync();
+        QVERIFY(!backend.backgroundSyncInFlight());
+        st.deferStatus = true;
+        backend.refreshExecutionAvailability();
+        QVERIFY(backend.executionStatusPending());
+        const int pendingCalls = st.statusCalls;
+        backend.refreshExecutionAvailability();
+        QCOMPARE(st.statusCalls, pendingCalls);
+        st.pendingStatus();
+        QVERIFY(!backend.executionStatusPending());
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+    }
+
+    void staleAsyncStatusDoesNotAuthorizeAnotherAccount() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        QVERIFY(!backend.walletExecutionAvailable());
+        st.deferStatus = true;
+        st.executionGatesOpen = true;
+        backend.refreshExecutionAvailability();
+        QVERIFY(backend.executionStatusPending());
+        auto old = std::move(st.pendingStatus);
+        backend.selectAccount(privateId);
+        st.executionGatesOpen = false;
+        old();
+        QVERIFY(!backend.walletExecutionAvailable());
+        QVERIFY(backend.executionStatusPending());
+        auto fresh = std::move(st.pendingStatus);
+        fresh();
+        QVERIFY(!backend.executionStatusPending());
+        QVERIFY(!backend.walletExecutionAvailable());
+    }
+
+    void autoSyncTransportFailureRequiresFreshAvailableStatusBeforeRetry() {
+        auto& st = account_test::state;
+        st.executionGatesOpen = true;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        st.autoSyncTransportFailure = true;
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+        QVERIFY(!backend.walletExecutionAvailable());
+        QVERIFY(backend.backgroundSyncInFlight());
+        st.executionGatesOpen = false;
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+        backend.refreshExecutionAvailability();
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 1);
+        st.executionGatesOpen = true;
+        backend.refreshExecutionAvailability();
+        st.autoSyncTransportFailure = false;
+        backend.runAutoSync();
+        QCOMPARE(st.autoSyncs, 2);
     }
 
     void autoSyncSkipsPublicOnlyWalletsAndPreparedSends() {

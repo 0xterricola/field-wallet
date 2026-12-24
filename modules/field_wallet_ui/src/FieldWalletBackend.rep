@@ -38,6 +38,8 @@ class FieldWalletBackend
     // sync_freshness.h): "" (no wallet), never, syncing, synced, stale or
     // failed. A balance read never changes it. Not a spendability signal:
     // Core rechecks private sync before every private route.
+    PROP(bool backgroundSyncInFlight READONLY)
+    PROP(bool executionStatusPending READONLY)
     PROP(QString privateSyncState READONLY)
     PROP(double privateLastSyncedMs READONLY)
     PROP(QString privateSyncFailureCode READONLY)
@@ -245,6 +247,7 @@ class FieldWalletBackend
     SLOT(void rejectConnection(QString reviewedSnapshot, QString requestId))
     // Revokes every grant the app holds in the listed wallet and zone.
     SLOT(void disconnectApp(QString reviewedSnapshot, QString moduleName, QString moduleInstance))
+    SLOT(void setForegroundActive(bool active))
     SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(QString requestId))
     SLOT(void executeTransaction(QString requestId, QString confirmationToken))

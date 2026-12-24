@@ -52,7 +52,8 @@ signer; verify them against the final publication before installing.
   check, verified zone binding and nondestructive recovery. A failed restore is quarantined,
   never reused.
 - **Accounts:** several public and private accounts. Private balances show when they were last
-  synced, and private state syncs in the background in bounded steps.
+  synced, and private state syncs one bounded batch at a time while a private account is
+  selected and the wallet is idle.
 - **Send:** one dialog for every route official Core 0.8.1 supports:
   - Public send, Shield, Private transfer, Deshield;
   - Private payment to another wallet by its public receive keys.

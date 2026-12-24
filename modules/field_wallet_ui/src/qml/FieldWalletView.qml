@@ -1363,12 +1363,26 @@ Rectangle {
         accountManager.close()
     }
 
+    readonly property bool backgroundSyncBusy: !!backend && backend.backgroundSyncInFlight === true
+    readonly property bool statusCheckPending: !!backend && backend.executionStatusPending === true
+    readonly property bool foregroundActive: sendDialog.visible || tokenDialog.visible ||
+        receiveDialog.visible || accountManager.visible || zoneBindDialog.visible ||
+        approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
+    onForegroundActiveChanged: {
+        if (backend && backend.setForegroundActive)
+            backend.setForegroundActive(foregroundActive)
+    }
+
     function refreshWallet() {
+        if (backgroundSyncBusy)
+            return
         if (backend)
             backend.refreshWallet()
     }
 
     function refreshApprovals() {
+        if (backgroundSyncBusy)
+            return
         if (backend && root.walletState === "open" && !root.privacyMode)
             backend.refreshConnections()
 
@@ -1377,6 +1391,8 @@ Rectangle {
     }
 
     function refreshExecutionAvailability() {
+        if (backgroundSyncBusy)
+            return
         if (backend && walletState === "open"
                 && !backend.sendExecuteBusy
                 && backend.refreshExecutionAvailability)
@@ -1384,7 +1400,7 @@ Rectangle {
     }
 
     function runOperation(label, action, detail) {
-        if (operationPending)
+        if (operationPending || backgroundSyncBusy)
             return
 
         root.forceActiveFocus()
@@ -1853,6 +1869,8 @@ Rectangle {
     }
 
     function refreshActivity() {
+        if (backgroundSyncBusy)
+            return
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
             root.backend.refreshWalletTransactions()
@@ -2330,6 +2348,18 @@ Rectangle {
         ignoreUnknownSignals: true
         function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
         function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
+        function onBackgroundSyncInFlightChanged() {
+            if (!root.backgroundSyncBusy)
+                Qt.callLater(function() {
+                    root.refreshExecutionAvailability()
+                    root.refreshApprovals()
+                    root.refreshActivity()
+                    if (receiveDialog.visible) {
+                        receiveDialog.requestInitialKey()
+                        receiveDialog.requestPrivateKeys()
+                    }
+                })
+        }
     }
 
     Connections {
@@ -2351,7 +2381,7 @@ Rectangle {
     Timer {
         interval: 2000
         repeat: true
-        running: root.walletState === "open" && !!root.backend
+        running: root.walletState === "open" && !!root.backend && !root.backgroundSyncBusy
 
         onTriggered: {
             root.refreshApprovals()
@@ -3303,7 +3333,7 @@ Rectangle {
                             && root.privateSyncText.length > 0
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: root.privateSyncText
+                        text: root.backgroundSyncBusy ? "Syncing private state · waiting for wallet operations" : root.privateSyncText
                         color: root.privateBalanceCurrent || root.privateSyncState === "syncing"
                             ? root.secondary : fieldTheme.warning
                         font.pixelSize: 11
@@ -6892,8 +6922,16 @@ Rectangle {
             subtitle: "Inspect a token by its definition address, then track or use it."
           }
 
+          Text {
+              Layout.fillWidth: true
+              visible: root.backgroundSyncBusy
+              text: "Waiting for private state sync. Wallet operations resume when it finishes."
+              color: root.secondary
+              wrapMode: Text.Wrap
+          }
           Flickable {
             id: tokenScroll
+            enabled: !root.backgroundSyncBusy
             objectName: "tokenDialogScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -8334,6 +8372,7 @@ Rectangle {
 
         readonly property bool canReviewFee:
             visible && reviewing && !!root.backend && !root.privacyMode
+            && !root.backgroundSyncBusy
             && preparedTransaction !== null && !preparing
             && (!preparedTransaction.destinationInitialKey || root.externalFirstCreditAvailable)
             && tipBaseUnits.length > 0 && !reviewBlocked
@@ -8599,7 +8638,7 @@ Rectangle {
         // software-signed public transfer with a valid review of this exact
         // request, while the core reports both execution gates open.
         readonly property bool canConfirm:
-            !!root.backend
+            !!root.backend && !root.backgroundSyncBusy && !root.statusCheckPending
             && root.executionRouteSupported(
                 "wallet", accountKind,
                 preparedTransaction ? preparedTransaction.signingSource : "")
@@ -8941,6 +8980,17 @@ Rectangle {
                 : sendDialog.requestsMode ? "Requests" : "Send"
           }
 
+          Text {
+              Layout.fillWidth: true
+              objectName: "sendSyncWaiting"
+              visible: root.backgroundSyncBusy || (root.statusCheckPending && !root.submissionEnabled)
+              text: root.backgroundSyncBusy
+                    ? "Private state is syncing. You can enter transaction details while waiting; fee checks resume when sync finishes."
+                    : "Checking network and signing availability…"
+              color: root.secondary
+              wrapMode: Text.Wrap
+          }
+
           ScrollView {
             id: sendScroll
             objectName: "sendScroll"
@@ -8961,7 +9011,7 @@ Rectangle {
                 Text {
                     objectName: "sendSubmissionNotice"
                     Layout.fillWidth: true
-                    visible: !root.submissionEnabled
+                    visible: !root.submissionEnabled && !root.backgroundSyncBusy && !root.statusCheckPending
                     text: "Transaction preview only — submission is not enabled. "
                         + root.executionCodeText(root.executionBlocker)
                     color: root.secondary
@@ -9508,7 +9558,7 @@ Rectangle {
                         visualRole: "primary"
                         text: "Continue"
 
-                        enabled: !!root.backend
+                        enabled: !!root.backend && !root.backgroundSyncBusy && !root.statusCheckPending
                             && !sendDialog.preparing
                             && !sendDialog.preparationRequested
                             && !sendDialog.reviewing
@@ -10047,7 +10097,7 @@ Rectangle {
                     Text {
                         objectName: "sendConfirmBlocker"
                         Layout.fillWidth: true
-                        visible: sendDialog.feeReview !== null && !sendDialog.canConfirm
+                        visible: sendDialog.feeReview !== null && !sendDialog.canConfirm && !root.backgroundSyncBusy && !root.statusCheckPending
                             && !sendDialog.tipChangedSinceReview && !sendDialog.feeReviewBusy
                             && !sendDialog.autoReviewPending && !sendDialog.reviewBlocked
                             && !sendDialog.executePending && !sendDialog.executeFinished
@@ -11558,8 +11608,17 @@ Rectangle {
                         : ""
                 }
 
+                Text {
+                    Layout.fillWidth: true
+                    visible: root.backgroundSyncBusy
+                    text: "Waiting for private state sync before reviewing this request."
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+
                 Flickable {
                     id: approvalViewport
+                    enabled: !root.backgroundSyncBusy
                     objectName: "providerApprovalViewport"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -12037,6 +12096,7 @@ Rectangle {
                 // the one primary action on the right.
                 RowLayout {
                     id: approvalFooter
+                    enabled: !root.backgroundSyncBusy
                     objectName: "providerApprovalFooter"
                     Layout.fillWidth: true
                     Layout.fillHeight: false

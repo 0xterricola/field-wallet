@@ -261,7 +261,8 @@ bool CliSession::waitIdle()
 {
     return waitUntil([this] {
         return !m_backend->walletBusy() && !m_backend->walletSwitchBusy() &&
-               !m_backend->accountBusy();
+               !m_backend->accountBusy() && !m_backend->executionStatusPending() &&
+               !m_backend->backgroundSyncInFlight();
     }, m_timeoutMs);
 }
 

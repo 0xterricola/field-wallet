@@ -99,7 +99,10 @@ testnet **Copy explorer link** copies its explorer address to paste into a brows
 not open links itself). A hash in a block is not proof the transfer took effect.
 
 **Private balances:** Assets shows when the private state was last synced successfully. Field
-syncs in the background while the wallet is open; **Refresh assets** syncs now. If it says
+syncs in the background when a private account is selected and the wallet is idle. Opening
+Send, Receive, or another foreground dialog pauses new background batches. If one is already
+running, Field shows a waiting message until it finishes. **Refresh assets** requests a sync
+when the wallet is ready. If it says
 **Sync failed** or **out of date**, the balance may be wrong; Field refuses private sends until the
 private state is current.
 

@@ -31,6 +31,9 @@ struct State {
     QMap<QString, QJsonArray> inventories;
     QString inventoryReply;
     QString statusReply;
+    bool deferStatus = false;
+    int statusCalls = 0;
+    std::function<void()> pendingStatus;
     QString savedWalletsReply;
     // The core's profile-local display metadata file; empty = unavailable.
     QString displayFile;
@@ -149,6 +152,7 @@ struct State {
     QString walletSyncReply;
     int autoSyncs = 0;
     QString autoSyncReply;                       // empty: complete success
+    bool autoSyncTransportFailure = false;
     bool deferAutoSync = false;                  // hold the reply until runPendingAutoSync
     std::function<void()> pendingAutoSync;
     QJsonValue privateSyncStatus{QJsonValue::Undefined};// wallet_status privateSync (Undefined: omitted)
@@ -607,10 +611,10 @@ struct TestFieldWallet {
                                               {"lastSyncedBlock", 42}}}})
             : st.autoSyncReply;
         if (st.deferAutoSync) {
-            st.pendingAutoSync = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+            st.pendingAutoSync = [cb, reply, fail = st.autoSyncTransportFailure]() { cb(fail ? logos::AsyncResult<QString>{{}, {"timeout"}} : logos::AsyncResult<QString>{reply, {}}); };
             return;
         }
-        cb(logos::AsyncResult<QString>{reply, {}});
+        cb(st.autoSyncTransportFailure ? logos::AsyncResult<QString>{{}, {"timeout"}} : logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>
@@ -703,8 +707,17 @@ struct TestFieldWallet {
         };
     }
 
+    template<class Callback> void wallet_statusAsyncResult(Callback cb, Timeout) {
+        auto& st = account_test::state;
+        const QString reply = wallet_status();
+        if (st.deferStatus)
+            st.pendingStatus = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+        else
+            cb(logos::AsyncResult<QString>{reply, {}});
+    }
     QString wallet_status() {
-        const auto& st = account_test::state;
+        auto& st = account_test::state;
+        ++st.statusCalls;
         if (!st.statusReply.isEmpty())
             return st.statusReply;
         QJsonObject status{{"ok", true}, {"state", "open"},
