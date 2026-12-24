@@ -8558,6 +8558,8 @@ Rectangle {
         // review before confirmation.
         readonly property string tipBaseUnits: "0"
 
+        property bool advancedReviewOpen: false
+
         readonly property bool shieldFeeRoute: !!preparedTransaction &&
             (preparedTransaction.kind === "public_to_owned_private_native_transfer" ||
              preparedTransaction.kind === "public_to_foreign_private_native_transfer")
@@ -8948,6 +8950,7 @@ Rectangle {
             accountKind = ""
             sendRecipient.text = ""
             sendAmount.text = ""
+            advancedReviewOpen = false
             shieldingBuffer.text = "10"
             sendTip.text = ""
             sendMaxFee.text = ""
@@ -9020,13 +9023,14 @@ Rectangle {
                 }
 
                 Text {
-                    text: "From · " + sendDialog.accountKind
+                    text: "From · " + sendDialog.accountKind + " · " + root.shortAccount(sendDialog.accountId)
                     color: root.secondary
                     font.pixelSize: 12
                 }
 
                 Text {
                     Layout.fillWidth: true
+                    visible: !sendDialog.reviewing || sendDialog.advancedReviewOpen
                     text: root.accountAddress(sendDialog.accountId, sendDialog.accountKind)
                     color: root.primary
                     font.pixelSize: 11
@@ -9742,6 +9746,177 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !sendDialog.feeReview
+                        text: "Network · " + (root.zoneBinding.code === "zone_already_bound"
+                            && !root.zoneBinding.pendingReopen && root.zoneBinding.network
+                            ? root.zoneBinding.network : "Not bound to a verified zone")
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    ColumnLayout {
+                        id: sendReviewSummary
+                        objectName: "sendConfirmSummary"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: text.length > 0 && !sendDialog.executePending
+                            && !sendDialog.tipChangedSinceReview && !sendDialog.feeReviewBusy
+                            && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+
+                        // Presentation only. Retain the exact validated summary;
+                        // neither grouping nor formatting participates in approval.
+                        readonly property string text: sendDialog.confirmationSummary
+                        readonly property var reviewLines: {
+                            if (!text.length)
+                                return []
+                            var lines = text.split("\n")
+                            for (var i = 0; i < lines.length; ++i) {
+                                if (lines[i].indexOf("Transaction amount · ") === 0) {
+                                    var amountLine = lines.splice(i, 1)[0]
+                                    lines.splice(lines[0].indexOf("Leaving private state · ") === 0
+                                        ? 1 : 0, 0, amountLine)
+                                    break
+                                }
+                            }
+                            if (!sendDialog.advancedReviewOpen) {
+                                lines = lines.filter(function(line) {
+                                    return !/^(Recipient identified by|Tip|Temporary hold|Potential refund|Available balance|Fee buffer) · /.test(line)
+                                }).map(function(line) {
+                                    if (line.indexOf("Network · ") === 0)
+                                        return line.split(" · zone ")[0]
+                                    if (line.indexOf("Estimated network fee · ") === 0
+                                            && line.indexOf(" (includes the tip") >= 0)
+                                        return line.split(" (includes the tip")[0]
+                                    if (line.indexOf("Enforceable maximum fee · ") === 0)
+                                        return line.split(" (LEZ never charges")[0]
+                                    if (line.indexOf("Reviewed reserve · ") === 0)
+                                        return line.split(" (nothing held")[0] + " (not a maximum)"
+                                    return line
+                                })
+                                // The no-cap disclosure must stay in primary review.
+                                if (sendDialog.privateFeeReview)
+                                    lines = lines.map(function(line) {
+                                        return line.indexOf("If the reserve changes before submission") === 0
+                                            ? "Fee may exceed this estimate. Changed reserve before submission requires a new review; discrepancies after submission are reported."
+                                            : line
+                                    })
+                            }
+                            return lines
+                        }
+
+                        Repeater {
+                            objectName: "sendReviewRows"
+                            model: sendReviewSummary.reviewLines
+
+                            delegate: Item {
+                                id: reviewRow
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                // Row height follows wrapped text; widths follow the
+                                // assigned row width, never layout preferred sizes.
+                                implicitHeight: Math.max(labelText.y + labelText.height,
+                                    valueText.y + valueText.height)
+                                    + (noteText.text.length ? 2 + noteText.height : 0)
+                                readonly property real labelWidth: stacked ? width
+                                    : Math.floor(Math.max(0, width - 10) * 0.39)
+
+                                readonly property int separator: modelData.indexOf(" · ")
+                                readonly property string rowLabel: separator < 0
+                                    ? "" : modelData.slice(0, separator)
+                                readonly property string rowValue: separator < 0
+                                    ? modelData : modelData.slice(separator + 3)
+                                readonly property bool amountRow: rowLabel === "Transaction amount"
+                                readonly property bool totalRow: rowLabel === "Total estimated debit"
+                                    || rowLabel === "Maximum debit" || rowLabel === "Amount plus reserve"
+                                readonly property bool privacyRow: rowLabel === "Leaving private state"
+                                readonly property bool stacked: amountRow || privacyRow || !rowLabel.length
+                                    || rowLabel === "Recipient" || rowLabel === "Recipient identified by"
+                                    || rowLabel === "Temporary hold" || rowLabel === "Potential refund"
+                                    || rowLabel === "Network"
+                                // Separate explanatory parentheses from reviewed
+                                // fee values without deleting or interpreting them.
+                                readonly property int noteOffset: (rowLabel === "Estimated network fee"
+                                    || rowLabel === "Tip" || rowLabel === "Enforceable maximum fee"
+                                    || rowLabel === "Temporary reserve" || rowLabel === "Amount plus reserve")
+                                    ? rowValue.indexOf(" (") : -1
+
+                                Text {
+                                    id: labelText
+                                    objectName: "sendReviewRowLabel"
+                                    width: reviewRow.labelWidth
+                                    height: text.length ? implicitHeight : 0
+                                    visible: text.length > 0
+                                    text: reviewRow.rowLabel
+                                    textFormat: Text.PlainText
+                                    color: reviewRow.privacyRow ? fieldTheme.warning : root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    id: valueText
+                                    objectName: "sendReviewRowValue"
+                                    x: reviewRow.stacked ? 0 : reviewRow.labelWidth + 10
+                                    y: reviewRow.stacked && labelText.text.length
+                                        ? labelText.height + 2 : 0
+                                    width: Math.max(0, reviewRow.width - x)
+                                    height: implicitHeight
+                                    text: reviewRow.noteOffset < 0 ? reviewRow.rowValue
+                                        : reviewRow.rowValue.slice(0, reviewRow.noteOffset)
+                                    textFormat: Text.PlainText
+                                    color: reviewRow.privacyRow ? fieldTheme.warning
+                                        : reviewRow.rowLabel.length ? root.primary : root.secondary
+                                    font.pixelSize: reviewRow.amountRow ? 20 : reviewRow.totalRow ? 14 : 12
+                                    font.weight: reviewRow.amountRow || reviewRow.totalRow
+                                        ? Font.DemiBold : Font.Normal
+                                    horizontalAlignment: reviewRow.stacked ? Text.AlignLeft : Text.AlignRight
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    id: noteText
+                                    objectName: "sendReviewRowNote"
+                                    width: reviewRow.width
+                                    y: Math.max(labelText.y + labelText.height,
+                                        valueText.y + valueText.height) + 2
+                                    height: text.length ? implicitHeight : 0
+                                    visible: text.length > 0
+                                    text: reviewRow.noteOffset < 0 ? ""
+                                        : reviewRow.rowValue.slice(reviewRow.noteOffset + 1)
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+                    }
+
+                    DialogActionButton {
+                        objectName: "sendAdvancedToggle"
+                        Layout.fillWidth: true
+                        text: sendDialog.advancedReviewOpen ? "Hide advanced details" : "Advanced details"
+                        visible: sendDialog.preparedTransaction !== null && !sendDialog.reviewBlocked
+                        onClicked: sendDialog.advancedReviewOpen = !sendDialog.advancedReviewOpen
+                    }
+
+                    Text {
+                        objectName: "sendAdvancedIdentity"
+                        Layout.fillWidth: true
+                        visible: sendDialog.advancedReviewOpen && sendDialog.preparedTransaction !== null
+                        text: "Zone · " + (root.zoneBinding.zoneId || "Not verified")
+                            + (sendDialog.feeReview ? "\nFee payer address · "
+                                + root.accountAddress(sendDialog.feeReview.payer, sendDialog.privateFeeReview ? "private" : "public") : "")
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                    }
+
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 4
@@ -9754,7 +9929,7 @@ Rectangle {
                             id: sendMaxFee
                             objectName: "sendMaxFeeField"
                             Layout.fillWidth: true
-                            visible: sendDialog.publicUnsignedRoute
+                            visible: sendDialog.publicUnsignedRoute && sendDialog.advancedReviewOpen
                             placeholderText: "Optional exact maximum fee (" + root.tokenSymbol + ")"
                             enabled: !sendDialog.feeReviewBusy && !sendDialog.preparing
                                 && !sendDialog.executePending && !sendDialog.executeFinished
@@ -9774,12 +9949,29 @@ Rectangle {
                             objectName: "sendMaxFeeNotice"
                             Layout.fillWidth: true
                             visible: sendMaxFee.visible && sendMaxFee.text.trim().length > 0
-                            text: "Field must verify the network fee without signing. The exact maximum must cover the verified reserve; if it does not, nothing is sent."
+                            text: "Must cover the verified network reserve."
                                 + (sendDialog.maximumFeeValue.length
                                     ? " = " + root.groupDigits(sendDialog.maximumFeeValue) + " base units." : "")
                             color: root.secondary
                             font.pixelSize: 11
                             wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: sendDialog.publicUnsignedRoute && sendMaxFee.text.trim().length > 0
+                            text: "Exact maximum · " + (sendDialog.maximumFeeValue.length
+                                ? root.formatBaseUnits(sendDialog.maximumFeeValue)
+                                : "Invalid amount — edit in Advanced details")
+                            color: root.secondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            visible: shieldingBuffer.visible
+                            text: "Fee buffer (%)"
+                            color: root.secondary
+                            font.pixelSize: 12
                         }
 
                         TextField {
@@ -9804,8 +9996,7 @@ Rectangle {
                         Text {
                             Layout.fillWidth: true
                             visible: shieldingBuffer.visible
-                            text: "Fee buffer (%) above the network reserve. Use 0, 10, 25, or enter another whole percentage. "
-                                + "A 10% buffer may not cover the full next-block increase."
+                            text: "Added to the network reserve (0, 10, 25 or custom)."
                             color: root.secondary
                             font.pixelSize: 11
                             wrapMode: Text.Wrap
@@ -9887,9 +10078,8 @@ Rectangle {
                         text: sendDialog.autoReviewTimedOut
                             ? "The fee review did not answer in time. No fee terms were received; "
                               + "nothing has been signed or sent. Review the fee before you can confirm."
-                            : "No fee terms yet. Nothing has been signed or sent. "
-                              + "Review the fee to see the terms before you can confirm."
-                        color: fieldTheme.warning
+                            : "Check the fee before confirming. Nothing signed or sent."
+                        color: sendDialog.autoReviewTimedOut ? fieldTheme.warning : root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
@@ -9961,122 +10151,6 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
-                    ColumnLayout {
-                        id: sendReviewSummary
-                        objectName: "sendConfirmSummary"
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: text.length > 0 && !sendDialog.executePending
-                            && !sendDialog.tipChangedSinceReview && !sendDialog.feeReviewBusy
-                            && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
-
-                        // Presentation only. Retain the exact validated summary;
-                        // neither grouping nor formatting participates in approval.
-                        readonly property string text: sendDialog.confirmationSummary
-                        readonly property var reviewLines: {
-                            if (!text.length)
-                                return []
-                            var lines = text.split("\n")
-                            for (var i = 0; i < lines.length; ++i) {
-                                if (lines[i].indexOf("Transaction amount · ") === 0) {
-                                    var amountLine = lines.splice(i, 1)[0]
-                                    lines.splice(lines[0].indexOf("Leaving private state · ") === 0
-                                        ? 1 : 0, 0, amountLine)
-                                    break
-                                }
-                            }
-                            return lines
-                        }
-
-                        Repeater {
-                            objectName: "sendReviewRows"
-                            model: sendReviewSummary.reviewLines
-
-                            delegate: Item {
-                                id: reviewRow
-                                required property string modelData
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                // Row height follows wrapped text; widths follow the
-                                // assigned row width, never layout preferred sizes.
-                                implicitHeight: Math.max(labelText.y + labelText.height,
-                                    valueText.y + valueText.height)
-                                    + (noteText.text.length ? 2 + noteText.height : 0)
-                                readonly property real labelWidth: stacked ? width
-                                    : Math.floor(Math.max(0, width - 10) * 0.39)
-
-                                readonly property int separator: modelData.indexOf(" · ")
-                                readonly property string rowLabel: separator < 0
-                                    ? "" : modelData.slice(0, separator)
-                                readonly property string rowValue: separator < 0
-                                    ? modelData : modelData.slice(separator + 3)
-                                readonly property bool amountRow: rowLabel === "Transaction amount"
-                                readonly property bool totalRow: rowLabel === "Total estimated debit"
-                                    || rowLabel === "Maximum debit" || rowLabel === "Amount plus reserve"
-                                readonly property bool privacyRow: rowLabel === "Leaving private state"
-                                readonly property bool stacked: amountRow || privacyRow || !rowLabel.length
-                                    || rowLabel === "Recipient" || rowLabel === "Recipient identified by"
-                                    || rowLabel === "Temporary hold" || rowLabel === "Potential refund"
-                                    || rowLabel === "Network"
-                                // Separate explanatory parentheses from reviewed
-                                // fee values without deleting or interpreting them.
-                                readonly property int noteOffset: (rowLabel === "Estimated network fee"
-                                    || rowLabel === "Tip" || rowLabel === "Enforceable maximum fee"
-                                    || rowLabel === "Temporary reserve" || rowLabel === "Amount plus reserve")
-                                    ? rowValue.indexOf(" (") : -1
-
-                                Text {
-                                    id: labelText
-                                    objectName: "sendReviewRowLabel"
-                                    width: reviewRow.labelWidth
-                                    height: text.length ? implicitHeight : 0
-                                    visible: text.length > 0
-                                    text: reviewRow.rowLabel
-                                    textFormat: Text.PlainText
-                                    color: reviewRow.privacyRow ? fieldTheme.warning : root.secondary
-                                    font.pixelSize: 11
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Text {
-                                    id: valueText
-                                    objectName: "sendReviewRowValue"
-                                    x: reviewRow.stacked ? 0 : reviewRow.labelWidth + 10
-                                    y: reviewRow.stacked && labelText.text.length
-                                        ? labelText.height + 2 : 0
-                                    width: Math.max(0, reviewRow.width - x)
-                                    height: implicitHeight
-                                    text: reviewRow.noteOffset < 0 ? reviewRow.rowValue
-                                        : reviewRow.rowValue.slice(0, reviewRow.noteOffset)
-                                    textFormat: Text.PlainText
-                                    color: reviewRow.privacyRow ? fieldTheme.warning
-                                        : reviewRow.rowLabel.length ? root.primary : root.secondary
-                                    font.pixelSize: reviewRow.amountRow ? 24 : reviewRow.totalRow ? 14 : 12
-                                    font.weight: reviewRow.amountRow || reviewRow.totalRow
-                                        ? Font.DemiBold : Font.Normal
-                                    horizontalAlignment: reviewRow.stacked ? Text.AlignLeft : Text.AlignRight
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Text {
-                                    id: noteText
-                                    objectName: "sendReviewRowNote"
-                                    width: reviewRow.width
-                                    y: Math.max(labelText.y + labelText.height,
-                                        valueText.y + valueText.height) + 2
-                                    height: text.length ? implicitHeight : 0
-                                    visible: text.length > 0
-                                    text: reviewRow.noteOffset < 0 ? ""
-                                        : reviewRow.rowValue.slice(reviewRow.noteOffset + 1)
-                                    textFormat: Text.PlainText
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
-                    }
-
                     Text {
                         objectName: "sendConfirmButtonRepeatNotice"
                         Layout.fillWidth: true
@@ -10084,6 +10158,7 @@ Rectangle {
                             && sendDialog.feeReview !== null && !sendDialog.tipChangedSinceReview
                             && !sendDialog.feeReviewBusy && !sendDialog.autoReviewPending
                             && !sendDialog.autoReviewTimedOut && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
+                            && sendDialog.feeReview.equivalentUnresolved === true
                         text: sendDialog.feeReview && sendDialog.feeReview.equivalentUnresolved === true
                             ? "An identical transfer is unresolved. This is a new payment; both may settle."
                             : "If you repeat an unresolved payment, both may settle."

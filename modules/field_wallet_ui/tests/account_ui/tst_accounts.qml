@@ -2793,6 +2793,18 @@ Item {
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 verify(send.canConfirm)
                 verify(findChild(view, "sendConfirmSummary").text.indexOf("Reviewed reserve") >= 0)
+                var compact = findChild(view, "sendConfirmSummary")
+                verify(compact.reviewLines.join("\n").indexOf("Reviewed reserve") >= 0)
+                verify(compact.reviewLines.join("\n").indexOf("not enforceable for private fees") >= 0)
+                verify(compact.reviewLines.join("\n").indexOf("Enforceable maximum fee") < 0)
+                verify(compact.reviewLines.join("\n").indexOf("Potential refund") < 0)
+                verify(!findChild(view, "sendShieldingFeeBuffer").visible)
+                verify(!findChild(view, "sendMaxFeeField").visible)
+                clickSendAction(findChild(view, "sendAdvancedToggle"))
+                verify(compact.reviewLines.join("\n").indexOf("Potential refund") >= 0)
+                verify(!findChild(view, "sendMaxFeeField").visible)
+                verify(send.canConfirm)
+
                 // Shielding capability alone does not admit it.
                 fakeBackend.walletPrivateTransferAvailable = false
                 fakeBackend.walletShieldingAvailable = true
@@ -3099,7 +3111,7 @@ Item {
                 compare(button.text, "Check fee")
                 var none = findChild(view, "sendFeeNotReviewed")
                 tryCompare(none, "visible", true)
-                verify(none.text.indexOf("No fee terms yet") === 0)
+                verify(none.text.indexOf("Check the fee before confirming") === 0)
                 verify(!send.canConfirm)
                 compare(findChild(view, "sendConfirmSummary").text, "")
                 // A refusal replaces the generic line with the reason.
@@ -3324,6 +3336,8 @@ Item {
             fakeBackend.sendBusy = false
             // Public Send is reviewed without signing at the maximum you approve.
             var maximum = findChild(view, "sendMaxFeeField")
+            verify(!maximum.visible)
+            clickSendAction(findChild(view, "sendAdvancedToggle"))
             tryVerify(function() { return maximum.visible })
             wait(30)
             compare(fakeBackend.reviews, 0)
@@ -3500,8 +3514,10 @@ Item {
                 verify(!findChild(view, "sendTipField").visible)
                 compare(send.tipBaseUnits, "0")
                 var maximum = findChild(view, "sendMaxFeeField")
+                verify(!maximum.visible)
+                clickSendAction(findChild(view, "sendAdvancedToggle"))
                 verify(maximum.visible)
-                verify(findChild(view, "sendMaxFeeNotice").text.indexOf("Field must verify the network fee without signing") === 0)
+                verify(findChild(view, "sendMaxFeeNotice").text.indexOf("Must cover the verified network reserve") === 0)
                 verify(findChild(view, "sendConfirmSummary").text.indexOf("Enforceable maximum fee · 0.0000012 TestToken") >= 0)
                 verify(findChild(view, "sendConfirmSummary").text.indexOf("Estimated network fee · 0.0000009 TestToken") >= 0)
                 // A signing preview is never a Public Send review.
@@ -3617,6 +3633,11 @@ Item {
             // The structured visible rows preserve every reviewed term.
             var rows = findChild(summary, "sendReviewRows")
             verify(rows !== null)
+            verify(rows.count < summary.text.split("\n").length)
+            verify(!findChild(view, "sendMaxFeeField").visible)
+            verify(!findChild(view, "sendAdvancedIdentity").visible)
+            clickSendAction(findChild(view, "sendAdvancedToggle"))
+            tryVerify(function() { return findChild(view, "sendAdvancedIdentity").visible })
             tryCompare(rows, "count", summary.text.split("\n").length)
             var rendered = []
             for (var i = 0; i < rows.count; ++i) {
