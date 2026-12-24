@@ -1,3 +1,5 @@
+> Historical preview record, superseded by Field Wallet 0.2.0. Do not follow this as the current Basecamp install guide. See [current guide](../GETTING_STARTED.md).
+
 # Field Wallet testnet preview: install and run
 
 **Experimental. LEZ testnet v0.4 only. Do not use real funds or a recovery

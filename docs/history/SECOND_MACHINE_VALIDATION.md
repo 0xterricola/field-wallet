@@ -1,3 +1,5 @@
+> Historical preview record, superseded by Field Wallet 0.2.0. Do not follow this as the current Basecamp install guide. See [current guide](../GETTING_STARTED.md).
+
 # Second-machine validation (external testers)
 
 Purpose: confirm that the pushed preview builds, starts and behaves the same

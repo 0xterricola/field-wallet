@@ -1,8 +1,8 @@
 # Release notes: LP-0021 integration (unreleased)
 
-Not a release. Built on official `lez_core` 0.8.1 (`6f12c25`) and LEZ
-3478211. Nothing is signed, tagged or published; the catalog stays held
-until feature completion and licensing clearance.
+Field Wallet 0.2.0 is prepared, not yet published. Built on official
+`lez_core` 0.8.1 (`6f12c25`) and LEZ 3478211. The signed integration branch
+still requires final package/GUI acceptance and the catalog release process.
 
 ## New
 
@@ -45,8 +45,10 @@ until feature completion and licensing clearance.
 
 ## Unchanged limits
 
-- No fee estimate where official Core can only quote by signing: your
-  maximum (public) or a reviewed reserve (private) is shown instead.
+- Native fee review is unsigned on all seven routes. Public-funded routes
+  use the network quote plus a configurable buffer (10% default); private
+  fees remain reserves, not enforceable maximums. Generic program quotes
+  remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
 - Receiving private payments, token and Testimonial writes, first credit to
   an unadmitted external account, execution receipts and resumable restore
   need upstream Core changes (`docs/OFFICIAL_CORE_BLOCKERS.md`).
@@ -57,6 +59,13 @@ Earlier notes listed three `test_testnet_release` failures. They came from a
 local harness that compiled the test with the wrong define; with the CMake
 define (`FIELD_WALLET_TESTNET_RELEASE_BUILD=1`) the test passes 5/5. No code
 was changed.
+
+## December 23 acceptance
+All seven native routes passed through the Field CLI on the hardened
+disposable loopback chain (DEV MODE, proofs skipped). Public Send charged
+exactly the reviewed 4,432 base units, below the 4,876 cap. Final CLI parser
+hardening passed focused tests. [Run record](validation/2026-12-23-native-send-loopback.md).
+The final ordinary Basecamp packages and GUI flow still require acceptance.
 
 ## Post-integration cleanup
 

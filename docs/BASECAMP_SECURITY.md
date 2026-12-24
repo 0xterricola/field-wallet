@@ -388,21 +388,24 @@ that path.
 
 #### Public Send: reviewed without signing
 
-Official Core's public dry run signs the transaction before returning
-(`lez/wallet/src/lib.rs`, `WitnessSet::sign` precedes the dry-run return), so
-Field never dry runs a Public Send before approval. `wallet_review_transfer`
-refuses a public native transfer (`public_review_requires_user_maximum`)
-before any LEZ call; the only Public Send review is
-`wallet_review_transfer_unsigned(request_id, max_fee)`:
+Official Core's Public Send dry run signs before returning
+(`lez/wallet/src/lib.rs`, `WitnessSet::sign` precedes the dry-run return).
+Field never uses it for fee review. The unsigned review path reads the fee
+state and verified public account states for two distinct admitted accounts
+in the wallet's zone; an empty/ambiguous response refuses the quote. It
+computes the minimum reserve from the pinned LEZ signed wire-size model
+(587 bytes at nonce 0, 554 otherwise, native gas zero), times the current
+storage price. Vectors against pinned LEZ's wire format passed 9/9; see
+[Native Send fee review](NATIVE_SEND_FEE_REVIEW.md).
 
-- it makes two unsigned reads, `get_fee_state` (for the height) and the
-  sender's `get_balance`, and no transfer call, dry run or barrier;
-- the user chooses the maximum fee; Field shows "Network fee estimate
-  unavailable", the maximum fee the user approves and the total maximum
-  debit (amount + maximum), and refuses a balance that does not cover it
-  (`insufficient_balance_for_fee`);
-- the review `{payer, max_fee, fee_state_height}` is journaled with the
-  request (journal version 6), and editing the maximum in the dialog voids it.
+- The user chooses a whole-percent buffer (default 10%) above that reserve,
+  or an exact maximum covering it. A 10% buffer may not cover the next
+  block's worst-case increase.
+- No signing, proving or transfer call occurs during this review; no quote
+  is manufactured when required state is unavailable.
+- Field checks amount plus maximum against the balance and stores the
+  reviewed terms. Editing them invalidates review. Before submission it
+  rechecks admitted accounts, nonce, fee state and the approved maximum.
 
 Execution goes only through
 `wallet_execute_transfer_approved(request_id, approved_max_fee)`. The
@@ -423,7 +426,7 @@ The submitted fee must be exactly the approved terms
 #### Shielding (reviewed by unsigned dry run)
 
 Field's execution path enforces these fee rules for routes reviewed by dry
-run, now only shielding to an owned private account
+run for both publicly funded Shield routes
 (`modules/field_wallet/src/public_fee_safety.h`):
 
 - the final dry run uses exactly the pinned fee parameters the submission
@@ -444,15 +447,15 @@ run, now only shielding to an owned private account
 
 Field sets no fee ceiling and no review age of its own
 (`userApprovedFeePolicy()` in `public_fee_safety.h`, used for public native
-transfers and for shielding to an owned private account). The user sees the
+transfers and both publicly funded Shield routes). The user sees the
 network fee at review and decides; execution pins that review's gas limit
 and `max_fee`. LEZ never charges above the declared `max_fee`, and v0.4.1
 charges a publicly paid privacy transaction through the same declared fee as
 a public one (`lez/chain_state/src/classify.rs`: "A public signer's
 declaration pays like a public transaction"). An older review stays valid
 while the final dry run at the pinned terms passes on fee state at least as
-new as the review's. If that dry run's fee
-differs from the review, or the current network fee needs more than the
+new as the review's. A change within the approved maximum is permitted if all pinned
+terms remain valid; if the current network reserve needs more than the
 approved maximum (`fee_exceeds_review`, or `fee_review_cap_below_reserve`
 from LEZ), nothing is sent and the request needs a fresh review.
 
@@ -482,10 +485,10 @@ revision only in `flake.nix` and `metadata.json` and uses the same LEZ:
 For a public transfer the sender is the only signer, so the implicit payer is
 the sender; Field still checks the declared payer against it.
 
-**The fee preview (shielding only).** The fee review of a shielding transfer is a dry run
+**The fee preview (public-funded Shield).** The fee review of a shielding transfer is an unsigned dry run
 with an explicit zero tip (`{"tip":"0"}`), not the wallet's default fee
-settings; gas limit and maximum fee are measured by the dry run and pinned
-from the review at execution. Before the dry run the request is journaled as
+settings; the measured gas and network reserve determine the user-buffered
+maximum, and the approved gas and maximum are pinned at execution. Before the dry run the request is journaled as
 executing, the same durable barrier the submission uses: if the dry run is
 interrupted, returns a transaction hash, fails in a way Field cannot verify
 as local, or replies with anything malformed, the request is recorded as
@@ -510,22 +513,20 @@ is the sequencer's own screening of the fee reserve (`PayerCannotFund`,
 
 ### Confirming a transfer in Field Wallet
 
-The Send dialog confirms only wallet-owned transfers, through the core's
-`wallet_execute_transaction`; it never calls the provider approval endpoint,
-and app (provider) requests, Keycard signing and private transfers are never
-offered for execution. Before the confirm control can be used it shows the
-recipient, the amount, the network (the verified zone the wallet is bound
-to), the fee line, the maximum fee and the total maximum debit (amount
-plus maximum fee), all from the prepared request and its persisted fee
-review. For a Public Send the fee line is "Network fee estimate unavailable"
-and the maximum is the one the user entered and approved; Public Send
-confirmation goes through `wallet_execute_transfer_approved` with that
-maximum. The control stays disabled unless `wallet_status` reports both
-execution gates open — the submission switch and an approved fee policy —
-and it explains which gate is closed. The fee policy is approved (see
-"Approved fee policy"), but the submission switch is closed in this build, so
-the dialog remains a preview; the core re-checks every gate on execution
-regardless of what the UI shows.
+The Send dialog confirms wallet-owned software transfers on the seven
+supported native routes. An app proposal may be adopted into Send with its
+exact terms and its authorization rechecked immediately before submission;
+the app never signs or submits. Direct provider execution and all unsupported
+routes stay refused. Hardware signing is out of scope for 0.2.0.
+
+Before Confirm, Field displays the recipient, amount, verified zone, payer
+and unsigned fee review. For public-funded routes it shows the approved
+maximum and maximum debit; for private-funded routes it shows a read-only
+reserve, not an enforceable maximum, because LEZ may reprice on submission.
+Any changed private reserve at the pre-submission review refuses; a public
+reserve above the approved cap also refuses. The approval is bound to the
+persisted request, and the core rechecks all capability and submission gates
+on execution regardless of what the UI shows.
 
 Each confirmation carries its own attempt id, and only the outcome for that
 attempt is shown. A confirmation is refused while another is in flight, and a

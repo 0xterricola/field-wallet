@@ -28,7 +28,7 @@ cover a full next-block increase. CLI sends accept an optional
 `approve REQUEST_ID --accept-max-charge MAX` with the reviewed cap (or
 `--accept-reserve` for private-funded routes).
 
-## Pinned wire proof and pending acceptance
+## Pinned wire proof and acceptance status
 
 Official LEZ Core `6f12c25` does not expose an unsigned Public Send transfer
 preview. Public Send's stock dry run signs before returning; Field does not
@@ -39,8 +39,11 @@ matched actual `charged_bytes` in 9/9 cases. See
 The matching source for the wire libraries was verified identical to the
 pin. The implementation accepts only the two-distinct-admitted-accounts
 rows: 587 bytes at nonce 0 and 554 otherwise. No absent or self-send
-quote is offered. Older signed-preview/manual-only review evidence is not
-evidence for this flow. PR #27 previously exercised the seven route
-lifecycle fixtures on the Mac's disposable DEV MODE chain with Linux CI;
-the revised quote/fee flow still needs its own disposable-chain and Basecamp
-acceptance. Do not treat these Rust vectors as proof of a network fee debit.
+quote is offered. Older signed-preview/manual-only review evidence is not evidence for this
+flow. On December 23 the updated fee flow passed all seven native routes
+on the official pins in a hardened disposable loopback sequencer
+(RISC0_DEV_MODE, proofs skipped). The independently measured Public Send
+charge matched its 4,432-base-unit quote and was below the 4,876 cap.
+See [the run record](validation/2026-12-23-native-send-loopback.md).
+A final CLI receipt-parser-only correction passed its focused tests after the
+run. Final Basecamp, public-testnet and catalog acceptance remain separate.

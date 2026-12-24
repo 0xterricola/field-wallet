@@ -43,8 +43,8 @@ boundary. It is built toward
 When the release is published, Field is installed from its Basecamp catalog, alongside the
 official Logos catalog that provides `lez_core`. The steps are in
 [Getting started](docs/GETTING_STARTED.md): add the catalog, check the release signer, install
-**Field Wallet**, then create or restore a wallet. Until publication, the catalog address and
-signer are marked pending there.
+**Field Wallet**, then create or restore a wallet. The guide lists the configured catalog address and
+signer; verify them against the final publication before installing.
 
 ## What 0.2.0 does
 
@@ -58,8 +58,9 @@ signer are marked pending there.
   - Private payment to another wallet by its public receive keys.
 
   You choose Public or Private and My account or Another wallet. The route is named and
-  never changes silently. Public sends are reviewed against your maximum fee; private senders
-  approve a reviewed reserve.
+  never changes silently. Check the network fee without signing; public-funded routes use a user-selected fee
+  buffer (10% by default), while private-funded routes approve a read-only reserve,
+  not an enforceable maximum. [Fee review](docs/NATIVE_SEND_FEE_REVIEW.md).
 - **Activity:** scoped to the selected account. You can copy a transaction hash, and on the
   official testnet the explorer link. An unknown outcome is never resent.
 - **Apps:** apps connect with least-privilege, wallet- and zone-bound scopes. Private accounts

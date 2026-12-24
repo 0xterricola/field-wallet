@@ -1,3 +1,5 @@
+> Historical preview record, superseded by Field Wallet 0.2.0. Do not follow this as the current Basecamp install guide. See [current guide](../GETTING_STARTED.md).
+
 # Field Wallet: LEZ testnet v0.4 preview (experimental)
 
 Release tag `field-wallet-testnet-preview-4` on `main`. The tagged commit

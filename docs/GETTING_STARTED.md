@@ -1,14 +1,9 @@
 # Field Wallet: Getting Started and Quests
 
 **Release draft: do not distribute yet.** These steps match the LP-0021 landing build: official
-`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). Three details stay blank until the release
-is published and checked on a fresh install:
-
-- the Field catalog URL;
-- the release signer's DID;
-- the feedback link.
-
-A missing detail is shown as `[pending: …]`. Treat it as missing, not as a link.
+`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). The catalog URL, configured signer and feedback destination are known. Do not install
+an unpublished candidate from the catalog: the four final packages, checksums and fresh
+installation must still be verified.
 
 Prefer step-by-step help from your own AI? [Copy the AI setup prompt](AI_GUIDE.md).
 
@@ -17,8 +12,8 @@ example app that asks Field to review a post.
 
 ## What you need
 
-- **A Mac with Apple silicon.** Packages are built and checked for `darwin-arm64`. Linux is not
-  validated yet.
+- **A Mac with Apple silicon.** Earlier packages were built and checked for `darwin-arm64`; final
+  packages are pending. Linux release installation is not validated yet.
 - **Logos Basecamp.**
 - **A new, disposable testnet wallet.** Use only testnet funds.
 
@@ -36,9 +31,9 @@ Anything published on chain is public.
 
 1. In the Package Manager, keep the **official Logos catalog** enabled. Field depends on `lez_core`
    0.8.1 from it.
-2. Add Field's catalog: `[pending: raw URL of the Field logos-repo.json]`.
+2. Add Field's catalog: [Terricola catalog URL](https://raw.githubusercontent.com/0xterricola/terricola-modules/main/logos-repo.json).
 3. When Basecamp asks, trust **Field Wallet Release** only if its DID matches
-   `[pending: published did:jwk]`. Stop if the signer or the DID differs.
+   `did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ` (configured release identity; verify against the published catalog). Stop if the signer or the DID differs.
 4. Install **Field Wallet**. It brings `field_wallet` (core) and `field_wallet_ui` (view). If
    Basecamp does not load them, load **Field Wallet Core** under **Settings > Module Inspector**
    and **Field Wallet** under **Settings > Apps Inspector**.
@@ -70,26 +65,24 @@ Anything published on chain is public.
 
 ## Quest 4 · Send a small testnet amount
 
-The recipient must be an account that already exists on chain, or another account in your own
-wallet.
+Public recipients must already exist on chain. Shielding to an owned private account or
+using another wallet's complete receive keys follows the privacy routes below.
 
 1. Open **Send**. Choose **Public** or **Private** for the recipient, then **My account** (pick one
    of your accounts from the list) or **Another wallet** (paste a public address, or, for Private,
    the recipient's two public receive keys). The dialog names the route it will use, such as
    **Public send**, **Shield**, **Private transfer**, **Private payment** or **Deshield**, and never switches it
    silently. Enter a small amount, then choose **Continue**.
-2. Enter the **Maximum fee you approve (TestToken)** and choose **Review fee**. Field reviews the
-   transfer without signing. The maximum you enter is the only fee limit; Field adds no cap of
-   its own. Official Core cannot produce an estimate without signing, so the review shows:
-   - Estimated network fee: **Not available**
-   - Tip: **none**
-   - **Fee limit (enforced)**: your maximum
-   - **Maximum debit**
-   - **Available balance**
+2. Choose **Check fee** if a review has not already started. Nothing is signed, proved or sent
+   during fee review. Public-funded routes default to a 10% buffer; you may change the whole
+   percentage (including 0 or 25). Public Send also accepts an optional exact maximum that
+   must cover the verified network reserve. Check the quoted network fee, approved maximum,
+   maximum debit and available balance; a 10% buffer may not cover a full next-block increase.
+   Private-funded routes have a read-only reserve, not an enforceable maximum. See
+   [Native Send fee review](NATIVE_SEND_FEE_REVIEW.md).
 3. Check the recipient, amount and fee terms, then choose the confirm button, which names the
-   route (for example **Confirm public send**). If the network
-   needs more than your maximum, nothing is sent and Field asks you to review again. Changing the
-   maximum cancels the review.
+   route (for example **Confirm public send**). If the fresh network reserve exceeds a public maximum, or a private reserve changes before
+   submission, review again. Changing the amount, recipient or fee terms invalidates review.
 4. Check that the recipient's balance actually changes. If the outcome is unknown, use
    **Check status** on the request in Activity. Do not send again.
 
@@ -97,7 +90,7 @@ Other routes use the same review-then-confirm flow: **Shield** (public to your o
 account), **Private transfer** (between your own private accounts), **Private payment** (to
 another wallet's private account) and **Deshield** (private to a public account). A
 private sender's fee is a reviewed **reserve**, not a maximum: LEZ re-prices it at submission and
-refunds any surplus privately. For a payment to another wallet's private account, Activity says
+may refund surplus privately; the final charge can differ and refunds are not guaranteed. For a payment to another wallet's private account, Activity says
 the recipient's wallet must still receive it; Field never shows that as received.
 
 **Activity** shows the selected account's requests; **Show all accounts** lists the whole
@@ -115,7 +108,7 @@ and app requests. **Cancel request** closes one durably; it is never sent afterw
 
 ## Quest 5 · Connect the Testimonial app and review a post
 
-The Testimonial app (`0.2.0`) writes to the Testimonial V2 program, deployed and registered on the
+The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and registered on the
 LEZ testnet. Until the catalog release, install it from files. **Publishing a post is not available
 on official Core 0.8.1.** You can connect, propose and review, but not publish.
 
@@ -158,7 +151,7 @@ To remove the app's access, open the wallet menu, choose **Connected apps**, the
 
 ## Quest 6 · Report what happened (optional)
 
-Send `[pending: feedback link]`:
+Report feedback at [GitHub Issues](https://github.com/0xterricola/field-wallet/issues):
 - your macOS, Basecamp and Field versions;
 - the quest you reached;
 - what worked or got stuck.

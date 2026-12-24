@@ -33,7 +33,7 @@ The receipts keep three kinds of evidence apart:
 - the recipient receipts measured with the LEZ CLI;
 - the fact that proofs were skipped.
 
-Not yet verified: the `devnet-all-routes-lgx-portable` flake output builds, and Basecamp passes its environment to the Field module host.
+The CLI devnet package built and ran on macOS; the Basecamp profile and module-host path still require separate GUI acceptance.
 
 ## Automated: every native route through the Field CLI (CK4)
 
@@ -88,7 +88,9 @@ script then checks:
 
 - the recipient's credit equals the amount exactly;
 - the sender's debit is at least the amount, and at most the amount plus the
-  approved maximum (public fee) or the reviewed reserve (private fee);
+  approved maximum (public fee), or the private budget recorded by the
+  fixture (not an enforceable private fee cap); the private fee may be
+  repriced after review;
 - a second `approve` is refused and nothing changes.
 
 For R6 and R7 it also checks:
@@ -100,7 +102,7 @@ For R6 and R7 it also checks:
 
 Incomplete keys must be refused before anything is prepared.
 
-The JSON receipt is labelled REAL EXECUTION (disposable loopback chain,
+The [December 23 run record](validation/2026-12-23-native-send-loopback.md) records all seven passing on the revised unsigned-fee flow. The JSON receipt is labelled REAL EXECUTION (disposable loopback chain,
 RISC0_DEV_MODE, proofs skipped; not public testnet).
 `scripts/e2e/tests/test_field_devnet_all_routes.py` tests only the harness's own
 checks, against a simulated ledger. That is mock evidence.
