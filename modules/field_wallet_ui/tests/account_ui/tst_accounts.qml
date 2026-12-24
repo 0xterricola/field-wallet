@@ -3998,7 +3998,6 @@ Item {
             var dialog = findChild(view, "receiveDialog")
             dialog.accountId = sendRecipientId
             dialog.addressKind = "public"
-            dialog.expanded = true
             dialog.open()
             compare(dialog.address, sendRecipientAddress)
             compare(findChild(view, "receiveAddressText").text, sendRecipientAddress)
@@ -4024,7 +4023,6 @@ Item {
             var dialog = findChild(view, "receiveDialog")
             dialog.accountId = "ee".repeat(32)
             dialog.addressKind = "private"
-            dialog.expanded = true
             dialog.open()
             compare(dialog.address, "H5hM4fqRjygvCYXnp6dgFLgZ6o4uJ8Q9z7dAsTfapHmF")
             compare(findChild(view, "receiveAddressText").text, dialog.address)
@@ -4292,7 +4290,8 @@ Item {
             selectAccount(sevensId, "public")
             var dialog = openReceive(sevensId, "public")
             var guidance = findChild(view, "receiveAdmissionGuidance")
-            verify(!guidance.visible)                      // no readiness yet
+            verify(guidance.visible)
+            verify(guidance.text.indexOf("not confirmed") > 0) // no readiness yet
             var accounts = {}
             accounts[sevensId] = {state: "checking"}
             fakeBackend.accountReadinessJson = readinessJson(accounts)
@@ -4301,6 +4300,20 @@ Item {
             fakeBackend.accountReadinessJson = readinessJson(accounts)
             verify(guidance.text.indexOf("Base58 address is enough") > 0)
             verify(guidance.text.indexOf("does not guarantee") > 0)
+            var advanced = findChild(view, "receiveAdvancedToggle")
+            var keySection = findChild(view, "receiveInitialKeySection")
+            verify(advanced.visible)
+            fakeBackend.receiveInitialKeyJson = JSON.stringify(
+                {accountId: sevensId, state: "ready", initialKey: sevensKey})
+            verify(!keySection.visible)
+            verify(!findChild(view, "receiveInitialKeyCopyButton").enabled)
+            verify(findChild(view, "receiveAddressText").visible)
+            mouseClick(advanced)
+            tryCompare(keySection, "visible", true)
+            verify(findChild(view, "receiveInitialKeyCopyButton").enabled)
+            compare(findChild(view, "receiveInitialKeyText").text, sevensKey)
+            mouseClick(advanced)
+            tryCompare(keySection, "visible", false)
             accounts[sevensId] = {state: "unable_to_verify", code: "existence_ambiguous"}
             fakeBackend.accountReadinessJson = readinessJson(accounts)
             verify(guidance.text.indexOf("may need the initial public key") > 0)
@@ -4313,9 +4326,10 @@ Item {
             var other = {}
             other[zerosId] = {state: "ready"}
             fakeBackend.accountReadinessJson = readinessJson(other)
-            verify(!guidance.visible)
+            verify(guidance.text.indexOf("not confirmed") > 0)
+            verify(keySection.visible)
             fakeBackend.accountReadinessJson = readinessJson(accounts, "/test/other/storage.json")
-            verify(!guidance.visible)
+            verify(guidance.text.indexOf("not confirmed") > 0)
             dialog.close()
             // Private accounts are unchanged: no guidance.
             selectAccount("bb".repeat(32), "private")

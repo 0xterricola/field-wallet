@@ -10519,6 +10519,12 @@ Rectangle {
         property string accountKind: ""
         property string addressKind: ""
         property bool expanded: false
+        readonly property var publicReadiness: root.readinessFor(accountId, addressKind)
+        readonly property bool publicExists: addressKind === "public"
+            && publicReadiness !== null && publicReadiness.state === "ready"
+        readonly property string networkLabel: root.zoneBinding.code === "zone_already_bound"
+            && !root.zoneBinding.pendingReopen && root.zoneBinding.network
+            ? root.zoneBinding.network : "Not bound to a verified zone"
         // Shown and copied: canonical Base58 for a public account.
         readonly property string address:
             root.accountAddress(accountId, addressKind)
@@ -10567,166 +10573,77 @@ Rectangle {
                 Layout.fillWidth: true
                 objectName: "receiveHeader"
                 title: "Receive"
-                subtitle: receiveDialog.accountKind + " identifier"
+                subtitle: (receiveDialog.addressKind === "private" ? "Private account" : "Public account")
+                    + " · " + receiveDialog.networkLabel
             }
 
-            ColumnLayout {
+            Text {
                 Layout.fillWidth: true
-                spacing: 8
+                text: receiveDialog.addressKind === "private" ? "Private account address" : "Receiving address"
+                color: root.secondary
+                font.pixelSize: 12
+            }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 46
-                    radius: 8
-                    color: fieldTheme.inset
-                    border.color: root.line
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 8
-                        spacing: 10
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.privacyMode
-                                ? "Hidden in Privacy Mode"
-                                : receiveDialog.address.length > 30
-                                    ? receiveDialog.address.slice(0, 18)
-                                      + "…"
-                                      + receiveDialog.address.slice(-12)
-                                    : receiveDialog.address
-                            color: root.primary
-                            font.family: "Monospace"
-                            font.pixelSize: 13
-                            elide: Text.ElideMiddle
-                            maximumLineCount: 1
-                        }
-
-                        Button {
-                            id: receiveExpandButton
-                            text: receiveDialog.expanded
-                                ? "Collapse"
-                                : "Expand ↗"
-                            enabled: !root.privacyMode
-                            implicitWidth: 95
-                            implicitHeight: 32
-
-                            background: Rectangle {
-                                radius: 8
-                                color: fieldTheme.muted
-                                border.color: root.line
-                            }
-
-                            contentItem: Text {
-                                text: receiveExpandButton.text
-                                color: receiveExpandButton.enabled
-                                    ? root.primary : root.secondary
-                                font.pixelSize: 12
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-
-                            onClicked: {
-                                receiveDialog.expanded =
-                                    !receiveDialog.expanded
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: receiveDialog.expanded
-                        && !root.privacyMode
-                    spacing: 6
-
-                    DialogActionButton {
-                        id: receiveScrollLeft
-                        text: "◀"
-                        implicitWidth: 36
-                        implicitHeight: 42
-                        enabled: receiveAddressScroll.contentX > 0
-                        onClicked: {
-                            receiveAddressScroll.contentX = Math.max(
-                                0, receiveAddressScroll.contentX - 120)
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 42
-                        radius: 8
-                        color: fieldTheme.inset
-                        border.color: root.cyan
-                        clip: true
-
-                        Flickable {
-                            id: receiveAddressScroll
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            clip: true
-
-                            contentWidth: receiveAddressText.implicitWidth
-                            contentHeight: height
-                            boundsBehavior: Flickable.StopAtBounds
-
-                            Text {
-                                id: receiveAddressText
-                                objectName: "receiveAddressText"
-                                text: receiveDialog.address
-                                color: root.primary
-                                font.family: "Monospace"
-                                font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                                wrapMode: Text.NoWrap
-                            }
-                        }
-                    }
-
-                    DialogActionButton {
-                        id: receiveScrollRight
-                        text: "▶"
-                        implicitWidth: 36
-                        implicitHeight: 42
-                        enabled: receiveAddressScroll.contentX
-                            < Math.max(
-                                0,
-                                receiveAddressScroll.contentWidth
-                                    - receiveAddressScroll.width)
-
-                        onClicked: {
-                            receiveAddressScroll.contentX = Math.min(
-                                Math.max(
-                                    0,
-                                    receiveAddressScroll.contentWidth
-                                        - receiveAddressScroll.width),
-                                receiveAddressScroll.contentX + 120)
-                        }
-                    }
-                }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: receiveAddressText.implicitHeight + 24
+                radius: 8
+                color: fieldTheme.inset
+                border.color: root.line
 
                 Text {
-                    visible: receiveDialog.expanded
-                        && !root.privacyMode
-                    text: "Full identifier · scroll horizontally to inspect"
-                    color: root.secondary
-                    font.pixelSize: 11
+                    id: receiveAddressText
+                    objectName: "receiveAddressText"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    text: root.privacyMode ? "Hidden in Privacy Mode" : receiveDialog.address
+                    textFormat: Text.PlainText
+                    color: root.primary
+                    font.family: "Monospace"
+                    font.pixelSize: 14
+                    wrapMode: Text.WrapAnywhere
                 }
             }
 
             Text {
                 Layout.fillWidth: true
-                text: "Verify the receiving format before transferring funds."
+                text: receiveDialog.addressKind === "public"
+                    ? "Public addresses and transfers are visible on chain."
+                    : "A private address alone is not a foreign-wallet receive code."
                 color: root.secondary
                 font.pixelSize: 12
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                objectName: "receiveAdmissionGuidance"
+                Layout.fillWidth: true
+                visible: receiveDialog.addressKind === "public"
+                text: receiveDialog.publicExists
+                    ? "On-chain account verified. Its Base58 address is enough for ordinary transfers; existence does not guarantee acceptance."
+                    : receiveDialog.publicReadiness && receiveDialog.publicReadiness.state === "checking"
+                        ? "Checking on-chain account status. A first deposit may need the initial public key."
+                        : "On-chain account not confirmed. If it has never received funds, its first deposit may need the initial public key."
+                color: receiveDialog.publicExists ? root.secondary : fieldTheme.warning
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            DialogActionButton {
+                objectName: "receiveAdvancedToggle"
+                Layout.fillWidth: true
+                visible: receiveDialog.publicExists
+                text: receiveDialog.expanded ? "Hide advanced details" : "Advanced details"
+                onClicked: receiveDialog.expanded = !receiveDialog.expanded
             }
 
             // Public accounts only: private accounts have no initial public key.
             ColumnLayout {
                 objectName: "receiveInitialKeySection"
                 visible: receiveDialog.addressKind === "public"
+                    && (!receiveDialog.publicExists || receiveDialog.expanded)
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -10736,34 +10653,10 @@ Rectangle {
                     font.pixelSize: 13
                 }
 
-                // Admission guidance from verified readiness (account- and
-                // wallet-correlated by readinessFor). Ready is verified
-                // existence only; nothing is ever read as absence.
-                Text {
-                    objectName: "receiveAdmissionGuidance"
-                    readonly property var entry:
-                        root.readinessFor(receiveDialog.accountId, receiveDialog.addressKind)
-                    Layout.fillWidth: true
-                    visible: entry !== null
-                    text: !entry ? ""
-                        : entry.state === "ready"
-                            ? "This account exists on chain, so its Base58 address is enough for "
-                              + "ordinary transfers. Existence does not guarantee that every "
-                              + "transfer will be accepted."
-                        : entry.state === "checking"
-                            ? "Checking whether this account exists on chain…"
-                            : "Field could not confirm this account on chain. If it has never "
-                              + "received funds, its first deposit may need the initial public key."
-                    color: root.primary
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-
                 Text {
                     objectName: "receiveInitialKeyExplanation"
                     Layout.fillWidth: true
-                    text: "Share this public key for a first deposit. It cannot spend funds. "
-                        + "Use a sender that supports initial-key evidence, such as the upstream LEZ wallet."
+                    text: "For a first deposit, share this key with a sender that supports initial-key evidence (such as the upstream LEZ wallet). It cannot spend funds."
                     color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -10815,7 +10708,7 @@ Rectangle {
                     objectName: "receiveInitialKeyCopyButton"
                     text: "Copy initial public key"
                     Layout.preferredWidth: 200
-                    enabled: !root.privacyMode
+                    enabled: visible && !root.privacyMode
                         && receiveDialog.initialKey.length > 0
                     onClicked: {
                         if (!receiveDialog.initialKey.length)
@@ -10835,10 +10728,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: receiveDialog.addressKind === "private"
                 textFormat: Text.PlainText
-                text: "Private payments inbox · not available yet. Receiving private payments "
-                    + "from other wallets needs a LEZ Core release with pending-receive support "
-                    + "(not in official Core 0.8.1). Payments sent to this account stay pending, "
-                    + "are not part of its balance and are not spendable until then."
+                text: "Private payments inbox unavailable on Core 0.8.1. Foreign-wallet payments remain pending and cannot be spent until pending-receive support is available."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
