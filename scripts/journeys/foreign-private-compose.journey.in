@@ -1,0 +1,14 @@
+timeout 20000
+step Foreign private recipient compose
+scrollto sendButton
+click sendButton
+expectvisible sendDialog
+click sendRecipientKindPrivate
+click sendRecipientOwnerOther
+expectvisible sendRecipientKeysField
+on sendRecipientKeysField :: (this.text = @FOREIGN_KEYS_JSON@, true)
+scrollto sendAmountField
+set sendAmountField 0.00001
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled && this.text === "Continue"
+click sendPrepareButton

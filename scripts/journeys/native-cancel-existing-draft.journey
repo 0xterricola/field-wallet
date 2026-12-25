@@ -1,0 +1,17 @@
+# Existing known unsent synthetic native request/draft only. Never propose again.
+timeout 12000
+step Reopen and cancel original adopted draft
+expectvisible draftsButton
+click draftsButton
+expectvisible emptyDraftsReview
+click emptyDraftsReview
+expectvisible draftCard
+expect draftOrigin :: this.text.indexOf("native_routes_probe") >= 0
+expect draftDestination :: this.text.indexOf("@RECIPIENT_SHORT@") >= 0
+expect draftAmount :: this.text === "0.00001 TestToken"
+scrollto cancelPendingButton
+click cancelPendingButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone cancelPendingDialog
+expectgone draftCard

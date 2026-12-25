@@ -1,0 +1,12 @@
+timeout 45000
+step Private account dashboard
+scrollto privateInboxButton
+expect privateInboxButton :: this.enabled === false
+expect refreshTrackedAssetsButton :: this.actionLabel === "Sync private balance"
+step Private Receive and Advanced
+click receiveButton
+expectvisible receiveDialog
+expectvisible receiveAddressText
+expectvisible receivePrivateKeysSection
+click receiveCloseButton
+expectgone receiveDialog

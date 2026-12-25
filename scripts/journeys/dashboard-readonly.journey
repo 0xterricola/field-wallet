@@ -21,9 +21,13 @@ expectvisible emptyRequestsMessage
 expect emptyRequestsMessage :: this.text === 'No pending app requests.'
 click emptyRequestsClose
 expectgone emptyRequestsDialog
+step Public assets refresh affordance
+expect refreshTrackedAssetsButton :: this.actionLabel === "Refresh assets"
 step Receive opening and closing
 click receiveButton
 expectvisible receiveDialog
+expectvisible receiveAddressText
+expect receiveDialog :: this.addressKind === "public"
 click receiveCloseButton
 expectgone receiveDialog
 step Inactive future actions and Activity scope
@@ -40,3 +44,20 @@ click activityScopeThisAccount
 expect activityScopeThisAccount :: this.selected === true
 expectvisible activityRecordedOnlyNote
 expectgone networkScanTitle
+
+step Privacy covers wallet without locking
+click privacyButton
+expect privacyButton :: this.actionLabel === "Show wallet contents"
+click privacyButton
+expect privacyButton :: this.actionLabel === "Hide wallet contents"
+step Compose and cancel without preparing
+scrollto sendButton
+click sendButton
+expectvisible sendDialog
+expectvisible sendCompose
+expect sendPrepareButton :: this.enabled === false
+click sendRecipientOwnerMine
+expectvisible sendOwnedPicker
+expect sendPrepareButton :: this.enabled === false
+click sendCloseButton
+expectgone sendDialog

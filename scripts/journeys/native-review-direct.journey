@@ -1,0 +1,36 @@
+# Existing known unsent synthetic native request/draft only. Never propose again.
+timeout 12000
+step Reopen only the existing native request
+expectvisible openWalletContent
+expect pendingProviderApprovalButton :: this.pending === true
+click pendingProviderApprovalButton
+expectvisible providerApprovalDialog
+expect providerApprovalHeader :: this.subtitle.indexOf("native_routes_probe") >= 0
+expect programInstructionSizeLabel :: this.text === "0.00001 TestToken"
+scrollto approvalReviewInSendButton
+expect approvalReviewInSendButton :: this.enabled === true
+click approvalReviewInSendButton
+scrollto sendAdoptedFromApp
+expect sendAdoptedFromApp :: this.text.indexOf("native_routes_probe") >= 0
+scrollto sendRecipientField
+expect sendRecipientField :: this.readOnly === true && this.text === "@RECIPIENT_B58@"
+scrollto sendAmountField
+expect sendAmountField :: this.readOnly === true && this.text === "0.00001"
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled === true
+click sendPrepareButton
+expectvisible sendCancelRequestButton
+step Save and cancel adopted local draft
+expect sendCloseButton :: this.text === "Save for later"
+click sendCloseButton
+wait 800
+click draftsButton
+expectvisible draftCard
+expect draftOrigin :: this.text.indexOf("native_routes_probe") >= 0
+expect draftDestination :: this.text.indexOf("@RECIPIENT_SHORT@") >= 0
+expect draftAmount :: this.text === "0.00001 TestToken"
+scrollto cancelPendingButton
+click cancelPendingButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone cancelPendingDialog

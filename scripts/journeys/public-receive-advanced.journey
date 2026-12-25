@@ -1,0 +1,12 @@
+timeout 15000
+step Public Receive advanced details
+click receiveButton
+expectvisible receiveDialog
+expectvisible receiveAddressText
+expectvisible receiveAdvancedToggle
+click receiveAdvancedToggle
+expectvisible receiveInitialKeySection
+click receiveAdvancedToggle
+expectgone receiveInitialKeySection
+click receiveCloseButton
+expectgone receiveDialog

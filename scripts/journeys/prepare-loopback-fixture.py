@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Provision a fresh offline-only LEZ fixture; no Basecamp launch or signing.
+"""Provision a fresh offline-only LEZ fixture; no Basecamp launch.
+Default runs submit no transactions; --fund-private explicitly funds synthetic
+owned accounts using the verified local dev-mode sequencer only.
 Requires an already-built trusted clean pinned LEZ checkout. By default verifies
 then shuts down the new sequencer; --hold retains it until Ctrl-C. Do not reuse.
 """
@@ -17,6 +19,7 @@ def main():
     parser.add_argument('--lez-checkout', required=True, type=P)
     parser.add_argument('--r0vm', required=True, type=P, help='trusted existing r0vm 3.1.0')
     parser.add_argument('--out', required=True, type=P, help='new dedicated directory; must not exist')
+    parser.add_argument("--fund-private", action="store_true", help="Fund synthetic private and owned-public accounts on the verified local dev-mode chain")
     parser.add_argument('--hold', action='store_true', help='keep local sequencer running until Ctrl-C')
     args = parser.parse_args()
     os.umask(0o077)
@@ -90,14 +93,40 @@ def main():
             sender=account(w('account','import','public','--secret',fl.TEST_SECRETS[0]),'Public')
             owned_pub=account(w('account','new','public','--label','journey-owned-public'),'Public')
             owned_priv=account(w('account','new','private','--label','journey-owned-private'),'Private')
+            owned_priv_other=account(w("account","new","private","--label","journey-owned-private-other"),"Private")
             recipient=wallet(out/'recipient',secrets.token_hex(24))
             foreign=account(recipient('account','import','public','--secret',fl.TEST_SECRETS[1]),'Public')
+            foreign_priv=account(recipient('account','new','private','--label','journey-foreign-private'),'Private')
+            keys=recipient('account','show-keys','--account-id',foreign_priv).strip().splitlines()
+            require(len(keys)==2 and re.fullmatch(r'[0-9a-fA-F]{64}',keys[0]) and re.fullmatch(r'[0-9a-fA-F]{2368}',keys[1]),'foreign synthetic public receive key pair invalid')
+            (out/'recipient-receive-keys.txt').write_text('\n'.join(keys)+'\n')
             def balance(who, account_id):
                 m=fl.BALANCE.search(who('account','get','--account-id',account_id))
                 require(m,'missing public balance')
                 return int(m.group(1))
             sender_balance=balance(w,sender); foreign_balance=balance(recipient,foreign)
             require(sender_balance>0 and foreign_balance>0,'genesis accounts not funded')
+            private_balance = 0
+            if args.fund_private:
+                # These are exclusively the freshly created synthetic accounts, and
+                # the pinned official CLI has no other network in the isolated config.
+                require(sender_balance > 100000000, "insufficient synthetic genesis balance")
+                def check_local():
+                    fx.require(rpc("getZoneId",[]) == ident["zoneId"] and
+                        rpc("getChannelId",[]) == ident["channelId"] and
+                        fx.genesis_hash(rpc("getBlock",[1])) == ident["genesisHash"], "loopback identity changed")
+                    scan=fl.run(["lsof","-nP","-a","-p",str(seq.pid),"-i","-Fn"],check=False,timeout=5)
+                    addresses=[line[1:] for line in scan.stdout.splitlines() if line.startswith("n")]
+                    require(all(re.fullmatch(r"127\.0\.0\.1:\d+(?:->127\.0\.0\.1:\d+)?",a) for a in addresses),"non-loopback sequencer socket")
+                for dest,amt in ((owned_pub,1),(owned_priv,30000000)):
+                    check_local()
+                    receipt=w("auth-transfer","send","--from",sender,"--to",dest,"--amount",str(amt))
+                    require(bool(fl.TX.findall(receipt)),"synthetic fixture funding did not return a tx hash")
+                    if dest == owned_priv:
+                        w("account","sync-private","--yes")
+                    require(balance(w,dest)==amt,"synthetic funding exact balance mismatch")
+                private_balance=balance(w,owned_priv)
+                sender_balance=balance(w,sender)
             # The official Field devnet preflight expects these exact names.
             (root/'wallet_config.json').rename(root/'config.json')
             (root/'password').write_text(password)
@@ -107,13 +136,13 @@ def main():
             (root/'fixture.json').write_text(json.dumps(manifest,indent=2))
             _, verified=fx.load_fixture(root); fx.observe(verified)
             # Record evidence, never print a password, mnemonic, or storage.
-            readiness=dict(result='verified',evidence='disposable loopback sequencer, RISC0_DEV_MODE; no transactions submitted',
-                fixture=str(root),sequencer=origin,**ident,accounts=dict(sender=sender,ownedPublic=owned_pub,ownedPrivate=owned_priv,foreignPublic=foreign),
-                senderBalance=sender_balance,foreignBalance=foreign_balance,
+            readiness=dict(result='verified',evidence='disposable loopback sequencer, RISC0_DEV_MODE; synthetic funding only' if args.fund_private else 'disposable loopback sequencer, RISC0_DEV_MODE; no transactions submitted',
+                fixture=str(root),sequencer=origin,**ident,accounts=dict(sender=sender,ownedPublic=owned_pub,ownedPrivate=owned_priv,ownedPrivateOther=owned_priv_other,foreignPublic=foreign,foreignPrivate=foreign_priv),
+                senderBalance=sender_balance,foreignBalance=foreign_balance,privateBalance=private_balance,
                 environment=dict(FIELD_WALLET_V04_DISPOSABLE_ROOT=str(root),FIELD_WALLET_DEVNET_SEQUENCER=origin,
                     FIELD_WALLET_DEVNET_CHANNEL_ID=ident['channelId'],FIELD_WALLET_DEVNET_GENESIS_HASH=ident['genesisHash'],RISC0_DEV_MODE='1',RISC0_SERVER_PATH=str(r0vm)))
             (out/'readiness.json').write_text(json.dumps(readiness,indent=2))
-            print('PASS: loopback listener + chain identity + owner-only fixture + genesis balances verified',flush=True)
+            print("PASS: loopback listener + chain identity + owner-only fixture + "+ ("synthetic funding balances" if args.fund_private else "genesis balances") + " verified",flush=True)
             print('Fixture:',root,flush=True)
             if args.hold:
                 print('Sequencer retained until Ctrl-C. UI suite is a separate action.',flush=True)

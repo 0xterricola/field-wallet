@@ -1,0 +1,6 @@
+timeout 30000
+step Sync funded synthetic private account
+scrollto refreshTrackedAssetsButton
+expect refreshTrackedAssetsButton :: this.actionLabel === "Sync private balance"
+click refreshTrackedAssetsButton
+expect refreshTrackedAssetsButton :: this.refreshing === false

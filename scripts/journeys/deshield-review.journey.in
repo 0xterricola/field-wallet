@@ -1,0 +1,29 @@
+# Funded local synthetic private source only.
+timeout 60000
+step Synchronize selected synthetic private account
+scrollto refreshTrackedAssetsButton
+expect refreshTrackedAssetsButton :: this.actionLabel === "Sync private balance"
+click refreshTrackedAssetsButton
+expect refreshTrackedAssetsButton :: this.refreshing === false
+step Deshield unsigned reserve review
+scrollto sendButton
+expect sendButton :: this.enabled === true
+click sendButton
+click sendRecipientKindPublic
+click sendRecipientOwnerOther
+scrollto sendRecipientField
+set sendRecipientField @FOREIGN_PUBLIC@
+scrollto sendAmountField
+set sendAmountField 0.00001
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled === true
+click sendPrepareButton
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Reviewed reserve") && this.text.includes("Maximum debit · not enforceable for private fees")
+expectgone sendShieldingFeeBuffer
+step Cancel private request without submission
+click sendCancelRequestButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone sendDialog
+expect draftsButton :: this.pending === false

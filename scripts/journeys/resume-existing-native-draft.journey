@@ -1,0 +1,21 @@
+timeout 45000
+# The guarded open-existing-loopback-draft.mjs helper just opened one fixture draft.
+step Explicit unsigned fee check
+click sendReviewFeeButton
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 10%") && this.text.includes("Enforceable maximum fee")
+step Adjust the buffer and review again
+scrollto sendShieldingFeeBuffer
+set sendShieldingFeeBuffer 25
+scrollto sendReviewFeeButton
+expect sendReviewFeeButton :: this.enabled === true
+click sendReviewFeeButton
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 25%") && this.text.includes("Enforceable maximum fee")
+step Cancel the reviewed draft without signing
+click sendCancelRequestButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone cancelPendingDialog
+expectgone draftCard
+expect draftsButton :: this.pending === false
