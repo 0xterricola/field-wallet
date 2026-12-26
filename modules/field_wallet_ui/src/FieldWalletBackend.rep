@@ -41,6 +41,9 @@ class FieldWalletBackend
     PROP(bool backgroundSyncInFlight READONLY)
     PROP(bool executionStatusPending READONLY)
     PROP(QString privateSyncState READONLY)
+    // Verified, durably saved block cursor and observed chain tip.
+    PROP(QString privateScanProgressJson READONLY)
+    PROP(bool privateScanInFlight READONLY)
     PROP(double privateLastSyncedMs READONLY)
     PROP(QString privateSyncFailureCode READONLY)
     // The reviewed explorer for the verified official testnet zone, or ""

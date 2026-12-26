@@ -2567,30 +2567,30 @@ private slots:
 
         // Public accounts never synchronize private state.
         backend.syncPrivateBalance();
-        QCOMPARE(st.walletSyncs, 0);
+        QCOMPARE(st.autoSyncs, 0);
 
         backend.selectAccount(privateId);
         QCOMPARE(backend.accountKind(), QString("private"));
 
         backend.syncPrivateBalance();
-        QCOMPARE(st.walletSyncs, 1);
+        QCOMPARE(st.autoSyncs, 1);
         QVERIFY(backend.walletError().isEmpty());
         QVERIFY(!backend.accountBusy());
         QCOMPARE(backend.accountId(), privateId);
         QCOMPARE(st.balanceAccount, privateId);
 
         // A failed or unproven sync is reported, never shown as fresh.
-        st.walletSyncReply = account_test::encode(
+        st.autoSyncReply = account_test::encode(
             {{"ok", false}, {"code", "chain_sync_failed"}});
         backend.syncPrivateBalance();
-        QCOMPARE(st.walletSyncs, 2);
+        QCOMPARE(st.autoSyncs, 2);
         QVERIFY(backend.walletError().contains("chain_sync_failed"));
         QVERIFY(!backend.accountBusy());
 
-        st.walletSyncReply = account_test::encode({{"ok", true}});
+        st.autoSyncReply = account_test::encode({{"ok", true}});
         backend.syncPrivateBalance();
-        QCOMPARE(st.walletSyncs, 3);
-        QVERIFY(backend.walletError().contains("stale"));
+        QCOMPARE(st.autoSyncs, 3);
+        QVERIFY(backend.walletError().contains("last saved scan"));
     }
 
     // Last synced comes only from Core's verified-sync record; a balance
@@ -2612,7 +2612,7 @@ private slots:
         QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
 
         // A failed manual sync: failed state, last good time kept.
-        st.walletSyncReply = account_test::encode({{"ok", false}, {"code", "chain_sync_failed"},
+        st.autoSyncReply = account_test::encode({{"ok", false}, {"code", "chain_sync_failed"},
             {"privateSync", QJsonObject{{"state", "failed"}, {"lastSyncedMs", 1000.0},
                                          {"lastFailureCode", "chain_sync_failed"}}}});
         backend.syncPrivateBalance();
@@ -2624,6 +2624,45 @@ private slots:
         backend.refreshExecutionAvailability();
         QCOMPARE(backend.privateSyncState(), QString("failed"));
         QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+    }
+
+    void manualPrivateScanPersistsProgressAndRejectsNonAdvancingReplies() {
+        auto& st = account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", false},
+            {"code", "sync_partial"}, {"scanProgress", QJsonObject{{"startBlock", 100},
+                {"scannedBlock", 200}, {"targetBlock", 300}}}});
+        backend.syncPrivateBalance();
+        QCOMPARE(st.autoSyncs, 1);
+        QVERIFY(backend.privateScanInFlight());
+        QVERIFY(backend.accountBusy());
+        QVERIFY(backend.backgroundSyncInFlight());
+        QVERIFY(backend.privateScanProgressJson().contains("200"));
+        QCOMPARE(backend.privateLastSyncedMs(), 0.0);
+        backend.syncPrivateBalance(); // no overlapping work
+        QCOMPARE(st.autoSyncs, 1);
+        st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", true},
+            {"scanProgress", QJsonObject{{"startBlock", 200}, {"scannedBlock", 300}, {"targetBlock", 300}}},
+            {"privateSync", QJsonObject{{"state", "synced"}, {"lastSyncedMs", 123456.0}}}});
+        QTRY_COMPARE(st.autoSyncs, 2);
+        QVERIFY(!backend.privateScanInFlight());
+        QVERIFY(!backend.accountBusy());
+        QCOMPARE(backend.privateSyncState(), QString("synced"));
+        QCOMPARE(backend.privateLastSyncedMs(), 123456.0);
+        QVERIFY(backend.privateScanProgressJson().isEmpty());
+
+        st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", false},
+            {"code", "sync_partial"}, {"scanProgress", QJsonObject{{"startBlock", 300},
+                {"scannedBlock", 300}, {"targetBlock", 400}}}});
+        backend.syncPrivateBalance();
+        QCOMPARE(st.autoSyncs, 3);
+        QVERIFY(!backend.privateScanInFlight());
+        QCOMPARE(backend.privateSyncState(), QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(), 123456.0);
+        QVERIFY(backend.walletError().contains("last saved scan"));
     }
 
     void autoSyncIsBoundedSerializedAndBacksOff() {
@@ -2811,7 +2850,7 @@ private slots:
         const int discoveries = st.tokenDiscoveryCalls;
         backend.refreshAssets();
         QCOMPARE(st.balanceAccount, publicId);
-        QCOMPARE(st.walletSyncs, 0);
+        QCOMPARE(st.autoSyncs, 0);
         QVERIFY(!backend.accountBusy());
         drainTokens();
         QCOMPARE(st.tokenDiscoveryCalls, discoveries + 1);
@@ -2819,7 +2858,7 @@ private slots:
 
         backend.selectAccount(privateId);
         backend.refreshAssets();
-        QCOMPARE(st.walletSyncs, 1);
+        QCOMPARE(st.autoSyncs, 1);
         QCOMPARE(st.balanceAccount, privateId);
         QVERIFY(!backend.accountBusy());
         QCOMPARE(trackedView(backend).size(), 0);

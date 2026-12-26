@@ -488,6 +488,7 @@ bool syncWalletToChainTip(field::official_lez::RuntimeModules& logos_modules, in
 struct SyncProgress {
     int64_t start = -1;     // verified cursor before the first batch
     int64_t reached = -1;   // last verified cursor
+    int64_t tip = -1;       // chain height observed at the start of the batch
 };
 
 bool syncWalletToChainTipInBatches(
@@ -524,8 +525,10 @@ bool syncWalletToChainTipInBatches(
     int64_t cursor = 0;
     if (!readCursor(cursor) || cursor > tip)
         return false;
-    if (progress)
+    if (progress) {
         progress->start = progress->reached = cursor;
+        progress->tip = tip;
+    }
 
     constexpr int64_t kInitialBatch = 256;
     constexpr int64_t kMaximumBatch = 4096;
@@ -2946,9 +2949,13 @@ std::string FieldWalletModule::wallet_sync(
             {"ok", false}, {"code", code}, {"privateSync", freshness()}});
     };
 
+    SyncProgress progress;
+    const auto scanProgress = [&] {
+        return nlohmann::json{{"startBlock", progress.start},
+            {"scannedBlock", progress.reached}, {"targetBlock", progress.tip}};
+    };
     try {
         // Incremental synchronization only; never restore or rescan keys.
-        SyncProgress progress;
         const bool at_tip = syncWalletToChainTipInBatches(walletRuntime(), mode.timeout_ms, &progress, mode.bounded);
         if (!at_tip && !(mode.bounded && progress.start >= 0 && progress.reached > progress.start))
             return failed("chain_sync_failed");
@@ -2966,7 +2973,7 @@ std::string FieldWalletModule::wallet_sync(
             // Not a success: the last synced time does not move.
             return diagnosticDump("sync_wallet", nlohmann::json{
                 {"ok", true}, {"syncComplete", false}, {"code", "sync_partial"},
-                {"privateSync", freshness()}});
+                {"privateSync", freshness()}, {"scanProgress", scanProgress()}});
         }
 
         // Only a sync proven at the tip and durably saved is a success.
@@ -2976,7 +2983,8 @@ std::string FieldWalletModule::wallet_sync(
     }
 
     return diagnosticDump("sync_wallet",
-        nlohmann::json{{"ok", true}, {"syncComplete", true}, {"privateSync", freshness()}});
+        nlohmann::json{{"ok", true}, {"syncComplete", true}, {"privateSync", freshness()},
+            {"scanProgress", scanProgress()}});
 }
 
 std::string FieldWalletModule::wallet_get_balance(

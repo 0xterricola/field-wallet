@@ -379,6 +379,7 @@ FieldWalletBackend::FieldWalletBackend(
 
     // Bounded background sync of the open wallet's private state.
     setPrivateSyncState(QString());
+    setPrivateScanProgressJson(QString());
     setPrivateLastSyncedMs(0);
     setPrivateSyncFailureCode(QString());
     setExplorerTransactionPrefix(QString());
@@ -453,6 +454,23 @@ void FieldWalletBackend::applyPrivateSync(const QJsonValue& value)
     setPrivateSyncFailureCode(sync.value(QStringLiteral("lastFailureCode")).toString().left(64));
 }
 
+// Only report a cursor returned after a verified save. Reject malformed,
+// regressing or non-advancing partial responses before scheduling more work.
+bool FieldWalletBackend::applyPrivateScanProgress(const QJsonObject& result, qint64 previous)
+{
+    const QJsonObject p = result.value(QStringLiteral("scanProgress")).toObject();
+    const qint64 start = p.value(QStringLiteral("startBlock")).toInteger(-1);
+    const qint64 scanned = p.value(QStringLiteral("scannedBlock")).toInteger(-1);
+    const qint64 tip = p.value(QStringLiteral("targetBlock")).toInteger(-1);
+    const bool complete = result.value(QStringLiteral("syncComplete")) == QJsonValue(true);
+    if (start < 0 || scanned < start || tip <= 0 || scanned > tip ||
+        tip > 9007199254740991LL || (previous >= 0 && start != previous) ||
+        (complete ? scanned != tip : scanned <= start || scanned >= tip))
+        return false;
+    setPrivateScanProgressJson(QString::fromUtf8(QJsonDocument(p).toJson(QJsonDocument::Compact)));
+    return true;
+}
+
 // Never alongside restore, wallet changes, preparation, fee review,
 // submission or a prepared Send (a sync could change what was reviewed).
 bool FieldWalletBackend::autoSyncAllowed() const
@@ -520,6 +538,7 @@ void FieldWalletBackend::runAutoSync()
             const QString code = result.value(QStringLiteral("code")).toString();
             if (parsed && result.value(QStringLiteral("ok")).toBool(false)) {
                 m_autoSyncFailures = 0;
+                applyPrivateScanProgress(result);
                 if (result.value(QStringLiteral("syncComplete")).toBool(false)) {
                     applyPrivateSync(result.value(QStringLiteral("privateSync")));
                     // Show the synchronized balance of the selected private
@@ -2613,66 +2632,79 @@ void FieldWalletBackend::syncPrivateBalance()
     if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
         walletBusy() || walletSwitchBusy() || accountBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
-        sendExecuteBusy() ||
+        sendExecuteBusy() || approvalBusy() || privateReceiptBusy() || privateInboxBusy() ||
         accountKind() != QStringLiteral("private") ||
         accountId().isEmpty() || storagePath().isEmpty() ||
-        m_autoSyncInFlight)   // a background sync is already running
+        m_autoSyncInFlight || m_autoSyncAwaitingStatus || m_executionStatusInFlight)
         return;
 
     invalidateSendPreparation();
     setWalletError(QString());
-
-    const QString expectedAccount = accountId();
-    const QString expectedStorage = storagePath();
-
+    if (m_autoSyncTimer) m_autoSyncTimer->stop();
+    setPrivateScanProgressJson(QString());
+    setPrivateScanInFlight(true);
+    m_autoSyncInFlight = true; // same wallet runtime and serialization as auto-sync
+    setBackgroundSyncInFlight(true);
     setAccountBusy(true);
-    const QString stateBefore = privateSyncState();
     setPrivateSyncState(QStringLiteral("syncing"));
+    continuePrivateScan(m_autoSyncGeneration, accountId(), storagePath(), -1);
+}
 
-    // Incremental synchronization only: LEZ Core scans new blocks for this
-    // wallet's private state; nothing is restored or rescanned.
-    m_logos->field_wallet.wallet_syncAsyncResult(
-        expectedStorage,
-        [this, expectedAccount, expectedStorage, stateBefore](logos::AsyncResult<QString> outcome) {
-            if (storagePath() != expectedStorage ||
-                accountId() != expectedAccount) {
-                if (storagePath() == expectedStorage)
-                    setPrivateSyncState(stateBefore);
-                setWalletError(QStringLiteral(
-                    "Wallet context changed during synchronization. Sync again."));
-                setAccountBusy(false);
-                return;
-            }
-
+void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account,
+                                             QString storage, qint64 previous)
+{
+    // The UI yields after each persisted bounded scan. Closing Basecamp can
+    // interrupt only the unfinished batch, never erase the last saved cursor.
+    m_logos->field_wallet.wallet_auto_syncAsyncResult(storage,
+        [this, generation, account, storage, previous](logos::AsyncResult<QString> outcome) {
+            const bool matches = generation == m_autoSyncGeneration &&
+                storagePath() == storage && accountId() == account &&
+                walletState() == QStringLiteral("open");
             QJsonObject result;
-            if (!outcome.ok() || !parseObject(outcome.value, result)) {
-                setPrivateSyncState(QStringLiteral("failed"));
-                setWalletError(QStringLiteral(
-                    "Private balance synchronization could not be verified. "
-                    "The displayed balance may be stale."));
-                setAccountBusy(false);
-                return;
-            }
-            if (result.contains(QStringLiteral("privateSync")))
-                applyPrivateSync(result.value(QStringLiteral("privateSync")));
-            else if (!result.value(QStringLiteral("ok")).toBool(false))
-                setPrivateSyncState(QStringLiteral("failed"));
-            else
-                setPrivateSyncState(stateBefore);
-
-            if (!result.value(QStringLiteral("ok")).toBool(false) ||
-                !result.value(QStringLiteral("syncComplete")).toBool(false)) {
-                setWalletError(QStringLiteral(
-                    "Private balance synchronization failed; displayed balance may be stale: ") +
-                    resultCode(result, QStringLiteral("unknown error")));
-                setAccountBusy(false);
+            const bool parsed = outcome.ok() && parseObject(outcome.value, result);
+            const bool ok = parsed && result.value(QStringLiteral("ok")) == QJsonValue(true);
+            const bool complete = ok && result.value(QStringLiteral("syncComplete")) == QJsonValue(true);
+            const bool partial = ok && result.value(QStringLiteral("syncComplete")) == QJsonValue(false)
+                && result.value(QStringLiteral("code")) == QJsonValue(QStringLiteral("sync_partial"));
+            if (matches && partial && applyPrivateScanProgress(result, previous)) {
+                const qint64 reached = result.value(QStringLiteral("scanProgress")).toObject()
+                    .value(QStringLiteral("scannedBlock")).toInteger(-1);
+                QTimer::singleShot(0, this, [this,generation,account,storage,reached] {
+                    if (privateScanInFlight() && generation == m_autoSyncGeneration &&
+                        storagePath() == storage && accountId() == account)
+                        continuePrivateScan(generation, account, storage, reached);
+                });
                 return;
             }
 
-            loadAccountsAndBalance(expectedAccount);
+            // A lost response does not prove the runtime stopped. Reuse the
+            // existing execution-status recovery before allowing another RPC.
+            m_autoSyncInFlight = false;
+            if (!outcome.ok()) {
+                m_autoSyncAwaitingStatus = true;
+                applyExecutionAvailability(QString());
+            }
+            setBackgroundSyncInFlight(m_autoSyncAwaitingStatus);
+            if (matches) {
+                if (complete && applyPrivateScanProgress(result, previous) &&
+                    result.contains(QStringLiteral("privateSync"))) {
+                    applyPrivateSync(result.value(QStringLiteral("privateSync")));
+                    loadAccountsAndBalance(account);
+                } else {
+                    if (parsed && result.contains(QStringLiteral("privateSync")))
+                        applyPrivateSync(result.value(QStringLiteral("privateSync")));
+                    setPrivateSyncState(QStringLiteral("failed"));
+                    setWalletError(QStringLiteral(
+                        "Private synchronization could not finish. Your last saved scan is retained; sync to continue. ") +
+                        resultCode(result, QStringLiteral("sync_unverified")));
+                }
+            }
             setAccountBusy(false);
-        },
-        Timeout(22 * 60 * 1000));
+            setPrivateScanInFlight(false);
+            setPrivateScanProgressJson(QString());
+            QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
+            scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 : 5 * 60 * 1000);
+        }, Timeout(150 * 1000));
 }
 
 void FieldWalletBackend::refreshPendingWalletTransactions()

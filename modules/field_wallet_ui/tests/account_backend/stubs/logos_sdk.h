@@ -667,7 +667,8 @@ struct TestFieldWallet {
         const QString reply = st.autoSyncReply.isEmpty()
             ? account_test::encode({{"ok", true}, {"syncComplete", true},
                   {"privateSync", QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1700000000000.0},
-                                              {"lastSyncedBlock", 42}}}})
+                                              {"lastSyncedBlock", 42}}},
+                  {"scanProgress", QJsonObject{{"startBlock", 42}, {"scannedBlock", 42}, {"targetBlock", 42}}}})
             : st.autoSyncReply;
         if (st.deferAutoSync) {
             st.pendingAutoSync = [cb, reply, fail = st.autoSyncTransportFailure]() { cb(fail ? logos::AsyncResult<QString>{{}, {"timeout"}} : logos::AsyncResult<QString>{reply, {}}); };

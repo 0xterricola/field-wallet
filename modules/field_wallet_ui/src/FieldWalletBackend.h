@@ -181,6 +181,8 @@ private:
     void resetAutoSync();
     void scheduleAutoSync(int delay_ms);
     void applyPrivateSync(const QJsonValue& value);
+    bool applyPrivateScanProgress(const QJsonObject& result, qint64 previous = -1);
+    void continuePrivateScan(quint64 generation, QString account, QString storage, qint64 previous);
     bool autoSyncAllowed() const;
     QTimer* m_autoSyncTimer = nullptr;
     quint64 m_autoSyncGeneration = 0;

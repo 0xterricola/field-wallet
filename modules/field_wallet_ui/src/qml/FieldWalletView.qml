@@ -1726,6 +1726,21 @@ Rectangle {
     readonly property string privateSyncState:
         backend && backend.privateSyncState ? String(backend.privateSyncState) : ""
     readonly property bool privateBalanceCurrent: privateSyncState === "synced"
+    readonly property bool privateScanInFlight: !!backend && backend.privateScanInFlight === true
+    readonly property var privateScanProgress: {
+        try {
+            var p = JSON.parse(backend && backend.privateScanProgressJson || "{}")
+            if (Number.isSafeInteger(p.scannedBlock) && Number.isSafeInteger(p.targetBlock)
+                    && p.scannedBlock >= 0 && p.targetBlock > 0 && p.scannedBlock <= p.targetBlock)
+                return p
+        } catch (e) {}
+        return null
+    }
+    readonly property bool privateScanVisible: liveAccountKind === "private" && !privacyMode
+        && privateSyncState === "syncing" && (privateScanInFlight || privateSyncActive || !!privateScanProgress)
+    readonly property real privateScanFraction: privateScanProgress
+        ? privateScanProgress.scannedBlock / privateScanProgress.targetBlock : 0
+
     // "syncing" can also mean verified partial progress between batches.
     // Animate only while a private operation is actually in flight.
     readonly property bool privateSyncActive:
@@ -1737,6 +1752,12 @@ Rectangle {
         var last = backend ? Number(backend.privateLastSyncedMs || 0) : 0
         switch (privateSyncState) {
         case "syncing":
+            if (privateScanVisible && privateScanProgress)
+                return "Syncing private history · " + Math.floor(privateScanFraction * 100)
+                    + "% · " + privateScanProgress.scannedBlock.toLocaleString(Qt.locale("en_US"), "f", 0)
+                    + " / " + privateScanProgress.targetBlock.toLocaleString(Qt.locale("en_US"), "f", 0) + " blocks"
+            if (privateScanInFlight)
+                return "Syncing private history · checking chain…"
             return (privateSyncActive ? "Syncing private state…" : "Private sync incomplete")
                 + " · last synced " + ageText(last)
         case "never":
@@ -3810,6 +3831,35 @@ Rectangle {
                         color: root.privateBalanceCurrent || root.privateSyncActive
                             ? root.secondary : fieldTheme.warning
                         font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                        id: privateScanBar
+                        objectName: "privateScanProgressBar"
+                        width: parent.width
+                        height: 4
+                        radius: 2
+                        visible: root.privateScanVisible
+                        color: fieldTheme.accentSoft
+                        clip: true
+                        Rectangle {
+                            id: privateScanFill
+                            objectName: "privateScanProgressFill"
+                            height: parent.height
+                            radius: 2
+                            width: root.privateScanProgress
+                                ? parent.width * root.privateScanFraction : parent.width * 0.22
+                            x: 0
+                            color: root.cyan
+                            NumberAnimation on x {
+                                running: privateScanBar.visible && !root.privateScanProgress
+                                from: -privateScanFill.width
+                                to: privateScanBar.width
+                                duration: 1200
+                                loops: Animation.Infinite
+                                onRunningChanged: if (!running) privateScanFill.x = 0
+                            }
+                        }
                     }
 
                     Repeater {
@@ -12677,9 +12727,11 @@ Rectangle {
     }
 
     Rectangle {
+        id: operationOverlay
+        objectName: "operationOverlay"
         visible: root.operationPending
             || (root.backend && root.backend.walletBusy)
-                        || (root.backend && root.backend.accountBusy)
+            || (root.backend && root.backend.accountBusy && !root.privateScanInFlight)
 
         anchors.fill: parent
         color: fieldTheme.scrim
@@ -12706,9 +12758,7 @@ Rectangle {
                     to: 360
                     duration: 800
                     loops: Animation.Infinite
-                    running: root.operationPending
-                        || (root.backend && root.backend.walletBusy)
-                        || (root.backend && root.backend.accountBusy)
+                    running: operationOverlay.visible
                 }
 
                 Rectangle {

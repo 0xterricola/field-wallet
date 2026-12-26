@@ -286,6 +286,8 @@ Item {
         function bindWalletZone(z) { boundZone = z; zoneBindingResult = "zone_bound" }
         property string walletTransactionsJson: "[]"
         property string privateSyncState: ""
+        property string privateScanProgressJson: ""
+        property bool privateScanInFlight: false
         property double privateLastSyncedMs: 0
         property string privateSyncFailureCode: ""
         property string explorerTransactionPrefix: ""
@@ -1997,6 +1999,45 @@ Item {
                 fakeBackend.privateSyncState = ""
                 fakeBackend.privateLastSyncedMs = 0
                 view.clockMs = Date.now()
+            }
+        }
+
+        function test_privateScanProgressStaysInlineAndVerified() {
+            var bar = findChild(view, "privateScanProgressBar")
+            var fill = findChild(view, "privateScanProgressFill")
+            var overlay = findChild(view, "operationOverlay")
+            var freshness = findChild(view, "privateSyncFreshness")
+            var oldKind = fakeBackend.accountKind
+            try {
+                fakeBackend.accountKind = "private"
+                fakeBackend.privateScanInFlight = true
+                fakeBackend.accountBusy = true
+                fakeBackend.backgroundSyncInFlight = true
+                fakeBackend.privateSyncState = "syncing"
+                tryVerify(function() { return bar.visible && !overlay.visible })
+                verify(freshness.text.indexOf("checking chain") >= 0)
+                fakeBackend.privateScanProgressJson = JSON.stringify({scannedBlock:22444,targetBlock:30540})
+                tryVerify(function() { return Math.abs(fill.width / bar.width - 22444/30540) < 0.001 })
+                verify(freshness.text.indexOf("73%") >= 0)
+                verify(freshness.text.indexOf("22,444 / 30,540") >= 0)
+                view.privacyMode = true
+                verify(!bar.visible)
+                view.privacyMode = false
+                fakeBackend.privateScanProgressJson = JSON.stringify({scannedBlock:40000,targetBlock:30540})
+                verify(!view.privateScanProgress)
+                fakeBackend.privateSyncState = "synced"
+                fakeBackend.privateScanInFlight = false
+                fakeBackend.accountBusy = false
+                fakeBackend.backgroundSyncInFlight = false
+                verify(!bar.visible && !overlay.visible)
+            } finally {
+                view.privacyMode = false
+                fakeBackend.accountKind = oldKind
+                fakeBackend.accountBusy = false
+                fakeBackend.backgroundSyncInFlight = false
+                fakeBackend.privateScanInFlight = false
+                fakeBackend.privateScanProgressJson = ""
+                fakeBackend.privateSyncState = ""
             }
         }
 
