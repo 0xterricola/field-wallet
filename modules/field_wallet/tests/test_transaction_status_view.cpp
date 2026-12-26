@@ -112,3 +112,52 @@ LOGOS_TEST(sequencer_receipt_reconciles_only_exact_journal_hash_and_preserves_at
 
     LOGOS_ASSERT_EQ(field::walletRequestSummary(*stored)["outcome"].get<std::string>(),std::string("included"));
 }
+
+LOGOS_TEST(executed_program_activity_is_app_neutral_and_wallet_zone_bound)
+{
+    const std::string zone(field::kZonePins[0].zone_id);
+    field::TransactionRequestStore store;
+    for(const auto& [name,id] : {std::pair{"testimonial",14U},std::pair{"other_application",15U}}) {
+        field::TransactionRequest q;
+        q.id=id;q.kind=field::TransactionRequestKind::PublicProgramCallReview;
+        q.origin=field::TransactionOrigin::Provider;q.account_kind=field::AccountKind::Public;
+        q.signing_source=field::SigningSource::Software;q.wallet_storage_path=kWallet;
+        q.caller_key="module|"+std::to_string(std::string(name).size())+":"+name+"|0:";
+        q.module_name=name;q.account_id=std::string(64,'a');q.program_zone_id=zone;
+        q.program_id=std::string(64,'7');q.program_instruction_hex="010203";
+        q.status=field::TransactionRequestStatus::Pending;
+        LOGOS_ASSERT_FALSE(field::isWalletActivityRequestForStorage(q,kWallet,zone));
+        field::generic_approval::Review v;
+        v.identity={id,1,q.caller_key,field::sha256Hex(kWallet),zone,q.account_id,q.program_id,
+            std::string(64,'e'),std::string(64,'f'),q.program_instruction_hex,"1",std::string(64,'b')};
+        v.height=10;v.gas_limit=100;v.wire_bytes=300;v.estimated_fee="100";
+        v.reserve_at_head="200";v.approved_maximum="250";
+        q.program_approval=v;q.program_approval_digest=*field::generic_approval::digest(v);
+        q.status=field::TransactionRequestStatus::Included;
+        const std::string hash(64,id==14?'c':'d');
+        q.result=result(hash,true,"");
+        LOGOS_ASSERT_TRUE(field::isWalletActivityRequestForStorage(q,kWallet,zone));
+        LOGOS_ASSERT_FALSE(field::isWalletActivityRequestForStorage(q,"another-wallet",zone));
+        LOGOS_ASSERT_FALSE(field::isWalletActivityRequestForStorage(q,kWallet,std::string(64,'c')));
+        auto canceled=q;canceled.status=field::TransactionRequestStatus::Rejected;
+        LOGOS_ASSERT_FALSE(field::isWalletActivityRequestForStorage(canceled,kWallet,zone));
+        auto altered=q;altered.program_approval_digest=std::string(64,'0');
+        LOGOS_ASSERT_FALSE(field::isWalletActivityRequestForStorage(altered,kWallet,zone));
+        auto summary=field::walletRequestSummary(q);
+        LOGOS_ASSERT_EQ(summary["moduleName"].get<std::string>(),std::string(name));
+        LOGOS_ASSERT_EQ(summary["programId"].get<std::string>(),q.program_id);
+        LOGOS_ASSERT_EQ(summary["feePayer"].get<std::string>(),q.account_id);
+        LOGOS_ASSERT_TRUE(summary["amountLe16Hex"].get<std::string>().empty());
+        LOGOS_ASSERT_TRUE(summary["destinationAccountId"].get<std::string>().empty());
+        LOGOS_ASSERT_FALSE(summary.contains("programInstructionHex"));
+        LOGOS_ASSERT_FALSE(summary.contains("result"));
+        LOGOS_ASSERT_TRUE(store.restore(q));
+        json r={{"ok",true},{"format",field::kReceiptFormat},{"status","found"},{"hash",hash},
+            {"zone",zone},{"endpoint",std::string(field::kZonePins[0].sequencer)},{"block","42"},{"success",true},
+            {"charged","100"},{"fee_base","100"},{"tip","0"},{"refund","0"},{"gas_exec","100"},{"gas_stor","300"}};
+        auto bad=r;bad["zone"]=std::string(64,'f');
+        LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,hash,bad));
+        LOGOS_ASSERT_TRUE(store.recordSequencerReceipt(id,hash,r));
+        LOGOS_ASSERT_TRUE(field::recordedSequencerReceipt(*store.find(id),zone).has_value());
+    }
+}

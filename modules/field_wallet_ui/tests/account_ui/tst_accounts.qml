@@ -2232,6 +2232,31 @@ Item {
             verify(view.activityDetail(entry).indexOf("Incoming · ")===-1)
             view.activityAllAccounts=false
         }
+        function test_activityShowsAnyAppProgramCallUnderApprovingAccount() {
+            var first=activityEntry(14,"included","ab".repeat(32),true)
+            first.kind="public_program_call_review"
+            first.moduleName="testimonial"
+            first.programId="77".repeat(32)
+            first.destinationAccountId=""
+            first.amountLe16Hex=""
+            first.feePayerId=first.accountId
+            var second=JSON.parse(JSON.stringify(first))
+            second.requestId="15"
+            second.moduleName="another_app"
+            second.accountId="bb".repeat(32)
+            second.feePayerId=second.accountId
+            fakeBackend.walletTransactionsJson=JSON.stringify([first,second])
+            view.activityAllAccounts=false
+            compare(view.visibleActivityEntries.length,1)
+            verify(view.activityDetail(first).indexOf("#14 · Program call · Testimonial")===0)
+            verify(view.activityDetail(first).indexOf("TestToken")===-1)
+            compare(view.activityAccountScope(second),"unrelated")
+            view.activityAllAccounts=true
+            compare(view.visibleActivityEntries.length,2)
+            verify(view.activityDetail(second).indexOf("Another_app")!==-1)
+            view.activityAllAccounts=false
+        }
+
         function test_activityShowsTokenInitializationWithoutTransferFields() {
             var token = activityEntry(8, "submitted", "cc".repeat(32), true)
             token.kind = "token_initialize_holding"
@@ -2348,6 +2373,9 @@ Item {
             tryVerify(function() { return banner.visible })
             var review = findChild(view, "zoneReviewButton")
             verify(review.visible)
+            // Zone badge/banner transitions schedule a layout polish. Wait
+            // until the review control has been laid out before clicking.
+            wait(80)
             revealInWallet(review)
             mouseClick(review)
             var dialog = findChild(view, "zoneBindDialog")
@@ -2359,6 +2387,18 @@ Item {
             tryCompare(fakeBackend, "boundZone", "52".repeat(32))
             tryVerify(function() {
                 return findChild(view, "zoneBindResult").text.indexOf("reopen") >= 0 })
+        }
+        function test_zoneBadgeIdentifiesTestnetAndVerifiedState() {
+            fakeBackend.zoneBindingJson=zonePreview("zone_already_bound")
+            var badge=findChild(view,"lezZoneBadge")
+            compare(findChild(view,"lezZoneLabel").text,"LEZ Testnet")
+            verify(badge.zoneVerified)
+            fakeBackend.zoneBindingJson=zonePreview("wallet_zone_conflict")
+            verify(!badge.zoneVerified)
+            compare(findChild(view,"lezZoneLabel").text,"LEZ Testnet")
+            fakeBackend.zoneBindingJson=""
+            tryVerify(function(){return !findChild(view,"zoneBanner").visible})
+            wait(50)
         }
         function test_zoneBannerStates() {
             fakeBackend.zoneBindingJson = zonePreview("zone_already_bound")

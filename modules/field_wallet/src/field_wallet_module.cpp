@@ -6313,6 +6313,68 @@ std::string FieldWalletModule::wallet_review_transfer(
     return wallet_review_transfer_with_buffer(request_id, 10, "");
 }
 
+// No call to the automatic shield FFI before approval: once the recipient
+// has a recovery binding, stock Core dispatches to the public signing dry
+// run. Price the two pinned native wire layouts from verified public reads.
+std::optional<field::FeeReview> FieldWalletModule::foreignPrivatePublicFee(
+    const field::TransactionRequest& request)
+{
+    const auto zone=providerGrantZone(),scope=activeWalletScope();
+    if(zone.empty()||scope.empty()||scope!=request.wallet_storage_path||
+       request.kind!=field::TransactionRequestKind::PublicToForeignPrivateNativeTransfer||
+       !field::isValidWalletForeignPrivateRequest(request)||!wallet_open_||sync_incomplete_||
+       !walletRuntime().lez_core.hasWalletLock())return std::nullopt;
+    const auto recipient=field::foreignPrivateRecipientIdHex(request.destination_account_id,
+        request.destination_viewing_key_hex);
+    if(!recipient||*recipient==request.account_id)return std::nullopt;
+    const auto address=field::detail::base58AccountId(*recipient);
+    if(!address)return std::nullopt;
+    logos::CallError endpoint_error,fee_error,sender_error;
+    const auto endpoint=walletRuntime().lez_core.get_sequencer_addr(&endpoint_error);
+    const auto fees=walletRuntime().lez_core.get_fee_state(&fee_error);
+    const auto sender=walletRuntime().lez_core.get_account_public(request.account_id,&sender_error);
+    if(!endpoint_error.ok()||!fee_error.ok()||!sender_error.ok())return std::nullopt;
+    const auto state=nlohmann::json::parse(fees,nullptr,false);
+    if(!state.is_object()||!state.contains("height")||!state["height"].is_string())return std::nullopt;
+    std::optional<bool> bound;
+#if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
+    if(devnetPreflight(walletRuntime(),current_config_path_,current_storage_path_,true))return std::nullopt;
+    const auto pin=field::devnetPinFrom(std::getenv(field::kDevnetSequencerEnv),
+        std::getenv(field::kDevnetChannelEnv),std::getenv(field::kDevnetGenesisEnv));
+    if(!pin||pin->zone_id!=zone)return std::nullopt;
+    const auto port=field::loopbackPort(pin->sequencer);
+    if(!port)return std::nullopt;
+    const auto rpc=field::loopbackRpc(*port);
+    const auto lookup=rpc("getRecoveryBinding",nlohmann::json::array({*address}));
+    if(!lookup)return std::nullopt;
+    bound=!lookup->is_null();
+#elif defined(FIELD_GENERIC_PACKAGED_QUOTE)
+    const auto pin=field::activityRuntimePin(zone,endpoint);
+    const auto helper=field::generic_approval::packagedFieldHelper("field-read-receipt");
+    if(!pin||!helper)return std::nullopt;
+    constexpr auto format="field-sequencer-binding/1";
+    const auto reply=field::generic_approval::runTrustedQuoteHelper(*helper,"",{
+        {"format",format},{"endpoint",std::string(pin->sequencer)},{"zone",zone},{"account",*address}},format);
+    if(!reply||!reply->contains("zone")||!reply->contains("endpoint")||
+       !reply->contains("account")||!reply->contains("height")||(*reply)["zone"]!=zone||
+       (*reply)["endpoint"]!=std::string(pin->sequencer)||
+       (*reply)["account"]!=*address||
+       (*reply)["height"]!=state["height"]||
+       !reply->contains("bound")||!(*reply)["bound"].is_boolean())return std::nullopt;
+    bound=(*reply)["bound"].get<bool>();
+#endif
+    if(!bound.has_value())return std::nullopt;
+    logos::CallError final_fee_error,final_endpoint_error,final_sender_error;
+    const auto final_fees=walletRuntime().lez_core.get_fee_state(&final_fee_error);
+    const auto final_endpoint=walletRuntime().lez_core.get_sequencer_addr(&final_endpoint_error);
+    const auto final_sender=walletRuntime().lez_core.get_account_public(request.account_id,&final_sender_error);
+    if(!final_fee_error.ok()||!final_endpoint_error.ok()||!final_sender_error.ok()||
+       final_fees!=fees||final_sender!=sender||final_endpoint!=endpoint||
+       providerGrantZone()!=zone||activeWalletScope()!=scope||!wallet_open_||sync_incomplete_||
+       !walletRuntime().lez_core.hasWalletLock())return std::nullopt;
+    return field::foreignPrivatePublicFundingQuote(sender,request.account_id,fees,*bound);
+}
+
 std::string FieldWalletModule::wallet_review_transfer_with_buffer(
     uint64_t request_id, uint64_t buffer_percent, const std::string& exact_maximum)
 {
@@ -6513,11 +6575,16 @@ std::string FieldWalletModule::wallet_review_transfer_with_buffer(
         preview_params = params.dump();
     }
 
-    const std::string lez_result = simulateLezTransfer(
-        walletRuntime(), *request, preview_params, error);
-
-    const field::RefreshClassification preview =
-        field::classifyPreviewOutcome(error.ok(), lez_result);
+    std::string lez_result;
+    field::RefreshClassification preview;
+    if(foreign_shielding) {
+        const auto quote=foreignPrivatePublicFee(*request);
+        preview=quote ? field::RefreshClassification{field::RefreshOutcome::Proceed,"",quote,{}}
+            : field::RefreshClassification{field::RefreshOutcome::NotSent,"private_payment_fee_quote_unavailable",std::nullopt,{}};
+    } else {
+        lez_result = simulateLezTransfer(walletRuntime(), *request, preview_params, error);
+        preview = field::classifyPreviewOutcome(error.ok(), lez_result);
+    }
 
     if (preview.outcome == field::RefreshOutcome::Indeterminate) {
         // Transport failure, malformed reply, no proof of a dry run, or a
@@ -7729,7 +7796,7 @@ std::string FieldWalletModule::wallet_list_transactions()
     nlohmann::json requests = nlohmann::json::array();
 
     for (const auto& request : transaction_state_.all()) {
-        if (!field::isWalletRequestForStorage(request, wallet_scope))
+        if (!field::isWalletActivityRequestForStorage(request, wallet_scope, providerGrantZone()))
             continue;
         nlohmann::json summary = field::walletRequestSummary(request);
         // Persisted, scope-checked receipt evidence is presentation only.
@@ -7804,7 +7871,7 @@ std::string FieldWalletModule::wallet_poll_transaction(
         ? std::nullopt : transaction_state_.find(request_id);
 
     if (!request.has_value() ||
-        !field::isWalletRequestForStorage(*request, wallet_scope)) {
+        !field::isWalletActivityRequestForStorage(*request, wallet_scope, providerGrantZone())) {
         out["ok"] = false;
         out["code"] = "request_not_found";
         return diagnosticDump("poll_transaction", out);
@@ -8380,7 +8447,13 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
 
     const field::FeeReview reviewed =
         user_maximum ? field::FeeReview{} : *request->fee_review;
-    const field::TransferRoute route = field::transferRouteFor(request->kind);
+    const bool public_foreign=request->kind==field::TransactionRequestKind::PublicToForeignPrivateNativeTransfer;
+    if(public_foreign&&!field::validForeignPrivatePublicFundingShape(reviewed)) {
+        out["ok"]=false;out["code"]="fee_review_required";
+        return diagnosticDump("execute_transaction",out);
+    }
+    const field::TransferRoute route = public_foreign&&reviewed.fee.gas_limit=="0"
+        ? field::TransferRoute::PublicPendingCredit : field::transferRouteFor(request->kind);
     // Reviewed routes: the final dry run and the submission use these
     // identical parameters. Public Send: only the approved maximum and a
     // zero tip; LEZ measures the gas limit without signing.
@@ -8487,6 +8560,18 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
             return diagnosticDump("execute_transaction", out);
         }
     } else {
+        if(public_foreign) {
+            auto modeled=foreignPrivatePublicFee(*request);
+            if(!modeled||modeled->fee.gas_limit!=reviewed.fee.gas_limit||
+               modeled->report.wire_bytes!=reviewed.report.wire_bytes||
+               std::stoull(modeled->report.fee_state_height)<std::stoull(reviewed.report.fee_state_height)||
+               !field::detail::decimalLessOrEqual(modeled->report.reserve_at_head,reviewed.fee.max_fee)) {
+                const bool restored=transaction_state_.abortUnsentExecution(request_id);
+                out["ok"]=false;out["code"]=restored?"fee_review_changed":"persistence_failed";
+                if(!restored)out["status"]="indeterminate";
+                return diagnosticDump("execute_transaction",out);
+            }
+        }
         logos::CallError refresh_error;
         const std::string refreshed =
             runEligibleTransfer(walletRuntime(), *eligible, pinned_fee_params, true, refresh_error);
@@ -8537,6 +8622,9 @@ std::string FieldWalletModule::approval_execute_transaction_impl(
         // Immediately before submission: the session must still hold its
         // live isolation checkpoint. The final dry run sent nothing, so a
         // revoked or stale authorization returns the request to Pending.
+        if(!fee_error&&public_foreign&&(!field::validForeignPrivatePublicFundingShape(*fresh.review)||
+            fresh.review->report.wire_bytes!=reviewed.report.wire_bytes))
+            fee_error="fee_review_changed";
         if (!fee_error && shielding && !shieldingStateCurrent())
             fee_error = "shielding_accounts_unverified";
         if (!fee_error && private_transfer && !privateStateCurrent())

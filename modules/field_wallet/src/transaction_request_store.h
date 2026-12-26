@@ -191,6 +191,31 @@ inline bool isProviderRequestForStorage(
            request.wallet_storage_path == storage_path;
 }
 
+// The wallet owner can inspect attempts from any app in the same wallet and
+// zone, even if that app's grant was later revoked. Pending/rejected approvals
+// are not transactions and remain separate from Activity.
+inline bool isProviderProgramActivity(const TransactionRequest& request,
+                                      const std::string& storage_path,
+                                      const std::string& zone)
+{
+    return isProviderRequestForStorage(request,storage_path) && !zone.empty() &&
+        request.kind==TransactionRequestKind::PublicProgramCallReview &&
+        request.account_kind==AccountKind::Public && request.program_zone_id==zone &&
+        request.program_approval.has_value() &&
+        programApprovalMatches(request,*request.program_approval,request.program_approval_digest) &&
+        request.adopted_request_id==0 &&
+        request.status!=TransactionRequestStatus::Pending &&
+        request.status!=TransactionRequestStatus::Rejected;
+}
+
+inline bool isWalletActivityRequestForStorage(const TransactionRequest& request,
+    const std::string& storage_path,const std::string& zone)
+{
+    return isWalletRequestForStorage(request,storage_path)||
+        isProviderProgramActivity(request,storage_path,zone);
+}
+
+
 
 // Wallet-owned, software-signed transfer between two distinct private
 // accounts of this wallet (LEZ Core transfer_private_owned). The fee is a
@@ -1181,8 +1206,11 @@ public:
                                 const nlohmann::json& receipt)
     {
         const auto it=requests_.find(id);
-        if(it==requests_.end()||it->second.origin!=TransactionOrigin::Wallet)return false;
+        if(it==requests_.end())return false;
         auto& q=it->second;
+        if(q.origin!=TransactionOrigin::Wallet &&
+           (!receipt.is_object()||!receipt.contains("zone")||!receipt["zone"].is_string()||
+            !isProviderProgramActivity(q,q.wallet_storage_path,receipt["zone"].get<std::string>())))return false;
         if(q.status!=TransactionRequestStatus::Included && !pollableTxHash(q))return false;
         auto d=nlohmann::json::parse(q.result,nullptr,false);
         if(!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=expected_hash||

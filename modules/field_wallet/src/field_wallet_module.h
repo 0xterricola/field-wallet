@@ -383,6 +383,7 @@ protected:
     void onContextReady() override;
 
 private:
+    std::optional<field::FeeReview> foreignPrivatePublicFee(const field::TransactionRequest& request);
     std::optional<field::AdmittedPublicFeeQuote> admittedPublicSendFee(
         const field::TransactionRequest& request, const std::string& fee_state);
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);

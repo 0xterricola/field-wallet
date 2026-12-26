@@ -4429,12 +4429,21 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         const QString outcome = r.value(QStringLiteral("outcome")).toString();
         const QString hash = r.value(QStringLiteral("txHash")).toString();
         const QString amount = r.value(QStringLiteral("amountLe16Hex")).toString();
+        const bool program = r.value(QStringLiteral("kind")) == QStringLiteral("public_program_call_review");
+        const QString destination = r.value(QStringLiteral("destinationAccountId")).toString();
+        const QString module = r.value(QStringLiteral("moduleName")).toString();
+        const QString programId = r.value(QStringLiteral("programId")).toString();
+        // Program calls are not transfers; empty destination/amount is real,
+        // not a fabricated self-transfer. Limit the displayed module name.
+        if(program && (!r.value("destinationAccountId").isString()||!destination.isEmpty()||
+            !r.value("amountLe16Hex").isString()||!amount.isEmpty()||
+            !r.value("moduleName").isString()||module.isEmpty()||module.size()>128||
+            !isHex64(programId)))return std::nullopt;
 
         if (!value.isObject() || !id.isDouble() || id.toDouble() < 1 ||
             !kOutcomes.contains(outcome) ||
             !isHex64(r.value(QStringLiteral("accountId")).toString()) ||
-            !isHex64(r.value(QStringLiteral("destinationAccountId")).toString()) ||
-            amount.size() != 32 ||
+            (!program && (!isHex64(destination) || amount.size() != 32)) ||
             !r.value(QStringLiteral("txHash")).isString() ||
             (!hash.isEmpty() && !isHex64(hash)) ||
             !r.value(QStringLiteral("pollable")).isBool() ||
@@ -4451,6 +4460,10 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         shown.insert(QStringLiteral("txHash"), hash.toLower());
         shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
         shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
+        if(program) {
+            shown.insert(QStringLiteral("moduleName"),module);
+            shown.insert(QStringLiteral("programId"),programId.toLower());
+        }
         // New outcomes require positive, hash-matched execution evidence.
         if (outcome==QStringLiteral("applied") || outcome==QStringLiteral("reverted")) {
             const auto rv=r.value(QStringLiteral("executionReceipt"));

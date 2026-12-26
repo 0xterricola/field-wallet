@@ -5,6 +5,8 @@
 
 #include "public_fee_safety.h"
 #include "account_readiness.h"
+#include "private_recipient_keys.h"
+#include "zone_binding.h"
 
 namespace field {
 
@@ -64,7 +66,8 @@ inline std::optional<std::string> shieldingNextReserveCeiling(const FeeReview& r
         return std::nullopt;
     const auto gas = std::stoull(review.fee.gas_limit);
     const auto bytes = std::stoull(review.report.wire_bytes);
-    if (gas < kPrivateVerifyGas || bytes == 0)
+    if ((gas == 0 && bytes != 489 && bytes != 522) ||
+        (gas != 0 && gas < kPrivateVerifyGas) || bytes == 0)
         return std::nullopt;
     const auto combine = [gas, bytes](const std::string& exec, const std::string& stor)
         -> std::optional<u128> {
@@ -83,6 +86,72 @@ inline std::optional<std::string> shieldingNextReserveCeiling(const FeeReview& r
     if (!next)
         return std::nullopt;
     return nativeFeeDecimal(*next);
+}
+
+// Pinned LEZ 3478211: native public -> regular foreign private pending credit.
+// The first send includes a recovery binding and seven dummy actions; a repeat
+// send to an existing binding is a one-signer public root-only transfer. Both
+// wire shapes are validated with native_foreign_wire_vectors.rs, without keys
+// or signing, and differ by the 33-byte initial key at sender nonce zero.
+inline std::optional<std::string> foreignPrivateRecipientIdHex(
+    const std::string& npk, const std::string& vpk)
+{
+    auto keys=makePrivateRecipientKeys(npk,vpk);
+    if(!keys) return std::nullopt;
+    std::string bytes("/LEE/v0.3/AccountId/Private/\0\0\0\0",32);
+    auto append=[&](const std::string& hex){
+        for(std::size_t i=0;i<hex.size();i+=2) {
+            auto nibble=[](char c){return c<='9'?c-'0':c-'a'+10;};
+            bytes.push_back(static_cast<char>((nibble(hex[i])<<4)|nibble(hex[i+1])));
+        }
+    };
+    append(keys->npk_hex);append(keys->vpk_hex);
+    return sha256Hex(bytes);
+}
+
+inline std::optional<FeeReview> foreignPrivatePublicFundingQuote(
+    const std::string& sender, const std::string& senderId,
+    const std::string& feeState, bool existingBinding)
+{
+    if(!isLezPublicAccountJson(sender)) return std::nullopt;
+    const auto payer=detail::base58AccountId(senderId);
+    if(!payer) return std::nullopt;
+    const auto state=nlohmann::json::parse(feeState,nullptr,false);
+    std::string maxExec,maxStor;
+    FeeReview q;
+    auto& r=q.report;
+    if(!state.is_object()||
+        !detail::read(state,"height",r.fee_state_height,isU64Decimal)||
+        !detail::read(state,"base_fee_exec",r.base_fee_exec,isU64Decimal)||
+        !detail::read(state,"base_fee_stor",r.base_fee_stor,isU64Decimal)||
+        !detail::read(state,"next_base_fee_exec_ceiling",r.next_base_fee_exec_ceiling,isU64Decimal)||
+        !detail::read(state,"next_base_fee_stor_ceiling",r.next_base_fee_stor_ceiling,isU64Decimal)||
+        !detail::read(state,"max_gas_exec",maxExec,isU64Decimal)||
+        !detail::read(state,"max_gas_stor",maxStor,isU64Decimal)) return std::nullopt;
+    const auto nonce=nlohmann::json::parse(sender)["nonce"].get<std::string>();
+    const std::uint64_t gas=existingBinding?0:kPrivateVerifyGas;
+    const std::uint64_t wire=(existingBinding?489:236752)+(nonce=="0"?33:0);
+    if(gas>std::stoull(maxExec)||wire>std::stoull(maxStor)) return std::nullopt;
+    const detail::u128 compute=detail::u128(gas)*std::stoull(r.base_fee_exec);
+    const detail::u128 storage=detail::u128(wire)*std::stoull(r.base_fee_stor);
+    if(compute>~detail::u128(0)-storage||compute+storage==0)return std::nullopt;
+    q.fee.kind=FeeKind::Public;q.fee.payer=*payer;q.fee.tip="0";
+    q.fee.gas_limit=std::to_string(gas);q.fee.max_fee=nativeFeeDecimal(compute+storage);
+    r.cycles="0";r.wire_bytes=std::to_string(wire);
+    r.headroom_blocks="0";r.headroom_reserve="0";
+    r.fee_at_head=q.fee.max_fee;r.reserve_at_head=q.fee.max_fee;
+    return q;
+}
+
+// Reject unrecognized historic shapes (including a generic zero-gas report
+// for another private route). The binding can appear/disappear, so the final
+// review must match both wire and fee declaration before any submission.
+inline bool validForeignPrivatePublicFundingShape(const FeeReview& q)
+{
+    return q.fee.kind==FeeKind::Public && q.report.cycles=="0" &&
+        ((q.fee.gas_limit=="0"&&(q.report.wire_bytes=="489"||q.report.wire_bytes=="522"))||
+         (q.fee.gas_limit==std::to_string(kPrivateVerifyGas)&&
+          (q.report.wire_bytes=="236752"||q.report.wire_bytes=="236785")));
 }
 
 struct AdmittedPublicFeeQuote {

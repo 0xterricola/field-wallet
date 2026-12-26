@@ -44,7 +44,7 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
             included_hash = doc["tx_hash"].get<std::string>();
     }
 
-    return {
+    nlohmann::json summary = {
         {"requestId", request.id},
         {"accountId", request.account_id},
         {"destinationAccountId", request.destination_account_id},
@@ -59,6 +59,13 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"feeReviewed", request.fee_review.has_value() ||
                             request.user_maximum_review.has_value()},
     };
+    if(request.kind==TransactionRequestKind::PublicProgramCallReview) {
+        summary["moduleName"]=request.module_name;
+        summary["programId"]=request.program_id;
+        summary["feeReviewed"]=request.program_approval.has_value();
+        summary["feePayer"]=request.account_id;
+    }
+    return summary;
 }
 
 } // namespace field

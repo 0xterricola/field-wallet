@@ -37,6 +37,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -80,13 +81,23 @@ def verify_loopback_listeners(seq, port):
     expected = f"127.0.0.1:{port}"
     for _ in range(40):
         fl.require(seq.poll() is None, "sequencer exited before listener verification")
-        scan = fl.run(["lsof", "-nP", "-a", "-p", str(seq.pid), "-i", "-Fn"],
+        scan = fl.run(["lsof", "-nP", "-a", "-p", str(seq.pid), "-i", "-FnPT"],
                       check=False, timeout=5)
         addresses = [line[1:] for line in scan.stdout.splitlines() if line.startswith("n")]
-        fl.require(all(address.startswith("127.0.0.1:") and "->" not in address
+        # Standalone startup can use an internal established TCP connection.
+        # Require both ends to be literal loopback. No wildcard/interface or
+        # external endpoint, and the exact RPC listener must actually listen.
+        fl.require(all(re.fullmatch(r"127\.0\.0\.1:[0-9]+(?:->127\.0\.0\.1:[0-9]+)?", address)
                        for address in addresses),
                    "sequencer opened a non-loopback socket; refusing fixture provisioning")
-        if expected in addresses and len(set(addresses)) >= 2:
+        listeners = []
+        address = None
+        for line in scan.stdout.splitlines():
+            if line.startswith("n"):
+                address = line[1:]
+            if line == "TST=LISTEN" and address is not None:
+                listeners.append(address)
+        if expected in listeners and len(set(listeners)) >= 2:
             return
         time.sleep(0.25)
     raise fl.Stop("could not verify both sequencer RPC and metrics loopback sockets")

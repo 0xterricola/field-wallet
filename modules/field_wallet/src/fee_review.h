@@ -37,6 +37,7 @@ enum class FeeKind { Public, Private };
 enum class TransferRoute {
     PublicTransaction,   // transfer_public
     PrivacyPreserving,   // transfer_deshielded / _shielded_owned / _private_owned
+    PublicPendingCredit, // bound foreign private recipient, public sender
 };
 
 struct DeclaredFee {
@@ -343,6 +344,7 @@ inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute ro
     nlohmann::json params = {{"tip", fee.tip}};
 
     if (fee.kind == FeeKind::Public) {
+        if (route == TransferRoute::PublicPendingCredit && fee.gas_limit != "0") return {};
         if (route == TransferRoute::PrivacyPreserving) {
             if (!isU64Decimal(fee.gas_limit))
                 return {};
@@ -365,7 +367,7 @@ inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute ro
     }
 
     // Payer selection exists only for privacy-preserving sends.
-    if (route == TransferRoute::PrivacyPreserving) {
+    if (route == TransferRoute::PrivacyPreserving || route == TransferRoute::PublicPendingCredit) {
         params["payer"] = fee.payer;
         params["payer_is_public"] = fee.kind == FeeKind::Public;
     }

@@ -11,11 +11,30 @@ evidence a foreign private recipient has received a payment.
   authorizes a fee quote or a send. Field uses the pinned network storage fee
   and verifies the sender nonce, fee state and maximum before submission.
   An optional exact maximum must cover that same verified network fee.
-- **Public to private:** the unsigned, unproven dry run provides the current
-  reserve and gas. Field pins measured gas and the approved public maximum.
-  Where that same dry run returns consistent prices, Field compares the cap
-  with the next-block reserve ceiling using total gas (including verification)
-  and signed wire bytes. Missing or inconsistent data is shown as unavailable.
+- **Public to owned private:** the unsigned, unproven dry run provides the
+  current reserve and gas. Field pins measured gas and the approved public maximum.
+- **Public to another wallet's private account:** the first payment introduces
+  a recovery binding using a proof; subsequent payments can reuse an existing
+  binding and deliver a pending credit as a public transaction. Field derives
+  the canonical recipient account ID from both receive keys and verifies the
+  binding on the selected zone. On pinned LEZ 3478211, the admitted public
+  sender's first-credit fee prices 409,764 verification gas and 236,752 wire
+  bytes (236,785 at nonce zero); the bound credit prices zero gas and 489 bytes
+  (522 at nonce zero). These models are verified against the pinned native
+  unsigned serialization vectors. A missing or failed binding lookup is not
+  evidence of an unbound recipient. Before approval Field never calls the
+  automatic shield dry-run, which can sign when a binding already exists.
+  After approval it checks the route and current reserve again, then runs the
+  pinned native final simulation before submitting. If the route, wire size,
+  or approved fee changes, it requires fresh review; a public maximum remains
+  the enforceable cap. The stock API selects the wire route again at actual
+  submission; an intervening binding change is not an authorization to
+  exceed the cap or resend. A cheaper route selected by LEZ in that narrow
+  interval still leaves the same pending credit; receipt evidence governs
+  the final outcome. No alternate Core or consensus change is introduced.
+- For public-funded privacy routes, Field compares the approved cap with the
+  next-block reserve ceiling when the fee state exposes consistent prices
+  and signed wire size. Missing or inconsistent data is unavailable.
 - **Private-funded routes:** review is an unsigned, unproven dry run. It holds
   no funds. If the reserve changes in either direction at the final check,
   review again. The wallet may reprice at submission; the final fee can be

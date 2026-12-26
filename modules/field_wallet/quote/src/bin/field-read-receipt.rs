@@ -3,6 +3,7 @@
 //! No wallet files, key material, signing or submission. Only a local journal hash.
 use std::{io::{self, Read}, time::Duration};
 use common::HashType;
+use lee::AccountId;
 use sequencer_service_rpc::{RpcClient, SequencerClientBuilder};
 use serde_json::{json, Value};
 const ENDPOINT: &str = "https://testnet.lez.logos.co";
@@ -13,7 +14,25 @@ fn canonical_hash(s: &str) -> Result<HashType, &'static str> {
     if hash.to_string() != s { return Err("noncanonical hash"); }
     Ok(hash)
 }
+const BINDING_FORMAT: &str = "field-sequencer-binding/1";
+async fn lookup_binding(v: &Value) -> Result<Value, &'static str> {
+    if v["endpoint"] != ENDPOINT || v["zone"] != ZONE { return Err("unapproved endpoint or zone"); }
+    let address = v["account"].as_str().ok_or("account missing")?;
+    let id: AccountId = address.parse().map_err(|_| "invalid account")?;
+    if id.to_string()!=address { return Err("noncanonical account"); }
+    let client=SequencerClientBuilder::default().request_timeout(Duration::from_secs(8))
+        .max_response_size(4*1024*1024).build(ENDPOINT).map_err(|_| "client unavailable")?;
+    let zone=canonical_hash(ZONE)?.0;
+    if client.get_zone_id().await.map_err(|_| "zone query failed")?.0 != zone { return Err("zone mismatch"); }
+    let before=client.get_fee_state().await.map_err(|_| "fee state unavailable")?;
+    let bound=client.get_recovery_binding(id).await.map_err(|_| "binding query failed")?.is_some();
+    let after=client.get_fee_state().await.map_err(|_| "fee state unavailable")?;
+    if before.height!=after.height || client.get_zone_id().await.map_err(|_| "zone recheck failed")?.0!=zone { return Err("chain changed"); }
+    Ok(json!({"ok":true,"format":BINDING_FORMAT,"zone":ZONE,"endpoint":ENDPOINT,
+        "account":address,"bound":bound,"height":before.height.to_string()}))
+}
 async fn lookup(v: Value) -> Result<Value, &'static str> {
+    if v["format"]==BINDING_FORMAT { return lookup_binding(&v).await; }
     if v["format"] != FORMAT || v["endpoint"] != ENDPOINT || v["zone"] != ZONE {
         return Err("unapproved endpoint or zone");
     }

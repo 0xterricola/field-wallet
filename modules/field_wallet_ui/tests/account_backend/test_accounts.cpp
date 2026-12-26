@@ -4185,6 +4185,32 @@ private slots:
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
     }
 
+    void walletHistoryDisplaysProgramCallsFromAnyAppWithoutFakeTransferFields() {
+        auto make=[](const QString& app,int request) {
+            auto e=history_test::historyEntry("included",QString(64,'c'),true);
+            e["requestId"]=request;e["kind"]="public_program_call_review";
+            e["moduleName"]=app;e["programId"]=QString(64,'7');
+            e["destinationAccountId"]="";e["amountLe16Hex"]="";
+            e["feePayer"]=e["accountId"];
+            return e;
+        };
+        auto& st=account_test::state;
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{make("testimonial",14),make("another_app",15)}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        const auto shown=QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(),2);
+        QCOMPARE(shown[0].toObject().value("moduleName").toString(),QString("testimonial"));
+        QCOMPARE(shown[1].toObject().value("moduleName").toString(),QString("another_app"));
+        QCOMPARE(shown[0].toObject().value("feePayerId").toString(),QString(64,'a'));
+        QVERIFY(shown[0].toObject().value("destinationAccountId").toString().isEmpty());
+        QVERIFY(shown[0].toObject().value("amountLe16Hex").toString().isEmpty());
+        auto bad=make("testimonial",14);bad["destinationAccountId"]=QString(64,'d');
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{bad}}});
+        backend.refreshWalletTransactions();
+        QVERIFY(!backend.walletTransactionsError().isEmpty());
+    }
+
     void walletHistoryDisplaysOnlyValidatedCompletedPrivateReceipts() {
         auto& st=account_test::state;
         const QJsonObject receipt{{"position","9007199254740993"},{"receivingAccount",privateId},

@@ -500,16 +500,20 @@ LOGOS_TEST(execution_is_serialized_behind_a_durable_barrier)
     // Send, an unsigned balance check before its single submission; for
     // reviewed routes, a proven dry run's NotSent outcome or a check after it
     // (balance, fee safety) refusing before submit.
-    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(3));
+    LOGOS_ASSERT_EQ(countOf(impl, "abortUnsentExecution("), std::size_t(4));
     const std::size_t not_sent = impl.find("field::RefreshOutcome::NotSent");
     const std::size_t first_abort = impl.find("abortUnsentExecution(");
     const std::size_t second_abort = impl.find("abortUnsentExecution(", first_abort + 1);
     const std::size_t third_abort = impl.find("abortUnsentExecution(", second_abort + 1);
+    const std::size_t fourth_abort = impl.find("abortUnsentExecution(", third_abort + 1);
     LOGOS_ASSERT_TRUE(first_abort > impl.find("field::userMaximumReviewError("));
-    LOGOS_ASSERT_TRUE(first_abort < impl.find("runEligibleTransfer("));
-    LOGOS_ASSERT_TRUE(second_abort > not_sent);
-    LOGOS_ASSERT_TRUE(third_abort > impl.find("field::publicFeeSafetyError("));
-    LOGOS_ASSERT_TRUE(third_abort < impl.find("pinned_fee_params,\n        false, error);"));
+    LOGOS_ASSERT_TRUE(first_abort < first_transfer);
+    // The additional refusal is a pure binding/fee read, before any FFI transfer.
+    const auto modeled = impl.find("auto modeled=foreignPrivatePublicFee(*request);");
+    LOGOS_ASSERT_TRUE(barrier < modeled && modeled < second_abort && second_abort < first_transfer);
+    LOGOS_ASSERT_TRUE(third_abort > not_sent);
+    LOGOS_ASSERT_TRUE(fourth_abort > impl.find("field::publicFeeSafetyError("));
+    LOGOS_ASSERT_TRUE(fourth_abort < impl.find("pinned_fee_params,\n        false, error);"));
 }
 
 LOGOS_TEST(wallet_and_review_changes_take_the_exclusive_slot)
@@ -606,11 +610,25 @@ LOGOS_TEST(fee_preview_simulates_behind_the_barrier_with_a_zero_tip)
     LOGOS_ASSERT_TRUE(review.find("auto preview_params = field::publicPreviewFeeParamsJson();") != std::string::npos &&
         review.find("params[\"payer\"] = request->account_id;") != std::string::npos &&
         review.find("params[\"payer_is_public\"] = true;") != std::string::npos &&
-        review.find("simulateLezTransfer(\n        walletRuntime(), *request, preview_params, error);") != std::string::npos &&
+        review.find("simulateLezTransfer(walletRuntime(), *request, preview_params, error);") != std::string::npos &&
         review.find("transaction_state_.beginExecution(request_id, true)") <
             review.find("auto preview_params = field::publicPreviewFeeParamsJson();") &&
         review.find("auto preview_params = field::publicPreviewFeeParamsJson();") <
             review.find("simulateLezTransfer("));
+    // Bound and unbound foreign-private reviews use public reads only, not the
+    // automatic FFI path (which can sign when a recovery binding exists).
+    const auto foreign = review.find("if(foreign_shielding) {", barrier);
+    const auto quote = review.find("foreignPrivatePublicFee(*request)", foreign);
+    const auto other = review.find("} else {", quote);
+    LOGOS_ASSERT_TRUE(barrier < foreign && foreign < quote && quote < other && other < simulate);
+    LOGOS_ASSERT_EQ(countOf(review.substr(foreign,other-foreign), "simulateLezTransfer("), std::size_t(0));
+    const auto helper = functionBody("std::optional<field::FeeReview> FieldWalletModule::foreignPrivatePublicFee(");
+    LOGOS_ASSERT_FALSE(helper.empty());
+    LOGOS_ASSERT_EQ(countOf(helper,"transfer_shielded("),std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(helper,"simulateLezTransfer("),std::size_t(0));
+    LOGOS_ASSERT_EQ(countOf(helper,"runEligibleTransfer("),std::size_t(0));
+    LOGOS_ASSERT_TRUE(helper.find("field-sequencer-binding/1")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(helper.find("final_fees!=fees")!=std::string::npos);
     LOGOS_ASSERT_EQ(countOf(review, "attachFeeReview("), std::size_t(0));
     LOGOS_ASSERT_TRUE(review.find("shieldingReviewWithBuffer(") <
                       review.find("transaction_state_.completeUnsentPreview("));
@@ -771,7 +789,7 @@ LOGOS_TEST(public_send_executes_once_at_the_approved_maximum)
     // The only dry run is in the reviewed-route branch, never for Public Send.
     LOGOS_ASSERT_EQ(countOf(impl, "runEligibleTransfer("), std::size_t(2));
     const std::size_t user_branch = impl.find("    if (user_maximum) {\n        // No dry run");
-    const std::size_t reviewed_branch = impl.find("    } else {\n        logos::CallError refresh_error;");
+    const std::size_t reviewed_branch = impl.find("    } else {\n        if(public_foreign) {");
     const std::size_t dry_run = impl.find("runEligibleTransfer(walletRuntime(), *eligible, pinned_fee_params, true,");
     LOGOS_ASSERT_TRUE(user_branch != std::string::npos && reviewed_branch != std::string::npos);
     LOGOS_ASSERT_TRUE(user_branch < reviewed_branch);

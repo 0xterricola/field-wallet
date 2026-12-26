@@ -1651,6 +1651,8 @@ Rectangle {
             return "involved"
         if (entry.kind === "private_receipt")
             return valid.test(to) && valid.test(payer) ? "unrelated" : "ambiguous"
+        if (entry.kind === "public_program_call_review")
+            return valid.test(from) ? "unrelated" : "ambiguous"
         var unknownPayer = entry.feePayerScopeUnknown === true || (payer && !valid.test(payer))
         var ownedOrPublic = ["public_native_transfer", "private_to_public_native_transfer",
             "public_to_owned_private_native_transfer", "private_to_owned_private_native_transfer",
@@ -1867,7 +1869,11 @@ Rectangle {
             return receipt
         }
         var detail = "#" + entry.requestId + " · "
-        if (entry.kind === "public_program_proposal")
+        if (entry.kind === "public_program_call_review") {
+            var source = String(entry.moduleName || "")
+            detail += "Program call" + (source ? " · " + source.charAt(0).toUpperCase() + source.slice(1) : "")
+        }
+        else if (entry.kind === "public_program_proposal")
             detail += "Program proposal"
         else if (entry.kind === "token_initialize_holding")
             detail += "Initialize token holding · definition "
@@ -2401,6 +2407,8 @@ Rectangle {
         case "approved_maximum_required":
         case "approved_maximum_mismatch":
             text = "The maximum fee you approved does not match this request's review. Nothing was sent. Review the fee again."; break
+        case "private_payment_fee_quote_unavailable":
+            text = "The private payment fee could not be verified. Nothing was sent. Try reviewing again."; break
         case "public_fee_quote_unavailable":
             text = "Field could not verify this fee without signing. Both public accounts must be present on the verified network. Nothing was sent."; break
         case "fee_buffer_invalid":
@@ -3269,25 +3277,34 @@ Rectangle {
 
             Rectangle {
                 id: lezBadge
-                Layout.preferredWidth: 72
+                objectName: "lezZoneBadge"
+                readonly property bool zoneVerified: root.zoneBinding.code === "zone_already_bound"
+                    && !root.zoneBinding.pendingReopen && !!root.zoneBinding.network
+                readonly property string networkName: root.zoneBinding.network && root.zoneBinding.network !== "lez-testnet"
+                    ? root.zoneBinding.network : "LEZ Testnet"
+                Layout.preferredWidth: Math.max(72, lezBadgeRow.implicitWidth + 24)
                 Layout.preferredHeight: 34
+                Accessible.name: networkName + (zoneVerified ? ", zone verified" : ", zone not verified")
                 radius: 17
                 color: fieldTheme.surfaceTranslucent
                 border.width: 1
                 border.color: root.line
 
                 Row {
+                    id: lezBadgeRow
                     anchors.centerIn: parent
                     spacing: 7
 
                     Text {
+                        objectName: "lezZoneDot"
                         text: "●"
-                        color: root.cyan
+                        color: lezBadge.zoneVerified ? root.cyan : root.secondary
                         font.pixelSize: 9
                     }
 
                     Text {
-                        text: "LEZ"
+                        objectName: "lezZoneLabel"
+                        text: lezBadge.networkName
                         color: root.primary
                         font.pixelSize: 12
                         font.weight: Font.Medium
