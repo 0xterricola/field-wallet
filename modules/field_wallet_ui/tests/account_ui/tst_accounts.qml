@@ -3556,6 +3556,11 @@ Item {
                 fakeBackend.sendError = "Transaction preparation failed."
                 clickSendAction(findChild(view, "sendPrepareButton"))
                 verify(send.autoReviewPending)
+                tryCompare(findChild(view, "sendProgressIndicator"), "visible", true)
+                verify(findChild(view, "sendFeeLoadingText").visible)
+                verify(findChild(view, "sendFeeLoadingText").text.indexOf("Nothing has been signed or sent.") >= 0)
+                verify(!findChild(view, "sendAdvancedToggle").visible)
+                verify(!findChild(view, "sendConfirmButton").visible)
                 compare(send.preparationError, "")
                 fakeBackend.sendError = ""   // the backend starts the new attempt
                 fakeBackend.sendPreparedJson = JSON.stringify({requestId: "42",
@@ -3886,10 +3891,22 @@ Item {
             compare(fakeBackend.maximumReviews, 1)
             compare(fakeBackend.lastReviewMaximum, "1200")
             fakeBackend.sendReviewBusy = true
+            tryCompare(findChild(view, "sendProgressIndicator"), "visible", true)
+            compare(findChild(view, "sendHeader").title, "Public send · calculating fee")
+            verify(findChild(view, "sendFeeLoadingText").visible)
+            verify(!findChild(view, "sendAdvancedToggle").visible)
+            verify(!findChild(view, "sendCancelRequestButton").visible)
+            compare(findChild(view, "sendCloseButton").text, "Save for later")
             verify(!confirm.visible)
+            verify(!review.visible)
+            verify(!send.canConfirm)
+            compare(fakeBackend.walletExecutes, 0)
             fakeBackend.sendFeeReviewJson = publicReview("1200")
             fakeBackend.sendReviewBusy = false
             tryVerify(function() { return confirm.visible && confirm.enabled })
+            verify(!findChild(view, "sendProgressIndicator").visible)
+            verify(!findChild(view, "sendFeeLoadingText").visible)
+            compare(findChild(view, "sendHeader").title, "Review · Public send")
             verify(!review.visible)
             wait(30)
             compare(fakeBackend.reviews, 1)

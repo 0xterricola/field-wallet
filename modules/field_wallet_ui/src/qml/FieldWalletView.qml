@@ -8972,6 +8972,13 @@ Rectangle {
         readonly property bool feeReviewBusy:
             !!(root.backend && root.backend.sendReviewBusy)
 
+        // Presentation only: a compact progress view replaces the review
+        // while preparation or an unsigned quote is in flight. Never hide
+        // an unresolved outcome or error behind the spinner.
+        readonly property bool feeCalculating: reviewing && !executePending && !executeFinished
+            && !reviewBlocked && !reviewIndeterminateCode.length && !preparationError.length
+            && (preparing || autoReviewPending || feeReviewBusy)
+
         // The tip the user chose, in base units ("0" when empty, "" when
         // invalid). Part of the reviewed fee: a different tip needs a new
         // review before confirmation.
@@ -9342,6 +9349,7 @@ Rectangle {
         }
         onOpened: resetSendScroll()
         onExecutePendingChanged: if (executePending && visible) Qt.callLater(resetSendScroll)
+        onFeeCalculatingChanged: if (visible) Qt.callLater(resetSendScroll)
         onReviewingChanged: {
             if (reviewing && visible)
                 resetSendScroll()
@@ -9405,6 +9413,8 @@ Rectangle {
             objectName: "sendHeader"
             title: sendDialog.executeFinished ? sendDialog.routeTitle + " · result"
                 : sendDialog.executePending ? sendDialog.routeTitle + " · sending"
+                : sendDialog.feeCalculating ? sendDialog.routeTitle + " · "
+                    + (sendDialog.preparing && !sendDialog.autoReviewPending ? "preparing" : "calculating fee")
                 : sendDialog.reviewing ? "Review · " + sendDialog.routeTitle
                 : sendDialog.requestsMode ? "Drafts" : "Send"
           }
@@ -9412,7 +9422,8 @@ Rectangle {
           Text {
               Layout.fillWidth: true
               objectName: "sendSyncWaiting"
-              visible: !sendDialog.executePending && (root.backgroundSyncBusy || (root.statusCheckPending && !root.submissionEnabled))
+              visible: !sendDialog.executePending && !sendDialog.feeCalculating
+                  && (root.backgroundSyncBusy || (root.statusCheckPending && !root.submissionEnabled))
               text: root.backgroundSyncBusy
                     ? "Private state is syncing. You can enter transaction details while waiting; fee checks resume when sync finishes."
                     : "Checking network and signing availability…"
@@ -9426,7 +9437,8 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: sendContent.implicitHeight
-            Layout.minimumHeight: sendDialog.executePending ? Math.min(sendContent.implicitHeight, Math.max(0, sendDialog.availableHeight - sendHeader.implicitHeight - 32)) : 0
+            Layout.minimumHeight: (sendDialog.executePending || sendDialog.feeCalculating)
+                ? Math.min(sendContent.implicitHeight, Math.max(0, sendDialog.availableHeight - sendHeader.implicitHeight - 32)) : 0
             clip: true
             contentWidth: availableWidth
             contentHeight: sendContent.implicitHeight
@@ -10167,6 +10179,7 @@ Rectangle {
 
                 ColumnLayout {
                     visible: sendDialog.reviewing && !sendDialog.executeFinished && !sendDialog.executePending
+                        && !sendDialog.feeCalculating
                     Layout.fillWidth: true
                     spacing: 8
 
@@ -10580,16 +10593,6 @@ Rectangle {
                         onClicked: sendDialog.requestFeeReview()
                     }
 
-                    Text {
-                        Layout.fillWidth: true
-                        visible: sendDialog.feeReviewBusy || (sendDialog.autoReviewPending
-                            && !!sendDialog.preparedTransaction)
-                        text: "Calculating fees… No submission requested."
-                        color: root.secondary
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-
                     // No fee terms yet: say so, and that nothing can be confirmed
                     // without them. Never shown beside a refusal or an unknown outcome.
                     Text {
@@ -10740,14 +10743,14 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 40
-                    visible: sendDialog.executePending
+                    visible: sendDialog.executePending || sendDialog.feeCalculating
                     running: visible
                 }
 
                 Text {
                     objectName: "sendResultAmountRecipient"
                     Layout.fillWidth: true
-                    visible: sendDialog.executeFinished || sendDialog.executePending
+                    visible: sendDialog.executeFinished || sendDialog.executePending || sendDialog.feeCalculating
                     text: root.formatBaseUnits(sendDialog.amountBaseUnits)
                         + " → " + (sendDialog.foreignKeysMode
                             ? "another user's private account"
@@ -10757,6 +10760,18 @@ Rectangle {
                     color: root.primary
                     font.pixelSize: 14
                     wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                    objectName: "sendFeeLoadingText"
+                    Layout.fillWidth: true
+                    visible: sendDialog.feeCalculating
+                    text: (root.backgroundSyncBusy ? "Waiting for private state sync…"
+                        : sendDialog.preparing && !sendDialog.autoReviewPending ? "Preparing transaction…"
+                        : "Calculating fee…") + " Nothing has been signed or sent."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
@@ -10846,7 +10861,7 @@ Rectangle {
                 Layout.preferredWidth: 1
                 visualRole: "danger"
                 text: "Cancel request"
-                visible: !!sendDialog.preparedTransaction && sendDialog.reviewing
+                visible: !!sendDialog.preparedTransaction && sendDialog.reviewing && !sendDialog.feeCalculating
                     && !sendDialog.executePending && !sendDialog.executeFinished
                     && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
                 enabled: visible && !!root.backend && !root.backend.sendCancelBusy
