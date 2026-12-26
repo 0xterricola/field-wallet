@@ -316,6 +316,13 @@ grep -q -- '--user-dir' "$SBX/help.txt" && pass "installed Basecamp supports --u
 CHECKS="$WT/scripts/basecamp/checks.py"
 [ -f "$CHECKS" ] || die "missing $CHECKS"
 
+# Adapter acceptance never stages the official Core MODULE (the official LEZ
+# library resides within Field). Do not silently remove a competing module.
+ADAPTER_ACCEPTANCE=${SANDBOX_ADAPTER_ACCEPTANCE:-0}
+if [ "$ADAPTER_ACCEPTANCE" = 1 ]; then
+  [ ! -e "$PROFILE/modules/lez_core" ] || die "adapter sandbox must not contain a second LEZ Core wallet module"
+  note "Adapter acceptance: Field owns the single wallet runtime"
+else
 # Stage LEZ Core into the selected profile.
 src="${SANDBOX_LEZ_CORE_DIR:-$(ls -d "$REALDATA"/*/modules/lez_core 2>/dev/null | head -1)}"
 if [ -n "${SANDBOX_LEZ_CORE_LGX:-}" ]; then
@@ -328,6 +335,7 @@ elif [ -n "$src" ] && [ -f "$src/manifest.json" ]; then
   pass "LEZ Core $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version"))' "$src/manifest.json") staged in $PROFILE/modules (from $(dirname "$(dirname "$src")"))"
 else
   fail "no installed lez_core found under $REALDATA/*/modules"
+fi
 fi
 
 # Static debugging checks on the executable and every bundled or staged module.
@@ -391,6 +399,13 @@ fi
 # Testnet activation session (see the header). Fails closed before launch.
 TESTNET_ZONE=52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb
 FIELD_ONLY_POLICY="$WT/scripts/basecamp/policies/lez-core-field-only.json"
+WALLET_MODULE=lez_core
+COMPETITOR_CHECK=lez-competitors
+if [ "$ADAPTER_ACCEPTANCE" = 1 ]; then
+  FIELD_ONLY_POLICY="$WT/scripts/basecamp/policies/field-adapter-app-only.json"
+  WALLET_MODULE=field_wallet
+  COMPETITOR_CHECK=adapter-competitors
+fi
 TESTNET_ENV=()
 if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   [ -n "${SANDBOX_ACCESS_POLICY:-}" ] && python3 "$CHECKS" same-policy "$SANDBOX_ACCESS_POLICY" "$FIELD_ONLY_POLICY" ||
@@ -423,20 +438,29 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
   python3 "$CHECKS" download-source \
     ${ENUM_PATHS[@]+"${ENUM_PATHS[@]}"} > "$SBX/download-source.txt" ||
     die "the profile's Package Manager download source is not saved as GitHub only ($(tr '\n' ' ' < "$SBX/download-source.txt")): its storage node would open a network listener. In an installation session, select GitHub only under Settings > Package Repositories (Basecamp saves it only when the selection changes), quit, then resume"
-  # The disposable root is LEZ Core's own wallet directory in this profile:
+  if [ "$ADAPTER_ACCEPTANCE" = 1 ]; then
+    for m in "$PROFILE/modules/testimonial/manifest.json" "$PROFILE/plugins/testimonial_ui/manifest.json"; do
+      [ -f "$m" ] || die "required Testimonial package missing; install all four packages before activation"
+    done
+    checked_find_paths "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json ||
+      die "adapter manifest enumeration failed"
+    python3 "$CHECKS" adapter-competitors "${ENUM_PATHS[@]}" ||
+      die "competing wallet runtime or invalid module dependencies"
+  fi
+  # The disposable root is the selected sole wallet runtime's wallet directory in this profile:
   # LEZ Core 0.8.0 keeps wallets in <its instance persistence dir>/wallet
   # (lez_core_module.cpp wallet_dir), and Field creates the default wallet
   # there and named wallets under its wallets/ subfolder. Nothing else in the
   # profile or sandbox is inside the root. The instance folder exists once
   # LEZ Core has loaded in the installation session.
-  checked_find_paths "$PROFILE/module_data/lez_core" \
+  checked_find_paths "$PROFILE/module_data/$WALLET_MODULE" \
     -mindepth 1 -maxdepth 1 -type d ||
-    die "LEZ Core instance enumeration failed"
+    die "wallet module instance enumeration failed"
   [ -n "${ENUM_PATHS[0]:-}" ] && [ "${#ENUM_PATHS[@]}" = 1 ] ||
-    die "expected exactly one LEZ Core instance folder under ${PROFILE#$SBX/}/module_data/lez_core; run the installation session first"
+    die "expected exactly one wallet module instance folder under ${PROFILE#$SBX/}/module_data/$WALLET_MODULE; run the installation session first"
   LEZ_INSTANCES="${ENUM_PATHS[0]}"
   DROOT="$LEZ_INSTANCES/wallet"
-  for d in "$PROFILE/module_data" "$PROFILE/module_data/lez_core" "$LEZ_INSTANCES" "$DROOT"; do
+  for d in "$PROFILE/module_data" "$PROFILE/module_data/$WALLET_MODULE" "$LEZ_INSTANCES" "$DROOT"; do
     [ -L "$d" ] && die "disposable root path contains a symlink: $d"
   done
   if [ ! -d "$DROOT" ]; then mkdir -m 700 "$DROOT" || die "cannot create $DROOT"; fi
@@ -818,10 +842,15 @@ while kill -0 $BC 2>/dev/null; do
     if checked_find_paths "$PROFILE/modules" "$PROFILE/plugins" \
         -mindepth 2 -maxdepth 2 -name manifest.json &&
         [ -n "${ENUM_PATHS[0]:-}" ]; then
-      for required in \
-          "$PROFILE/modules/lez_core/manifest.json" \
-          "$PROFILE/modules/field_wallet/manifest.json" \
-          "$PROFILE/plugins/field_wallet_ui/manifest.json"; do
+      required_manifests=("$PROFILE/modules/field_wallet/manifest.json" "$PROFILE/plugins/field_wallet_ui/manifest.json")
+      if [ "${ADAPTER_ACCEPTANCE:-0}" = 1 ]; then
+        required_manifests+=("$PROFILE/modules/testimonial/manifest.json" "$PROFILE/plugins/testimonial_ui/manifest.json")
+        [ ! -e "$PROFILE/modules/lez_core" ] || hard="$hard; competing LEZ Core wallet module present"
+        ! grep -qE 'Module loaded: lez_core( |$)' "$LOG" || hard="$hard; competing LEZ Core wallet module loaded"
+      else
+        required_manifests+=("$PROFILE/modules/lez_core/manifest.json")
+      fi
+      for required in "${required_manifests[@]}"; do
         found=0
         for manifest in "${ENUM_PATHS[@]}"; do
           [ "$manifest" != "$required" ] || found=1
@@ -829,7 +858,7 @@ while kill -0 $BC 2>/dev/null; do
         [ "$found" = 1 ] ||
           hard="$hard; required module manifest missing"
       done
-      python3 "$CHECKS" lez-competitors "${ENUM_PATHS[@]}" \
+      python3 "$CHECKS" "${COMPETITOR_CHECK:-lez-competitors}" "${ENUM_PATHS[@]}" \
         > "$SBX/lez-competitors-live.txt" ||
         hard="$hard; competitor inspection failed: $(head -1 "$SBX/lez-competitors-live.txt")"
     else
@@ -917,7 +946,11 @@ while read -r lpid laddr; do
 done < "$SBX/listener-owners.txt"
 
 lc() { grep -qE "$2" "$LOG" && pass "$1" || fail "$1"; }
-lc "lez_core loaded" 'Module loaded: lez_core'
+if [ "$ADAPTER_ACCEPTANCE" = 1 ]; then
+  ! grep -qE 'Module loaded: lez_core( |$)' "$LOG" && pass "no competing LEZ Core module loaded" || fail "competing LEZ Core module loaded"
+else
+  lc "lez_core loaded" 'Module loaded: lez_core'
+fi
 lc "field_wallet core loaded" 'Module loaded: field_wallet( |$)'
 lc "field_wallet_ui loaded in Basecamp" 'Successfully loaded UI module: "field_wallet_ui"'
 lc "Basecamp sandboxed the Field UI" 'Sandbox configured for plugin=field_wallet_ui'
@@ -1019,13 +1052,13 @@ if [ "${SANDBOX_TESTNET_SUBMISSION:-0}" = 1 ]; then
     pass "testnet: no access-policy denial (no other module tried to reach LEZ Core or Field)" ||
     fail "testnet: access-policy denials: $(tr '\n' ' ' < "$SBX/policy-denials.txt")"
   # Installed in the sandbox profile: must be Field and LEZ Core only.
-  python3 "$CHECKS" lez-competitors $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
+  python3 "$CHECKS" "${COMPETITOR_CHECK:-lez-competitors}" $(find "$PROFILE/modules" "$PROFILE/plugins" -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null) \
       > "$SBX/lez-competitors.txt" &&
     pass "testnet: no module installed in the profile other than Field can reach LEZ Core or Field" ||
     fail "testnet: $(tr '\n' ' ' < "$SBX/lez-competitors.txt")"
   # Bundled with the Basecamp app (cannot be removed): the policy must refuse
   # them, and any attempt shows up as a denial above.
-  python3 "$CHECKS" lez-competitors $(find "$APP/Contents" -name manifest.json 2>/dev/null) \
+  python3 "$CHECKS" "${COMPETITOR_CHECK:-lez-competitors}" $(find "$APP/Contents" -name manifest.json 2>/dev/null) \
       > "$SBX/lez-competitors-bundled.txt" &&
     pass "testnet: no module bundled with Basecamp declares LEZ Core or Field" ||
     note "testnet: bundled modules refused by the policy: $(tr '\n' ' ' < "$SBX/lez-competitors-bundled.txt")"

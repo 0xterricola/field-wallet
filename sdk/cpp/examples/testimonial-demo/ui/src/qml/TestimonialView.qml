@@ -7,7 +7,7 @@ import QtQuick.Layouts
 // authorized, and proposes a text and optional username as the exact V2
 // instruction, with the program's registered IDL attached so Field can decode
 // it. Field Wallet owns everything after that: the registry check, the review
-// and any approval. On official LEZ Core 0.8.1 the request stays review-only.
+// and any approval. Field checks compatibility and requires approval before submission.
 // This view never shows or sets a fee, never signs and never resends.
 Rectangle {
     id: root
@@ -168,12 +168,11 @@ Rectangle {
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
         case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
-            + "Open Requests in Field Wallet to review it. "
-            + "Official LEZ Core 0.8.1 cannot publish it."
+            + "Open Requests in Field Wallet to review the instruction and fee."
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
-        case "included": return "The sequencer reports it in a block. Confirm the effect with the "
-            + "read-only verifier before calling it published."
+        case "included": return "Included in a block. The public record has not been verified yet."
+        case "published": return "Published. Your exact testimonial record was verified on-chain."
         case "rejected": return "Rejected in Field Wallet. Nothing was published. You can propose again."
         case "unknown": return "Outcome unknown. This app will not propose it again; check Field Wallet."
         }
@@ -243,7 +242,7 @@ Rectangle {
                 color: root.secondary
                 font.pixelSize: 11
                 text: "Sends your testimonial to Field Wallet for review. A proposal does not publish your text. "
-                    + "Publishing is unavailable with official LEZ Core 0.8.1."
+                    + "Only a confirmed, verified record is shown as published."
             }
 
             Text {
@@ -251,7 +250,7 @@ Rectangle {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                color: root.stage === "included" ? fieldTheme.success
+                color: root.stage === "published" ? fieldTheme.success
                     : root.stage === "unknown" ? fieldTheme.warning : root.primary
                 font.pixelSize: 13
                 text: root.stageText

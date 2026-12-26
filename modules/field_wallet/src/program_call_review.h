@@ -9,10 +9,9 @@
 // and shows the user the exact bytes, plus any decoding an evidence adapter
 // provides (program_instruction_preview.h). Field never rewrites the instruction.
 //
-// This is not an execution route. Official lez_core 0.8.1 cannot safely
-// authorize a signer-gated public program call (its generic adapter drops
-// the account authorization), so supportedExecutionRoute() refuses this kind
-// and the store never moves it out of Pending or Rejected.
+// This proposal is never a native transfer. Official lez_core 0.8.1 cannot
+// authorize a signer-gated public program call; the isolated Field adapter
+// uses a separate generic approval barrier. Production remains disabled.
 
 #include <cstddef>
 #include <string>

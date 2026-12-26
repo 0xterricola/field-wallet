@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "type": "ui_qml",
   "category": "example",
-  "description": "Writes a Testimonial for the registered Testimonial V2 program and sends it to Field Wallet for review. Publishing is unavailable on official LEZ Core 0.8.1.",
+  "description": "Writes a Testimonial for the registered Testimonial V2 program and sends it to Field Wallet for review. Publication requires a compatible Field Wallet and explicit user approval.",
   "author": "lns:terricola",
   "main": "testimonial_ui_plugin",
   "view": "qml/TestimonialView.qml",

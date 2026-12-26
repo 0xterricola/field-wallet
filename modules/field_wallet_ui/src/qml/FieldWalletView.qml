@@ -28,9 +28,9 @@ Rectangle {
         readonly property color selection: "#304965"
         readonly property color scrim: "#CC020606"
         // Lines
-        readonly property color border: "#243C56"
-        readonly property color borderStrong: "#304965"
-        readonly property color borderInteractive: "#426887"
+        readonly property color border: "#2C4560"
+        readonly property color borderStrong: "#3A5873"
+        readonly property color borderInteractive: "#547C9C"
         readonly property color focus: "#52D2F1"
         // Text
         readonly property color text: "#E6F3FA"
@@ -44,7 +44,7 @@ Rectangle {
         readonly property color accentPressed: "#2AA6C9"
         readonly property color textOnAccent: "#060B15"
         readonly property color accentSoft: "#2652D2F1"
-        readonly property color accentBorder: "#6652D2F1"
+        readonly property color accentBorder: "#8052D2F1"
         // Status
         readonly property color success: "#4FE3C8"
         readonly property color successSoft: "#1A4FE3C8"
@@ -79,7 +79,7 @@ Rectangle {
 
     // Onboarding: discovered wallets first, then the two creation types.
     // createKind: "" (nothing chosen), "choose" (show both types),
-    // "shared" (the profile's LEZ wallet) or "named" (separate Field storage).
+    // "shared" is the historical marker for the Field-owned default; "named" for named Field storage.
     property string createKind: ""
     property bool creationFromChoice: false
     property bool advancedCreateOptions: false
@@ -240,14 +240,15 @@ Rectangle {
     // Message for one unlock attempt's outcome code (from walletOpenOutcome).
     function unlockErrorText(code) {
         var raw = code || "unknown error"
+        if (raw === "wallet_relocation_required")
+            return "This wallet must be moved into Field's managed storage first. Quit Basecamp and follow the offline wallet migration guide."
         if (raw === "wallet_open_failed")
             return "That password did not open this wallet. Check it and try again. "
                 + "Leave it empty only for an older unencrypted wallet."
         if (raw === "wallet_in_use")
             return "This wallet is in use by another Field Wallet process. Close it, then try again."
         if (raw === "wallet_open_elsewhere")
-            return "Another application has a wallet open in LEZ Core. Restart Field Wallet "
-                + "(in Basecamp, restart Basecamp), then try again."
+            return "Field's wallet session could not be opened safely. Restart Basecamp, then try again."
         if (raw === "account_busy")
             return "Field is still loading accounts. Wait a moment, then try again."
         return "Field could not open this wallet (" + raw + "). Check the password and try again."
@@ -278,10 +279,41 @@ Rectangle {
 
 
     property string programVerificationKey: ""
+    property int programFeeBuffer: 10
+    readonly property var programExecutionContext: {
+        if (!approvalVisible || !publicProgramApproval || !backend ||
+                !backend.reviewApprovalProgramFee || !backend.executeApprovalProgram ||
+                programVerificationKey !== providerApprovalKey || !zoneBinding || zoneBinding.pendingReopen)
+            return null
+        try {
+            var r=JSON.parse(backend.approvalProgramVerificationJson || "{}")
+            if(r.ok !== true || r.publicationAvailable !== true || r.executionAuthorized !== false ||
+                r.requestId !== String(activeApproval.requestId) || r.programId !== activeApproval.publicProgramId ||
+                r.zoneId !== zoneBinding.zoneId || !programDecoded)
+                return null
+            return r
+        } catch(e) { return null }
+    }
+    readonly property bool programExecutionAvailable: !!programExecutionContext
+    readonly property var genericProgramFee: {
+        var f=programExecutionContext ? programExecutionContext.feeReview : null
+        if(!f || f.unsigned !== true || f.bufferPercent !== programFeeBuffer ||
+                String(f.requestId) !== String(activeApproval.requestId) || !/^[0-9a-f]{64}$/.test(f.approvalDigest || "")) return null
+        if(!isDecimalString(f.feeEstimate) || !isDecimalString(f.minimumReserve) ||
+                !isDecimalString(f.maxCharge) || !isDecimalString(f.nextReserve) ||
+                compareDecimal(f.feeEstimate,f.minimumReserve)>0 || compareDecimal(f.minimumReserve,f.maxCharge)>0) return null
+        return f
+    }
+    function changeProgramFeeBuffer(percent) {
+        if (programFeeBuffer === percent) return
+        programFeeBuffer=percent
+        if(backend && backend.clearApprovalProgramFee) backend.clearApprovalProgramFee()
+    }
+
 
     function clearProgramVerification() {
         programVerificationKey = ""
-
+        programFeeBuffer = 10
 
         if (backend && backend.clearApprovalProgramVerification)
             backend.clearApprovalProgramVerification()
@@ -335,7 +367,7 @@ Rectangle {
             if (!registry || registry.claimVerified !== false)
                 return "Registry unavailable · Not executable"
             switch (registry.status) {
-            case "fresh": return "Registry image matches · Not executable"
+            case "fresh": return programExecutionAvailable ? "Registry image matches" : "Registry image matches · Not executable"
             case "stale": return "Registry stale · Not executable"
             case "not_registered": return "Not registered · Not executable"
             default: return "Registry unavailable · Not executable"
@@ -855,6 +887,18 @@ Rectangle {
                     : (action.visualRole === "danger" || action.visualRole === "dangerSecondary")
                         ? (action.visualRole === "dangerSecondary" && action.hoverActive ? fieldTheme.error : fieldTheme.errorBorder)
                     : action.hoverActive ? fieldTheme.borderInteractive : fieldTheme.borderStrong
+            // A thin, low-opacity accent halo only on interactive focus/hover;
+            // no blur, bright backgrounds or continuous animation.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2
+                radius: parent.radius + 2
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(fieldTheme.accent.r, fieldTheme.accent.g, fieldTheme.accent.b, 0.20)
+                visible: action.enabled && (action.hoverActive || action.activeFocus)
+                z: -1
+            }
         }
 
         HoverHandler {
@@ -1123,10 +1167,9 @@ Rectangle {
             && wallet.storagePath === backend.storagePath
     }
 
-    // The shared default LEZ wallet may also be used by other LEZ apps (the
-    // official LEZ Wallet keeps its wallet there); named wallets are Field's.
+    // The historical shared_default schema now identifies Field's own default vault.
     function walletKindLabel(wallet) {
-        return wallet && wallet.shared === true ? "  ·  shared with other LEZ apps" : ""
+        return wallet && wallet.shared === true ? "  ·  default wallet" : ""
     }
 
     function restoreStateLabel(state) {
@@ -1637,6 +1680,14 @@ Rectangle {
         return prefix + hash
     }
     property string copiedActivityKey: ""
+    property string checkingActivityRequestId: ""
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onWalletPollBusyChanged() {
+            if (!root.backend.walletPollBusy) root.checkingActivityRequestId = ""
+        }
+    }
     function copyActivityValue(key, value) {
         if (privacyMode || !value)
             return
@@ -1719,6 +1770,8 @@ Rectangle {
         // Inclusion comes from the sequencer's report, not from the wallet's
         // own verification of the chain, and says nothing about success.
         case "included": return "Reported included by sequencer · outcome not verified"
+        case "applied": return "Applied · sequencer receipt"
+        case "reverted": return "Reverted · sequencer receipt"
         case "failed": return "Not sent"
         // Activity lists only wallet requests, which become Rejected only by
         // an explicit cancellation in this wallet (cancelWalletPending).
@@ -1732,13 +1785,35 @@ Rectangle {
     function activityColor(outcome) {
         if (outcome === "indeterminate")
             return fieldTheme.warning
-        if (outcome === "rejected" || outcome === "failed")
+        if (outcome === "rejected" || outcome === "failed" || outcome === "reverted")
             return fieldTheme.error
-        if (outcome === "included")
+        if (outcome === "included" || outcome === "applied")
             return root.cyan
         return root.primary
     }
 
+    // Direction is relative to the selected account; the execution label
+    // remains separate, so a draft/canceled/unknown entry never claims credit.
+    function activityAccountLabel(accountId) {
+        if (privacyMode) return "Hidden in Privacy Mode"
+        var id = String(accountId || "").toLowerCase()
+        for (var i=0; i<accounts.length; ++i) {
+            var account=accounts[i]
+            if (String(account.accountId).toLowerCase()===id)
+                return transactionAccountLabel(id,account.accountKind)
+        }
+        return shortAccount(transactionDisplayAddress(id))
+    }
+    function activityDirection(entry) {
+        if (activityAllAccounts || !liveAccountId) return ""
+        var selected=String(liveAccountId).toLowerCase()
+        var sender=String(entry.accountId || "").toLowerCase()
+        var receiver=String(entry.destinationAccountId || "").toLowerCase()
+        if (sender===selected && receiver===selected) return "Self · "
+        if (sender===selected) return "Outgoing · "
+        if (receiver===selected && !/_foreign_private_/.test(entry.kind || "")) return "Incoming · "
+        return String(entry.feePayerId || "").toLowerCase()===selected ? "Fee payer · " : ""
+    }
     function activityDetail(entry) {
         var detail = "#" + entry.requestId + " · "
         if (entry.kind === "public_program_proposal")
@@ -1752,10 +1827,18 @@ Rectangle {
                 + entry.tokenDefinitionId.substring(0, 10) + "…"
                 + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
         else
-            detail += root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
-                + " → " + root.shortAccount(root.publicAddress(entry.destinationAccountId))
+            detail += root.activityDirection(entry)
+                + root.formatBaseUnits(root.le16ToDecimal(entry.amountLe16Hex))
+                + " · " + root.activityAccountLabel(entry.accountId)
+                + " → " + (/_foreign_private_/.test(entry.kind || "")
+                    ? "Another private wallet" : root.activityAccountLabel(entry.destinationAccountId))
         if (entry.txHash.length)
             detail += " · tx " + entry.txHash.substring(0, 10) + "…"
+        if (entry.actualFee !== undefined) {
+            detail += " · Fee " + root.formatBaseUnits(entry.actualFee)
+            if (entry.reportedRefund !== undefined && entry.reportedRefund !== "0")
+                detail += " · Refund " + root.formatBaseUnits(entry.reportedRefund)
+        }
         return detail
     }
 
@@ -2083,7 +2166,7 @@ Rectangle {
     readonly property bool tokenTransferReleased: releaseRoutes.tokenTransfer === true
     readonly property bool foreignPrivateTransferReleased: releaseRoutes.foreignPrivateTransfer === true
     readonly property string releaseRouteOffText:
-        "Off in this release: this route has not been verified live on signed LEZ Core 0.8.1."
+        "This feature is not available yet."
     readonly property bool externalFirstCreditAvailable:
         !!(backend && backend.walletExternalFirstCreditAvailable === true)
 
@@ -2155,28 +2238,28 @@ Rectangle {
         var text = ""
         switch (code) {
         case "submission_disabled":
-            text = "Sending is turned off in this build of Field Wallet. Nothing can be submitted."; break
+            return "Sending is currently unavailable. Your transaction has not been submitted."
         case "testnet_submission_not_requested":
-            text = "This testnet build sends only when the operator explicitly enables it for this run with the reviewed testnet zone."; break
+            return "Sending is unavailable in this session. Reopen Field Wallet."
         case "testnet_disposable_root_required":
         case "testnet_wallet_outside_disposable_root":
-            text = "This testnet build sends only from a wallet inside the configured disposable test environment."; break
+            return "Sending is unavailable from this wallet. Open a supported wallet."
         case "testnet_wallet_not_open":
             text = "Open a wallet to send."; break
         case "testnet_session_unbound":
         case "testnet_isolation_unverified":
-            text = "This testnet build sends only after the activation monitor has verified this session's isolation. Wait for its checkpoint, or start a new activation session."; break
+            return "Sending is unavailable in this session. Reopen Field Wallet."
         case "testnet_isolation_revoked":
         case "testnet_isolation_stale":
         case "testnet_isolation_monitor_lost":
-            text = "Sending stopped: the activation monitor no longer confirms this session's isolation. Quit Basecamp and start a new activation session."; break
+            return "Sending is unavailable in this session. Reopen Field Wallet."
         case "testnet_zone_unverified":
         case "testnet_pin_unavailable":
-            text = "This testnet build sends only from a wallet bound to the reviewed LEZ testnet zone."; break
+            text = "Field could not verify the wallet network. Check the network in Field Wallet and reopen the wallet."; break
         case "fee_route_unsupported":
             text = "This wallet cannot review fees for this kind of transaction, so it cannot be sent. Nothing was sent."; break
         case "execution_status_unavailable":
-            text = "Field Wallet could not confirm that sending is allowed, so it stays off."; break
+            text = "Field could not check the wallet or network. Try refreshing."; break
         case "wallet_not_open":
             text = "Open a wallet to send."; break
         case "execution_in_progress":
@@ -3510,7 +3593,7 @@ Rectangle {
                     objectName: "sendButton"
                     labelName: "sendButtonLabel"
                     iconKind: "send"
-                    text: root.submissionEnabled ? "Send" : "Preview transfer"
+                    text: "Send"
                     primaryAction: true
                     enabled: root.accountControlsEnabled && !root.syncIncomplete
                     onClicked: {
@@ -4211,24 +4294,41 @@ Rectangle {
                                 }
                             }
 
-                            Text {
+                            FieldActionButton {
+                                id: activityCheckButton
                                 objectName: "activityCheckStatus"
                                 visible: modelData.pollable
-                                text: root.backend && root.backend.walletPollBusy
-                                    ? "Checking…" : "Check status"
-                                color: checkStatusMouse.enabled ? root.cyan : root.secondary
-                                font.pixelSize: 11
-
-                                MouseArea {
-                                    id: checkStatusMouse
-                                    objectName: "activityCheckStatusMouse"
-                                    anchors.fill: parent
-                                    anchors.margins: -6
-                                    enabled: !!root.backend && !root.backend.walletPollBusy
-                                        && root.walletState === "open"
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.backend.pollWalletTransaction(
-                                        Number(modelData.requestId))
+                                readonly property bool checking: !!root.backend && root.backend.walletPollBusy
+                                    && root.checkingActivityRequestId === String(modelData.requestId)
+                                Layout.preferredWidth: 105
+                                Layout.preferredHeight: 32
+                                text: checking ? "Checking…" : "Check status"
+                                enabled: !!root.backend && !root.backend.walletPollBusy
+                                    && root.walletState === "open" && !root.privacyMode
+                                Accessible.name: "Check transaction status"
+                                Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
+                                contentItem: Item {
+                                  Row {
+                                    spacing: 4
+                                    anchors.centerIn: parent
+                                    BusyIndicator {
+                                        objectName: "activityCheckSpinner"
+                                        width: 14; height: 14; padding: 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        running: activityCheckButton.checking
+                                        visible: running
+                                    }
+                                    Text {
+                                        text: activityCheckButton.text
+                                        color: activityCheckButton.enabled || activityCheckButton.checking ? root.cyan : root.secondary
+                                        font.pixelSize: 11
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                  }
+                                }
+                                onClicked: {
+                                    root.checkingActivityRequestId = String(modelData.requestId)
+                                    root.backend.pollWalletTransaction(Number(modelData.requestId))
                                 }
                             }
                         }
@@ -4619,7 +4719,7 @@ Rectangle {
                             : root.importMode === "seed"
                                 ? "Recover from recovery phrase"
                                 : root.importMode === "files"
-                                    ? "Open existing wallet files"
+                                    ? "Migrate existing wallet files"
                                     : root.walletState === "loading"
                                         ? "Connecting to Field"
                                         : root.walletState === "error"
@@ -4850,7 +4950,7 @@ Rectangle {
                         objectName: "sharedWalletsHeading"
                         visible: root.sharedWallets.length > 0
                         Layout.fillWidth: true
-                        text: "Shared LEZ wallet"
+                        text: "Default Field wallet"
                         color: root.primary
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -4858,8 +4958,7 @@ Rectangle {
                     Text {
                         visible: root.sharedWallets.length > 0
                         Layout.fillWidth: true
-                        text: "The standard LEZ wallet of this profile. Other LEZ apps, such as the "
-                            + "official LEZ Wallet, can open it too."
+                        text: "The default wallet managed by Field in this profile."
                         color: fieldTheme.textSecondary
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -5183,9 +5282,9 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(82,
                             contentItem.implicitHeight + 24)
-                        text: "Shared LEZ wallet"
+                        text: "Default Field wallet"
                         Accessible.name: text
-                        Accessible.description: "Recommended. One wallet per profile, shared across compatible Logos applications."
+                        Accessible.description: "Recommended. One default wallet managed by Field in this profile."
                         visible: root.sharedCreationAllowed
 
                         contentItem: RowLayout {
@@ -5236,7 +5335,7 @@ Rectangle {
                             contentItem.implicitHeight + 24)
                         text: "Separate Field wallet"
                         Accessible.name: text
-                        Accessible.description: "Keep multiple named wallets in separate folders. Other apps need their file locations."
+                        Accessible.description: "Keep multiple named wallets in separate Field-managed folders."
 
                         contentItem: RowLayout {
                             spacing: 14
@@ -5308,7 +5407,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        text: "Create the shared LEZ wallet"
+                        text: "Create the default Field wallet"
                         color: root.primary
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
@@ -5316,8 +5415,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        text: "Other LEZ apps in this profile, such as the official LEZ Wallet, "
-                            + "can open this wallet with the same password. Choose a strong one."
+                        text: "Field keeps this wallet in its managed storage. Choose a strong password."
                         color: fieldTheme.textSecondary
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -5458,7 +5556,7 @@ Rectangle {
                             sharedPasswordConfirmField.text = ""
 
                             root.runOperation(
-                                "Creating the shared LEZ wallet…",
+                                "Creating the default Field wallet…",
                                 function() {
                                     if (!root.backend || !root.sharedCreationAllowed) {
                                         root.walletHomeNotice = "Wallet setup is unavailable. Check wallet discovery and try again."
@@ -6216,7 +6314,7 @@ Rectangle {
                         Layout.preferredHeight: root.onboardingControlHeight
                         objectName: "homeOpenFilesButton"
                         enabled: root.walletMutationAllowed
-                        text: "Open wallet files"
+                        text: "Migrate existing wallet files"
                         onClicked: {
                             if (root.walletLifecycleLocked) {
                                 root.walletHomeNotice = root.walletRestartNotice
@@ -6270,7 +6368,7 @@ Rectangle {
                         Layout.fillWidth: true
                         text: "Restoring creates a new separate Field wallet from your recovery "
                             + "phrase and scans the chain for its accounts. To use wallet files "
-                            + "that already exist, choose Open wallet files instead."
+                            + "that already exist, choose Migrate existing wallet files instead."
                         color: fieldTheme.textSecondary
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -6509,145 +6607,13 @@ Rectangle {
                         }
                     }
 
-                    Connections {
-                        target: root.backend
-
-                        function onWalletFolderSelectionChanged() {
-                            if (root.backend
-                                    && root.backend.walletFolderSelection.length > 0) {
-                                root.walletFolderUrl =
-                                    root.backend.walletFolderSelection
-                            }
-                        }
-                    }
-
                     Text {
+                        objectName: "walletMigrationGuide"
                         Layout.fillWidth: true
-
-                        text:
-                            "Open a wallet that already exists on disk, such as one made by "
-                            + "the official LEZ Wallet. Choose the folder containing config.json "
-                            + "and storage.json; Field checks only this folder, not subfolders. "
-                            + "The wallet is opened where it is, not copied, and no recovery "
-                            + "phrase is needed."
-
+                        text: "Already have an encrypted LEZ wallet? Quit Basecamp and follow Field's offline wallet migration guide (docs/FIELD_WALLET_MIGRATION.md in the repository). The move preserves your encrypted wallet, backs it up and keeps unresolved transaction records. Field does not open another application's vault in place. Restart Basecamp and unlock the moved wallet here."
                         color: fieldTheme.textSecondary
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         wrapMode: Text.WordWrap
-                    }
-
-                    OnboardingButton {
-                        visualRole: "secondary"
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: root.onboardingControlHeight
-                        text: "Choose wallet folder…"
-                        onClicked: {
-                            if (root.backend)
-                                root.backend.chooseWalletFolder()
-                        }
-                    }
-
-                    Rectangle {
-                        visible: root.walletFolderUrl.length > 0
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 82
-
-                        radius: 12
-                        color: fieldTheme.inset
-                        border.width: 1
-                        border.color: root.line
-
-                        Column {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 5
-
-                            Text {
-                                width: parent.width
-                                text: root.walletFolderDisplay()
-                                color: fieldTheme.textSecondary
-                                font.pixelSize: 12
-                                elide: Text.ElideMiddle
-                            }
-
-                            Row {
-                                spacing: 7
-
-                                Text {
-                                    text:
-                                        root.backend
-                                        && root.backend.walletFolderHasConfig
-                                            ? "✓"
-                                            : "✕"
-
-                                    color:
-                                        root.backend
-                                        && root.backend.walletFolderHasConfig
-                                            ? fieldTheme.success
-                                            : fieldTheme.error
-
-                                    font.pixelSize: 14
-                                    font.weight: Font.Bold
-                                }
-
-                                Text {
-                                    text: "config.json"
-                                    color: root.primary
-                                    font.pixelSize: 13
-                                    font.family: "Monospace"
-                                }
-                            }
-
-                            Row {
-                                spacing: 7
-
-                                Text {
-                                    text:
-                                        root.backend
-                                        && root.backend.walletFolderHasStorage
-                                            ? "✓"
-                                            : "✕"
-
-                                    color:
-                                        root.backend
-                                        && root.backend.walletFolderHasStorage
-                                            ? fieldTheme.success
-                                            : fieldTheme.error
-
-                                    font.pixelSize: 14
-                                    font.weight: Font.Bold
-                                }
-
-                                Text {
-                                    text: "storage.json"
-                                    color: root.primary
-                                    font.pixelSize: 13
-                                    font.family: "Monospace"
-                                }
-                            }
-                        }
-                    }
-
-                    OnboardingButton {
-                        visualRole: "primary"
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: root.onboardingControlHeight
-                        readonly property bool canOpen:
-                            root.walletFolderUrl.length > 0
-                            && root.backend
-                            && root.backend.walletFolderHasConfig
-                            && root.backend.walletFolderHasStorage
-                        text: "Open wallet"
-                        enabled: canOpen
-                        onClicked: {
-                            if (!root.backend)
-                                return
-
-                            root.promptWalletUnlock(
-                                root.walletFileUrl("config.json"),
-                                root.walletFileUrl("storage.json"),
-                                "selected wallet")
-                        }
                     }
 
                 }
@@ -8516,7 +8482,7 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         height: Math.min(sendHeader.implicitHeight + sendContent.implicitHeight
-                             + sendFooter.implicitHeight + 32 + topPadding + bottomPadding,
+                             + (sendFooter.visible ? sendFooter.implicitHeight : 0) + 32 + topPadding + bottomPadding,
                          Math.max(100, root.height - 40))
         padding: 24
         // Never dismissed while a confirmation is waiting for its outcome.
@@ -9332,17 +9298,13 @@ Rectangle {
             if (ownedPrivateRecipient && accountKind === "private")
                 return "Transfer between your own private accounts. Review the fee reserve."
             if (deshieldingTransfer)
-                return (root.deshieldingSubmissionEnabled
-                    ? "Move funds to your own public account. "
-                    : "Move funds to your own public account. Submission is not enabled yet. ")
+                return "Move funds to your own public account. "
                     + "The recipient address and the amount become public. "
                     + "The fee is paid privately from this account."
             if (accountKind === "private")
                 return "A private account can send only to another account in this wallet."
             if (ownedPrivateRecipient)
-                return root.shieldingSubmissionEnabled
-                    ? "Shield funds into your own private account. Review the fee before confirming."
-                    : "Shield funds into your own private account. Fee preview only; shielding submission is not enabled yet."
+                return "Shield funds into your own private account. Review the fee before confirming."
             var r = recipientReadiness
             if (!r)
                 return ""
@@ -9397,6 +9359,7 @@ Rectangle {
                 flick.contentY = flick.originY
         }
         onOpened: resetSendScroll()
+        onExecutePendingChanged: if (executePending && visible) Qt.callLater(resetSendScroll)
         onReviewingChanged: {
             if (reviewing && visible)
                 resetSendScroll()
@@ -9467,7 +9430,7 @@ Rectangle {
           Text {
               Layout.fillWidth: true
               objectName: "sendSyncWaiting"
-              visible: root.backgroundSyncBusy || (root.statusCheckPending && !root.submissionEnabled)
+              visible: !sendDialog.executePending && (root.backgroundSyncBusy || (root.statusCheckPending && !root.submissionEnabled))
               text: root.backgroundSyncBusy
                     ? "Private state is syncing. You can enter transaction details while waiting; fee checks resume when sync finishes."
                     : "Checking network and signing availability…"
@@ -9480,6 +9443,8 @@ Rectangle {
             objectName: "sendScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.preferredHeight: sendContent.implicitHeight
+            Layout.minimumHeight: sendDialog.executePending ? Math.min(sendContent.implicitHeight, Math.max(0, sendDialog.availableHeight - sendHeader.implicitHeight - 32)) : 0
             clip: true
             contentWidth: availableWidth
             contentHeight: sendContent.implicitHeight
@@ -9496,8 +9461,7 @@ Rectangle {
                     objectName: "sendSubmissionNotice"
                     Layout.fillWidth: true
                     visible: !root.submissionEnabled && !root.backgroundSyncBusy && !root.statusCheckPending
-                    text: "Transaction preview only — submission is not enabled. "
-                        + root.executionCodeText(root.executionBlocker)
+                    text: root.executionCodeText(root.executionBlocker)
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -10799,12 +10763,15 @@ Rectangle {
                 }
 
                 Text {
+                    objectName: "sendResultAmountRecipient"
                     Layout.fillWidth: true
                     visible: sendDialog.executeFinished || sendDialog.executePending
                     text: root.formatBaseUnits(sendDialog.amountBaseUnits)
                         + " → " + (sendDialog.foreignKeysMode
                             ? "another user's private account"
-                            : root.publicAddress(sendDialog.recipientAccountId))
+                            : sendDialog.recipientOwner === "mine"
+                                ? root.transactionAccountLabel(sendDialog.recipientAccountId, sendDialog.recipientPrivacy)
+                                : root.shortAccount(root.transactionDisplayAddress(sendDialog.recipientAccountId)))
                     color: root.primary
                     font.pixelSize: 14
                     wrapMode: Text.WrapAnywhere
@@ -10864,6 +10831,7 @@ Rectangle {
           RowLayout {
             id: sendFooter
             objectName: "sendFooter"
+            visible: !sendDialog.executePending
             Layout.fillWidth: true
             spacing: 10
 
@@ -10916,6 +10884,7 @@ Rectangle {
 
             DialogActionButton {
                 objectName: "sendConfirmButton"
+                Accessible.name: "Confirm " + sendDialog.routeTitle.toLowerCase()
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 visualRole: "primary"
@@ -10923,11 +10892,7 @@ Rectangle {
                     && sendDialog.feeReview !== null && !sendDialog.tipChangedSinceReview
                     && !sendDialog.feeReviewBusy && !sendDialog.autoReviewPending
                     && !sendDialog.autoReviewTimedOut && !sendDialog.reviewBlocked && !sendDialog.reviewIndeterminateCode.length
-                text: !root.submissionEnabled
-                    ? "Submission not enabled"
-                    : sendDialog.executePending
-                        ? "Sending…"
-                        : "Confirm " + sendDialog.routeTitle.toLowerCase()
+                text: sendDialog.executePending ? "Sending…" : "Confirm"
                 enabled: sendDialog.canConfirm
                 onClicked: sendDialog.confirmExecution()
             }
@@ -12524,6 +12489,64 @@ Rectangle {
                             onClicked: root.requestProgramVerification()
                         }
 
+                        ColumnLayout {
+                            objectName: "genericProgramFeePanel"
+                            Layout.fillWidth: true
+                            spacing: 7
+                            visible: root.programExecutionAvailable
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Fee buffer"
+                                color: root.secondary
+                                font.pixelSize: 11
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Repeater {
+                                    model: [0, 10, 25]
+                                    DialogActionButton {
+                                        required property int modelData
+                                        Layout.fillWidth: true
+                                        text: modelData + "%"
+                                        visualRole: root.programFeeBuffer === modelData ? "primary" : "secondary"
+                                        enabled: !root.approvalBusy && !root.programSourceVerifying
+                                        onClicked: root.changeProgramFeeBuffer(modelData)
+                                    }
+                                }
+                            }
+                            DialogActionButton {
+                                Layout.fillWidth: true
+                                objectName: "genericProgramCheckFeeButton"
+                                text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
+                                enabled: !root.programSourceVerifying && !root.approvalBusy
+                                onClicked: root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Nothing is signed or sent."
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !!root.genericProgramFee
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                text: root.genericProgramFee ? "Estimated fee  " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
+                                    + "\nMaximum fee  " + root.formatBaseUnits(root.genericProgramFee.maxCharge) : ""
+                                color: root.primary
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !!root.genericProgramFee
+                                wrapMode: Text.WordWrap
+                                text: root.genericProgramFee ? (root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)>=0
+                                    ? "Covers the next block’s maximum fee rise." : "Does not cover a full one-block fee rise.") : ""
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+                        }
+
                                 // Registry claim: not an execution or rebuild proof.
                                 ColumnLayout {
                                     objectName: "approvalRegistryEvidence"
@@ -12923,6 +12946,7 @@ Rectangle {
                             border.width: 1
                             border.color: fieldTheme.accentBorder
                             objectName: "approvalExecuteButton"
+                            visible: !root.programExecutionAvailable
 
                             // The core advertises execution availability; a current
                             // review and explicit click are independently required.
@@ -12983,6 +13007,19 @@ Rectangle {
                                 }
                             }
                         }
+                        DialogActionButton {
+                            objectName: "genericProgramConfirmButton"
+                            Layout.preferredWidth: 150
+                            Layout.fillHeight: true
+                            visible: root.programExecutionAvailable
+                            visualRole: "primary"
+                            text: "Confirm and send"
+                            enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying
+                            onClicked: {
+                                if(root.genericProgramFee && root.activeApproval)
+                                    root.backend.executeApprovalProgram(String(root.activeApproval.requestId),root.genericProgramFee.approvalDigest)
+                            }
+                        }
                 }
 
                     Text {
@@ -12990,7 +13027,8 @@ Rectangle {
                         wrapMode: Text.WordWrap
 
                         text: root.publicProgramApproval
-                            ? "Program calls are review-only. Registry identity is not an execution proof; instruction effects are not decoded."
+                            ? (root.programExecutionAvailable ? "Confirm signs the reviewed call. A registry match is not a security audit."
+                                : "Program execution is unavailable. Registry identity is not an execution proof.")
                             : !root.submissionEnabled
                             ? "Sending is disabled in this testnet preview. You can reject the request."
                             : !root.executionRouteSupported("provider", "public", "software")
@@ -13027,7 +13065,7 @@ Rectangle {
         Text {
             id: experimentalText
             anchors.centerIn: parent
-            text: "EXPERIMENTAL · TESTNET ONLY · No real funds\nTrust modules with LEZ Core access and operator capabilities. They can access wallet keys and bypass Field approvals."
+            text: "EXPERIMENTAL · TESTNET ONLY · No real funds\nOnly install trusted modules. Never open another copy of this wallet while Field is running."
             width: Math.max(0, parent.width - 20)
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter

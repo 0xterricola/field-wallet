@@ -26,8 +26,8 @@ in
   inherit files;
   # Shell lines that install the set into DIR (read-only).
   installInto = dir:
-    builtins.concatStringsSep "\n"
+    (builtins.concatStringsSep "\n"
       ([ ''mkdir -p "${dir}"'' ]
         ++ map (name: ''install -m 0444 "${files.${name}}" "${dir}/${name}"'')
-          (builtins.attrNames files));
+          (builtins.attrNames files))) + "\n";
 }

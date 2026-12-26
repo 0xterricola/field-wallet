@@ -304,7 +304,7 @@ LOGOS_TEST(private_routes_are_rechecked_before_the_barrier_and_the_submission)
     // Preparation reads accounts from LEZ Core, requires a synchronized
     // private state and an admitted deshielding recipient.
     const std::string prep = functionBody("std::string FieldWalletModule::preparePrivateSourceTransfer(");
-    LOGOS_ASSERT_TRUE(prep.find("loadOwnedAccounts(modules(), inventory_error, keycard_account_id_)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(prep.find("loadOwnedAccounts(walletRuntime(), inventory_error, keycard_account_id_)") != std::string::npos);
     LOGOS_ASSERT_TRUE(prep.find("return refuse(\"private_sync_stale\");") != std::string::npos);
     LOGOS_ASSERT_TRUE(prep.find("if (deshielding && !deshieldingRecipientAdmitted(proposed))") != std::string::npos);
     LOGOS_ASSERT_TRUE(prep.find("field::isTrustedApprovalCaller(caller)") != std::string::npos);

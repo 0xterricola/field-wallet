@@ -18,6 +18,26 @@
       # into the plugin's lib/notices/, carried into variants/<platform>/notices/
       # of the .lgx, and into share/doc/field-wallet-cli/ of the CLI.
       notices = import ../../scripts/release/release-notices.nix;
+      # Explicit loopback and testnet acceptance builds are separate outputs.
+      # The ordinary UI must never resolve its Core dependency to a test build.
+      devnetInputs = inputs // { field_wallet = inputs.field_wallet // {
+        packages = builtins.mapAttrs (system: p: p // {
+          default = p.devnet-all-routes-lib;
+          lib = p.devnet-all-routes-lib;
+          lib-portable = p.devnet-all-routes-lib;
+          lgx = p.devnet-all-routes-lgx-portable;
+          lgx-portable = p.devnet-all-routes-lgx-portable;
+        }) inputs.field_wallet.packages;
+      }; };
+      acceptanceInputs = inputs // { field_wallet = inputs.field_wallet // {
+        packages = builtins.mapAttrs (system: p: p // {
+          default = p.adapter-testnet-acceptance-lib;
+          lib = p.adapter-testnet-acceptance-lib;
+          lib-portable = p.adapter-testnet-acceptance-lib;
+          lgx = p.adapter-testnet-acceptance-lgx-portable;
+          lgx-portable = p.adapter-testnet-acceptance-lgx-portable;
+        }) inputs.field_wallet.packages;
+      }; };
       moduleArgs = {
         src = ./.;
         configFile = ./metadata.json;
@@ -27,6 +47,18 @@
       # Development outputs (ui-dev, nix run): the standalone host as pinned,
       # including the logos-qt-mcp QML inspector for intentional debugging.
       base = logos-module-builder.lib.mkLogosQmlModule moduleArgs;
+      devnetBase = logos-module-builder.lib.mkLogosQmlModule (moduleArgs // {
+        flakeInputs = devnetInputs;
+        postInstall = moduleArgs.postInstall + ''
+          printf '%s\n' FIELD_WALLET_LOCAL_DEVNET_BUILD_NOT_FOR_RELEASE > "$out/lib/field-devnet-ui-marker"
+        '';
+      });
+      acceptanceBase = logos-module-builder.lib.mkLogosQmlModule (moduleArgs // {
+        flakeInputs = acceptanceInputs;
+        postInstall = moduleArgs.postInstall + ''
+          printf '%s\n' FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_NOT_FOR_RELEASE > "$out/lib/field-acceptance-ui-marker"
+        '';
+      });
 
       # Release host: the same pinned logos-standalone-app source and inputs,
       # built with the inspector compiled out. Upstream's default package
@@ -97,6 +129,7 @@
         name = "field-wallet-cli";
         portableField = inputs.field_wallet.packages.${system}.lgx-portable;
         extra = "";
+        uiModule = base.packages.${system}.default;
       };
       # Loopback-only demo CLI: the same host and official LEZ Core, with the
       # devnet Field Core (devnet-lgx-portable). Never released or catalogued.
@@ -133,6 +166,7 @@
         assert lezRev == reviewedLezRev;
         cliWith system {
           inherit name portableField;
+          uiModule = devnetBase.packages.${system}.default;
           extra = "\n" + ''
           printf 'devnet\n' > $out/share/FIELD_WALLET_LOCAL_DEVNET
           cp ${pins} $out/share/FIELD_WALLET_DEVNET_PINS.json
@@ -141,16 +175,22 @@
       # Systems with a CLI package, and the .lgx variant each one installs.
       cliVariants = { aarch64-darwin = "darwin-arm64"; x86_64-linux = "linux-amd64"; };
       cliSystem = system: cliVariants ? ${system};
-      cliWith = system: { name, portableField, extra }:
+      cliWith = system: { name, portableField, extra, uiModule }:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           variant = cliVariants.${system};
           portableHost = standalone.inputs.logos-liblogos.packages.${system}.portable;
-          portableLez = inputs.field_wallet.inputs.lez_core.packages.${system}.lgx-portable;
         in pkgs.runCommand name { nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.python3 ]; } ''
           set -euo pipefail
-          line=$(grep -o -- '--modules-dir "[^"]*" "[^"]*"' ${baseRelease.apps.${system}.default.program})
-          ui=$(printf '%s' "$line" | cut -d'"' -f4)
+          # The UI variant is selected explicitly by the ordinary/devnet CLI.
+          ui=${pkgs.runCommand "field-wallet-ui-plugin-dir" {} ''
+            mkdir -p "$out"
+            cp -r ${uiModule}/lib/. "$out/"
+            if [ -f "$out/metadata.json" ]; then
+              chmod u+w "$out/metadata.json"
+            fi
+            cp ${./metadata.json} "$out/metadata.json"
+          ''}
           test -f "$ui/metadata.json"
           mkdir -p $out/bin $out/share/modules
           ${notices.installInto "$out/share/doc/field-wallet-cli"}
@@ -169,7 +209,7 @@
             cp "$x/manifest.json" "$out/share/modules/$name/"
             cp -r "$v"/. "$out/share/modules/$name/"
           }
-          install_portable ${portableLez} lez_core
+          # The direct adapter is the sole wallet implementation; no lez_core module installed here.
           install_portable ${portableField} field_wallet
           ln -s "$ui" $out/share/field_wallet_ui
           cat > $out/bin/field-wallet-cli <<EOF
@@ -188,7 +228,10 @@
     base // {
       packages = lib.mapAttrs
         (system: packages:
-          packages // lib.optionalAttrs (releaseFor system != null && nixpkgs.legacyPackages ? ${system}) {
+          packages // {
+            devnet-lgx-portable = devnetBase.packages.${system}.lgx-portable;
+            adapter-testnet-acceptance-lgx-portable = acceptanceBase.packages.${system}.lgx-portable;
+          } // lib.optionalAttrs (releaseFor system != null && nixpkgs.legacyPackages ? ${system}) {
             release = release system;
             release-launcher-test = launcherTest system;
             release-security-check = securityCheck system;

@@ -7,8 +7,8 @@
 //   connect -> (user approves the connection in Field) -> pick one of the
 //   authorized public accounts -> propose text/username -> attach the
 //   registered IDL -> (user reviews the exact, decoded bytes in Field) ->
-//   poll the status. On official LEZ Core 0.8.1 Field keeps the request
-//   review-only: it cannot be approved or published there.
+//   poll the status, and independently compare the public record returned
+//   for the exact proposal. Older runtimes may still be review-only.
 //
 // The app owns its message format: it encodes the Testimonial V2 instruction
 // itself (testimonial_encoding.hpp) and proposes it through the app-neutral
@@ -56,7 +56,8 @@ enum class Stage {
     AwaitingApproval,     // proposal queued; review and approve it in Field
     Publishing,           // Field is sending it
     Submitted,            // Field has a transaction hash; not yet included
-    Included,             // the sequencer reports it in a block
+    Included,             // included; exact root state not verified
+    Published,            // exact public V2 record independently read back
     Rejected,             // the user rejected it, or Field closed it unsent
     Unknown,              // outcome unknown: never proposed again from here
 };
@@ -71,6 +72,7 @@ inline const char* stageName(Stage stage)
     case Stage::Publishing: return "publishing";
     case Stage::Submitted: return "submitted";
     case Stage::Included: return "included";
+    case Stage::Published: return "published";
     case Stage::Rejected: return "rejected";
     case Stage::Unknown: return "unknown";
     }
@@ -197,6 +199,7 @@ public:
             return fail(e->code);
         }
         request_id_ = std::get<1>(queued).requestId;
+        expected_instruction_=*instruction;expected_zone_=zone_id;
         stage_ = Stage::AwaitingApproval;
         idl_status_ = "not_attached";
         attachIdl();
@@ -223,7 +226,17 @@ public:
         case TransactionStatus::Executing: stage_ = Stage::Publishing; break;
         case TransactionStatus::Submitted:
         case TransactionStatus::Succeeded: stage_ = Stage::Submitted; break;
-        case TransactionStatus::Included: stage_ = Stage::Included; break;
+        case TransactionStatus::Included: {
+            stage_=Stage::Included;
+            const auto& proof=std::get<1>(outcome).programReadback;
+            if(proof&&proof->programId==kProgramId&&proof->zoneId==kTestnetZoneId&&
+                isAuthorized(proof->accountId)&&proof->stateHex==proof->instructionHex&&
+                canonicalRecordHex(proof->stateHex)&&
+                (expected_instruction_.empty()||(expected_instruction_==proof->instructionHex&&expected_zone_==proof->zoneId&&selected_==proof->accountId))){
+                selected_=proof->accountId;stage_=Stage::Published;
+            }
+            break;
+        }
         case TransactionStatus::Rejected: stage_ = Stage::Rejected; break;
         case TransactionStatus::ExecutionFailed:
         case TransactionStatus::Indeterminate: stage_ = Stage::Unknown; break;
@@ -280,6 +293,8 @@ private:
     std::vector<std::string> accounts_;
     std::string selected_;
     std::string request_id_;
+    std::string expected_instruction_;
+    std::string expected_zone_;
     std::string idl_status_ = "none";
 };
 

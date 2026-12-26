@@ -208,6 +208,10 @@ inline std::string transactionStoreToJsonString(
             {"programZoneId", request.program_zone_id},
             {"programId", request.program_id},
             {"programInstructionHex", request.program_instruction_hex},
+            {"programApproval", request.program_approval
+                ? *generic_approval::canonicalTerms(*request.program_approval)
+                : nlohmann::json(nullptr)},
+            {"programApprovalDigest", request.program_approval_digest},
             {"status",
              transactionStatusName(
                  request.status)},
@@ -416,6 +420,15 @@ transactionStoreFromJsonString(
             request.program_zone_id = value["programZoneId"].get<std::string>();
             request.program_id = value["programId"].get<std::string>();
             request.program_instruction_hex = value["programInstructionHex"].get<std::string>();
+            if(value.contains("programApproval")||value.contains("programApprovalDigest")) {
+                if(!value.contains("programApproval")||!value.contains("programApprovalDigest")||
+                   !value["programApprovalDigest"].is_string()) return std::nullopt;
+                request.program_approval_digest=value["programApprovalDigest"].get<std::string>();
+                if(!value["programApproval"].is_null()) {
+                    request.program_approval=generic_approval::parseTerms(value["programApproval"]);
+                    if(!request.program_approval) return std::nullopt;
+                }
+            }
         }
         if (version >= 8) {
             if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||

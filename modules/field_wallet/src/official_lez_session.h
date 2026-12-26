@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#pragma once
+
+// Field-owned session over the official LEZ 0.4.1 C ABI.
+// It is not a signer service and does not expose its WalletHandle. The sole session owns both
+// the path lock and the process-wide claim, for the entire handle lifetime.
+#include "process_lock.h"
+#include "generic_approval_intent.h"
+#include "program_source_identity.h"
+#include <core_ffi.h>
+#include "official_compat/lez_core_ffi_marshalling.h"
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace field::official_lez {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((used)) static const char kFieldOwnedAdapterMarker[]="FIELD_WALLET_OFFICIAL_LEZ_ADAPTER_V1";
+#if defined(FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_BUILD)
+__attribute__((used)) static const char kFieldAdapterTestnetAcceptanceMarker[]="FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_NOT_FOR_RELEASE";
+#endif
+#endif
+template<class T>
+struct Result {
+    FfiOperationError error = FfiOperationError_InternalError;
+    T value{};
+    bool ok() const { return error == FfiOperationError_Success; }
+};
+
+struct AccountEntry {
+    FfiBytes32 id{};
+    bool is_public = false;
+};
+
+struct PublicAccountSnapshot {
+    FfiU128 nonce{};
+    struct ActorState {
+        FfiBytes32 program{};
+        std::vector<std::uint8_t> data;
+    };
+    std::vector<ActorState> actors;
+};
+
+enum class NativeRoute { Public, ShieldOwned, ShieldForeign, PrivateOwned, PrivateForeign, Deshield };
+
+struct TransferReply {
+    FfiOperationError error=FfiOperationError_InternalError;
+    std::string payload;
+    bool attempted=false; // true once the FFI operation has been entered
+    bool session_usable=false; // false means further signing is blocked
+};
+
+class Session final {
+public:
+    Session() = default;
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    Session(Session&&) = delete;
+    Session& operator=(Session&&) = delete;
+
+    ~Session() {
+        // Normal close must explicitly save and be coordinated with Field's
+        // durable attempt journal. This destructor is only resource cleanup.
+        std::lock_guard guard(mutex_);
+        releaseLocked();
+    }
+
+    FfiOperationError open(const std::filesystem::path& config,
+                           const std::filesystem::path& storage,
+                           const std::string& password) {
+        std::lock_guard guard(mutex_);
+        if (handle_ || claimed_) return FfiOperationError_InternalError;
+        if (!safeFiles(config, storage)) return FfiOperationError_InvalidArgument;
+        if (auto code=claimLocked(storage); code!=FfiOperationError_Success) return code;
+        // Recheck the files under the cooperating path lock.
+        if (!safeFiles(config,storage)) {
+            releaseLocked();
+            return FfiOperationError_InvalidArgument;
+        }
+        // Null sequencer means the official RPC-based wallet client. Field
+        // must independently bind the reviewed zone and approved endpoint.
+        WalletHandle* opened = nullptr;
+        const auto code = wallet_ffi_open(config.c_str(), storage.c_str(),
+                                          nullptr, password.c_str(), &opened);
+        if (code != FfiOperationError_Success || !opened) {
+            if (opened) wallet_ffi_destroy(opened);
+            releaseLocked();
+            return code == FfiOperationError_Success
+                ? FfiOperationError_InternalError : code;
+        }
+        handle_ = opened;
+        bindScopeLocked(config,storage);
+        poisoned_=false;
+        return FfiOperationError_Success;
+    }
+
+    // Only a newly reserved destination may create (or restore) a vault.
+    // Returning the generated recovery mnemonic to Field's existing protected
+    // onboarding flow is required; do not log, copy to another wallet or cache it.
+    Result<std::string> create(const std::filesystem::path& config,
+                               const std::filesystem::path& storage,
+                               const std::string& password,bool for_restore) {
+        std::lock_guard guard(mutex_);
+        if (handle_||claimed_) return {FfiOperationError_InternalError,{}};
+        if (!safeFiles(config,storage,true)) return {FfiOperationError_InvalidArgument,{}};
+        if (auto code=claimLocked(storage); code!=FfiOperationError_Success) return {code,{}};
+        if (!safeFiles(config,storage,true)) {
+            releaseLocked();
+            return {FfiOperationError_InvalidArgument,{}};
+        }
+        auto created=wallet_ffi_create_new(config.c_str(),storage.c_str(),password.c_str(),nullptr);
+        struct Free {char* p;~Free(){if(p)primitives_ffi_free_cstring(p);}} free{created.mnemonic};
+        if (!created.wallet||!created.mnemonic) {
+            if(created.wallet)wallet_ffi_destroy(created.wallet);
+            releaseLocked();
+            // No deletion or retry: an upstream failure may leave a partial vault.
+            return {FfiOperationError_StorageError,{}};
+        }
+        handle_=created.wallet;
+        bindScopeLocked(config,storage);
+        poisoned_=false;
+        restore_allowed_=for_restore;
+        std::string phrase(created.mnemonic);
+        return {FfiOperationError_Success,std::move(phrase)};
+    }
+
+    FfiOperationError restoreNewVault(const std::string& mnemonic,std::uint32_t depth) {
+        std::lock_guard guard(mutex_);
+        if(!handle_||!restore_allowed_||poisoned_||mnemonic.empty()||depth==0)
+            return FfiOperationError_InvalidArgument;
+        // Single use. A failed restore is not a reusable signing session.
+        restore_allowed_=false;
+        auto code=wallet_ffi_restore_data(handle_,mnemonic.c_str(),depth);
+        if(code!=FfiOperationError_Success)poisoned_=true;
+        return code;
+    }
+
+    bool isOpen() {
+        std::lock_guard guard(mutex_);
+        return handle_ && claimed_ && wallet_lock_.held();
+    }
+
+    FfiOperationError save() {
+        std::lock_guard guard(mutex_);
+        return handle_ ? wallet_ffi_save(handle_) : FfiOperationError_WalletNotInitialized;
+    }
+
+    // Field must check that no attempt or sync is unresolved before allowing
+    // close. A failed save retains the claim and handle, not a silent unlock.
+    FfiOperationError close() {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return FfiOperationError_WalletNotInitialized;
+        const auto code = wallet_ffi_save(handle_);
+        if (code != FfiOperationError_Success) return code;
+        releaseLocked();
+        return FfiOperationError_Success;
+    }
+
+    Result<std::vector<AccountEntry>> listAccounts() {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiAccountList list{};
+        const auto code = wallet_ffi_list_accounts(handle_, &list);
+        if (code != FfiOperationError_Success) return {code, {}};
+        struct Free { FfiAccountList* ptr; ~Free(){ wallet_ffi_free_account_list(ptr); } } free{&list};
+        if (list.count && !list.entries) return {FfiOperationError_InternalError, {}};
+        std::vector<AccountEntry> entries;
+        entries.reserve(list.count);
+        for (std::uintptr_t i = 0; i < list.count; ++i) {
+            entries.push_back({list.entries[i].account_id, list.entries[i].is_public});
+        }
+        return {code, std::move(entries)};
+    }
+
+    Result<FfiBytes32> createAccount(bool is_public) {
+        std::lock_guard guard(mutex_);
+        if (!handle_||poisoned_||restore_allowed_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiBytes32 id{};
+        auto code = is_public ? wallet_ffi_create_account_public(handle_, &id)
+                              : wallet_ffi_create_account_private(handle_, &id);
+        return {code, id};
+    }
+
+    Result<FfiU128> balance(const FfiBytes32& id, bool is_public) {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiU128 value{};
+        const auto code = wallet_ffi_get_balance(handle_, &id, is_public, &value.data);
+        return {code, value};
+    }
+
+    Result<PublicAccountSnapshot> account(const FfiBytes32& id, bool is_public) {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiAccount account{};
+        const auto code = is_public ? wallet_ffi_get_account_public(handle_, &id, &account)
+                                    : wallet_ffi_get_account_private(handle_, &id, &account);
+        if (code != FfiOperationError_Success) return {code, {}};
+        struct Free { FfiAccount* ptr; ~Free(){ wallet_ffi_free_account_data(ptr); } } free{&account};
+        if (account.actor_states_len && !account.actor_states)
+            return {FfiOperationError_InternalError, {}};
+        PublicAccountSnapshot result;
+        result.nonce = account.nonce;
+        result.actors.reserve(account.actor_states_len);
+        for (std::uintptr_t i=0;i<account.actor_states_len;++i) {
+            const auto& a=account.actor_states[i];
+            if (a.data_len && !a.data) return {FfiOperationError_InternalError, {}};
+            PublicAccountSnapshot::ActorState actor{a.program, {}};
+            if (a.data_len) actor.data.assign(a.data, a.data+a.data_len);
+            result.actors.push_back(std::move(actor));
+        }
+        return {code,std::move(result)};
+    }
+
+    Result<FfiFeeState> feeState() {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiFeeState value{};
+        return {wallet_ffi_get_fee_state(handle_,&value),value};
+    }
+
+    Result<std::uint64_t> height(bool synced) {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, 0};
+        std::uint64_t value=0;
+        auto code = synced ? wallet_ffi_get_last_synced_block(handle_, &value)
+                           : wallet_ffi_get_current_block_height(handle_, &value);
+        return {code,value};
+    }
+
+    FfiOperationError syncTo(std::uint64_t height) {
+        std::lock_guard guard(mutex_);
+        return handle_ ? wallet_ffi_sync_to_block(handle_,height)
+                       : FfiOperationError_WalletNotInitialized;
+    }
+
+    Result<FfiSigningKeyState> initialPublicKey(const FfiBytes32& id) {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        FfiSigningKeyState value{};
+        const auto code=wallet_ffi_get_public_account_initial_key(handle_,&id,&value);
+        return {code,value};
+    }
+
+    Result<std::string> sequencer() {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
+        char* address=wallet_ffi_get_sequencer_addr(handle_);
+        if (!address) return {FfiOperationError_ConfigError,{}};
+        struct Free { char* p; ~Free(){primitives_ffi_free_cstring(p);} } free{address};
+        return {FfiOperationError_Success,std::string(address)};
+    }
+
+    Result<bool> poll(const FfiBytes32& hash) {
+        std::lock_guard guard(mutex_);
+        if (!handle_) return {FfiOperationError_WalletNotInitialized,false};
+        bool included=false;
+        const auto code=wallet_ffi_poll_transaction_status(handle_,hash,&included);
+        return {code,included};
+    }
+
+    // Internal transport primitive. Future Field integration must obtain
+    // EligibleExecution and durable attempt authorization before dry_run=false.
+    // Public review is deliberately excluded: pinned public dry_run signs.
+    TransferReply native(NativeRoute route,const std::string& from_hex,
+                         const std::string& destination,const std::string& amount_hex,
+                         const std::string& fee_json,bool dry_run) {
+        std::lock_guard guard(mutex_);
+        using namespace marshalling;
+        auto failed = [&](FfiOperationError e,std::string why,bool attempted=false) {
+            return TransferReply{e,transferResultToJson(nullptr,why),attempted,handle_&&!poisoned_};
+        };
+        if (!handle_||poisoned_||restore_allowed_) return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
+        if (dry_run && route==NativeRoute::Public)
+            return failed(FfiOperationError_NotSupported,"public_signing_dry_run_forbidden");
+        FfiBytes32 from{},to{};
+        std::uint8_t amount[16]{};
+        if (!hexToBytes32(from_hex,&from)||!hexToU128(amount_hex,&amount))
+            return failed(FfiOperationError_InvalidArgument,"invalid native transfer arguments");
+        const bool foreign=route==NativeRoute::ShieldForeign||route==NativeRoute::PrivateForeign;
+        FfiPrivateAccountKeys keys{};
+        struct Keys {FfiPrivateAccountKeys* p;bool active=false;~Keys(){if(active)primitives_ffi_free_private_account_keys(p);}} key_guard{&keys};
+        if (foreign) {
+            if (!jsonToFfiPrivateAccountKeys(destination,&keys))
+                return failed(FfiOperationError_InvalidArgument,"invalid foreign recipient keys");
+            key_guard.active=true;
+        } else if (!hexToBytes32(destination,&to)) {
+            return failed(FfiOperationError_InvalidArgument,"invalid recipient");
+        }
+        FfiFeeParams params{};bool allow_revert=false;std::string parse_error;
+        if (!fee_json.empty() && !jsonToFeeParams(fee_json,&params,&allow_revert,&parse_error))
+            return failed(FfiOperationError_InvalidArgument,parse_error);
+        if (allow_revert||params.tip!=0)
+            return failed(FfiOperationError_InvalidArgument,"unapproved revert or tip");
+        const bool shielding=route==NativeRoute::ShieldOwned||route==NativeRoute::ShieldForeign;
+        if (params.has_refund_to)
+            return failed(FfiOperationError_InvalidArgument,"unapproved refund destination");
+        if (route==NativeRoute::Public) {
+            if(params.has_payer)return failed(FfiOperationError_InvalidArgument,"unexpected public fee payer override");
+            // Native public transfer is unmetered. Field's approved maximum
+            // deliberately has no gas field; make its implicit zero explicit.
+            if(params.has_gas_limit&&params.gas_limit!=0)
+                return failed(FfiOperationError_InvalidArgument,"native public gas must be zero");
+            params.has_gas_limit=true;
+            params.gas_limit=0;
+        } else {
+            // Preserve Field's source-pays policy across all privacy routes, including foreign shield.
+            if(!params.has_payer||params.payer_is_public!=shielding||
+                std::memcmp(params.payer.data,from.data,32)!=0)
+                return failed(FfiOperationError_InvalidArgument,"fee payer must equal reviewed sender and route");
+            if(!shielding&&(params.has_gas_limit||params.has_max_fee))
+                return failed(FfiOperationError_InvalidArgument,"private reserve cannot be a public fee cap");
+        }
+        // Public-funded submission must carry the reviewed explicit cap and gas.
+        if (!dry_run && (route==NativeRoute::Public||route==NativeRoute::ShieldOwned||route==NativeRoute::ShieldForeign)
+            && (!params.has_gas_limit||!params.has_max_fee))
+            return failed(FfiOperationError_InvalidArgument,"approved public fee terms required");
+        struct Reset {
+            Session* session; bool done=false;
+            bool restore(){if(done)return !session->poisoned_;done=true;return session->resetOptionsLocked();}
+            ~Reset(){if(!done)restore();}
+        } reset{this};
+        const auto set_fee=wallet_ffi_set_fee_params(handle_,fee_json.empty()?nullptr:&params);
+        const auto set_revert=wallet_ffi_set_allow_revert(handle_,false);
+        const auto set_dry=wallet_ffi_set_dry_run(handle_,dry_run);
+        for (auto code:{set_fee,set_revert,set_dry}) {
+            if (code!=FfiOperationError_Success) {
+                reset.restore();
+                return failed(code,"native wallet option setup failed");
+            }
+        }
+        FfiTransferResult result{};
+        struct FreeResult {FfiTransferResult* p;~FreeResult(){wallet_ffi_free_transfer_result(p);}} free{&result};
+        FfiOperationError e=FfiOperationError_InternalError;
+        switch(route) {
+            case NativeRoute::Public: e=wallet_ffi_transfer_public(handle_,&from,&to,&amount,&result);break;
+            case NativeRoute::ShieldOwned: e=wallet_ffi_transfer_shielded_owned(handle_,&from,&to,&amount,nullptr,&result);break;
+            case NativeRoute::ShieldForeign: e=wallet_ffi_transfer_shielded(handle_,&from,&keys,&amount,nullptr,&result);break;
+            case NativeRoute::PrivateOwned: e=wallet_ffi_transfer_private_owned(handle_,&from,&to,&amount,&result);break;
+            case NativeRoute::PrivateForeign: e=wallet_ffi_transfer_private(handle_,&from,&keys,&amount,&result);break;
+            case NativeRoute::Deshield: e=wallet_ffi_transfer_deshielded(handle_,&from,&to,&amount,&result);break;
+        }
+        // Preserve FFI result/transaction evidence even if option cleanup fails.
+        const auto reply=e==FfiOperationError_Success ? transferResultToJson(&result,{})
+                   : transferResultToJson(nullptr,"native transfer: wallet FFI error "+std::to_string(e));
+        reset.restore();
+        return {e,reply,true,!poisoned_};
+    }
+
+    // Internal, constrained generic submit. The fresh quote and authorization
+    // facts come only from Field's trusted review path. No app can invoke this.
+    // begin_attempt must durably consume the exact approval/journal request.
+    TransferReply submitGeneric(const generic_approval::Review& review,
+                                 const std::string& approved_digest,
+                                 const generic_approval::FreshQuote& fresh,
+                                 bool approval_consumed, bool pending,
+                                 const std::function<bool()>& begin_attempt) {
+        std::lock_guard guard(mutex_);
+        using namespace marshalling;
+        using field::detail::u128;
+        auto fail=[&](FfiOperationError code,std::string why) {
+            return TransferReply{code,genericTransactionResultToJson(nullptr,why),false,handle_&&!poisoned_};
+        };
+        if (!handle_||poisoned_||restore_allowed_)return fail(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
+        if (auto why=generic_approval::refusal(review,approved_digest,fresh,approval_consumed,pending))
+            return fail(FfiOperationError_InvalidArgument,why);
+        const auto& id=review.identity;
+        if(scope_hash_!=id.wallet_scope_hash||zone_!=id.zone)
+            return fail(FfiOperationError_InvalidArgument,"generic_wallet_or_zone_changed");
+        FfiBytes32 sender{},program{};
+        if(!hexToBytes32(id.signer,&sender)||!hexToBytes32(id.program,&program))
+            return fail(FfiOperationError_InvalidAccountId,"generic_account_or_program_invalid");
+        FfiBytes32 loader{};std::memset(loader.data,0xfe,32);
+        FfiBytes32 upgrader{};std::memset(upgrader.data,0xfd,32);
+        if (!std::memcmp(&program,&loader,32)||!std::memcmp(&program,&upgrader,32))
+            return fail(FfiOperationError_NotSupported,"generic_system_program_forbidden");
+        FfiAccountList list{};
+        const auto list_code=wallet_ffi_list_accounts(handle_,&list);
+        if(list_code!=FfiOperationError_Success)return fail(list_code,"generic_inventory_unavailable");
+        bool owned=false;
+        for(std::uintptr_t i=0;list.entries&&i<list.count;++i)
+            owned|=list.entries[i].is_public&&!std::memcmp(&list.entries[i].account_id,&sender,32);
+        wallet_ffi_free_account_list(&list);
+        if(!owned)return fail(FfiOperationError_KeyNotFound,"generic_signer_not_owned");
+        FfiSigningKeyState key{};
+        if(wallet_ffi_get_public_account_initial_key(handle_,&sender,&key)!=FfiOperationError_Success||key.key_type!=FfiKeyType_Schnorr)
+            return fail(FfiOperationError_NotSupported,"generic_signer_key_type");
+        FfiFeeState before{};
+        if(wallet_ffi_get_fee_state(handle_,&before)!=FfiOperationError_Success||before.height!=fresh.height)
+            return fail(FfiOperationError_NetworkError,"generic_quote_head_changed");
+        FfiAccount owner_state{};
+        auto code=wallet_ffi_get_account_public(handle_,&sender,&owner_state);
+        if(code!=FfiOperationError_Success)return fail(code,"generic_signer_state_unavailable");
+        bool nonce_matches=u128LeToDecimal(owner_state.nonce.data)==id.nonce;
+        std::string root_hash=field::sha256Hex(std::string_view{});
+        bool root_seen=false,root_ok=true;
+        for(std::uintptr_t i=0;owner_state.actor_states&&i<owner_state.actor_states_len;++i){
+            const auto& a=owner_state.actor_states[i];if(std::memcmp(&a.program,&program,32))continue;
+            if(root_seen||a.data_len>128*1024||(a.data_len&&!a.data)){root_ok=false;break;}
+            root_seen=true;
+            if(a.data_len)root_hash=field::sha256Hex(std::string_view(reinterpret_cast<const char*>(a.data),a.data_len));
+        }
+        wallet_ffi_free_account_data(&owner_state);
+        if(!nonce_matches||!root_ok||root_hash!=id.root_state_hash)
+            return fail(FfiOperationError_InvalidArgument,"generic_actor_state_changed");
+        FfiAccount header_state{};
+        code=wallet_ffi_get_account_public(handle_,&program,&header_state);
+        if(code!=FfiOperationError_Success)return fail(code,"generic_header_unavailable");
+        bool header_ok=false,header_seen=false,duplicate=false;
+        for(std::uintptr_t i=0;header_state.actor_states&&i<header_state.actor_states_len;++i){
+            const auto& a=header_state.actor_states[i];if(std::memcmp(&a.program,&loader,32))continue;
+            if(header_seen){duplicate=true;break;}header_seen=true;
+            if(a.data&&a.data_len==66){
+                auto h=field::decodeProgramLoaderHeader(bytesToHex(a.data,a.data_len));
+                header_ok=h&&h->immutable&&h->image_id==id.image;
+            }
+        }
+        wallet_ffi_free_account_data(&header_state);
+        if(!header_ok||duplicate)return fail(FfiOperationError_InvalidBytecode,"generic_image_or_immutability_changed");
+        FfiU128 balance{};
+        code=wallet_ffi_get_balance(handle_,&sender,true,&balance.data);
+        if(code!=FfiOperationError_Success)return fail(code,"generic_balance_unavailable");
+        auto cap=field::detail::parseU128Decimal(review.approved_maximum);
+        auto amount=field::detail::parseU128Decimal(u128LeToDecimal(balance.data));
+        if(!cap||!amount||*amount<*cap||u128LeToDecimal(balance.data)!=fresh.balance)
+            return fail(FfiOperationError_InsufficientFunds,"generic_balance_changed");
+        FfiFeeState after{};
+        if(wallet_ffi_get_fee_state(handle_,&after)!=FfiOperationError_Success||
+           after.height!=before.height||after.base_fee_exec!=before.base_fee_exec||
+           after.base_fee_stor!=before.base_fee_stor||
+           review.gas_limit>after.max_gas_exec||review.wire_bytes>after.max_gas_stor)
+            return fail(FfiOperationError_NetworkError,"generic_quote_head_changed");
+        const u128 exec=u128(review.gas_limit)*after.base_fee_exec;
+        const u128 stor=u128(review.wire_bytes)*after.base_fee_stor;
+        if(exec>~u128(0)-stor||exec+stor>*cap||
+           *field::detail::parseU128Decimal(fresh.reserve_at_head)!=exec+stor)
+            return fail(FfiOperationError_InvalidArgument,"generic_fee_reserve_changed");
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve(id.instruction_hex.size()/2);
+        for(std::size_t i=0;i<id.instruction_hex.size();i+=2) {
+            const auto digit=[](char c)->unsigned{return c<='9'?c-'0':c-'a'+10;};
+            bytes.push_back(static_cast<std::uint8_t>(digit(id.instruction_hex[i])*16+digit(id.instruction_hex[i+1])));
+        }
+        FfiAccountMention mention{};
+        code=wallet_ffi_resolve_public_account(sender,true,&mention.identity);
+        if(code!=FfiOperationError_Success)return fail(code,"generic_signer_identity_unavailable");
+        struct FreeIdentity{FfiAccountIdentity* p;~FreeIdentity(){wallet_ffi_free_account_identity(p);}} free_identity{&mention.identity};
+        mention.program_account_id=program;
+        mention.authorizes=true; // The ONLY authorized actor; native fee payer authority is not a mention.
+        FfiFeeParams params{};
+        params.has_gas_limit=true;params.gas_limit=review.gas_limit;
+        params.has_max_fee=true;for(unsigned i=0;i<16;++i)params.max_fee.data[i]=static_cast<std::uint8_t>(*cap>>(8*i));
+        struct Reset {
+            Session* session; bool done=false;
+            void restore(){if(!done){done=true;session->resetOptionsLocked();}}
+            ~Reset(){restore();}
+        } reset{this};
+        auto a=wallet_ffi_set_fee_params(handle_,&params);
+        auto b=wallet_ffi_set_allow_revert(handle_,false);
+        auto c=wallet_ffi_set_dry_run(handle_,false);
+        if(a||b||c){reset.restore();return fail(FfiOperationError_InternalError,"generic_fee_option_failed");}
+        if(!begin_attempt||!begin_attempt()){reset.restore();return fail(FfiOperationError_StorageError,"generic_attempt_not_durable");}
+        FfiTransactionResult result{};
+        struct FreeResult{FfiTransactionResult* p;~FreeResult(){wallet_ffi_free_transaction_result(p);}} free_result{&result};
+        // Explicit fee and gas, no signing dry run, one FFI invocation.
+        code=wallet_ffi_send_generic_public_transaction(handle_,&mention,1,0,bytes.data(),bytes.size(),&sender,&result);
+        // Never expose secrets. Preserve a returned hash even on an incomplete response.
+        std::string payload;
+        if(result.secrets_size||result.is_dry_run||code!=FfiOperationError_Success){
+            nlohmann::json partial={{"success",false},{"error","generic_result_unverified"},
+                {"tx_hash",result.tx_hash?result.tx_hash:""},{"is_dry_run",result.is_dry_run}};
+            payload=partial.dump();
+        } else payload=genericTransactionResultToJson(&result,{});
+        reset.restore();
+        return {code,payload,true,!poisoned_};
+    }
+
+private:
+    void bindScopeLocked(const std::filesystem::path& config,const std::filesystem::path& storage){
+        scope_hash_=field::sha256Hex(storage.string());zone_.clear();
+        std::error_code ec;auto size=std::filesystem::file_size(config,ec);
+        if(ec||size>65536)return;
+        std::ifstream f(config);
+        auto j=nlohmann::json::parse(f,nullptr,false);
+        if(j.is_object()&&j.contains("zone_id")&&j["zone_id"].is_string()){
+            const auto zone=j["zone_id"].get<std::string>();
+            if(field::isProgramCallId(zone))zone_=zone;
+        }
+    }
+    bool resetOptionsLocked() {
+        const auto d=wallet_ffi_set_dry_run(handle_,false);
+        const auto r=wallet_ffi_set_allow_revert(handle_,false);
+        const auto f=wallet_ffi_set_fee_params(handle_,nullptr);
+        const bool ok=d==FfiOperationError_Success&&r==FfiOperationError_Success&&f==FfiOperationError_Success;
+        if (!ok) poisoned_=true;
+        return ok;
+    }
+    // The adapter currently accepts an existing owner-only, canonical folder
+    // containing normal wallet files. Migration and new-wallet creation are
+    // intentionally separate lifecycle work, not silent fallbacks.
+    static bool safeFiles(const std::filesystem::path& config,
+                          const std::filesystem::path& storage, bool creating=false) {
+        namespace fs=std::filesystem;
+        if (!config.is_absolute() || !storage.is_absolute()
+            || config.parent_path()!=storage.parent_path()
+            || config==storage) return false;
+        std::error_code ec;
+        auto base=fs::canonical(storage.parent_path(),ec);
+        if (ec || base!=storage.parent_path()) return false;
+        struct stat st{};
+        if (::lstat(base.c_str(),&st) || !S_ISDIR(st.st_mode)
+            || st.st_uid!=::geteuid() || (st.st_mode & 0077)) return false;
+        for (const auto& p:{config,storage}) {
+            if (creating&&p==storage) {
+                if (::lstat(p.c_str(),&st)==0||errno!=ENOENT) return false;
+                continue;
+            }
+            if (::lstat(p.c_str(),&st) || !S_ISREG(st.st_mode)
+                || st.st_uid!=::geteuid() || (st.st_mode & 0077)
+                || st.st_nlink!=1) return false;
+        }
+        return true;
+    }
+
+    FfiOperationError claimLocked(const std::filesystem::path& storage) {
+        bool expected=false;
+        if (!process_owner_.compare_exchange_strong(expected,true))
+            return FfiOperationError_InternalError;
+        claimed_=true;
+        if (!wallet_lock_.acquire(storage.parent_path()/field::kWalletLockFile)) {
+            releaseLocked();
+            return FfiOperationError_StorageError;
+        }
+        return FfiOperationError_Success;
+    }
+
+    void releaseLocked() {
+        if (handle_) {
+            wallet_ffi_destroy(handle_);
+            handle_=nullptr;
+        }
+        restore_allowed_=false;
+        poisoned_=false;
+        scope_hash_.clear();zone_.clear();
+        wallet_lock_.release();
+        if (claimed_) { claimed_=false; process_owner_.store(false); }
+    }
+
+    inline static std::atomic<bool> process_owner_{false};
+    std::mutex mutex_;
+    field::ExclusiveLock wallet_lock_;
+    WalletHandle* handle_=nullptr;
+    bool claimed_=false;
+    bool poisoned_=false;
+    bool restore_allowed_=false;
+    std::string scope_hash_,zone_;
+};
+} // namespace field::official_lez

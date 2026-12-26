@@ -188,5 +188,62 @@ devnet_pkg "$T/ui.lgx" field_wallet_ui field_wallet_ui_plugin.dylib lez-local-de
 expect nonzero "devnet marker in any Field package fails" -- env OTOOL="$T/bin/otool-clean" \
   bash "$CHECK" field_wallet_ui "$T/ui.lgx" field_wallet_ui_plugin.dylib darwin-arm64 "$T/work"
 
+# Acceptance/fixture markers are also rejected, including non-binary files.
+for marker in FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_NOT_FOR_RELEASE FIELD_TESTIMONIAL_LOCAL_FIXTURE_NOT_FOR_RELEASE; do
+  devnet_pkg "$T/renamed.lgx" field_wallet_custom marker.txt "$marker"
+  expect nonzero "nonrelease marker in companion file fails ($marker)" -- env OTOOL="$T/bin/otool-clean" \
+    bash "$CHECK" field_wallet_custom "$T/renamed.lgx" field_wallet_custom_plugin.dylib darwin-arm64 "$T/work"
+done
+
+# Adapter payload needs a manifest-covered executable; a regular file without
+# execute permission must fail. This synthetic archive uses the stub inspector.
+rm -rf "$T"/src-field_wallet-*
+make_pkg field_wallet "$T/field_wallet.lgx" notices
+d="$(find "$T" -maxdepth 1 -type d -name 'src-field_wallet-*' -print -quit)"
+printf '%s\n' FIELD_WALLET_OFFICIAL_LEZ_ADAPTER_V1 >> "$d/variants/darwin-arm64/field_wallet_plugin.dylib"
+tar -czf "$T/field_wallet.lgx" -C "$d" .
+expect nonzero "adapter without packaged quote executable fails" -- env OTOOL="$T/bin/otool-clean" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.dylib darwin-arm64 "$T/work"
+printf 'binary' > "$d/variants/darwin-arm64/field-unsigned-quote"
+chmod 0755 "$d/variants/darwin-arm64/field-unsigned-quote"
+tar -czf "$T/field_wallet.lgx" -C "$d" .
+expect nonzero "adapter without packaged receipt executable fails" -- env OTOOL="$T/bin/otool-clean" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.dylib darwin-arm64 "$T/work"
+printf 'binary' > "$d/variants/darwin-arm64/field-read-receipt"
+chmod 0755 "$d/variants/darwin-arm64/field-read-receipt"
+tar -czf "$T/field_wallet.lgx" -C "$d" .
+expect 0 "adapter with packaged quote executable passes synthetic portability checks" -- env OTOOL="$T/bin/otool-clean" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.dylib darwin-arm64 "$T/work"
+
+# ELF portability must check the actual interpreter as well as NEEDED and
+# RPATH, and a versioned .so companion cannot hide a store path.
+mv "$d/variants/darwin-arm64" "$d/variants/linux-amd64"
+mv "$d/variants/linux-amd64/field_wallet_plugin.dylib" "$d/variants/linux-amd64/field_wallet_plugin.so"
+printf 'binary' > "$d/variants/linux-amd64/libexample.so.3"
+cat > "$T/bin/readelf-clean" <<'SH'
+#!/bin/sh
+if [ "$2" = -l ] && [ "$(basename "$3")" = field-unsigned-quote ]; then
+  echo '[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]'
+else echo 'NEEDED libc.so.6'; fi
+SH
+cat > "$T/bin/readelf-store" <<'SH'
+#!/bin/sh
+if [ "$(basename "$3")" = libexample.so.3 ]; then echo 'RPATH /nix/store/unsafe/lib'; else echo 'NEEDED libc.so.6'; fi
+SH
+cat > "$T/bin/readelf-badinterp" <<'SH'
+#!/bin/sh
+if [ "$2" = -l ] && [ "$(basename "$3")" = field-unsigned-quote ]; then
+  echo '[Requesting program interpreter: /tmp/loader.so]'
+else echo 'NEEDED libc.so.6'; fi
+SH
+chmod +x "$T/bin/readelf-"*
+tar -czf "$T/field_wallet.lgx" -C "$d" .
+expect 0 "Linux adapter passes clean ELF inspector" -- env READELF="$T/bin/readelf-clean" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.so linux-amd64 "$T/work"
+expect nonzero "Linux versioned .so with store reference fails" -- env READELF="$T/bin/readelf-store" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.so linux-amd64 "$T/work"
+expect nonzero "Linux helper with arbitrary interpreter fails" -- env READELF="$T/bin/readelf-badinterp" \
+  bash "$CHECK" field_wallet "$T/field_wallet.lgx" field_wallet_plugin.so linux-amd64 "$T/work"
+
 [ "$FAILS" = 0 ] && echo "check-lgx tests: PASS" || echo "check-lgx tests: FAILED"
 exit "$FAILS"

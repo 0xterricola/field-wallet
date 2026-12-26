@@ -11,8 +11,8 @@
 // refusal, "error". The app asks Field for a connection, lists the public
 // accounts Field authorized, proposes text and username as the exact V2
 // instruction, and attaches the program's registered IDL so Field can decode
-// it. The user reviews it in Field; on official LEZ Core 0.8.1 it stays
-// review-only. The app never signs, never sees a fee and never resends.
+// it. The user reviews it in Field; incompatible runtimes refuse execution.
+// The app never signs, never sees a fee and never resends.
 class Testimonial : public LogosModuleContext {
 public:
     Testimonial();

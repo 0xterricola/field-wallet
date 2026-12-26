@@ -28,14 +28,14 @@ endif()
 option(FIELD_WALLET_LOCAL_DEVNET
        "Local demo build: submit only to an observed loopback devnet" OFF)
 
-# Ordinary-package experimental public testnet submission.
+# Ordinary user package: normal wallet operation on the official testnet.
 set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT ON)
 if(FIELD_WALLET_TESTNET_SUBMISSION OR FIELD_WALLET_LOCAL_DEVNET)
     set(FIELD_WALLET_TESTNET_RELEASE_DEFAULT OFF)
 endif()
 
 option(FIELD_WALLET_TESTNET_RELEASE
-       "Enable guarded public testnet submission in ordinary packages"
+       "Enable normal public testnet submission in ordinary packages"
        ${FIELD_WALLET_TESTNET_RELEASE_DEFAULT})
 
 if(FIELD_WALLET_TESTNET_RELEASE AND FIELD_WALLET_TESTNET_SUBMISSION)
@@ -72,9 +72,66 @@ if(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
     add_compile_definitions(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES=1)
 endif()
 
+# Internal fixtures remain separate from the ordinary package. Building an
+# ordinary release candidate is necessary to test the exact user product;
+# distribution and signing are separate release decisions.
+option(FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE "Isolated official testnet acceptance of the packaged adapter" OFF)
+if(FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE)
+    add_compile_definitions(FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_BUILD=1)
+    if(NOT FIELD_WALLET_TESTNET_SUBMISSION OR FIELD_WALLET_LOCAL_DEVNET OR FIELD_WALLET_TESTNET_RELEASE)
+        message(FATAL_ERROR "Adapter testnet acceptance requires only the existing guarded testnet submission build")
+    endif()
+elseif(NOT FIELD_WALLET_TESTNET_RELEASE AND (NOT FIELD_WALLET_LOCAL_DEVNET OR NOT FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES))
+    message(FATAL_ERROR "Select the ordinary user package or an explicit internal fixture")
+endif()
+
+option(FIELD_GENERIC_PACKAGED_QUOTE "Use the quote helper covered by the Field package manifest" OFF)
+if(FIELD_GENERIC_PACKAGED_QUOTE)
+    add_compile_definitions(FIELD_GENERIC_PACKAGED_QUOTE=1)
+endif()
+if((FIELD_WALLET_TESTNET_RELEASE OR FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE) AND NOT FIELD_GENERIC_PACKAGED_QUOTE)
+    message(FATAL_ERROR "User and acceptance packages require the manifest-covered source-built quote executable")
+endif()
+
+# Disposable-only quote helper paths supplied by the scratch build input.
+# These are not environment variables at runtime and never app-configurable.
+if(DEFINED FIELD_GENERIC_QUOTE_HELPER OR DEFINED FIELD_GENERIC_R0VM)
+    if(NOT DEFINED FIELD_GENERIC_QUOTE_HELPER OR NOT DEFINED FIELD_GENERIC_R0VM OR
+       NOT FIELD_WALLET_LOCAL_DEVNET OR NOT FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES OR
+       FIELD_GENERIC_PACKAGED_QUOTE)
+        message(FATAL_ERROR "Alternate quote helper is permitted only in explicitly unpackaged loopback all-routes fixtures")
+    endif()
+    if(NOT IS_ABSOLUTE "${FIELD_GENERIC_QUOTE_HELPER}" OR (NOT "${FIELD_GENERIC_R0VM}" STREQUAL "" AND NOT IS_ABSOLUTE "${FIELD_GENERIC_R0VM}"))
+        message(FATAL_ERROR "Generic quote requires explicit trusted build-time paths")
+    endif()
+    add_compile_definitions(FIELD_GENERIC_QUOTE_HELPER_PATH="${FIELD_GENERIC_QUOTE_HELPER}"
+                            FIELD_GENERIC_R0VM_PATH="${FIELD_GENERIC_R0VM}")
+endif()
+
+# Explicit synthesized registry addresses only for the disposable build.
+if(DEFINED FIELD_GENERIC_LOCAL_REGISTRY OR DEFINED FIELD_GENERIC_LOCAL_ZONE)
+    if(NOT DEFINED FIELD_GENERIC_LOCAL_REGISTRY OR NOT DEFINED FIELD_GENERIC_LOCAL_ZONE OR
+       NOT FIELD_WALLET_LOCAL_DEVNET OR NOT FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES)
+        message(FATAL_ERROR "Alternate registry and zone are permitted only in explicit loopback all-routes fixtures")
+    endif()
+    foreach(pin FIELD_GENERIC_LOCAL_REGISTRY FIELD_GENERIC_LOCAL_ZONE)
+        string(LENGTH "${${pin}}" pin_size)
+        if(NOT pin_size EQUAL 64 OR NOT "${${pin}}" MATCHES "^[0-9a-f]+$")
+            message(FATAL_ERROR "Fixture registry and zone must be canonical lowercase 32-byte hex")
+        endif()
+    endforeach()
+    add_compile_definitions(FIELD_GENERIC_LOCAL_REGISTRY="${FIELD_GENERIC_LOCAL_REGISTRY}"
+                            FIELD_GENERIC_LOCAL_ZONE="${FIELD_GENERIC_LOCAL_ZONE}")
+endif()
+
 logos_module(
     NAME field_wallet
     SOURCES
+        src/official_lez_session.h
+        src/official_lez_backend.h
+        src/field_owned_wallet_scope.h
+        src/official_compat/lez_core_ffi_marshalling.cpp
+        src/official_compat/lez_core_ffi_marshalling.h
         src/field_wallet_module.h
         src/field_wallet_module.cpp
         src/provider_identity.h
@@ -96,4 +153,5 @@ logos_module(
         src/transaction_state.h
         src/local_devnet.h
         src/wallet_discovery.h
+    EXTERNAL_LIBS core_ffi
 )

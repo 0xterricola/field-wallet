@@ -79,22 +79,30 @@ These need upstream changes, and Field keeps each one closed and says why
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
 - receiving another wallet's private payment, and exporting your own receive keys (LEZ module
   PR #101);
-- Testimonial publication and token transfers (actor authorization `c4a403de`);
+- token transfers (actor authorization `c4a403de` still needed for the standalone official module);
+- Testimonial V2 publication through the standalone official Core 0.8.1 interface. The temporary
+  Field-owned adapter over unchanged official LEZ 0.4.1 has passed live publication;
+  ordinary user-package acceptance is pending ([design and remaining work](docs/FIELD_LEZ_ADAPTER_DESIGN.md));
 - a first credit to an external public account that is not yet on chain (initial-key send);
-- execution receipts, remote history, used gas, and adaptive or resumable restore.
+- discovery of full remote transaction history and adaptive or resumable restore. Known local transactions support read-only sequencer execution receipts through the Field adapter.
 
 New restores scan in small block batches to stay under the sequencer's response limit. This is
 a mitigation, not resumable restore.
 
 ## Security and privacy
 
+[User product contract](docs/USER_RELEASE_CONTRACT.md): acceptance tests use the ordinary Basecamp package, with no special operator or activation workflow.
+
 - **Advisories:** [release history and security advisories](docs/RELEASE_HISTORY.md). Release
   builds exclude the QML inspector, and validation fails if the app holds a network listener.
 - **Reviews:** scoped independent reviews, not a comprehensive certification
   ([record](docs/DAYBREAK_REVIEW_REMEDIATION.md)).
-- **Basecamp shares the LEZ wallet session:** every module with LEZ Core access can reach the
-  open wallet. Trust only modules you would trust with it, and never expose Field or LEZ Core
-  through the JSON-RPC Bridge ([boundaries](docs/BASECAMP_SECURITY.md)).
+- **Field-owned wallet session:** the direct adapter holds its own private LEZ wallet handle,
+  separate from any official `lez_core` instance. It uses Field-managed storage with cooperative
+  exclusive locks. Move legacy vaults offline; never open the same vault or seed in two active
+  runtimes. Only install trusted native modules; host caller identity and advisory locks are not
+  an OS sandbox. Do not expose Field or Core through a JSON-RPC Bridge
+  ([boundaries](docs/BASECAMP_SECURITY.md), [migration](docs/FIELD_WALLET_MIGRATION.md)).
 - **Persistence and records:** Field's own writes are anchored, never follow symlinks and are
   flushed before they replace anything. Requests are journaled before anything could be sent,
   and an unproven outcome is treated as "may have been sent".
@@ -104,7 +112,7 @@ a mitigation, not resumable restore.
 ## Architecture
 
 ```text
-FieldWalletView.qml → field_wallet_ui (Qt backend) → field_wallet (Core) → lez_core 0.8.1 → LEZ sequencer
+FieldWalletView.qml → field_wallet_ui (Qt backend) → field_wallet (Core) → official LEZ 0.4.1 C ABI → LEZ sequencer
                                                           ↑
                          Basecamp apps (Field Provider SDK): authenticated provider calls
 ```

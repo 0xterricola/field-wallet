@@ -209,6 +209,9 @@ class FieldWalletBackend
     SLOT(void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits))
     SLOT(void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId))
     SLOT(void clearApprovalProgramVerification())
+    SLOT(void reviewApprovalProgramFee(QString requestId, int bufferPercent))
+    SLOT(void clearApprovalProgramFee())
+    SLOT(void executeApprovalProgram(QString requestId, QString digest))
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))

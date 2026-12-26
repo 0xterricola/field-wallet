@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <string>
 
 #include <logos_module_context.h>
@@ -18,6 +19,8 @@
 #include "restore_guard.h"
 #include "sync_freshness.h"
 #include "native_fee_buffer.h"
+
+namespace field::official_lez { struct RuntimeModules; }
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -134,6 +137,10 @@ public:
         const std::string& instruction_hex);
     /// Read-only review evidence for one app-origin program call (trusted UI).
     std::string approval_verify_program_source(uint64_t request_id);
+    // Trusted UI only. Unsigned review and explicit digest-bound confirmation.
+    std::string approval_review_program_call(uint64_t request_id, uint64_t buffer_percent);
+    std::string approval_execute_program_call(uint64_t request_id, const std::string& digest);
+    std::string approval_clear_program_fee();
 
     /// Prepare a wallet-owned public native transfer without executing it.
     // Prepare a public-to-owned-private native transfer without submission.
@@ -367,6 +374,18 @@ private:
     std::string providerGrantZone() const;
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
     field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request);
+    bool programApprovalContext(const field::TransactionRequest& request) const;
+    struct GenericQuoteSnapshot {
+        field::generic_approval::FreshQuote fresh;
+        field::generic_approval::Review suggested;
+        std::string next_reserve;
+        nlohmann::json fee_state;
+    };
+    std::optional<GenericQuoteSnapshot> genericProgramQuote(const field::TransactionRequest& request,
+                                                           unsigned buffer_percent);
+    std::optional<field::generic_approval::Review> active_program_review_;
+    std::atomic<std::uint64_t> generic_review_generation_{0};
+    std::uint64_t active_program_review_generation_=0;
     std::optional<std::string> storedProgramIdl(const field::RegistryContentRef& ref);
     bool storeProgramIdl(const field::RegistryContentRef& ref, const std::string& bytes);
     field::ConnectionContext connectionContext() const;
@@ -433,8 +452,10 @@ private:
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
     field::ExclusiveLock instance_lock_;
-    field::ExclusiveLock wallet_lock_;
+    std::unique_ptr<field::official_lez::RuntimeModules> official_runtime_;
+    field::official_lez::RuntimeModules& walletRuntime();
     bool instance_locked_out_ = false;
+    bool migration_blocked_ = false;
 };
 
 #endif // FIELD_WALLET_MODULE_H

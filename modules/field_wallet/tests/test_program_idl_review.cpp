@@ -268,8 +268,9 @@ LOGOS_TEST(module_attaches_only_registered_idls_and_reviews_without_execution)
     const auto review = body("approval_verify_program_source");
     for (const char* needle : {"field::isTrustedApprovalCaller(logos::currentCaller())",
              "field::programIdlPreview(lookup, idl,", "storedProgramIdl(lookup.entry->idl)",
-             "{\"executionAuthorized\", false}", "{\"publicationAvailable\", false}",
-             "field::kGenericExecutionBlocker"})
+             "{\"executionAuthorized\", false}", "{\"publicationAvailable\", available}",
+             "field::kGenericExecutionBlocker", "bool available=false", "programApprovalContext(*request)",
+             "configuredSubmissionRefusal", "check_fee_required"})
         LOGOS_ASSERT_TRUE(review.find(needle) != std::string::npos);
     // The stored copy is re-hashed on every read.
     const auto stored = kModuleSource.substr(kModuleSource.find("FieldWalletModule::storedProgramIdl("), 1400);

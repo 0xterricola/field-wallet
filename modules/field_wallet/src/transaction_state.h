@@ -630,6 +630,17 @@ public:
             });
     }
 
+    bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
+                               const std::string& digest)
+    {
+        return persistMutation([&](TransactionRequestStore& store) {
+            // Unknown or quarantined records are fail-closed. No other app
+            // may bypass the same signer/program barrier.
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty()) return false;
+            return store.beginProgramExecution(id,review,digest);
+        });
+    }
+
     // The request (other than `id` itself) whose transfer is equivalent to
     // request `id` and whose outcome is unresolved or submitted, if any.
     std::optional<std::uint64_t> equivalentUnresolvedTransfer(std::uint64_t id,
@@ -661,6 +672,10 @@ public:
             record["accountId"] = request->account_id;
             record["destinationAccountId"] = request->destination_account_id;
             record["amountLe16Hex"] = request->amount_le16_hex;
+            if(request->kind==TransactionRequestKind::PublicProgramCallReview) {
+                record["programId"]=request->program_id;
+                record["programApprovalDigest"]=request->program_approval_digest;
+            }
         }
         record["evidence"] = evidence;
 
@@ -801,6 +816,12 @@ public:
             [id](TransactionRequestStore& store) {
                 return store.markIncluded(id);
             });
+    }
+
+    bool recordSequencerReceipt(std::uint64_t id,const std::string& hash,const nlohmann::json& receipt)
+    {
+        if(isQuarantined(id))return false;
+        return persistMutation([&](TransactionRequestStore& store){return store.recordSequencerReceipt(id,hash,receipt);});
     }
 
     bool cancelWalletPending(std::uint64_t id)
@@ -1026,7 +1047,11 @@ private:
                 field("walletStoragePath") == request->wallet_storage_path &&
                 field("accountId") == request->account_id &&
                 field("destinationAccountId") == request->destination_account_id &&
-                field("amountLe16Hex") == request->amount_le16_hex;
+                field("amountLe16Hex") == request->amount_le16_hex &&
+                (request->kind!=TransactionRequestKind::PublicProgramCallReview ||
+                 (!request->program_approval_digest.empty()&&
+                  field("programId")==request->program_id&&
+                  field("programApprovalDigest")==request->program_approval_digest));
 
             if (!matches) {
                 ++unmatched_quarantine_;

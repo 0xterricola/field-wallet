@@ -444,7 +444,7 @@ bool FieldWalletBackend::autoSyncAllowed() const
 {
     if (walletState() != QStringLiteral("open") || storagePath().isEmpty() ||
         accountKind() != QStringLiteral("private") || m_foregroundActive ||
-        m_executionStatusInFlight || m_autoSyncAwaitingStatus || !accountsLoaded() || syncIncomplete() ||
+        m_executionStatusInFlight || m_autoSyncAwaitingStatus || walletPollBusy() || !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
         sendExecuteBusy() || approvalBusy() ||
@@ -940,9 +940,8 @@ void FieldWalletBackend::loadSavedWallets()
                     QStringLiteral("id"))
                     .toString();
 
-            // The shared default LEZ wallet (any LEZ app may have created
-            // it) versus Field's named wallets. The core says which; a core
-            // that predates the marker only ever calls the default "default".
+            // Field-owned default versus named wallets. Preserve the
+            // historical shared_default wire marker for compatibility.
             const QString kind =
                 wallet.value(QStringLiteral("kind")).toString();
             const bool shared = kind.isEmpty()
@@ -4347,7 +4346,7 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
     static const QStringList kOutcomes = {
         QStringLiteral("pending"), QStringLiteral("executing"),
         QStringLiteral("submitted"), QStringLiteral("included"),
-        QStringLiteral("failed"), QStringLiteral("rejected"),
+        QStringLiteral("applied"), QStringLiteral("reverted"), QStringLiteral("failed"), QStringLiteral("rejected"),
         QStringLiteral("indeterminate")};
 
     QJsonArray out;
@@ -4379,6 +4378,29 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         shown.insert(QStringLiteral("txHash"), hash.toLower());
         shown.insert(QStringLiteral("pollable"), r.value(QStringLiteral("pollable")).toBool());
         shown.insert(QStringLiteral("feeReviewed"), r.value(QStringLiteral("feeReviewed")).toBool());
+        // New outcomes require positive, hash-matched execution evidence.
+        if (outcome==QStringLiteral("applied") || outcome==QStringLiteral("reverted")) {
+            const auto rv=r.value(QStringLiteral("executionReceipt"));
+            const auto receipt=rv.toObject();
+            const auto decimal=[](const QJsonValue& v){
+                if(!v.isString())return false;
+                const auto x=v.toString();
+                const QString maximum=QStringLiteral("340282366920938463463374607431768211455");
+                if(x.isEmpty()||x.size()>maximum.size()||(x.size()>1&&x[0]=='0'))return false;
+                for(const auto c:x)if(c<'0'||c>'9')return false;
+                return x.size()<maximum.size()||x<=maximum;
+            };
+            if(!rv.isObject()||hash.isEmpty()||receipt.value(QStringLiteral("hash")).toString()!=hash||
+               receipt.value(QStringLiteral("format")).toString()!=QStringLiteral("field-sequencer-receipt/1")||
+               receipt.value(QStringLiteral("status")).toString()!=QStringLiteral("found")||
+               !receipt.value(QStringLiteral("success")).isBool()||
+               receipt.value(QStringLiteral("success")).toBool()!=(outcome==QStringLiteral("applied"))||
+               !decimal(receipt.value(QStringLiteral("charged")))||!decimal(receipt.value(QStringLiteral("refund")))||
+               r.value(QStringLiteral("pollable")).toBool())return std::nullopt;
+            shown.insert(QStringLiteral("actualFee"),receipt.value(QStringLiteral("charged")));
+            shown.insert(QStringLiteral("reportedRefund"),receipt.value(QStringLiteral("refund")));
+        }
+
         const QJsonValue phase = r.value(QStringLiteral("initialFeeCheckUnverified"));
         if (!phase.isUndefined() && (!phase.isBool() ||
             (phase.toBool() && (outcome != QStringLiteral("indeterminate") || !hash.isEmpty()))))
@@ -4727,6 +4749,8 @@ void FieldWalletBackend::pollWalletTransaction(
         return;
 
     setWalletPollBusy(true);
+    const auto expectedStorage=storagePath();
+    const auto generation=m_sendContextGeneration;
 
     // lez_core polls by waiting for blocks, so this can take a while; it
     // never marks anything failed.
@@ -4734,12 +4758,20 @@ void FieldWalletBackend::pollWalletTransaction(
         ->field_wallet
         .wallet_poll_transactionAsyncResult(
             requestId,
-            [this](logos::AsyncResult<QString> outcome) {
+            [this,expectedStorage,generation](logos::AsyncResult<QString> outcome) {
                 setWalletPollBusy(false);
+                if(expectedStorage!=storagePath()||generation!=m_sendContextGeneration)return;
                 QJsonObject result;
                 if (outcome.ok())
                     parseLogged("poll_transaction", outcome.value, result);
                 refreshWalletTransactions();
+                // Receipt does not itself change any balance. Refresh the
+                // selected account only through existing guarded operations.
+                if(result.value(QStringLiteral("ok"))==QJsonValue(true)&&
+                   result.value(QStringLiteral("receiptOutcome")).toString()==QStringLiteral("applied")) {
+                    if(accountKind()==QStringLiteral("private"))scheduleAutoSync(1000);
+                    else if(accountKind()==QStringLiteral("public")&&!m_foregroundActive)refreshAssets();
+                }
             },
             Timeout(300000));
 }
@@ -6776,6 +6808,7 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 shown.insert(QStringLiteral("ok"), true);
                 shown.insert(QStringLiteral("artifactStatus"), result.value(QStringLiteral("artifactStatus")));
                 shown.insert(QStringLiteral("publicationBlocker"), result.value(QStringLiteral("publicationBlocker")));
+                shown.insert(QStringLiteral("publicationAvailable"), result.value(QStringLiteral("publicationAvailable")) == QJsonValue(true));
                 // Registry evidence is passed on beside artifactStatus, never merged
                 // into it: a known status and an explicit claimVerified == false.
                 const QJsonObject registry = result.value(QStringLiteral("registry")).toObject();
@@ -6806,9 +6839,108 @@ void FieldWalletBackend::verifyApprovalProgramSource(
 
 void FieldWalletBackend::clearApprovalProgramVerification()
 {
+    invalidateCoreProgramFee();
     ++m_programVerificationGeneration;
     setApprovalProgramVerificationBusy(false);
     setApprovalProgramVerificationJson(QString());
+}
+
+namespace {
+template<class Core>
+void cancelGenericFee(Core& core)
+{
+    auto ignore=[](logos::AsyncResult<QString>){};
+    if constexpr(requires{core.approval_clear_program_feeAsyncResult(ignore,Timeout(30000));})
+        core.approval_clear_program_feeAsyncResult(ignore,Timeout(30000));
+}
+template<class Core,class Callback>
+bool requestGenericFee(Core& core,qulonglong id,qulonglong buffer,Callback callback)
+{
+    if constexpr(requires{core.approval_review_program_callAsyncResult(id,buffer,callback,Timeout(60000));}){
+        core.approval_review_program_callAsyncResult(id,buffer,callback,Timeout(60000));return true;
+    }return false;
+}
+template<class Core,class Callback>
+bool executeGenericCall(Core& core,qulonglong id,const QString& digest,Callback callback)
+{
+    if constexpr(requires{core.approval_execute_program_callAsyncResult(id,digest,callback,Timeout(120000));}){
+        core.approval_execute_program_callAsyncResult(id,digest,callback,Timeout(120000));return true;
+    }return false;
+}
+}
+void FieldWalletBackend::invalidateCoreProgramFee()
+{
+    if(m_logos&&walletState()==QStringLiteral("open"))cancelGenericFee(m_logos->field_wallet);
+}
+void FieldWalletBackend::clearApprovalProgramFee()
+{
+    invalidateCoreProgramFee();forgetApprovalProgramFee();
+}
+void FieldWalletBackend::forgetApprovalProgramFee()
+{
+    ++m_programVerificationGeneration;
+    QJsonObject shown;
+    if(parseObject(approvalProgramVerificationJson(),shown)){
+        shown.remove(QStringLiteral("feeReview"));
+        setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+    }
+    setApprovalProgramVerificationBusy(false);
+}
+void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int bufferPercent)
+{
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||
+       walletState()!=QStringLiteral("open")||bufferPercent<0||bufferPercent>1000)return;
+    auto id=approvalRequestId(requestText);QJsonObject shown;
+    if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
+       shown.value(QStringLiteral("requestId")).toString()!=requestText||
+       shown.value(QStringLiteral("publicationAvailable"))!=QJsonValue(true))return;
+    forgetApprovalProgramFee();auto generation=m_programVerificationGeneration;auto wallet=storagePath();
+    shown.remove(QStringLiteral("feeReview"));setApprovalProgramVerificationBusy(true);setApprovalError(QString());
+    if(!requestGenericFee(m_logos->field_wallet,*id,qulonglong(bufferPercent),
+        [this,generation,wallet,requestText,shown,bufferPercent](logos::AsyncResult<QString> outcome) mutable {
+            if(generation!=m_programVerificationGeneration||wallet!=storagePath())return;
+            setApprovalProgramVerificationBusy(false);QJsonObject r;
+            if(!outcome.ok()||!parseObject(outcome.value,r)||r.value("ok")!=QJsonValue(true)||
+                QString::number(r.value("requestId").toVariant().toULongLong())!=requestText||
+                !isHex64(r.value("approvalDigest").toString())||r.value("unsigned")!=QJsonValue(true)){
+                setApprovalError(QStringLiteral("Fee unavailable. Check again."));return;
+            }
+            for(auto name:{"feeEstimate","minimumReserve","maxCharge","nextReserve","gasLimit"})
+                if(!isCanonicalDecimal(r.value(QString::fromLatin1(name)),39)){
+                    setApprovalError(QStringLiteral("Fee response could not be verified."));return;
+                }
+            r.insert("bufferPercent",bufferPercent);shown.insert("feeReview",r);
+            setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+        })){
+        setApprovalProgramVerificationBusy(false);setApprovalError(QStringLiteral("Unsigned fee review unavailable."));
+    }
+}
+void FieldWalletBackend::executeApprovalProgram(QString requestText,QString digest)
+{
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||walletState()!=QStringLiteral("open"))return;
+    auto id=approvalRequestId(requestText);QJsonObject shown;
+    if(!id||!isHex64(digest)||!parseObject(approvalProgramVerificationJson(),shown)||
+       shown.value("requestId").toString()!=requestText||shown.value("publicationAvailable")!=QJsonValue(true)||
+       shown.value("feeReview").toObject().value("approvalDigest").toString()!=digest)return;
+    // One click consumes the displayed quote, even on a lost reply.
+    forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
+    auto wallet=storagePath();
+    if(!executeGenericCall(m_logos->field_wallet,*id,digest,[this,wallet,requestText](logos::AsyncResult<QString> outcome){
+        setApprovalBusy(false);if(wallet!=storagePath())return;
+        QJsonObject r;
+        if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("ok")==QJsonValue(true)&&
+            QString::number(r.value("requestId").toVariant().toULongLong())==requestText&&
+            r.value("status").toString()==QStringLiteral("submitted")&&isHex64(r.value("txHash").toString())){
+            setApprovalResult(outcome.value);
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code").toString()==QStringLiteral("generic_not_sent_review_again")){
+            setApprovalError(QStringLiteral("Not sent. Check fee again."));
+        } else {
+            setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));
+        }
+        refreshApprovals();
+    })){
+        setApprovalBusy(false);setApprovalError(QStringLiteral("Program execution unavailable."));
+    }
 }
 
 // The candidate lets the user add a tip to a reviewed fee. Field keeps the

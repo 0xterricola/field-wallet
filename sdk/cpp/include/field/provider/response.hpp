@@ -640,8 +640,24 @@ decodeTransactionOutcome(
         tx_hash = hash.get<std::string>();
     }
 
+    std::optional<ProgramCallReadback> readback;
+    if(response->contains("programReadback")){
+        const auto& p=(*response)["programReadback"];
+        if(normalized!=TransactionStatus::Included||!tx_hash||!p.is_object())return detail::invalidResponse();
+        ProgramCallReadback value;
+        auto read=[&](const char* key,std::string& dest,std::size_t max,bool id){
+            if(!p.contains(key)||!p[key].is_string())return false;
+            dest=p[key].get<std::string>();
+            return dest.size()<=max&&dest.size()%2==0&&(!id||dest.size()==64)&&
+                dest.find_first_not_of("0123456789abcdef")==std::string::npos;
+        };
+        if(!read("accountId",value.accountId,64,true)||!read("programId",value.programId,64,true)||
+           !read("zoneId",value.zoneId,64,true)||!read("instructionHex",value.instructionHex,4096,false)||
+           value.instructionHex.empty()||!read("stateHex",value.stateHex,131072,false))return detail::invalidResponse();
+        readback=std::move(value);
+    }
     // Deliberately discard raw upstream result and diagnostics.
-    return TransactionOutcome{*id, normalized, tx_hash};
+    return TransactionOutcome{*id, normalized, tx_hash, readback};
 }
 
 } // namespace field::provider

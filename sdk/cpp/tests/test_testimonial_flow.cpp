@@ -64,6 +64,26 @@ void setStatus(FakeClient& c, TransactionStatus s) { c.status = TransactionOutco
 
 int main()
 {
+    { // Inclusion alone never claims publication. Exact public V2 readback does.
+        FakeClient client; TestimonialFlow flow(client,[]{return std::uint64_t{1766400000000};});
+        flow.connect();client.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        flow.refreshConnection();flow.selectAccount(kPublic);
+        check(flow.propose(std::string(field::testimonial::kTestnetZoneId),"Field works","terricola"),"testnet proposal queued");
+        auto record=client.lastIntent.instructionHex;
+        ProgramCallReadback proof{kPublic,std::string(field::testimonial::kProgramId),
+            std::string(field::testimonial::kTestnetZoneId),record,record};
+        auto hash=std::string(64,'5');
+        client.status=TransactionOutcome{"21",TransactionStatus::Included,hash};
+        check(flow.refreshStatus()&&flow.stage()==Stage::Included,"inclusion alone is not publication");
+        auto wrong=proof;wrong.stateHex="02";client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,wrong};
+        check(flow.refreshStatus()&&flow.stage()==Stage::Included,"wrong state does not verify publication");
+        wrong=proof;wrong.zoneId=std::string(64,'1');client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,wrong};
+        check(flow.refreshStatus()&&flow.stage()==Stage::Included,"wrong zone does not verify publication");
+        client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,proof};
+        check(flow.refreshStatus()&&flow.stage()==Stage::Published,"exact record readback verifies publication");
+        check(!flow.propose(std::string(field::testimonial::kTestnetZoneId),"again",""),"published record cannot be reproposed");
+    }
+
     {   // Happy path: connect, approve, select, propose, follow status.
         FakeClient client;
         TestimonialFlow flow(client, [] { return std::uint64_t{1766400000000}; });

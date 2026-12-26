@@ -19,11 +19,49 @@
   # License texts and third-party notices (scripts/release/release-notices.nix):
   # installed into lib/notices/, carried into variants/<platform>/notices/.
   outputs = inputs@{ logos-module-builder, ... }:
-    let notices = import ../../../../../scripts/release/release-notices.nix; in
-    logos-module-builder.lib.mkLogosQmlModule {
+    let
+      notices = import ../../../../../scripts/release/release-notices.nix;
+      fixtureInputs = inputs // { testimonial = inputs.testimonial // {
+        packages = builtins.mapAttrs (system: p: p // {
+          default = p.fixture-lib;
+          lib = p.fixture-lib;
+          lib-portable = p.fixture-lib;
+          lgx = p.fixture-lgx;
+          lgx-portable = p.fixture-lgx;
+        }) inputs.testimonial.packages;
+      }; };
+      acceptanceInputs = inputs // { testimonial = inputs.testimonial // {
+        packages = builtins.mapAttrs (system: p: p // {
+          default = p.adapter-testnet-acceptance-lib;
+          lib = p.adapter-testnet-acceptance-lib;
+          lib-portable = p.adapter-testnet-acceptance-lib;
+          lgx = p.adapter-testnet-acceptance-lgx-portable;
+          lgx-portable = p.adapter-testnet-acceptance-lgx-portable;
+        }) inputs.testimonial.packages;
+      }; };
+      moduleArgs = {
       src = ./.;
       configFile = ./metadata.json;
       flakeInputs = inputs;
       postInstall = notices.installInto "$out/lib/notices";
+      };
+      release = logos-module-builder.lib.mkLogosQmlModule moduleArgs;
+      fixture = logos-module-builder.lib.mkLogosQmlModule (moduleArgs // {
+        flakeInputs = fixtureInputs;
+        postInstall = moduleArgs.postInstall + ''
+          printf '%s\n' FIELD_TESTIMONIAL_LOCAL_FIXTURE_NOT_FOR_RELEASE > "$out/lib/testimonial-fixture-ui-marker"
+        '';
+      });
+      acceptance = logos-module-builder.lib.mkLogosQmlModule (moduleArgs // {
+        flakeInputs = acceptanceInputs;
+        postInstall = moduleArgs.postInstall + ''
+          printf '%s\n' FIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE_NOT_FOR_RELEASE > "$out/lib/testimonial-acceptance-ui-marker"
+        '';
+      });
+    in release // {
+      packages = builtins.mapAttrs (system: p: p // {
+        fixture-lgx = fixture.packages.${system}.lgx-portable;
+        adapter-testnet-acceptance-lgx-portable = acceptance.packages.${system}.lgx-portable;
+      }) release.packages;
     };
 }

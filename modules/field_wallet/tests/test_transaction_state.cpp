@@ -177,6 +177,52 @@ field::TransactionRequest programCall(const std::string& caller, const std::stri
 // App-neutral: two unrelated apps each queue one call to
 // their own program; both survive a restart byte for byte, each blocks only
 // its own duplicate, and neither can enter execution.
+LOGOS_TEST(generic_program_approval_is_separate_bound_and_durably_single_use)
+{
+    const auto dir=cleanDir("field_generic_program_barrier");
+    field::TransactionState state;state.initialize(dir);
+    const auto q=programCall("app_a",std::string(64,'7'),"010203");
+    const auto other=programCall("app_b",q.program_id,q.program_instruction_hex);
+    const auto id=state.createProgramCallReview(q).id;
+    const auto otherId=state.createProgramCallReview(other).id;
+    LOGOS_ASSERT_TRUE(id.has_value()&&otherId.has_value());
+    auto review=[&](const field::TransactionRequest& r,std::uint64_t rid){
+        field::generic_approval::Review v;
+        v.identity={rid,1,r.caller_key,field::sha256Hex(r.wallet_storage_path),r.program_zone_id,
+            r.account_id,r.program_id,std::string(64,'e'),std::string(64,'f'),r.program_instruction_hex,
+            "1",std::string(64,'b')};
+        v.height=10;v.gas_limit=100;v.wire_bytes=300;v.estimated_fee="100";
+        v.reserve_at_head="200";v.approved_maximum="250";return v;
+    };
+    auto v=review(q,*id),o=review(other,*otherId);
+    auto digest=field::generic_approval::digest(v),od=field::generic_approval::digest(o);
+    LOGOS_ASSERT_TRUE(digest.has_value()&&od.has_value());
+    LOGOS_ASSERT_FALSE(state.beginExecution(*id));
+    LOGOS_ASSERT_FALSE(state.beginProgramExecution(*id,v,std::string(64,'0')));
+    auto wrong=v;wrong.identity.caller_key="wrong";
+    LOGOS_ASSERT_FALSE(state.beginProgramExecution(*id,wrong,*field::generic_approval::digest(wrong)));
+    LOGOS_ASSERT_TRUE(state.beginProgramExecution(*id,v,*digest));
+    LOGOS_ASSERT_FALSE(state.abortUnsentExecution(*id));
+    LOGOS_ASSERT_FALSE(state.beginProgramExecution(*id,v,*digest));
+    LOGOS_ASSERT_FALSE(state.beginProgramExecution(*otherId,o,*od));
+    field::TransactionState restart;restart.initialize(dir);
+    LOGOS_ASSERT_TRUE(restart.ready());
+    auto attempt=restart.find(*id);
+    LOGOS_ASSERT_TRUE(attempt&&attempt->status==field::TransactionRequestStatus::Indeterminate&&
+        attempt->program_approval&&attempt->program_approval_digest==*digest);
+    LOGOS_ASSERT_FALSE(restart.beginProgramExecution(*otherId,o,*od));
+    std::ifstream in(dir/"transactions.json");
+    auto j=nlohmann::json::parse(in);
+    LOGOS_ASSERT_TRUE(field::transactionStoreFromJsonString(j.dump()).has_value());
+    auto tampered=j;tampered["requests"][0]["programApproval"]["maximum"]="251";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    tampered=j;tampered["requests"][0].erase("programApproval");
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    tampered=j;tampered["requests"][0]["status"]="pending";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(tampered.dump()).has_value());
+    std::error_code ec;std::filesystem::remove_all(dir,ec);
+}
+
 LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplicate)
 {
     const auto dir = cleanDir("field_program_call_restart");
@@ -1498,4 +1544,40 @@ LOGOS_TEST(transaction_id_exhaustion_survives_journal_reload) {
     LOGOS_ASSERT_FALSE(reversed.createPublicTransfer(
         "module|5:app_a|0:", "app_a", "", "account-a", "account-c",
         "02", field::SigningSource::Software).has_value());
+}
+
+LOGOS_TEST(generic_fee_review_refuses_every_changed_authority_and_fee_boundary)
+{
+    using namespace field::generic_approval;
+    const auto q=programCall("app_a",std::string(64,'7'),"010203");
+    Review review;
+    review.identity={1,1,q.caller_key,field::sha256Hex(q.wallet_storage_path),q.program_zone_id,
+      q.account_id,q.program_id,std::string(64,'e'),std::string(64,'f'),q.program_instruction_hex,
+      "1",std::string(64,'b')};
+    review.height=10;review.gas_limit=100;review.wire_bytes=300;
+    review.estimated_fee="100";review.reserve_at_head="200";review.approved_maximum="250";
+    const auto d=digest(review);LOGOS_ASSERT_TRUE(d.has_value());
+    FreshQuote fresh={review.identity,10,80,300,"200","250",true,true,true,true};
+    LOGOS_ASSERT_TRUE(refusal(review,*d,fresh,false,true)==nullptr);
+    auto reject=[&](const FreshQuote& changed){LOGOS_ASSERT_TRUE(refusal(review,*d,changed,false,true)!=nullptr);};
+    for(auto member:{&Identity::caller_key,&Identity::wallet_scope_hash,&Identity::zone,
+      &Identity::signer,&Identity::program,&Identity::image,&Identity::idl_sha256,
+      &Identity::instruction_hex,&Identity::nonce,&Identity::root_state_hash}) {
+        auto changed=fresh;(changed.identity.*member)+="0";reject(changed);
+    }
+    auto changed=fresh;changed.identity.session_generation++;reject(changed);
+    changed=fresh;changed.identity.request_id++;reject(changed);
+    changed=fresh;changed.height--;reject(changed);
+    changed=fresh;changed.cycles=101;reject(changed);
+    changed=fresh;changed.wire_bytes++;reject(changed);
+    changed=fresh;changed.reserve_at_head="251";reject(changed);
+    changed=fresh;changed.balance="249";reject(changed);
+    changed=fresh;changed.account_and_grant_verified=false;reject(changed);
+    changed=fresh;changed.program_and_idl_verified=false;reject(changed);
+    changed=fresh;changed.coherent_snapshot=false;reject(changed);
+    changed=fresh;changed.unsigned_simulation_succeeded=false;reject(changed);
+    LOGOS_ASSERT_TRUE(refusal(review,*d,fresh,true,true)!=nullptr);
+    LOGOS_ASSERT_TRUE(refusal(review,*d,fresh,false,false)!=nullptr);
+    LOGOS_ASSERT_TRUE(refusal(review,std::string(64,'0'),fresh,false,true)!=nullptr);
+    auto malformed=review;malformed.approved_maximum="0250";LOGOS_ASSERT_FALSE(digest(malformed).has_value());
 }

@@ -127,7 +127,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Dedicated local owner-only session directory; do not use a Basecamp profile."),
         QStringLiteral("dir"));
     QCommandLineOption modulesOpt(QStringLiteral("modules-dir"),
-        QStringLiteral("Directory holding lez_core and field_wallet (repeatable)."),
+        QStringLiteral("Directory holding Field Core and required host modules (repeatable); no competing LEZ Core."),
         QStringLiteral("dir"));
     QCommandLineOption uiOpt(QStringLiteral("ui-module"),
         QStringLiteral("Installed field_wallet_ui module directory."), QStringLiteral("dir"));

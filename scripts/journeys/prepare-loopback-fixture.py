@@ -94,7 +94,10 @@ def main():
             owned_pub=account(w('account','new','public','--label','journey-owned-public'),'Public')
             owned_priv=account(w('account','new','private','--label','journey-owned-private'),'Private')
             owned_priv_other=account(w("account","new","private","--label","journey-owned-private-other"),"Private")
-            recipient=wallet(out/'recipient',secrets.token_hex(24))
+            recipient_password=secrets.token_hex(24)
+            recipient=wallet(out/'recipient',recipient_password)
+            # Disposable encrypted fixture only; retained locally for independently receipting the two foreign credits.
+            (out/'recipient'/'password').write_text(recipient_password)
             foreign=account(recipient('account','import','public','--secret',fl.TEST_SECRETS[1]),'Public')
             foreign_priv=account(recipient('account','new','private','--label','journey-foreign-private'),'Private')
             keys=recipient('account','show-keys','--account-id',foreign_priv).strip().splitlines()

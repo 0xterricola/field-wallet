@@ -268,6 +268,31 @@ def lez_competitors(manifests):
     return found
 
 
+def adapter_competitors(manifests):
+    """The adapter is the sole wallet writer; only the exact reference app
+    and trusted Field UI may call it in this isolated acceptance profile."""
+    import json
+    found=[]
+    allowed={"field_wallet":set(),"field_wallet_ui":{"field_wallet"},
+             "testimonial":{"field_wallet"},"testimonial_ui":{"testimonial"}}
+    for path in manifests:
+        try:
+            with open(path) as f:m=json.load(f)
+        except (OSError,ValueError):found.append(str(path)+": unreadable manifest");continue
+        if not isinstance(m,dict) or not isinstance(m.get("name"),str) or not m["name"]:
+            found.append(str(path)+": malformed manifest");continue
+        name=m["name"];deps=m.get("dependencies",[])
+        if deps is None: deps=[]
+        if name=="lez_core" or BRIDGE.search(str(name)):
+            found.append(str(name)+": competing runtime or bridge");continue
+        if not isinstance(deps,list) or any(not isinstance(x,str) for x in deps):
+            found.append(str(name)+": unparsed dependencies");continue
+        reach=set(deps)&{"lez_core","field_wallet","testimonial"}
+        if reach-allowed.get(name,set()) or (name in allowed and set(deps)!=allowed[name]):
+            found.append(str(name)+": unexpected adapter dependencies")
+    return found
+
+
 POLICY_DENIAL = re.compile(r"access policy denies '([^']*)' -> '([^']*)'")
 
 
@@ -555,6 +580,10 @@ def main(argv):
             return 0 if same_policy(argv[2], argv[3]) else 1
         except (OSError, ValueError):
             return 2
+    if cmd == "adapter-competitors":
+        found=adapter_competitors(argv[2:])
+        for f in found:print("COMPETITOR  "+f)
+        return 1 if found else 0
     if cmd == "lez-competitors":
         found = lez_competitors(argv[2:])
         for f in found:

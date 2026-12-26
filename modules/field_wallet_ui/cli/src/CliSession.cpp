@@ -645,20 +645,29 @@ CommandResult CliSession::poll(const QStringList& args)
     m_backend->pollWalletTransaction(request);
     if (!barrier() || !waitUntil([this] { return !m_backend->walletPollBusy(); }, m_timeoutMs))
         return fail(kTimeout, QStringLiteral("poll_timeout"), {{"requestId", id}});
-    QJsonObject found;
-    if (!waitUntil([this, &found, &id] {
-            for (const auto& row : parseValue(m_backend->walletTransactionsJson()).toArray()) {
-                if (row.toObject().value("requestId").toString() == id) {
-                    found = row.toObject();
-                    return true;
-                }
-            }
-            return !m_backend->walletTransactionsError().isEmpty();
-        }, m_timeoutMs))
-        return fail(kTimeout, QStringLiteral("poll_status_unavailable"), {{"requestId", id}});
-    if (found.isEmpty() || !m_backend->walletTransactionsError().isEmpty())
-        return fail(kRefused, QStringLiteral("poll_status_unavailable"), {{"requestId", id}});
-    return ok({{"request", found}});
+    // Poll completion is durable in Core; request a fresh correlated history
+    // snapshot rather than waiting on the UI's opportunistic shared cache.
+    // Auto-sync can temporarily defer these read-only requests. Never retry
+    // an approval or submission here.
+    const auto attempt=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QElapsedTimer refreshClock;refreshClock.start();
+    m_backend->inspectWalletHistory(attempt);
+    QJsonObject snapshot;
+    if(!waitUntil([this,&snapshot,&attempt,&refreshClock]{
+        snapshot=parseObject(m_backend->walletHistoryInspection());
+        if(snapshot.value("attempt").toString()==attempt)return true;
+        if(!m_backend->backgroundSyncInFlight()&&refreshClock.elapsed()>=1000){
+            refreshClock.restart();m_backend->inspectWalletHistory(attempt);
+        }
+        return false;
+    },qMin(m_timeoutMs,30000)))
+        return fail(kTimeout,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
+    if(!snapshot.value("ok").toBool()||!snapshot.value("requests").isArray())
+        return fail(kRefused,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
+    for(const auto& row:snapshot.value("requests").toArray())
+        if(row.toObject().value("requestId").toString()==id)
+            return ok({{"request",row.toObject()}});
+    return fail(kRefused,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
 }
 
 namespace {

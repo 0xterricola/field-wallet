@@ -133,6 +133,16 @@ private slots:
         }
         QVERIFY(!isValidTestimonialState(R"({"ok":true,"stage":"connected","accounts":[],"selectedAccount":"AA","requestId":""})"));
         QVERIFY(isValidTestimonialState(reply("rejected", false, "permission_denied", kA, "21")));
+        QJsonObject published = QJsonDocument::fromJson(reply("published", true, {}, kA, "21").toUtf8()).object();
+        auto validPublished = [&] { return isValidTestimonialState(QString::fromUtf8(QJsonDocument(published).toJson(QJsonDocument::Compact))); };
+        QVERIFY(!validPublished());
+        published.insert("recordVerified", true);
+        QVERIFY(validPublished());
+        published.insert("requestId", "021");
+        QVERIFY(!validPublished());
+        published.insert("requestId", "21");
+        published.insert("selectedAccount", QString(64, 'b'));
+        QVERIFY(!validPublished());
     }
 };
 

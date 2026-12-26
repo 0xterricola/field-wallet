@@ -369,5 +369,25 @@ class DownloadSource(unittest.TestCase):
         self.assertEqual(checks.lez_competitors([]), [])
 
 
+class AdapterCompetitors(unittest.TestCase):
+    def test_exact_packages_and_rejections(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            def manifest(name, value):
+                path=os.path.join(folder,name+".json")
+                with open(path,"w") as f: json.dump(value,f)
+                return path
+            allowed=[manifest(name,{"name":name,"dependencies":deps}) for name,deps in [
+                ("field_wallet",[]),("field_wallet_ui",["field_wallet"]),
+                ("testimonial",["field_wallet"]),("testimonial_ui",["testimonial"])]]
+            self.assertEqual(checks.adapter_competitors(allowed),[])
+            for name,value in [
+                ("lez_core",{"name":"lez_core","dependencies":[]}),
+                ("other",{"name":"other","dependencies":["field_wallet"]}),
+                ("field_bad",{"name":"field_wallet","dependencies":["lez_core"]}),
+                ("app_bad",{"name":"testimonial","dependencies":[]}),
+                ("malformed",[]),("bad_deps",{"name":"unknown","dependencies":{}})]:
+                self.assertTrue(checks.adapter_competitors(allowed+[manifest(name,value)]),name)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

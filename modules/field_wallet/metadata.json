@@ -12,15 +12,21 @@
     "impl_class": "FieldWalletModule"
   },
   "main": "field_wallet_plugin",
-  "dependencies": ["lez_core"],
+  "dependencies": [],
   "capabilities": [],
   "include": [],
   "nix": {
     "packages": {
       "build": [],
-      "runtime": ["nlohmann_json"]
+      "runtime": [
+        "nlohmann_json"
+      ]
     },
-    "external_libraries": [],
+    "external_libraries": [
+      {
+        "name": "core_ffi"
+      }
+    ],
     "cmake": {
       "find_packages": [],
       "extra_sources": [],

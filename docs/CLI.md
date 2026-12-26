@@ -1,7 +1,11 @@
 # Field Wallet CLI
 
-The Apple-silicon macOS CLI is a headless host for the same Field Wallet UI
-backend. It uses the existing module credential and official LEZ Core pin.
+The Field CLI is a development/acceptance harness, not a catalog module or
+standalone consumer release. It is a headless host for the same Field Wallet UI
+backend and uses its authenticated module credential and the official LEZ
+0.4.1 ABI. It does not install a competing `lez_core` module. The ordinary
+adapter build is still release-gated; use the [explicit loopback demo](CLI_DEVNET_DEMO.md)
+for isolated development tests.
 It exposes wallet status, wallet listing, accounts, balance, public receive address, request journal and zone
 inspection plus approval-gated TestToken sends on every supported native route
 (public, shielding, private, deshielding and foreign private by receive keys).
@@ -23,8 +27,13 @@ Each command prints exactly one JSON document on stdout, so
 the module processes' own output that the host relays, go to stderr. `--help`
 prints its text on stdout.
 
-For inspection of an existing disposable wallet only, place the password in a
-regular owner-only file and use host options before the command:
+For inspection of an existing disposable wallet only, use the same Field-owned
+instance wallet root inside the dedicated session (the CLI's `wallets` output
+provides those discovered paths). A public-testnet adapter does not open an
+external legacy wallet in place. The explicit loopback fixture has its own
+observed disposable-root gate. Never point either mode at an active Basecamp
+vault. Place the password in a regular owner-only file and use host options
+before the command:
 
     ./result/bin/field-wallet-cli --session "$session" \
       --wallet-config /path/to/config.json --wallet-storage /path/to/storage.json \

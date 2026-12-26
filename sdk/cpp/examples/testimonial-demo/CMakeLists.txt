@@ -17,6 +17,22 @@ if(NOT EXISTS "${FIELD_PROVIDER_SDK_INCLUDE}/field/provider/client.hpp")
 endif()
 include_directories(SYSTEM "${FIELD_PROVIDER_SDK_INCLUDE}")
 
+if(DEFINED FIELD_TESTIMONIAL_FIXTURE_ZONE OR DEFINED FIELD_TESTIMONIAL_FIXTURE_PROGRAM)
+    if(NOT DEFINED FIELD_TESTIMONIAL_FIXTURE_ZONE OR NOT DEFINED FIELD_TESTIMONIAL_FIXTURE_PROGRAM)
+        message(FATAL_ERROR "Explicit loopback fixture requires both program and zone")
+    endif()
+    foreach(pin FIELD_TESTIMONIAL_FIXTURE_ZONE FIELD_TESTIMONIAL_FIXTURE_PROGRAM)
+        string(LENGTH "${${pin}}" pin_size)
+        if(NOT pin_size EQUAL 64 OR NOT "${${pin}}" MATCHES "^[0-9a-f]+$")
+            message(FATAL_ERROR "Fixture program and zone must be canonical lowercase 32-byte hex")
+        endif()
+    endforeach()
+    message(WARNING "Disposable fixture Testimonial; not for catalog or public testnet")
+    add_compile_definitions(FIELD_TESTIMONIAL_LOCAL_FIXTURE=1
+        FIELD_TESTIMONIAL_FIXTURE_ZONE="${FIELD_TESTIMONIAL_FIXTURE_ZONE}"
+        FIELD_TESTIMONIAL_FIXTURE_PROGRAM="${FIELD_TESTIMONIAL_FIXTURE_PROGRAM}")
+endif()
+
 logos_module(
     NAME testimonial
     SOURCES

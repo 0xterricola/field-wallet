@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#pragma once
+#include "receipt_evidence.h"
+#include "activity_sync_policy.h"
+#include "transaction_request_store.h"
+namespace field {
+// Only previously recorded actual transaction hashes. Never accept an app-supplied hash.
+inline std::optional<std::string> receiptLookupHash(const TransactionRequest& request) {
+    if(auto h=pollableTxHash(request))return h;
+    if(request.status!=TransactionRequestStatus::Included)return std::nullopt;
+    auto d=nlohmann::json::parse(request.result,nullptr,false);
+    if(!d.is_object()||!d.contains("tx_hash")||!d["tx_hash"].is_string())return std::nullopt;
+    auto h=d["tx_hash"].get<std::string>();return isCanonicalTxHash(h)?std::optional(h):std::nullopt;
+}
+inline std::optional<nlohmann::json> recordedSequencerReceipt(const TransactionRequest& q,const std::string& zone) {
+    if(q.status!=TransactionRequestStatus::Included)return std::nullopt;
+    auto h=receiptLookupHash(q);if(!h)return std::nullopt;
+    auto d=nlohmann::json::parse(q.result,nullptr,false);
+    if(!d.is_object()||!d.contains("field_receipt_v1")||!validSequencerReceipt(d["field_receipt_v1"],*h,zone))return std::nullopt;
+    return d["field_receipt_v1"];
+}
+}

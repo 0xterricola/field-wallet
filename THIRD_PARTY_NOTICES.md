@@ -261,8 +261,15 @@ inside any package, and their licensing is the host's to carry:
 - `libc++.1.dylib` and `libSystem.B.dylib`;
 - the macOS frameworks IOKit, DiskArbitration and UniformTypeIdentifiers.
 
-`lez_core` 0.8.1 (logos-execution-zone-module `6f12c25`, MIT and Apache-2.0 files verified, §1)
-is a separate catalogued module installed from the official Logos catalog, not bundled.
+The former separate `lez_core` 0.8.1 module (logos-execution-zone-module `6f12c25`, MIT and
+Apache-2.0 files verified, §1) is not a dependency of the Field-owned adapter. The new guarded
+acceptance artifact includes `libcore_ffi` from the unchanged official LEZ `3478211` (MIT §1),
+Boost.System, OpenSSL 3 libraries and Field's source-built `field-unsigned-quote` executable
+using that pinned LEZ workspace. These are now shipped payloads rather than merely external
+host components. This acceptance-artifact inventory is not the final dependency-license audit:
+before distribution, refresh the macOS and Linux exact dynamic-library and Rust transitive
+closure inventories, include the corresponding license/copyright notices, and resolve any
+redistribution clearance gaps. The ordinary adapter release remains blocked.
 
 ### 6d. CLI (`field-wallet-cli`)
 

@@ -30,10 +30,19 @@ namespace field::testimonial {
 // The LEZ testnet zone and the deployed, registered Testimonial V2 program
 // (6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23, immutable; registry revision 1;
 // programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json).
+#if defined(FIELD_TESTIMONIAL_LOCAL_FIXTURE)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((used)) static const char kTestimonialFixtureMarker[]="FIELD_TESTIMONIAL_LOCAL_FIXTURE_NOT_FOR_RELEASE";
+#endif
+inline constexpr std::string_view kTestnetZoneId=FIELD_TESTIMONIAL_FIXTURE_ZONE;
+inline constexpr std::string_view kProgramId=FIELD_TESTIMONIAL_FIXTURE_PROGRAM;
+#else
 inline constexpr std::string_view kTestnetZoneId =
     "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
 inline constexpr std::string_view kProgramId =
     "57543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec";
+
+#endif
 
 // LP-0021 submission identifier: SHA-256("LP-0021:github.com/0xterricola/field-wallet").
 inline constexpr std::size_t kTextMaxBytes = 512;
@@ -129,6 +138,30 @@ inline std::optional<std::string> encodeInstruction(const std::string& text,
         out += hex[byte & 15];
     }
     return out;
+}
+
+// Validate a public readback independently of the UI. It must round-trip
+// exactly through the V2 encoder, including the prize ID and optional field.
+inline bool canonicalRecordHex(const std::string& hex)
+{
+    if(hex.size()%2||hex.size()>2*(1+32+8+4+kTextMaxBytes+1+4+kUsernameMaxBytes))return false;
+    std::vector<std::uint8_t> bytes;bytes.reserve(hex.size()/2);
+    auto nibble=[](char c)->int{return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
+    for(std::size_t i=0;i<hex.size();i+=2){auto a=nibble(hex[i]),b=nibble(hex[i+1]);if(a<0||b<0)return false;bytes.push_back(a*16+b);}
+    if(bytes.size()<46||bytes[0]!=2)return false;
+    for(std::size_t i=0;i<kSubmissionId.size();++i)if(bytes[i+1]!=kSubmissionId[i])return false;
+    std::uint64_t timestamp=0;for(unsigned i=0;i<8;++i)timestamp|=std::uint64_t(bytes[33+i])<<(8*i);
+    std::size_t pos=41;
+    auto read=[&](std::string& out,std::size_t max){
+        if(bytes.size()-pos<4)return false;
+        std::uint32_t n=0;for(unsigned i=0;i<4;++i)n|=std::uint32_t(bytes[pos++])<<(8*i);
+        if(!n||n>max||n>bytes.size()-pos)return false;
+        out.assign(reinterpret_cast<const char*>(bytes.data()+pos),n);pos+=n;return true;
+    };
+    std::string text,name;if(!read(text,kTextMaxBytes)||pos>=bytes.size())return false;
+    auto option=bytes[pos++];if(option==1){if(!read(name,kUsernameMaxBytes))return false;}else if(option!=0)return false;
+    if(pos!=bytes.size())return false;
+    auto encoded=encodeInstruction(text,name,timestamp);return encoded&&*encoded==hex;
 }
 
 } // namespace field::testimonial

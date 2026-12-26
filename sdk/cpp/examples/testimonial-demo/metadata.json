@@ -2,7 +2,7 @@
   "name": "testimonial",
   "display_name": "Testimonial",
   "version": "0.2.0",
-  "description": "Proposes a Testimonial to the registered Testimonial V2 program through Field Wallet's provider SDK, for review in Field. Publishing is unavailable on official LEZ Core 0.8.1.",
+  "description": "Proposes a Testimonial to the registered Testimonial V2 program through Field Wallet's provider SDK, for review in Field. Publication requires a compatible Field Wallet and explicit user approval.",
   "author": "lns:terricola",
   "type": "core",
   "category": "example",

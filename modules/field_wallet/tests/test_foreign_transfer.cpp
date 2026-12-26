@@ -441,10 +441,10 @@ LOGOS_TEST(private_token_holdings_need_synchronized_private_state)
     const auto kind_check = discover.find("const bool private_holder = selected->account_kind == field::AccountKind::Private;");
     LOGOS_ASSERT_TRUE(kind_check != std::string::npos);
     const auto first_sync = discover.find("private_holder && (sync_incomplete_ || !privateStateSynced())");
-    const auto read = discover.find("modules().lez_core.get_account_private(lower_account, &holding_error)");
+    const auto read = discover.find("walletRuntime().lez_core.get_account_private(lower_account, &holding_error)");
     LOGOS_ASSERT_TRUE(first_sync != std::string::npos && read != std::string::npos && first_sync < read);
     LOGOS_ASSERT_TRUE(discover.find("private_holder && (sync_incomplete_ || !privateStateSynced())", read) != std::string::npos);
-    LOGOS_ASSERT_TRUE(discover.find("modules().lez_core.get_account_public(lower_account, &holding_error)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(discover.find("walletRuntime().lez_core.get_account_public(lower_account, &holding_error)") != std::string::npos);
     LOGOS_ASSERT_TRUE(discover.find("\"private_state_synced\" : \"public_state\"") != std::string::npos);
     LOGOS_ASSERT_TRUE(discover.find("{\"executionSupported\", false}") != std::string::npos);
     // Trusted wallet UI only; never an app endpoint.

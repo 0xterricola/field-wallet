@@ -9,6 +9,9 @@ include(LogosTest)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/field_wallet_module.cpp FW_MODULE_SOURCE)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_module_source.inc
      "R\"FWSRC(${FW_MODULE_SOURCE})FWSRC\"")
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/official_lez_session.h FW_SESSION_SOURCE)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_session_source.inc
+     "R\"FWSESSION(${FW_SESSION_SOURCE})FWSESSION\"")
 
 logos_test(
     NAME field_wallet_tests
@@ -47,6 +50,7 @@ logos_test(
         test_durable_file.cpp
         test_wallet_discovery.cpp
         test_process_lock.cpp
+        test_field_owned_wallet_scope.cpp
         test_entry_point_guards.cpp
         test_wallet_display.cpp
         test_account_persistence.cpp

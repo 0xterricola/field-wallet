@@ -171,11 +171,16 @@ struct TransferProposal {
     std::string requestId;
 };
 
+struct ProgramCallReadback {
+    std::string accountId,programId,zoneId,instructionHex,stateHex;
+};
+
 struct TransactionOutcome {
     std::string requestId;
     TransactionStatus status;
     // Known once Field submitted the adopted Send (64 lowercase hex).
     std::optional<std::string> txHash = std::nullopt;
+    std::optional<ProgramCallReadback> programReadback = std::nullopt;
 };
 
 struct WireNativeTransfer {

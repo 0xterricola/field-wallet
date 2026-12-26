@@ -32,7 +32,7 @@ bool isValidTestimonialState(const QString& reply)
 {
     static const QSet<QString> stages{
         "idle", "awaiting_connection", "connected", "awaiting_approval", "publishing",
-        "submitted", "included", "rejected", "unknown"};
+        "submitted", "included", "published", "rejected", "unknown"};
     QJsonParseError error{};
     const auto doc = QJsonDocument::fromJson(reply.toUtf8(), &error);
     if (error.error != QJsonParseError::NoError || !doc.isObject())
@@ -49,7 +49,18 @@ bool isValidTestimonialState(const QString& reply)
         if (!account.isString() || !canonicalAccount(account.toString()))
             return false;
     const auto selected = o.value("selectedAccount").toString();
-    return selected.isEmpty() || canonicalAccount(selected);
+    if (!selected.isEmpty() && !canonicalAccount(selected))
+        return false;
+    if (o.value("stage").toString() == "published") {
+        const QString request = o.value("requestId").toString();
+        bool validRequest = false;
+        const auto id = request.toULongLong(&validRequest, 10);
+        if (!validRequest || id == 0 || QString::number(id) != request ||
+            selected.isEmpty() || !o.value("accounts").toArray().contains(QJsonValue(selected)) ||
+            !o.value("recordVerified").isBool() || !o.value("recordVerified").toBool())
+            return false;
+    }
+    return true;
 }
 
 TestimonialBackend::TestimonialBackend(LogosAPI* logosAPI, QObject* parent)

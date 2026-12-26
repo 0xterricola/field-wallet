@@ -146,6 +146,9 @@ public slots:
     void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits) override;
     void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId) override;
     void clearApprovalProgramVerification() override;
+    void reviewApprovalProgramFee(QString requestId, int bufferPercent) override;
+    void clearApprovalProgramFee() override;
+    void executeApprovalProgram(QString requestId, QString digest) override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
@@ -237,6 +240,8 @@ private:
     quint64 m_readinessGeneration = 0;
     quint64 m_tokenPreflightGeneration = 0;
     quint64 m_programVerificationGeneration = 0;
+    void forgetApprovalProgramFee();
+    void invalidateCoreProgramFee();
     void executeApproval(qulonglong requestId);
     quint64 m_recipientReadinessGeneration = 0;
     quint64 m_receiveKeyGeneration = 0;

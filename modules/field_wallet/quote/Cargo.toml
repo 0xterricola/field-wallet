@@ -1,0 +1,23 @@
+# This crate is staged into a copy of the unmodified official LEZ workspace.
+# Its workspace dependencies resolve with LEZ's exact Cargo.lock.
+[package]
+name = "field-unsigned-quote"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+lee.workspace = true
+lee_core = { workspace = true, features = ["host"] }
+common.workspace = true
+fee_core.workspace = true
+borsh.workspace = true
+serde_json.workspace = true
+sequencer_service_rpc = { workspace = true, features = ["client"] }
+tokio.workspace = true
+risc0-binfmt.workspace = true
+risc0-zkos-v1compat.workspace = true
+
+[features]
+default = ["local-execution"]
+local-execution = ["lee/prove"]

@@ -2,10 +2,12 @@
 #define FIELD_TRANSACTION_REQUEST_STORE_H
 
 #include "fee_review.h"
+#include "receipt_evidence.h"
 #include "provider_validation.h"
 
 #include "provider_permissions.h"
 #include "program_call_review.h"
+#include "generic_approval_intent.h"
 #include "private_recipient_keys.h"
 
 #include <cstdint>
@@ -35,7 +37,7 @@ enum class TransactionRequestKind {
     PrivateToPublicNativeTransfer,
     PublicToOwnedPrivateNativeTransfer,
     PrivateToOwnedPrivateNativeTransfer,
-    // App-origin public program call, review only (program_call_review.h).
+    // App-origin public program call; separate generic approval barrier.
     PublicProgramCallReview,
     // Wallet-owned sends to another user's account (foreign_transfer.h):
     // public -> foreign private (LEZ Core transfer_shielded), owned private ->
@@ -104,10 +106,14 @@ struct TransactionRequest {
     std::uint64_t source_request_id = 0;
     std::uint64_t adopted_request_id = 0;
 
-    // App-origin public program call, review only. Never an execution route.
+    // App-origin public program call; excluded from native transfer execution.
     std::string program_zone_id;
     std::string program_id;
     std::string program_instruction_hex;
+    // Set atomically only immediately before a generic submission attempt.
+    // A pending app proposal or fee quote is never an execution approval.
+    std::optional<generic_approval::Review> program_approval;
+    std::string program_approval_digest;
 
     TransactionRequestStatus status =
         TransactionRequestStatus::Pending;
@@ -124,6 +130,19 @@ struct TransactionRequest {
     // Public Send: the user's approved maximum, reviewed without signing.
     std::optional<UserMaximumReview> user_maximum_review;
 };
+
+// The durable review must be bound to the exact app proposal and storage
+// scope. Session and freshness checks are enforced by the adapter.
+inline bool programApprovalMatches(const TransactionRequest& q,
+    const generic_approval::Review& review,const std::string& digest)
+{
+    const auto& i=review.identity;
+    const auto calculated=generic_approval::digest(review);
+    return calculated&&*calculated==digest&&i.request_id==q.id&&
+        i.caller_key==q.caller_key&&i.wallet_scope_hash==sha256Hex(q.wallet_storage_path)&&
+        i.zone==q.program_zone_id&&i.signer==q.account_id&&i.program==q.program_id&&
+        i.instruction_hex==q.program_instruction_hex;
+}
 
 // The result an Executing request receives when a restart recovers it as
 // Indeterminate without any recorded outcome.
@@ -996,6 +1015,30 @@ public:
         return true;
     }
 
+    // App-origin generic program calls may enter Executing only through this
+    // separate durable intent barrier. The native execution path stays closed.
+    bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
+                               const std::string& digest)
+    {
+        const auto it=requests_.find(id);
+        if(it==requests_.end()) return false;
+        auto& q=it->second;
+        if(q.kind!=TransactionRequestKind::PublicProgramCallReview||
+           q.status!=TransactionRequestStatus::Pending||q.program_approval||
+           !programApprovalMatches(q,review,digest)) return false;
+        for(const auto& [other_id,other]:requests_) {
+            if(other_id==id||other.kind!=q.kind||other.wallet_storage_path!=q.wallet_storage_path||
+               other.account_id!=q.account_id||other.program_zone_id!=q.program_zone_id||
+               other.program_id!=q.program_id) continue;
+            if(other.status==TransactionRequestStatus::Executing||
+               other.status==TransactionRequestStatus::Indeterminate||
+               other.status==TransactionRequestStatus::Succeeded) return false;
+        }
+        q.program_approval=review;q.program_approval_digest=digest;
+        q.status=TransactionRequestStatus::Executing;
+        return true;
+    }
+
     // Returns an Executing request to Pending. Only for a request whose
     // execution provably sent nothing (the final dry run proved it), so it
     // keeps its review state and may be reviewed or cancelled again.
@@ -1005,6 +1048,7 @@ public:
         const auto it = requests_.find(id);
 
         if (it == requests_.end() ||
+            it->second.kind == TransactionRequestKind::PublicProgramCallReview ||
             it->second.status !=
                 TransactionRequestStatus::Executing) {
             return false;
@@ -1026,6 +1070,7 @@ public:
         const auto it = requests_.find(id);
 
         if (it == requests_.end() ||
+            it->second.kind == TransactionRequestKind::PublicProgramCallReview ||
             it->second.status != TransactionRequestStatus::Executing ||
             wallet_storage_path.empty() ||
             it->second.wallet_storage_path != wallet_storage_path) {
@@ -1130,6 +1175,27 @@ public:
         return true;
     }
 
+    // Private internal presentation evidence, validated by the caller. It
+    // never authorizes a new payment or establishes recipient credit.
+    bool recordSequencerReceipt(std::uint64_t id, const std::string& expected_hash,
+                                const nlohmann::json& receipt)
+    {
+        const auto it=requests_.find(id);
+        if(it==requests_.end()||it->second.origin!=TransactionOrigin::Wallet)return false;
+        auto& q=it->second;
+        if(q.status!=TransactionRequestStatus::Included && !pollableTxHash(q))return false;
+        auto d=nlohmann::json::parse(q.result,nullptr,false);
+        if(!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=expected_hash||
+           !receipt.is_object()||!receipt.contains("zone")||!receipt["zone"].is_string()||
+           !validSequencerReceipt(receipt,expected_hash,receipt["zone"].get<std::string>()))return false;
+        // Never replace a previous observation with a differing receipt.
+        if(d.contains("field_receipt_v1")&&d["field_receipt_v1"]!=receipt)return false;
+        d["field_receipt_v1"]=receipt;
+        q.result=d.dump();q.status=TransactionRequestStatus::Included;
+        q.initial_fee_check_unverified=false;
+        return true;
+    }
+
     bool cancelWalletPending(std::uint64_t id)
     {
         const auto it = requests_.find(id);
@@ -1227,11 +1293,17 @@ public:
                 programCallRefusal(request.program_id, request.program_instruction_hex) ||
                 !request.destination_account_id.empty() ||
                 !request.amount_le16_hex.empty() ||
-                (request.status != TransactionRequestStatus::Pending &&
-                 request.status != TransactionRequestStatus::Rejected) ||
+                !request.destination_viewing_key_hex.empty() || !request.app_zone_id.empty() ||
+                request.source_request_id || request.adopted_request_id ||
                 request.fee_review || request.user_maximum_review)
                 return false;
-            if (request.id == 0)
+            const bool undecided=request.status==TransactionRequestStatus::Pending||
+                                 request.status==TransactionRequestStatus::Rejected;
+            if (request.id == 0 || (undecided && (request.program_approval||
+                    !request.program_approval_digest.empty()||!request.result.empty())) ||
+                (!undecided && (!request.program_approval||
+                    !programApprovalMatches(request,*request.program_approval,
+                                             request.program_approval_digest))))
                 return false;
             const auto [it, inserted] = requests_.emplace(request.id, request);
             if (!inserted)
@@ -1241,7 +1313,8 @@ public:
         }
         if (!request.program_zone_id.empty() ||
             !request.program_id.empty() ||
-            !request.program_instruction_hex.empty())
+            !request.program_instruction_hex.empty() || request.program_approval ||
+            !request.program_approval_digest.empty())
             return false;
         // Foreign sends: wallet-owned only, each with its exact recipient
         // shape; the viewing key appears on the private-recipient kinds only.

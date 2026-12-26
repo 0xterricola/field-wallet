@@ -23,6 +23,17 @@ inline constexpr ProgramRegistryPin kLezProgramRegistryTestnet{
     "b234bacfc4b8bd52b83334ab682e50f84d0be20f619e9560ffb19bf44474850f"
 };
 
+// The local registry pin is compiled only into an explicitly disposable
+// build. Its program image is identical to the official upstream registry.
+inline constexpr ProgramRegistryPin activeProgramRegistryPin(){
+#if defined(FIELD_WALLET_LOCAL_DEVNET_ALL_ROUTES) && defined(FIELD_GENERIC_LOCAL_REGISTRY) && defined(FIELD_GENERIC_LOCAL_ZONE)
+    return {FIELD_GENERIC_LOCAL_ZONE,FIELD_GENERIC_LOCAL_REGISTRY,
+        kLezProgramRegistryTestnet.loader,kLezProgramRegistryTestnet.image};
+#else
+    return kLezProgramRegistryTestnet;
+#endif
+}
+
 // Registry status is separate from artifact status (bytecode identity) and
 // from any rebuild evidence. A "fresh" entry only means the author's claimed
 // image equals the image the program runs now; the source and build claims

@@ -131,8 +131,7 @@ Item {
         function test_reviewHappensInFieldAndStatusFollows() {
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
             var stage = findChild(view, "stageText")
-            verify(stage.text.indexOf("Open Requests in Field Wallet to review it.") > 0)
-            verify(stage.text.indexOf("Official LEZ Core 0.8.1 cannot publish it.") > 0)
+            verify(stage.text.indexOf("Open Requests in Field Wallet to review the instruction and fee.") > 0)
             // The registered IDL lets Field decode the request; without it Field shows raw bytes.
             var idl = findChild(view, "idlStatusText")
             compare(idl.visible, false)
@@ -153,8 +152,9 @@ Item {
             state("submitted", {accounts: [a], selectedAccount: a, requestId: "21"})
             verify(stage.text.indexOf("not yet included") > 0)
             state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
-            verify(stage.text.indexOf("read-only verifier") > 0)
-            verify(stage.text.indexOf("published.") > 0 && stage.text.indexOf("before calling it published") > 0)
+            compare(stage.text, "Included in a block. The public record has not been verified yet.")
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true})
+            compare(stage.text, "Published. Your exact testimonial record was verified on-chain.")
             verify(!findChild(view, "proposeButton").visible)
         }
 
@@ -212,7 +212,7 @@ Item {
             verify(findChild(view, "stageText").text.indexOf("not yet included") >= 0)
             verify(!visibleAndEnabled("proposeButton"))
             state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
-            verify(findChild(view, "stageText").text.indexOf("before calling it published") >= 0)
+            verify(findChild(view, "stageText").text.indexOf("has not been verified yet") >= 0)
         }
 
         function test_noFeeOrSigningControlsInTheApp() {
@@ -232,7 +232,7 @@ Item {
             compare(connect.background.color, Qt.color("#172C43"))      // muted, not white
             compare(connect.contentItem.color, Qt.color("#879CB6"))
             fakeBackend.busy = false
-            state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21"})
             compare(findChild(view, "stageText").color, Qt.color("#4FE3C8"))   // mint
             state("connected", {ok: false, error: "permission_denied", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").color, Qt.color("#F281A0"))   // pink error

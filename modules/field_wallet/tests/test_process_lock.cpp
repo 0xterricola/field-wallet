@@ -59,3 +59,19 @@ LOGOS_TEST(lock_file_is_never_opened_through_a_symlink)
     LOGOS_ASSERT_FALSE(lock.acquire(dir / field::kInstanceLockFile));
     std::filesystem::remove_all(dir);
 }
+
+LOGOS_TEST(linked_or_public_lock_files_are_refused)
+{
+    const auto dir=lockDir();
+    const auto path=dir/field::kWalletLockFile;
+    std::ofstream(path)<<"lock";
+    std::filesystem::permissions(path,std::filesystem::perms::owner_read|std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace);
+    std::filesystem::create_hard_link(path,dir/"linked");
+    field::ExclusiveLock lock;
+    LOGOS_ASSERT_FALSE(lock.acquire(path));
+    std::filesystem::remove(dir/"linked");
+    std::filesystem::permissions(path,std::filesystem::perms::group_read,std::filesystem::perm_options::add);
+    LOGOS_ASSERT_FALSE(lock.acquire(path));
+    std::filesystem::remove_all(dir);
+}

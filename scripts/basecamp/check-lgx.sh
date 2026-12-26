@@ -15,12 +15,13 @@
 # failure: no check passes because it found nothing to inspect.
 # Prints one PASS/FAIL line per check; exits 0 only when every check passed.
 #
-# OTOOL names the library inspector (default: otool, macOS). Tests set it.
+# OTOOL names the macOS inspector; READELF names the ELF inspector. Tests set them.
 set -uo pipefail
 
 [ "$#" = 5 ] || { echo "usage: $0 NAME LGX PLUGIN VARIANT WORK_DIR" >&2; exit 2; }
 NAME="$1" LGX="$2" PLUGIN="$3" VARIANT="$4" WORK="$5"
 OTOOL="${OTOOL:-otool}"
+READELF="${READELF:-readelf}"
 FAILED=0
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAILED=1; }
@@ -73,16 +74,47 @@ else
   fail "$NAME: manifest unreadable or names another package"
 fi
 
-libs="$(find "$x" -type f \( -name '*.dylib' -o -name '*.so' \))" || stop "$NAME: library scan failed"
+# The adapter's source-built quote executable is part of the same package
+# trust boundary. Inspect its loader references just like every library.
+if [ "$NAME" = field_wallet ] && grep -aq 'FIELD_WALLET_OFFICIAL_LEZ_ADAPTER_V1' "$x/variants/$VARIANT/$PLUGIN"; then
+  [ -x "$x/variants/$VARIANT/field-unsigned-quote" ] || fail "$NAME: packaged quote executable missing"
+  [ -x "$x/variants/$VARIANT/field-read-receipt" ] || fail "$NAME: packaged receipt executable missing"
+fi
+libs="$(find "$x/variants/$VARIANT" -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.so.*' -o -name 'field-unsigned-quote' -o -name 'field-read-receipt' \))" || stop "$NAME: library scan failed"
+case "$VARIANT" in
+  darwin-arm64|darwin-amd64) inspector="$OTOOL"; format=mach-o ;;
+  linux-amd64|linux-arm64) inspector="$READELF"; format=elf ;;
+  *) stop "$NAME: unsupported portability variant $VARIANT" ;;
+esac
 if [ -z "$libs" ]; then
   fail "$NAME: no libraries found to check portability"
-elif ! command -v "$OTOOL" >/dev/null 2>&1; then
-  fail "$NAME: $OTOOL not available, portability unchecked"
+elif ! command -v "$inspector" >/dev/null 2>&1; then
+  fail "$NAME: $inspector not available, portability unchecked"
 else
   refs=0; tool_ok=1
   while IFS= read -r lib; do
-    if ! out="$("$OTOOL" -L "$lib" 2>&1)"; then
-      tool_ok=0; fail "$NAME: $OTOOL failed on $(basename "$lib")"; break
+    if [ "$format" = mach-o ]; then
+      # Also examine LC_RPATH (not shown by -L).
+      if ! out="$("$OTOOL" -L "$lib" 2>&1)" || ! load="$("$OTOOL" -l "$lib" 2>&1)"; then
+        tool_ok=0; fail "$NAME: $OTOOL failed on $(basename "$lib")"; break
+      fi
+      out="$out"$'\n'"$load"
+    else
+      if ! out="$("$READELF" -W -d "$lib" 2>&1)" || ! load="$("$READELF" -W -l "$lib" 2>&1)"; then
+        tool_ok=0; fail "$NAME: $READELF failed on $(basename "$lib")"; break
+      fi
+      out="$out"$'\n'"$load"
+      # A dynamic executable interpreter is part of portability. Never allow
+      # another machine/build-path loader (static executables have none).
+      if [ "$(basename "$lib")" = field-unsigned-quote ] || [ "$(basename "$lib")" = field-read-receipt ]; then
+        interp="$(printf '%s\n' "$load" | sed -n 's/.*Requesting program interpreter: \([^]]*\)].*/\1/p')"
+        if [ -n "$interp" ]; then
+          case "$VARIANT:$interp" in
+            linux-amd64:/lib64/ld-linux-x86-64.so.2|linux-arm64:/lib/ld-linux-aarch64.so.1) ;;
+            *) tool_ok=0; fail "$NAME: nonportable quote executable interpreter"; break ;;
+          esac
+        fi
+      fi
     fi
     n="$(printf '%s\n' "$out" | grep -c '/nix/store')"
     refs=$((refs + n))

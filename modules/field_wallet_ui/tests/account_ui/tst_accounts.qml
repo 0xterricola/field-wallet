@@ -2013,6 +2013,27 @@ Item {
                     "340282366920938463463374607431768211455")
             compare(view.le16ToDecimal("zz"), "?")
         }
+        function test_receiptOutcomeDisplaysFeeWithoutClaimingFinality() {
+            var h="ab".repeat(32)
+            var entry=activityEntry(1,"applied",h,false)
+            entry.actualFee="5163400"
+            entry.reportedRefund="10"
+            compare(view.activityLabel("applied",false),"Applied · sequencer receipt")
+            compare(view.activityLabel("reverted",false),"Reverted · sequencer receipt")
+            compare(view.activityLabel("included",false),"Reported included by sequencer · outcome not verified")
+            verify(view.activityDetail(entry).indexOf("Fee 0.0051634 TestToken")!==-1)
+            verify(view.activityDetail(entry).indexOf("Refund")!==-1)
+            entry.accountId=view.liveAccountId
+            entry.destinationAccountId="bb".repeat(32)
+            view.activityAllAccounts=false
+            verify(view.activityDetail(entry).indexOf("Outgoing · ")!==-1)
+            entry.accountId="bb".repeat(32)
+            entry.destinationAccountId=view.liveAccountId
+            verify(view.activityDetail(entry).indexOf("Incoming · ")!==-1)
+            view.activityAllAccounts=true
+            verify(view.activityDetail(entry).indexOf("Incoming · ")===-1)
+            view.activityAllAccounts=false
+        }
         function test_activityShowsTokenInitializationWithoutTransferFields() {
             var token = activityEntry(8, "submitted", "cc".repeat(32), true)
             token.kind = "token_initialize_holding"
@@ -2092,15 +2113,17 @@ Item {
             // The bounded list sizes to its rows on the next layout pass.
             tryVerify(function() { return list.height >= check.height })
             revealInWallet(check)
-            var area = findChild(check, "activityCheckStatusMouse")
             var inList = check.mapToItem(list, 0, 0)
             console.log("check x", inList.x, "w", check.width, "list w", list.width, "list h", list.height, "list y", list.mapToItem(view, 0, 0).y,
-                        "area enabled", area.enabled, "area w", area.width)
-            verify(area.enabled)
+                        "button enabled", check.enabled, "button w", check.width)
+            verify(check.enabled)
+            verify(check.background !== null)
             verify(inList.x >= 0 && inList.x + check.width <= list.width)
             mouseClick(check)
             tryCompare(fakeBackend, "polledRequest", "7")
             compare(check.text, "Checking…")
+            verify(findChild(check,"activityCheckSpinner").running)
+            verify(!check.enabled)
             fakeBackend.polledRequest = ""
             mouseClick(check)
             wait(50)
@@ -2307,7 +2330,7 @@ Item {
         function test_sharedDefaultWalletIsLabelledAndNamedWalletsAreNot() {
             // The default LEZ wallet may belong to any LEZ app; Field's named
             // wallets do not carry the label. A user's own name is kept.
-            compare(view.walletKindLabel({shared: true}), "  \u00b7  shared with other LEZ apps")
+            compare(view.walletKindLabel({shared: true}), "  \u00b7  default wallet")
             compare(view.walletKindLabel({shared: false}), "")
             compare(view.walletKindLabel({}), "")
             fakeBackend.walletState = "configured"
@@ -2323,7 +2346,7 @@ Item {
                 namedRow = findChild(view, "walletName_trip")
                 return sharedRow !== null && namedRow !== null
             })
-            compare(sharedRow.text, "Everyday  \u00b7  shared with other LEZ apps")
+            compare(sharedRow.text, "Everyday  \u00b7  default wallet")
             compare(namedRow.text, "trip")
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
@@ -2805,7 +2828,7 @@ Item {
                 compare(findChild(view, "sendCloseButton").text, "Save for later")
                 verify(findChild(view, "sendCancelRequestButton").visible)
                 compare(findChild(view, "sendConfirmButton").text,
-                        view.submissionEnabled ? "Confirm public send" : "Submission not enabled")
+                        "Confirm")
                 reviewed.close()
                 tryCompare(reviewed, "opened", false)
                 fakeBackend.sendPreparedJson = ""
@@ -4397,7 +4420,7 @@ Item {
             verify(!findChild(view, "sendSubmissionNotice").visible)
 
             var confirm = findChild(view, "sendConfirmButton")
-            compare(confirm.text, "Confirm public send")
+            compare(confirm.text, "Confirm")
             verify(confirm.enabled)
             clickSendAction(confirm)
             compare(fakeBackend.walletExecutes, 1)
@@ -4410,6 +4433,9 @@ Item {
             verify(send.executePending)
             tryVerify(function() { return findChild(view, "sendProgressIndicator").visible })
             tryVerify(function() { return send.height < 350 })
+            var pendingScroll=findChild(view,"sendScroll")
+            tryVerify(function() { return pendingScroll.contentHeight <= pendingScroll.availableHeight + 1 })
+            verify(!findChild(view,"sendFooter").visible)
             verify(!confirm.enabled)
             compare(confirm.text, "Sending…")
             send.confirmExecution()
@@ -4423,36 +4449,36 @@ Item {
             var send = openReviewedSend()
             verify(findChild(view, "sendConfirmSummary").visible)
             var confirm = findChild(view, "sendConfirmButton")
-            compare(confirm.text, "Submission not enabled")
+            compare(confirm.text, "Confirm")
             verify(!confirm.enabled)
             send.confirmExecution()
             compare(fakeBackend.walletExecutes, 0)
             var notice = findChild(view, "sendSubmissionNotice")
             verify(notice.visible)
-            verify(notice.text.indexOf("submission_disabled") >= 0)
-            verify(findChild(view, "sendConfirmBlocker").text.indexOf("turned off") >= 0)
+            verify(notice.text.indexOf("Sending is currently unavailable") >= 0)
+            verify(findChild(view, "sendConfirmBlocker").text.indexOf("Sending is currently unavailable") >= 0)
 
             fakeBackend.walletExecutionBlocker = "testnet_isolation_stale"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("no longer confirms") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("Reopen Field Wallet") >= 0 })
             verify(!confirm.enabled)
 
             // Testnet-only build outside its environment: explained, disabled.
             fakeBackend.walletExecutionBlocker = "testnet_wallet_outside_disposable_root"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("disposable test environment") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("Open a supported wallet") >= 0 })
             verify(!confirm.enabled)
             fakeBackend.walletExecutionBlocker = "testnet_isolation_unverified"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("verified this session's isolation") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("Reopen Field Wallet") >= 0 })
             verify(!confirm.enabled)
             fakeBackend.walletExecutionBlocker = "testnet_isolation_revoked"
             tryVerify(function() {
-                return findChild(view, "sendConfirmBlocker").text.indexOf("no longer confirms") >= 0 })
+                return findChild(view, "sendConfirmBlocker").text.indexOf("Reopen Field Wallet") >= 0 })
             verify(!confirm.enabled)
             fakeBackend.walletExecutionBlocker = "testnet_submission_not_requested"
             tryVerify(function() {
-                return findChild(view, "sendSubmissionNotice").text.indexOf("explicitly enables it") >= 0 })
+                return findChild(view, "sendSubmissionNotice").text.indexOf("Reopen Field Wallet") >= 0 })
             verify(!confirm.enabled)
             send.confirmExecution()
             compare(fakeBackend.walletExecutes, 0)
@@ -4489,7 +4515,7 @@ Item {
 
             tryVerify(function() {
                 return findChild(view, "sendConfirmBlocker")
-                    .text.indexOf("no longer confirms") >= 0
+                    .text.indexOf("Reopen Field Wallet") >= 0
             })
 
             verify(send.feeReview !== null)
@@ -6180,7 +6206,7 @@ Item {
             compare(findChild(view, "sharedWalletPassword").text, "")
             compare(findChild(view, "sharedWalletPasswordConfirm").text, "")
             // Operation-specific progress, not a generic busy message.
-            compare(findChild(view, "operationOverlayLabel").text, "Creating the shared LEZ wallet…")
+            compare(findChild(view, "operationOverlayLabel").text, "Creating the default Field wallet…")
             verify(findChild(view, "operationOverlayDetail").text.indexOf("recovery phrase") >= 0)
             tryCompare(fakeBackend, "sharedCreates", 1)
             verify(fakeBackend.sharedCreatePasswordForwarded)
@@ -6289,6 +6315,11 @@ Item {
             clickOnboardingAction(open)
             compare(view.importMode, "files")
             verify(!findChild(view, "seedPhrase").visible)
+            var guide = findChild(view, "walletMigrationGuide")
+            verify(guide.visible)
+            verify(guide.text.indexOf("offline wallet migration guide") >= 0)
+            verify(guide.text.indexOf("does not open another application's vault in place") >= 0)
+            compare(fakeBackend.opens, 0)
             clickOnboardingAction(findChild(view, "fileImportBack"))
             compare(view.importMode, "")
             verify(view.existingWalletOptionsVisible)
@@ -6508,9 +6539,9 @@ Item {
             fakeBackend.savedWalletsJson = "[]"
             fakeBackend.walletState = "open"
         }
-        function test_previewTransferAndNoPlaceholderTabs() {
+        function test_sendRemainsSendWhenNetworkUnavailable() {
             verify(!view.submissionEnabled)
-            compare(findChild(view, "sendButtonLabel").text, "Preview transfer")
+            compare(findChild(view, "sendButtonLabel").text, "Send")
             compare(findText(view, "Connections"), null)
             compare(findText(view, "Settings"), null)
         }

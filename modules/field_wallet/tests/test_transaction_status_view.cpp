@@ -5,6 +5,8 @@
 #include <nlohmann/json.hpp>
 
 #include "transaction_status_view.h"
+#include "receipt_reconciliation.h"
+#include "transaction_request_persistence.h"
 
 namespace {
 
@@ -74,4 +76,39 @@ LOGOS_TEST(wallet_outcomes_never_call_inclusion_success)
         const std::string label = field::walletOutcomeLabel(status);
         LOGOS_ASSERT_TRUE(label != "succeeded" && label != "success" && label != "confirmed");
     }
+}
+
+LOGOS_TEST(sequencer_receipt_reconciles_only_exact_journal_hash_and_preserves_attempt)
+{
+    field::TransactionRequestStore store;
+    const auto id=request(store);
+    const std::string zone(field::kZonePins[0].zone_id);
+    json r={{"ok",true},{"format",field::kReceiptFormat},{"status","found"},{"hash",kHash},
+        {"zone",zone},{"endpoint",std::string(field::kZonePins[0].sequencer)},{"block","42"},{"success",true},
+        {"charged","5163400"},{"fee_base","5163400"},{"tip","0"},{"refund","0"},{"gas_exec","409764"},{"gas_stor","235661"}};
+    LOGOS_ASSERT_TRUE(field::validSequencerReceipt(r,kHash,zone));
+    LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,r));
+    store.beginExecution(id);store.markSucceeded(id,result(kHash,true,""));store.markIncluded(id);
+    LOGOS_ASSERT_TRUE(field::receiptLookupHash(*store.find(id)).has_value());
+    LOGOS_ASSERT_FALSE(field::recordedSequencerReceipt(*store.find(id),zone).has_value());
+    auto bad=r;bad["hash"]=std::string(64,'d');LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,bad));
+    bad=r;bad["charged"]="5163401";LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,bad));
+    bad=r;bad["zone"]=std::string(64,'d');LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,bad));
+    bad=r;bad["fee_base"]=5163400;LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,bad));
+    LOGOS_ASSERT_TRUE(store.recordSequencerReceipt(id,kHash,r));
+    auto stored=store.find(id);LOGOS_ASSERT_TRUE(field::recordedSequencerReceipt(*stored,zone).has_value());
+    LOGOS_ASSERT_FALSE(field::recordedSequencerReceipt(*stored,std::string(64,'d')).has_value());
+    bad=r;bad["success"]=false;LOGOS_ASSERT_FALSE(store.recordSequencerReceipt(id,kHash,bad));
+    LOGOS_ASSERT_FALSE(store.beginExecution(id));
+    const auto reverted=request(store);const std::string otherHash(64,'d');
+    store.beginExecution(reverted);store.markSucceeded(reverted,result(otherHash,true,""));
+    auto revertedReceipt=r;revertedReceipt["success"]=false;revertedReceipt["hash"]=otherHash;
+    LOGOS_ASSERT_TRUE(store.recordSequencerReceipt(reverted,otherHash,revertedReceipt));
+    LOGOS_ASSERT_FALSE((*field::recordedSequencerReceipt(*store.find(reverted),zone))["success"].get<bool>());
+    const auto reload=field::transactionStoreFromJsonString(field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_TRUE(reload.has_value());
+    LOGOS_ASSERT_EQ(*field::recordedSequencerReceipt(*reload->find(id),zone),r);
+    LOGOS_ASSERT_EQ(*field::recordedSequencerReceipt(*reload->find(reverted),zone),revertedReceipt);
+
+    LOGOS_ASSERT_EQ(field::walletRequestSummary(*stored)["outcome"].get<std::string>(),std::string("included"));
 }
