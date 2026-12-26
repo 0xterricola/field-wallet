@@ -1882,10 +1882,18 @@ Item {
                 payerId:sevensId,bufferPercent:"10",feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"1000000",approvalDigest:"test"})
             var receiptGas=findChild(view,"receiptGas")
             verify(!receiptGas.visible)
+            verify(!findChild(view,"privateReceiptFeeBuffer").visible)
+            verify(!findChild(view,"privateReceiptAdvancedTerms").visible)
+            compare(findChild(view,"privateReceiptMaximum").text,
+                "Maximum debit (public payer): 0.0000011 TestToken")
+            var receiptScroll = findChild(view,"privateInboxScroll")
+            tryVerify(function() { return receiptScroll.contentHeight <= receiptScroll.availableHeight + 1 })
             var toggle=findChild(view,"receiptGasToggle")
             tryCompare(toggle,"visible",true)
             toggle.checked=true
             tryCompare(findChild(receiptGas,"gas_execution"),"text","409,764")
+            verify(findChild(view,"privateReceiptAdvancedTerms").visible)
+            verify(findChild(view,"privateReceiptAdvancedTerms").text.indexOf("Reviewed reserve") >= 0)
             toggle.checked=false
             var confirm = findChild(view,"privateReceiptClaimButton")
             tryVerify(function() { return confirm.visible && confirm.enabled })
@@ -3027,6 +3035,13 @@ Item {
                 verify(summary.text.indexOf("Only this signer's record in this program") >= 0)
                 verify(summary.text.indexOf("Network fees only") >= 0)
                 verify(risk.visible)
+                findChild(view,"programAdvancedToggle").clicked()
+                verify(!findChild(view,"programGas").visible)
+                verify(!findChild(view,"programInstructionPreviewText").visible)
+                verify(summary.text.indexOf("Estimated fee") < 0)
+                var feeSummary=findChild(view,"genericProgramFeeSummary")
+                verify(feeSummary.visible && feeSummary.text.indexOf("Maximum debit") >= 0)
+                verify(risk.visible && confirm.enabled)
                 var readiness = findChild(view, "programApprovalReadiness")
                 var unavailable = JSON.parse(JSON.stringify(reviewed))
                 unavailable.publicationAvailable = false
@@ -3632,6 +3647,10 @@ Item {
                     tip: "0", feeAtHead: "900", payer: "P", height: "5"})
                 checkSendGas(send,"409764","235661")
                 var selector = findChild(view, "sendShieldingFeeBuffer")
+                verify(!selector.visible)
+                var compactRows = findChild(view, "sendConfirmSummary").reviewLines.join("\n")
+                verify(compactRows.indexOf("To · Private account") >= 0)
+                verify(compactRows.indexOf("Maximum debit") >= 0)
                 selector.text = "25"
                 verify(send.feeReview === null)
                 selector.text = "10"
@@ -3758,6 +3777,7 @@ Item {
                 verify(summary.indexOf("Amount plus reserve · 0.000005256 TestToken") >= 0)
                 verify(summary.indexOf("Maximum debit · not enforceable for private fees") >= 0)
                 verify(summary.indexOf("does not guarantee the fee charged") >= 0)
+                verify(findChild(view, "sendConfirmSummary").reviewLines.join("\n").indexOf("Recipient address and amount become public.") >= 0)
                 verify(summary.indexOf("reported after submission") >= 0)
                 verify(summary.indexOf("Enforceable maximum fee") < 0)
 
@@ -3889,6 +3909,10 @@ Item {
                 var summary = findChild(view, "sendConfirmSummary").text
                 verify(summary.indexOf("another user's private account") >= 0)
                 verify(summary.indexOf("their wallet must receive it") >= 0)
+                var compactRows = findChild(view, "sendConfirmSummary").reviewLines.join("\n")
+                verify(compactRows.indexOf("External private · receive keys 0123456789abcdef") >= 0)
+                verify(compactRows.indexOf("Recipient must receive this payment") >= 0)
+                verify(compactRows.indexOf("Maximum debit") >= 0)
                 // Without the route capability: no confirmation.
                 fakeBackend.walletForeignPrivateSendAvailable = false
                 verify(!send.canConfirm)
@@ -4015,7 +4039,7 @@ Item {
                 compare(button.text, "Check fee")
                 var none = findChild(view, "sendFeeNotReviewed")
                 tryCompare(none, "visible", true)
-                verify(none.text.indexOf("Check the fee before confirming") === 0)
+                compare(none.text, "Nothing signed or sent.")
                 verify(!send.canConfirm)
                 compare(findChild(view, "sendConfirmSummary").text, "")
                 // A refusal replaces the generic line with the reason.
@@ -4229,6 +4253,13 @@ Item {
                 tryVerify(function() { return send.canConfirm })
                 checkSendGas(send,kind === "public" ? "0" : "409764",kind === "public" ? "489" : "235664")
                 verify(send.confirmationSummary.indexOf("0123456789abcdef") >= 0)
+                var compactRows = findChild(view, "sendConfirmSummary").reviewLines.join("\n")
+                verify(compactRows.indexOf("Recipient must receive this payment") >= 0)
+                verify(compactRows.indexOf("External private · receive keys 0123456789abcdef") >= 0)
+                if (kind === "private") {
+                    verify(compactRows.indexOf("Reviewed reserve") >= 0)
+                    verify(compactRows.indexOf("not enforceable for private fees") >= 0)
+                }
                 compare(fakeBackend.walletExecutes, 0)
                 compare(fakeBackend.foreignPrepareCalls.length, 0)
                 fakeBackend.walletForeignPrivateSendAvailable = false
@@ -4715,6 +4746,7 @@ Item {
                 compare(radio.border.color, view.cyan)
                 compare(send.recipientAccountId, first)
                 compare(findChild(view, "sendOwnedRecipientAddress").text, view.base58FromAccountHex(first))
+                verify(!findChild(view, "sendOwnedRecipientAddress").visible)
                 two.forceActiveFocus()
                 keyClick(Qt.Key_Space)
                 tryVerify(function() { return two.chosen && !one.chosen })
@@ -4884,6 +4916,58 @@ Item {
                 fakeBackend.sendPendingTransactionsJson = "[]"
                 fakeBackend.accountId = oldId
                 fakeBackend.accountKind = oldKind
+            }
+        }
+
+        function test_defaultNativeReviewIsCompactAndPreservesConsent() {
+            var source = "aa".repeat(32)
+            var previous = fakeBackend.accountsJson
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.accountId = source
+            fakeBackend.accountsJson = JSON.stringify([
+                {accountId: source, accountKind: "public", name: "Public account 2"},
+                {accountId: sendRecipientId, accountKind: "public", name: "Savings"}])
+            var send = openReviewedSend("public", source)
+            try {
+                var zone = JSON.parse(fakeBackend.zoneBindingJson)
+                zone.network = "lez-testnet"
+                fakeBackend.zoneBindingJson = JSON.stringify(zone)
+                var reviewed = JSON.parse(publicReview("1200"))
+                reviewed.payer = view.base58FromAccountHex(source)
+                reviewed.nextReserveCeiling = "1300"
+                reviewed.estimatedGas = {execution:"0",storage:"554"}
+                fakeBackend.sendFeeReviewJson = JSON.stringify(reviewed)
+                var summary = findChild(view, "sendConfirmSummary")
+                var rows = summary.reviewLines.join("\n")
+                verify(rows.indexOf("To · Savings · " + view.shortAccount(sendRecipientAddress)) >= 0)
+                verify(rows.indexOf(sendRecipientAddress) < 0)
+                verify(rows.indexOf("Network · LEZ Testnet") >= 0)
+                verify(rows.indexOf("Fee payer · Public account 2") >= 0)
+                verify(rows.indexOf("Estimated network fee · 0.0000009 TestToken") >= 0)
+                verify(rows.indexOf("Total estimated debit · 0.000001156 TestToken") >= 0)
+                verify(rows.indexOf("Maximum debit · 0.000001456 TestToken") >= 0)
+                verify(rows.indexOf("Maximum may not cover the next-block fee rise.") >= 0)
+                verify(rows.indexOf("Enforceable maximum fee") < 0)
+                verify(rows.indexOf("Temporary hold") < 0)
+                verify(rows.indexOf("Available balance") < 0)
+                verify(!findChild(view, "sendShieldingFeeBuffer").visible)
+                verify(!findChild(view, "sendGas").visible)
+                var scroll = findChild(view, "sendScroll")
+                tryVerify(function() { return scroll.contentHeight <= scroll.availableHeight + 1 })
+                verify(findChild(view,"sendConfirmButton").visible && send.canConfirm)
+                clickSendAction(findChild(view,"sendAdvancedToggle"))
+                tryCompare(findChild(findChild(view,"sendGas"),"gas_storage"),"text","554")
+                tryVerify(function() { return scroll.contentHeight > scroll.availableHeight })
+                verify(summary.reviewLines.join("\n").indexOf(sendRecipientAddress) >= 0)
+                verify(findChild(view,"sendAdvancedIdentity").visible)
+                verify(findChild(view,"sendAdvancedIdentity").text.indexOf("base units") >= 0)
+                verify(send.canConfirm)
+                compare(fakeBackend.walletExecutes,0)
+            } finally {
+                send.close()
+                fakeBackend.accountsJson = previous
+                fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
             }
         }
 
@@ -5661,8 +5745,8 @@ Item {
             answer({})
             verify(guidance.text.indexOf("Checking") === 0)
             answer({state: "ready", zoneId: "ab".repeat(32)})
-            verify(guidance.text.indexOf("ordinary address-based transfer") > 0)
-            verify(guidance.text.indexOf("fee review") > 0)
+            compare(guidance.text, "")
+            verify(!guidance.visible)
             answer({state: "unable_to_verify", owned: true})
             verify(guidance.text.indexOf("account in this wallet") > 0)
             // Official Core: external first credits unavailable.
@@ -6088,6 +6172,7 @@ Item {
             amount.text = "2.25"
             verify(send.amountValid)
             compare(findChild(view, "sendAmountPreview").text, "= 2,250,000,000 base units")
+            verify(!findChild(view, "sendAmountPreview").visible)
             send.close()
         }
         function test_pendingRequestsShowTokensNotRawHex() {

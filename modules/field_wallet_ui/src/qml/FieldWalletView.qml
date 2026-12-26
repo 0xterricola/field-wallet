@@ -2603,6 +2603,12 @@ Rectangle {
         return "Not bound to a verified zone"
     }
 
+    // Friendly network label; the verified zone identifier remains Advanced-only.
+    readonly property string compactNetworkLabel: zoneBinding.code === "zone_already_bound"
+        && !zoneBinding.pendingReopen && zoneBinding.network
+        ? (zoneBinding.network === "lez-testnet" ? "LEZ Testnet" : zoneBinding.network)
+        : "Not bound to a verified zone"
+
     // Mirrors the core's execution eligibility policy
     // (execution_eligibility.h): only wallet-originated, software-signed
     // transfers from a public account, or from a private account to another
@@ -9356,6 +9362,66 @@ Rectangle {
                     root.liveBalanceRaw)
         }
 
+        // Presentation only: the authoritative review and approval digest are
+        // unchanged. Default review shows the amounts the user approves; full
+        // addresses, fee components and detailed explanations stay Advanced-only.
+        readonly property string compactRecipient: {
+            var id = preparedTransaction ? preparedTransaction.destinationAccountId : recipientAccountId
+            if (foreignKeysMode)
+                return "External private · receive keys "
+                    + (preparedTransaction && preparedTransaction.recipientKeysFingerprint
+                        || resumedRecipientFingerprint || id.slice(0, 16))
+            var owned = root.accounts.find(function(account) {
+                return String(account.accountId).toLowerCase() === String(id).toLowerCase()
+            })
+            if (owned)
+                return root.transactionAccountLabel(id, owned.accountKind)
+            return "External public · " + root.shortAccount(root.transactionDisplayAddress(id))
+        }
+
+        readonly property string compactRouteWarning: {
+            if (foreignKeysMode)
+                return "Recipient must receive this payment; Field cannot verify receipt."
+            if (deshieldingTransfer || foreignDeshieldingTransfer)
+                return "Recipient address and amount become public."
+            if (initialKeyText.length)
+                return "First credit · initial public key provided (see Advanced)."
+            return ""
+        }
+
+        readonly property var compactReviewLines: {
+            if (!feeReview || !preparedTransaction || !maximumDebit.length)
+                return []
+            var amount = root.le16ToDecimal(preparedTransaction.amountLe16Hex)
+            var lines = ["Transaction amount · " + root.formatBaseUnits(amount),
+                "To · " + compactRecipient,
+                "Network · " + root.compactNetworkLabel,
+                "Fee payer · " + root.reviewedFeePayerLabel(feeReview.payer,
+                    preparedTransaction.accountId, privateFeeReview ? "private" : "public")]
+            if (feeReview.estimateUnavailable === true)
+                lines.push("Estimated network fee · Not available")
+            else {
+                lines.push("Estimated network fee · " + root.formatBaseUnits(feeReview.feeAtHead))
+                lines.push("Total estimated debit · " + root.formatBaseUnits(root.addDecimal(amount, feeReview.feeAtHead)))
+            }
+            if (privateFeeReview) {
+                lines.push("Reviewed reserve · " + root.formatBaseUnits(feeReview.maxCharge))
+                lines.push("Amount plus reserve · " + root.formatBaseUnits(maximumDebit))
+                lines.push("Maximum debit · not enforceable for private fees")
+                lines.push("Fee can change. A changed reserve before submission requires a new review.")
+            } else {
+                lines.push("Maximum debit · " + root.formatBaseUnits(maximumDebit))
+                if (root.isDecimalString(feeReview.nextReserveCeiling || "")
+                        && root.compareDecimal(feeReview.maxCharge, feeReview.nextReserveCeiling) < 0)
+                    lines.push("Maximum may not cover the next-block fee rise.")
+                else if (feeReview.nextReserveCeilingUnavailable === true)
+                    lines.push("Next-block fee coverage unknown.")
+            }
+            if (compactRouteWarning.length)
+                lines.push(compactRouteWarning)
+            return lines
+        }
+
         // Explicit confirmation is offered only for a wallet-owned,
         // software-signed public transfer with a valid review of this exact
         // request, while the core reports both execution gates open.
@@ -9593,8 +9659,7 @@ Rectangle {
             if (r.state === "checking")
                 return "Checking the recipient…"
             if (r.state === "ready")
-                return "This recipient exists on chain: an ordinary address-based transfer. "
-                    + "The fee review and final check still decide whether it can be sent."
+                return ""
             if (r.owned === true)
                 return "This recipient is an account in this wallet, so LEZ Core attaches its "
                     + "initial-key evidence for a first credit. The fee review and final check "
@@ -10169,7 +10234,8 @@ Rectangle {
                         Text {
                             objectName: "sendOwnedRecipientAddress"
                             Layout.fillWidth: true
-                            visible: sendDialog.recipientValid
+                            // The chosen account card already identifies the recipient.
+                            visible: false
                             text: root.transactionDisplayAddress(sendDialog.recipientAccountId)
                             color: root.primary
                             font.family: "Monospace"
@@ -10358,7 +10424,8 @@ Rectangle {
                     Text {
                         objectName: "sendAmountPreview"
                         Layout.fillWidth: true
-                        visible: sendDialog.amountValid
+                        // Exact base units remain available in the Advanced review.
+                        visible: false
                         text: "= " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
                         color: root.secondary
                         font.pixelSize: 11
@@ -10489,36 +10556,12 @@ Rectangle {
                     spacing: 8
 
                     Text {
-                        visible: !sendDialog.feeReview && !sendDialog.executePending
-                        text: "Recipient"
-                        color: root.secondary
-                        font.pixelSize: 12
-                    }
-
-                    Text {
                         Layout.fillWidth: true
                         objectName: "sendReviewRecipient"
                         visible: !sendDialog.feeReview && !sendDialog.executePending
-                        text: sendDialog.foreignKeysMode
-                            ? "Another user's private account · receive keys "
-                              + (sendDialog.preparedTransaction
-                                  && sendDialog.preparedTransaction.recipientKeysFingerprint
-                                  ? sendDialog.preparedTransaction.recipientKeysFingerprint
-                                  : sendDialog.recipientAccountId.slice(0, 16))
-                              + "\nThe recipient's wallet must receive this payment. "
-                              + "Field cannot see when it does."
-                            : (sendDialog.ownedPrivateRecipient
-                            ? "Owned private account · "
-                            : sendDialog.deshieldingTransfer
-                            ? "Owned public account (address and amount become public) · "
-                            : sendDialog.foreignDeshieldingTransfer
-                            ? "Another user's public account (must exist on chain; address and amount become public) · "
-                            : "")
-                            + root.publicAddress(sendDialog.recipientAccountId)
-                            + (sendDialog.initialKeyText.length
-                                ? "\nFirst credit · identified by initial public key "
-                                  + sendDialog.initialKeyText
-                                : "")
+                        text: "To · " + sendDialog.compactRecipient
+                            + (sendDialog.compactRouteWarning.length ? "\n" + sendDialog.compactRouteWarning : "")
+                            + (sendDialog.foreignDeshieldingTransfer ? "\nRecipient must exist on chain." : "")
                         color: root.primary
                         font.pixelSize: 11
                         wrapMode: Text.WrapAnywhere
@@ -10591,9 +10634,7 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         visible: !sendDialog.feeReview
-                        text: "Network · " + (root.zoneBinding.code === "zone_already_bound"
-                            && !root.zoneBinding.pendingReopen && root.zoneBinding.network
-                            ? root.zoneBinding.network : "Not bound to a verified zone")
+                        text: "Network · " + root.compactNetworkLabel
                         color: root.secondary
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
@@ -10623,29 +10664,8 @@ Rectangle {
                                     break
                                 }
                             }
-                            if (!sendDialog.advancedReviewOpen) {
-                                lines = lines.filter(function(line) {
-                                    return !/^(Recipient identified by|Tip|Temporary hold|Potential refund|Available balance|Fee buffer) · /.test(line)
-                                }).map(function(line) {
-                                    if (line.indexOf("Network · ") === 0)
-                                        return line.split(" · zone ")[0]
-                                    if (line.indexOf("Estimated network fee · ") === 0
-                                            && line.indexOf(" (includes the tip") >= 0)
-                                        return line.split(" (includes the tip")[0]
-                                    if (line.indexOf("Enforceable maximum fee · ") === 0)
-                                        return line.split(" (LEZ never charges")[0]
-                                    if (line.indexOf("Reviewed reserve · ") === 0)
-                                        return line.split(" (nothing held")[0] + " (not a maximum)"
-                                    return line
-                                })
-                                // The no-cap disclosure must stay in primary review.
-                                if (sendDialog.privateFeeReview)
-                                    lines = lines.map(function(line) {
-                                        return line.indexOf("If the reserve changes before submission") === 0
-                                            ? "Fee may exceed this estimate. Changed reserve before submission requires a new review; discrepancies after submission are reported."
-                                            : line
-                                    })
-                            }
+                            if (!sendDialog.advancedReviewOpen)
+                                return sendDialog.compactReviewLines
                             return lines
                         }
 
@@ -10675,10 +10695,13 @@ Rectangle {
                                 readonly property bool totalRow: rowLabel === "Total estimated debit"
                                     || rowLabel === "Maximum debit" || rowLabel === "Amount plus reserve"
                                 readonly property bool privacyRow: rowLabel === "Leaving private state"
+                                readonly property bool warningRow: privacyRow || (!sendDialog.advancedReviewOpen
+                                    && (!rowLabel.length || rowLabel === "First credit"
+                                        || (sendDialog.privateFeeReview && rowLabel === "Maximum debit")))
                                 readonly property bool stacked: amountRow || privacyRow || !rowLabel.length
                                     || rowLabel === "Recipient" || rowLabel === "Recipient identified by"
                                     || rowLabel === "Temporary hold" || rowLabel === "Potential refund"
-                                    || rowLabel === "Network"
+                                    || (sendDialog.advancedReviewOpen && rowLabel === "Network")
                                 // Separate explanatory parentheses from reviewed
                                 // fee values without deleting or interpreting them.
                                 readonly property int noteOffset: (rowLabel === "Estimated network fee"
@@ -10694,7 +10717,7 @@ Rectangle {
                                     visible: text.length > 0
                                     text: reviewRow.rowLabel
                                     textFormat: Text.PlainText
-                                    color: reviewRow.privacyRow ? fieldTheme.warning : root.secondary
+                                    color: reviewRow.warningRow ? fieldTheme.warning : root.secondary
                                     font.pixelSize: 11
                                     wrapMode: Text.Wrap
                                 }
@@ -10710,7 +10733,7 @@ Rectangle {
                                     text: reviewRow.noteOffset < 0 ? reviewRow.rowValue
                                         : reviewRow.rowValue.slice(0, reviewRow.noteOffset)
                                     textFormat: Text.PlainText
-                                    color: reviewRow.privacyRow ? fieldTheme.warning
+                                    color: reviewRow.warningRow ? fieldTheme.warning
                                         : reviewRow.rowLabel.length ? root.primary : root.secondary
                                     font.pixelSize: reviewRow.amountRow ? 20 : reviewRow.totalRow ? 14 : 12
                                     font.weight: reviewRow.amountRow || reviewRow.totalRow
@@ -10764,6 +10787,13 @@ Rectangle {
                             : "Sender address · " + root.transactionDisplayAddress(sendDialog.accountId)
                               + (root.base58FromAccountHex(sendDialog.accountId) ? "\nSender account ID · " + sendDialog.accountId : "")
                               + "\nZone · " + (root.zoneBinding.zoneId || "Not verified")
+                              + "\nAmount · " + root.groupDigits(sendDialog.amountBaseUnits) + " base units"
+                              + (sendDialog.foreignKeysMode ? "" :
+                                (!sendDialog.feeReview ? "\nRecipient address · "
+                                    + root.transactionDisplayAddress(sendDialog.recipientAccountId) : "")
+                                + "\nRecipient account ID · " + sendDialog.recipientAccountId)
+                              + (!sendDialog.feeReview && sendDialog.initialKeyText.length
+                                ? "\nRecipient initial public key · " + sendDialog.initialKeyText : "")
                               + (sendDialog.feeReview ? "\nFee payer address · "
                                 + root.transactionDisplayAddress(root.reviewedFeePayerId(sendDialog.feeReview.payer)) : "")
                         color: root.secondary
@@ -10775,7 +10805,7 @@ Rectangle {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 4
-                        visible: sendDialog.preparedTransaction !== null
+                        visible: sendDialog.advancedReviewOpen && sendDialog.preparedTransaction !== null
                             && !sendDialog.executePending && !sendDialog.reviewBlocked
                         // Public Send is reviewed without signing at the maximum
                         // fee you approve: official LEZ Core 0.8.1 can only
@@ -10833,7 +10863,8 @@ Rectangle {
                             id: shieldingBuffer
                             objectName: "sendShieldingFeeBuffer"
                             Layout.fillWidth: true
-                            visible: sendDialog.shieldFeeRoute || (sendDialog.publicUnsignedRoute && !sendMaxFee.text.trim().length)
+                            visible: sendDialog.advancedReviewOpen && (sendDialog.shieldFeeRoute
+                                || (sendDialog.publicUnsignedRoute && !sendMaxFee.text.trim().length))
                             enabled: !sendDialog.feeReviewBusy && !sendDialog.executePending
                                 && !sendDialog.executeFinished && !sendDialog.reviewBlocked
                             text: "10"
@@ -10923,7 +10954,11 @@ Rectangle {
                         text: sendDialog.autoReviewTimedOut
                             ? "The fee review did not answer in time. No fee terms were received; "
                               + "nothing has been signed or sent. Review the fee before you can confirm."
-                            : "Check the fee before confirming. Nothing signed or sent."
+                            : !sendDialog.canReviewFee && (sendDialog.publicUnsignedRoute || sendDialog.shieldFeeRoute)
+                                && (!sendDialog.shieldingBufferValue.length
+                                    || (sendMaxFee.text.trim().length && !sendDialog.maximumFeeValue.length))
+                                ? "Edit invalid fee settings in Advanced details."
+                                : "Nothing signed or sent."
                         color: sendDialog.autoReviewTimedOut ? fieldTheme.warning : root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -11344,6 +11379,9 @@ Rectangle {
         modal: true
         focus: true
         width: Math.min(530, root.width - 40)
+        height: Math.min(inboxHeader.implicitHeight + inboxContent.implicitHeight
+                            + inboxFooter.implicitHeight + 26 + topPadding + bottomPadding,
+                         Math.max(100, root.height - 40))
         padding: 24
         closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
         property string expectedAccount: ""
@@ -11365,6 +11403,8 @@ Rectangle {
             return entry.position === selectedPosition
         }) || null
         readonly property bool selectedRefund: !!selected && selected.creditKind === "fee_refund"
+        readonly property bool currentReceiptReview: !busy && !!review && review.ok === true
+            && review.payerId === payerId && review.bufferPercent === bufferPercent
         readonly property var review: {
             try {
                 var value = root.backend && root.backend.privateReceiptReviewJson
@@ -11395,6 +11435,7 @@ Rectangle {
             selectedPosition = ""
             payerId = ""
             bufferPercent = "10"
+            receiptGasToggle.checked = false
             submitting = false
             if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
             root.refreshPrivateInbox()
@@ -11408,12 +11449,16 @@ Rectangle {
             selectedPosition = position
             payerId = publicPayers.length === 1 ? publicPayers[0].accountId.toLowerCase() : ""
             bufferPercent = "10"
+            receiptGasToggle.checked = false
+            inboxScroll.contentItem.contentY = 0
         }
         function backToList() {
             if (busy) return
             root.backend.clearPrivateReceiptReview()
             selectedPosition = ""
             payerId = ""
+            receiptGasToggle.checked = false
+            inboxScroll.contentItem.contentY = 0
             root.refreshPrivateInbox()
         }
 
@@ -11422,14 +11467,32 @@ Rectangle {
             radius: 16
             border.color: root.line
         }
-        ColumnLayout {
-            width: parent.width
+        contentItem: Item {
+          ColumnLayout {
+            anchors.fill: parent
             spacing: 13
             DialogHeader {
+                id: inboxHeader
                 Layout.fillWidth: true
                 title: privateInboxDialog.selectedPosition.length
                     ? (privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
             }
+            ScrollView {
+                id: inboxScroll
+                objectName: "privateInboxScroll"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: inboxContent.implicitHeight
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: inboxContent.implicitHeight
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ColumnLayout {
+                    id: inboxContent
+                    width: inboxScroll.availableWidth
+                    height: implicitHeight
+                    spacing: 8
             Text {
                 Layout.fillWidth: true
                 text: root.transactionAccountLabel(privateInboxDialog.expectedAccount, "private")
@@ -11553,6 +11616,16 @@ Rectangle {
                 color: root.secondary
                 wrapMode: Text.Wrap
             }
+            DialogActionButton {
+                id: receiptGasToggle
+                objectName: "receiptGasToggle"
+                Layout.fillWidth: true
+                visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
+                    && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
+                    && !privateInboxDialog.outcome
+                checkable: true
+                text: checked ? "Hide advanced details" : "Advanced details"
+            }
             ColumnLayout {
                 visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
                     && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
@@ -11604,6 +11677,7 @@ Rectangle {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: receiptGasToggle.checked
                     Text {
                         text: "Fee buffer (%)"
                         color: root.secondary
@@ -11629,27 +11703,15 @@ Rectangle {
                         }
                     }
                 }
-                DialogActionButton {
-                    objectName: "privateReceiptCheckFeeButton"
-                    Layout.fillWidth: true
-                    visualRole: "primary"
-                    text: "Check fee"
-                    enabled: root.submissionEnabled && privateInboxDialog.payerId.length > 0 && privateInboxDialog.validBuffer
-                        && root.privateInboxSnapshot && root.privateInboxSnapshot.listingAvailable !== false
-                        && privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
-                    onClicked: root.backend.reviewPrivateReceipt(privateInboxDialog.expectedAccount,
-                        privateInboxDialog.selectedPosition, privateInboxDialog.payerId, privateInboxDialog.bufferPercent)
-                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: !privateInboxDialog.busy && !!privateInboxDialog.review && privateInboxDialog.review.ok === true
-                    && privateInboxDialog.review.payerId === privateInboxDialog.payerId
-                    && privateInboxDialog.review.bufferPercent === privateInboxDialog.bufferPercent
+                visible: privateInboxDialog.currentReceiptReview
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
-                    text: "Fee payer: " + root.transactionAccountLabel(privateInboxDialog.payerId,"public")
+                    text: "Network · " + root.compactNetworkLabel + "\nFee payer · "
+                        + root.transactionAccountLabel(privateInboxDialog.payerId,"public")
                     color: root.secondary
                     wrapMode: Text.Wrap
                 }
@@ -11665,25 +11727,35 @@ Rectangle {
                     objectName: "privateReceiptMaximum"
                     Layout.fillWidth: true
                     text: privateInboxDialog.review && privateInboxDialog.review.ok
-                        ? "Maximum fee you approve: " + root.formatBaseUnits(privateInboxDialog.review.maxFee) : ""
+                        ? "Maximum debit (public payer): " + root.formatBaseUnits(privateInboxDialog.review.maxFee) : ""
                     color: root.primary
                     font.weight: Font.DemiBold
                     wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "Buffer: " + privateInboxDialog.bufferPercent + "%. The unused reserve is refunded."
+                    text: "The public payer pays the fee; received funds stay private."
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
-                DialogActionButton {
-                    id: receiptGasToggle
-                    objectName: "receiptGasToggle"
+                Text {
+                    objectName: "privateReceiptAdvancedTerms"
                     Layout.fillWidth: true
-                    checkable: true
-                    text: checked ? "Hide advanced details" : "Advanced details"
-                    onVisibleChanged: if (!visible) checked = false
+                    visible: receiptGasToggle.checked
+                    text: "Recipient address · " + root.transactionDisplayAddress(privateInboxDialog.expectedAccount)
+                        + "\nRecipient account ID · " + privateInboxDialog.expectedAccount
+                        + "\nFee payer address · " + root.transactionDisplayAddress(privateInboxDialog.payerId)
+                        + "\nFee payer account ID · " + privateInboxDialog.payerId
+                        + "\nReceipt position · " + privateInboxDialog.selectedPosition
+                        + "\nZone · " + (root.zoneBinding.zoneId || "Not verified")
+                        + "\nBuffer · " + privateInboxDialog.bufferPercent + "%"
+                        + "\nReviewed reserve · " + root.formatBaseUnits(privateInboxDialog.review ? privateInboxDialog.review.reserveAtHead : "")
+                        + "\nUnused reserve is refunded."
+                    textFormat: Text.PlainText
+                    color: root.secondary
+                    font.pixelSize: 11
+                    wrapMode: Text.WrapAnywhere
                 }
                 GasDetails {
                     objectName: "receiptGas"
@@ -11698,30 +11770,12 @@ Rectangle {
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
-                RowLayout {
+                DialogActionButton {
+                    objectName: "privateReceiptEditFeeButton"
                     Layout.fillWidth: true
-                    DialogActionButton {
-                        objectName: "privateReceiptEditFeeButton"
-                        Layout.fillWidth: true
-                        text: "Edit fee buffer"
-                        onClicked: root.backend.clearPrivateReceiptReview()
-                    }
-                    DialogActionButton {
-                        objectName: "privateReceiptClaimButton"
-                        Layout.fillWidth: true
-                        visualRole: "primary"
-                        text: "Confirm claim"
-                        enabled: privateInboxDialog.matching && root.submissionEnabled && !privateInboxDialog.busy
-                            && !!privateInboxDialog.review && privateInboxDialog.review.ok === true
-                            && privateInboxDialog.review.payerId === privateInboxDialog.payerId
-                            && privateInboxDialog.review.bufferPercent === privateInboxDialog.bufferPercent
-                            && !(root.backend && root.backend.privateInboxBusy)
-                        onClicked: {
-                            privateInboxDialog.submitting = true
-                            root.backend.claimPrivateReceipt(privateInboxDialog.expectedAccount,
-                                privateInboxDialog.selectedPosition,privateInboxDialog.review.approvalDigest)
-                        }
-                    }
+                    visible: receiptGasToggle.checked
+                    text: "Edit fee buffer"
+                    onClicked: root.backend.clearPrivateReceiptReview()
                 }
             }
             Text {
@@ -11780,7 +11834,11 @@ Rectangle {
                 enabled: privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
                 onClicked: root.backend.checkPrivateReceipt(privateInboxDialog.expectedAccount,privateInboxDialog.selectedPosition)
             }
+                }
+            }
             RowLayout {
+                id: inboxFooter
+                objectName: "privateInboxFooter"
                 Layout.fillWidth: true
                 DialogActionButton {
                     objectName: "privateInboxClose"
@@ -11793,6 +11851,36 @@ Rectangle {
                     }
                 }
                 DialogActionButton {
+                    objectName: "privateReceiptCheckFeeButton"
+                    Layout.fillWidth: true
+                    visualRole: "primary"
+                    text: "Check fee"
+                    visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
+                        && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
+                        && !(privateInboxDialog.review && privateInboxDialog.review.ok)
+                        && !privateInboxDialog.outcome
+                    enabled: root.submissionEnabled && privateInboxDialog.payerId.length > 0 && privateInboxDialog.validBuffer
+                        && root.privateInboxSnapshot && root.privateInboxSnapshot.listingAvailable !== false
+                        && privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: root.backend.reviewPrivateReceipt(privateInboxDialog.expectedAccount,
+                        privateInboxDialog.selectedPosition, privateInboxDialog.payerId, privateInboxDialog.bufferPercent)
+                }
+                DialogActionButton {
+                    objectName: "privateReceiptClaimButton"
+                    Layout.fillWidth: true
+                    visualRole: "primary"
+                    text: "Confirm claim"
+                    visible: privateInboxDialog.currentReceiptReview
+                    enabled: privateInboxDialog.matching && root.submissionEnabled && !privateInboxDialog.busy
+                        && privateInboxDialog.currentReceiptReview
+                        && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: {
+                        privateInboxDialog.submitting = true
+                        root.backend.claimPrivateReceipt(privateInboxDialog.expectedAccount,
+                            privateInboxDialog.selectedPosition,privateInboxDialog.review.approvalDigest)
+                    }
+                }
+                DialogActionButton {
                     objectName: "privateInboxRefresh"
                     text: "Refresh"
                     visible: !privateInboxDialog.selectedPosition.length
@@ -11802,6 +11890,7 @@ Rectangle {
                     onClicked: root.refreshPrivateInbox()
                 }
             }
+          }
         }
     }
 
@@ -13161,12 +13250,10 @@ Rectangle {
                         color: root.primary
                         font.pixelSize: 12
                         text: visible && root.activeApproval
-                            ? (root.genericProgramFee
-                                ? "Estimated fee  " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
-                                : "Network fee  ·  Not checked")
-                            + "\nSigner  ·  " + root.transactionAccountLabel(root.activeApproval.accountId, "public")
-                            + "\nProgram  ·  " + (root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
-                            + "\nSource  ·  Field has not verified a rebuild"
+                            ? "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, "public")
+                            + "\nProgram · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
+                            + "\nNetwork · " + root.compactNetworkLabel
+                            + "\nSource · Field has not verified a rebuild"
                             + (root.approvalRegistry && root.approvalRegistry.loaderImmutable === false
                                 ? "\nBlocked · The code can change before execution."
                                 : root.genericProgramFee
@@ -13184,7 +13271,7 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: fieldTheme.warning
                         font.pixelSize: 12
-                        text: "Within this program, the call may change asset balances or grant unlimited spending rights. Field has not verified the program-specific amounts, recipients or permissions. Reject if you cannot verify these effects."
+                        text: "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
                     }
 
                     Text {
@@ -13332,12 +13419,14 @@ Rectangle {
                             visible: root.programExecutionAvailable
                             Text {
                                 Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen
                                 text: "Fee buffer"
                                 color: root.secondary
                                 font.pixelSize: 11
                             }
                             RowLayout {
                                 Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen
                                 Repeater {
                                     model: [0, 10, 25]
                                     DialogActionButton {
@@ -13354,11 +13443,13 @@ Rectangle {
                                 Layout.fillWidth: true
                                 objectName: "genericProgramCheckFeeButton"
                                 text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
+                                visible: !root.genericProgramFee || providerApprovalDialogBox.programAdvancedOpen
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
                                 onClicked: root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
                             }
                             Text {
                                 Layout.fillWidth: true
+                                visible: !root.genericProgramFee
                                 text: "Nothing is signed or sent."
                                 color: root.secondary
                                 font.pixelSize: 10
@@ -13368,18 +13459,33 @@ Rectangle {
                                 visible: !!root.genericProgramFee
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WordWrap
-                                text: root.genericProgramFee ? "Estimated fee  " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
-                                    + "\nMaximum fee  " + root.formatBaseUnits(root.genericProgramFee.maxCharge) : ""
+                                objectName: "genericProgramFeeSummary"
+                                text: root.genericProgramFee ? "Estimated network fee · " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
+                                    + "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge) : ""
                                 color: root.primary
                             }
                             Text {
                                 Layout.fillWidth: true
-                                visible: !!root.genericProgramFee
+                                visible: !!root.genericProgramFee && (providerApprovalDialogBox.programAdvancedOpen
+                                    || root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)<0)
                                 wrapMode: Text.WordWrap
                                 text: root.genericProgramFee ? (root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)>=0
-                                    ? "Covers the next block’s maximum fee rise." : "Does not cover a full one-block fee rise.") : ""
+                                    ? "Covers the next block’s maximum fee rise." : "Maximum may not cover the next-block fee rise.") : ""
                                 color: root.secondary
                                 font.pixelSize: 10
+                            }
+                            Text {
+                                objectName: "programAdvancedFeeTerms"
+                                Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !!root.genericProgramFee
+                                text: !visible ? "" : "Reviewed reserve · " + root.formatBaseUnits(root.genericProgramFee.minimumReserve)
+                                    + "\nMaximum fee · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)
+                                    + "\nNext-block reserve ceiling · " + root.formatBaseUnits(root.genericProgramFee.nextReserve)
+                                    + "\nUnused reserve is refunded."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                color: root.secondary
+                                font.pixelSize: 11
                             }
                         }
 
@@ -13485,7 +13591,9 @@ Rectangle {
                                 + (providerApprovalDialogBox.programAdvancedOpen
                                     ? "\nApp module · " + root.safeAppIdentity(root.activeApproval.moduleName)
                                     + "\nInstance · " + root.safeAppIdentity(root.activeApproval.moduleInstance || "(default)")
-                                    + "\nSender address · " + root.transactionDisplayAddress(root.activeApproval.accountId) : "")
+                                    + "\nSender address · " + root.transactionDisplayAddress(root.activeApproval.accountId)
+                                    + "\nSender account ID · " + root.activeApproval.accountId
+                                    + "\nZone · " + (root.zoneBinding.zoneId || "Not verified") : "")
                             : root.appTransferForeignKeys
                             ? "To       another user's private account (receive keys "
                                 + String(root.activeApproval.destinationAccountId).slice(0, 12) + "…)"
