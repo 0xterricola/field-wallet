@@ -283,3 +283,16 @@ LOGOS_TEST(module_attaches_only_registered_idls_and_reviews_without_execution)
              "field_testimonial", "testimonial"})
         LOGOS_ASSERT_TRUE(kModuleSource.find(name) == std::string::npos);
 }
+
+#include "reference_token_idl.h"
+LOGOS_TEST(reference_token_registry_decodes_both_reviewed_calls)
+{
+    const std::string idl=field::token_review::kReferenceIdl;
+    const auto lookup=freshFor(idl);
+    const auto actor=std::string(64,'d');
+    for (const auto& bytes : {"01"+actor,"02"+actor+"01"+std::string(30,'0')}) {
+        const auto preview=field::programIdlPreview(lookup,idl,bytes);
+        assertSafe(preview,bytes);
+        LOGOS_ASSERT_EQ(status(preview),std::string("decoded"));
+    }
+}

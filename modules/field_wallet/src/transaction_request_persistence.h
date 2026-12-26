@@ -177,10 +177,15 @@ inline std::string transactionStoreToJsonString(
     // sourceRequestId / adoptedRequestId links (0 when absent); and the three
     // foreign send kinds with destinationViewingKey (empty unless the
     // recipient is a foreign private account).
-    root["version"] = 8;
+    // V9 is used only when a distinct owned-private token route is present.
+    // An older V8 reader refuses the journal rather than treating that route
+    // as an ordinary public program request.
+    const auto all=store.all();
+    const bool v9=std::any_of(all.begin(),all.end(),[](const auto& q){return ownedPrivateTokenRequest(q);});
+    root["version"] = v9?9:8;
     root["requests"] = nlohmann::json::array();
 
-    for (const auto& request : store.all()) {
+    for (const auto& request : all) {
         root["requests"].push_back({
             {"id", request.id},
             {"kind", transactionKindName(request.kind)},
@@ -208,6 +213,9 @@ inline std::string transactionStoreToJsonString(
             {"programZoneId", request.program_zone_id},
             {"programId", request.program_id},
             {"programInstructionHex", request.program_instruction_hex},
+            {"tokenDefinition", request.token_definition},
+            {"tokenApproval", request.token_approval
+                ? *token_review::canonicalTerms(*request.token_approval) : nlohmann::json(nullptr)},
             {"programApproval", request.program_approval
                 ? *generic_approval::canonicalTerms(*request.program_approval)
                 : nlohmann::json(nullptr)},
@@ -224,6 +232,14 @@ inline std::string transactionStoreToJsonString(
                 ? userMaximumReviewToJson(*request.user_maximum_review)
                 : nlohmann::json(nullptr)},
         });
+        if(v9){
+            auto& row=root["requests"].back();
+            row["tokenRoute"]=request.token_route;
+            row["tokenPrivateRecipient"]=request.token_private_recipient;
+            row["privateTokenApproval"]=request.private_token_approval
+                ? *token_review::canonicalTerms(*request.private_token_approval):nlohmann::json(nullptr);
+            row["privateTokenPreview"]=request.private_token_preview;
+        }
     }
 
     return root.dump();
@@ -249,7 +265,8 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 4 &&
          root["version"].get<int>() != 5 &&
          root["version"].get<int>() != 6 &&
-         root["version"].get<int>() != 8) ||
+         root["version"].get<int>() != 8 &&
+         root["version"].get<int>() != 9) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -420,6 +437,15 @@ transactionStoreFromJsonString(
             request.program_zone_id = value["programZoneId"].get<std::string>();
             request.program_id = value["programId"].get<std::string>();
             request.program_instruction_hex = value["programInstructionHex"].get<std::string>();
+            if (value.contains("tokenDefinition") || value.contains("tokenApproval")) {
+                if (!value.contains("tokenDefinition") || !value["tokenDefinition"].is_string() ||
+                    !value.contains("tokenApproval")) return std::nullopt;
+                request.token_definition=value["tokenDefinition"].get<std::string>();
+                if (!value["tokenApproval"].is_null()) {
+                    request.token_approval=token_review::parseTerms(value["tokenApproval"]);
+                    if (!request.token_approval) return std::nullopt;
+                }
+            }
             if(value.contains("programApproval")||value.contains("programApprovalDigest")) {
                 if(!value.contains("programApproval")||!value.contains("programApprovalDigest")||
                    !value["programApprovalDigest"].is_string()) return std::nullopt;
@@ -429,6 +455,22 @@ transactionStoreFromJsonString(
                     if(!request.program_approval) return std::nullopt;
                 }
             }
+        }
+        if(version==9) {
+            for(const char* key:{"tokenRoute","tokenPrivateRecipient"})
+                if(!value.contains(key)||!value[key].is_string())return std::nullopt;
+            if(!value.contains("privateTokenApproval")||!value.contains("privateTokenPreview")||
+               !value["privateTokenPreview"].is_boolean())return std::nullopt;
+            request.token_route=value["tokenRoute"].get<std::string>();
+            request.token_private_recipient=value["tokenPrivateRecipient"].get<std::string>();
+            request.private_token_preview=value["privateTokenPreview"].get<bool>();
+            if(!value["privateTokenApproval"].is_null()){
+                request.private_token_approval=token_review::parseOwnedPrivateTerms(value["privateTokenApproval"]);
+                if(!request.private_token_approval)return std::nullopt;
+            }
+        } else {
+            for(const char* key:{"tokenRoute","tokenPrivateRecipient","privateTokenApproval","privateTokenPreview"})
+                if(value.contains(key))return std::nullopt; // never downgrade a V9 record
         }
         if (version >= 8) {
             if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||

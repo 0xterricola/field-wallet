@@ -2139,8 +2139,34 @@ QJsonArray candidateApprovalShape(const QJsonArray& requests)
 // "decoded", idlVerified, the same IDL hash as the FRESH registry entry shown
 // beside it, and bounded rows. Anything else is reduced to the raw bytes and a
 // known reason; a purported decoded effect is never passed on.
+bool canonicalTokenTrust(const QJsonObject& t,const QJsonObject& registry,
+                         const QString& zone,const QString& program)
+{
+    static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
+    const bool mut=t.value("category")==QJsonValue("canonical_testnet_mutable_public_v1");
+    if ((!mut&&t.value("category")!=QJsonValue("registered_immutable_v1"))||
+        t.value("mutable")!=QJsonValue(mut)||t.value("zone")!=QJsonValue(zone)||
+        !sha.match(zone).hasMatch()||!sha.match(program).hasMatch()||
+        (mut&&(zone!="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"||
+        program!="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"))||
+        t.value("program")!=QJsonValue(program)||
+        t.value("image")!=QJsonValue("f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170")||
+        t.value("elfSha256")!=QJsonValue("543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313")||
+        t.value("idlSha256")!=QJsonValue("11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4")||
+        t.value("idlSize").toInt()!=3888||t.value("sourceCommit")!=QJsonValue("1a549ea9ef0044ca08f8b4926b85b28bdaf93010")||
+        (mut?t.value("headerSha256")!=QJsonValue("904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce"):!sha.match(t.value("headerSha256").toString()).hasMatch())||
+        !sha.match(t.value("registrySnapshotSha256").toString()).hasMatch()||
+        registry.value("liveImage")!=t.value("image")||registry.value("loaderImmutable")!=QJsonValue(!mut)||
+        registry.value("claimVerified")!=QJsonValue(false)||
+        registry.value("status")!=QJsonValue(mut?"not_registered":"fresh")||
+        t.value("registryStatus")!=registry.value("status")) return false;
+    return mut ? registry.value("claim").isNull() :
+        registry.value("claim").toObject().value("idl").toObject().value("sha256")==t.value("idlSha256") &&
+        registry.value("claim").toObject().value("idl").toObject().value("size")==t.value("idlSize");
+}
 std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview,
-                                                 const QJsonObject& registry)
+                                                 const QJsonObject& registry,
+                                                 const QJsonObject& trust={})
 {
     static const QRegularExpression hex(QStringLiteral("^(?:[0-9a-f]{2})+$"));
     static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
@@ -2168,12 +2194,14 @@ std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview,
         {QStringLiteral("decoded"), QJsonValue::Null},
     };
     const QString status = preview.value(QStringLiteral("decodeStatus")).toString();
-    if (preview.value(QStringLiteral("decoder")).toString() != QStringLiteral("registry_idl") ||
+    const bool fieldIdl=trust.value("category")==QJsonValue("canonical_testnet_mutable_public_v1");
+    const QString decoder=fieldIdl?"field_token_idl":"registry_idl";
+    if (preview.value(QStringLiteral("decoder")).toString() != decoder ||
         !preview.value(QStringLiteral("adapter")).isNull() ||
         preview.value(QStringLiteral("executionAuthorized")) != QJsonValue(false) ||
         !statuses.contains(status))
         return out;
-    out.insert(QStringLiteral("decoder"), QStringLiteral("registry_idl"));
+    out.insert(QStringLiteral("decoder"), decoder);
     out.insert(QStringLiteral("decodeStatus"), status);
     if (status != QStringLiteral("decoded"))
         return out;
@@ -2191,9 +2219,10 @@ std::optional<QJsonObject> reviewedEffectPreview(const QJsonObject& preview,
     };
     if (preview.value(QStringLiteral("idlVerified")) != QJsonValue(true) ||
         !sha.match(idlSha).hasMatch() ||
-        registry.value(QStringLiteral("status")).toString() != QStringLiteral("fresh") ||
-        claimIdl.value(QStringLiteral("sha256")).toString() != idlSha ||
-        idl.value(QStringLiteral("size")).toInteger(-1) != claimIdl.value(QStringLiteral("size")).toInteger(-2) ||
+        (fieldIdl ? (trust.value("idlSha256")!=QJsonValue(idlSha)||trust.value("idlSize")!=idl.value("size")) :
+         (registry.value(QStringLiteral("status")).toString() != QStringLiteral("fresh") ||
+          claimIdl.value(QStringLiteral("sha256")).toString() != idlSha ||
+          idl.value(QStringLiteral("size")).toInteger(-1) != claimIdl.value(QStringLiteral("size")).toInteger(-2))) ||
         !decoded.value(QStringLiteral("message")).isString() ||
         decoded.value(QStringLiteral("message")).toString().size() > 128 ||
         decoded.value(QStringLiteral("tag")).toInteger(-1) < 0 ||
@@ -4501,6 +4530,18 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
         if(program) {
             shown.insert(QStringLiteral("moduleName"),module);
             shown.insert(QStringLiteral("programId"),programId.toLower());
+            if (r.contains("tokenAction")) {
+                const auto action = r.value("tokenAction").toString();
+                const auto actor = r.value("tokenActor").toString();
+                const auto definition = r.value("tokenDefinition").toString();
+                const auto units = r.value("tokenAmountLe16").toString();
+                if (!isHex64(actor) || !isHex64(definition) ||
+                    !((action == "token_initialize" && actor == definition && units.isEmpty()) ||
+                      (action == "token_transfer" && units.size() == 32 && isHex64(units + units))))
+                    return std::nullopt;
+                for (const auto key : {"tokenAction","tokenActor","tokenDefinition","tokenAmountLe16"})
+                    shown.insert(key,r.value(key));
+            }
         }
         // New outcomes require positive, hash-matched execution evidence.
         if (outcome==QStringLiteral("applied") || outcome==QStringLiteral("reverted")) {
@@ -5489,7 +5530,28 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
                             "programVerified", "holdingStatus", "name",
                             "totalSupplyRaw", "mintable", "accountKind", "holdingSource"})
         shown.insert(QLatin1String(key), r.value(QLatin1String(key)));
-    if (holding == QStringLiteral("initialized"))
+    if (r.value("programVerified").toBool() &&
+        (r.value("accountKind") == QJsonValue("public")||r.value("accountKind") == QJsonValue("private")) &&
+        r.value("tokenReviewAvailable") == QJsonValue(true) &&
+        (r.value("programEvidence") == QJsonValue("registered_immutable_artifact") ||
+         (r.value("programEvidence") == QJsonValue("published_immutable_artifact") ||
+          (r.value("programEvidence") == QJsonValue("published_mutable_artifact") &&
+           r.value("zoneId")==QJsonValue("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb") &&
+           r.value("programId")==QJsonValue("d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9")))))
+        shown.insert("tokenReviewAvailable", true);
+    if (r.value("programVerified").toBool() &&
+        (r.value("programEvidence") == QJsonValue("registered_immutable_artifact") ||
+         r.value("programEvidence").toString() == QStringLiteral("published_mutable_artifact") ||
+         r.value("programEvidence").toString() == QStringLiteral("published_immutable_artifact"))) {
+        shown.insert("programEvidence", r.value("programEvidence"));
+        const auto symbol = r.value("symbol").toString();
+        if ((symbol == QStringLiteral("TKNA") || symbol == QStringLiteral("TKNB")) &&
+            r.value("decimals").toInt(-1) == 18) {
+            shown.insert("symbol", symbol);
+            shown.insert("decimals", 18);
+        }
+    }
+    if (holding == QStringLiteral("initialized") && r.value("programVerified").toBool())
         shown.insert(QStringLiteral("balanceRaw"), r.value(QStringLiteral("balanceRaw")));
     shown.insert(QStringLiteral("previewSupported"), false);
     shown.insert(QStringLiteral("executionSupported"), false);
@@ -5773,6 +5835,9 @@ void FieldWalletBackend::resolveTrackedAsset(
                                        shown->value(QStringLiteral("holdingStatus")));
                         if (shown->value(QStringLiteral("programVerified")) == QJsonValue(true)) {
                             updated.insert(QStringLiteral("state"), QStringLiteral("ready"));
+                            for (const auto* key : {"symbol", "decimals", "programEvidence"})
+                                if (shown->contains(key))
+                                    updated.insert(key, shown->value(key));
                             if (shown->contains(QStringLiteral("balanceRaw")))
                                 updated.insert(QStringLiteral("balanceRaw"),
                                                shown->value(QStringLiteral("balanceRaw")));
@@ -7154,8 +7219,7 @@ void FieldWalletBackend::preflightTokenTransfer(
                 }
             }
 
-            // Field Core never offers token preview or execution on
-            // official Core 0.8.1: a verified preflight is guidance only.
+            // A public unsigned estimate is guidance only, never an approval.
             if (result.value("previewSupported") != QJsonValue(false) ||
                 result.value("executionSupported") != QJsonValue(false)) {
                 fail(QStringLiteral("preflight_invalid"));
@@ -7171,6 +7235,11 @@ void FieldWalletBackend::preflightTokenTransfer(
             // never claims a write is available.
             const QJsonObject effect = result.value("effectPreview").toObject();
             if (!effect.isEmpty() &&
+                effect.value("kind") == QStringLiteral("token_transfer") &&
+                effect.value("programVerified") == QJsonValue(true) &&
+                effect.value("zoneId") == identity.value("zoneId") &&
+                field_wallet_ui::decimalToLe16Hex(effect.value("amountRaw").toString()) ==
+                    std::optional<QString>(identity.value("amountLe16Hex").toString()) &&
                 effect.value("writeAvailable") == QJsonValue(false) &&
                 effect.value("programId") == identity.value("programId") &&
                 effect.value("recipient") == identity.value("destinationAccountId") &&
@@ -7178,20 +7247,102 @@ void FieldWalletBackend::preflightTokenTransfer(
                 effect.value("summary").isString() && effect.value("summary").toString().size() <= 400)
                 verified.insert("effectPreview", effect);
 
+            const auto fee = result.value("unsignedFee").toObject();
+            if (verified.contains("effectPreview") && fee.size() == 5 &&
+                isCanonicalU128(fee.value("height").toString()) &&
+                isCanonicalU128(fee.value("cycles").toString()) &&
+                isCanonicalU128(fee.value("gas_limit").toString()) &&
+                isCanonicalU128(fee.value("fee_at_head").toString()) &&
+                isCanonicalU128(fee.value("reserve_at_head").toString()))
+                verified.insert("unsignedFee", fee);
+
             publish(verified);
         },
         Timeout(60000));
 }
 
-// Token holding initialization and transfers: closed (ReleaseRoutes.h). Both
-// need the holder's authorization, which official lez_core 0.8.1 drops.
-void FieldWalletBackend::prepareTokenInitialization() {}
+// Preparation only creates a pending request. Signing is exclusive to Requests.
+void FieldWalletBackend::queueTokenRequest(bool transfer)
+{
+    QJsonObject token, check;
+    if (!m_logos || walletState() != "open" || m_autoSyncInFlight || m_autoSyncAwaitingStatus || !parseObject(tokenDiscoveryJson(), token) ||
+        token.value("state") != QJsonValue("ready") || token.contains("requestState") ||
+        token.value("tokenReviewAvailable") != QJsonValue(true) ||
+        (token.value("accountKind") != QJsonValue("public") &&
+            (transfer || token.value("accountKind") != QJsonValue("private"))) ||
+        token.value("accountId").toString() != accountId().toLower() ||
+        token.value("zoneId").toString() != m_readinessZone ||
+        token.value("holdingStatus").toString() != (transfer ? "initialized" : "not_initialized")) return;
+    const auto definition = token.value("definitionId").toString();
+    QString bytes = "01" + definition;
+    if (transfer) {
+        if (!parseObject(tokenTransferPreflightJson(), check) ||
+            check.value("state") != QJsonValue("verified") ||
+            !validTokenIdentity(check.value("destinationAccountId").toString()) ||
+            check.value("amountLe16Hex").toString().size() != 32) return;
+        for (const auto key : {"accountId","definitionId","programId","zoneId"})
+            if (check.value(key) != token.value(key)) return;
+        bytes = "02" + check.value("destinationAccountId").toString() + check.value("amountLe16Hex").toString();
+    }
+    token.insert("requestState", "saving");
+    const auto snapshot = compactJson(token);
+    const auto wallet = storagePath();
+    setTokenDiscoveryJson(snapshot);
+    m_logos->field_wallet.wallet_prepare_token_callAsyncResult(
+        token.value("accountId").toString(), token.value("zoneId").toString(),
+        token.value("programId").toString(), definition, bytes,
+        [this,wallet,snapshot,token](logos::AsyncResult<QString> reply) mutable {
+            if (wallet != storagePath()) return;
+            QJsonObject result;
+            const bool known = reply.ok() && parseObject(reply.value,result) && result.value("ok").isBool();
+            const bool saved = known && result.value("ok").toBool() &&
+                result.value("requestId").toVariant().toULongLong() > 0;
+            if (snapshot == tokenDiscoveryJson()) {
+                token.insert("requestState", saved ? "queued" :
+                    known && !result.value("ok").toBool() ? "refused" : "unknown");
+                setTokenDiscoveryJson(compactJson(token));
+            }
+            refreshApprovals();
+        }, Timeout(60000));
+}
+void FieldWalletBackend::prepareTokenInitialization() { queueTokenRequest(false); }
 void FieldWalletBackend::reviewTokenInitialization() {}
 void FieldWalletBackend::reviewTokenInitializationWithTip(QString) {}
 void FieldWalletBackend::executeTokenInitialization(QString) {}
 void FieldWalletBackend::cancelPendingTokenInitialization(qulonglong) {}
 void FieldWalletBackend::resumePendingTokenInitialization(qulonglong) {}
-void FieldWalletBackend::prepareTokenTransfer() {}
+void FieldWalletBackend::prepareTokenTransfer() { queueTokenRequest(true); }
+void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QString units)
+{
+    QJsonObject token;
+    const auto amount=field_wallet_ui::decimalToLe16Hex(units);
+    if(!m_logos || walletState()!="open" || m_autoSyncInFlight || m_autoSyncAwaitingStatus ||
+       !accountsLoaded() || !parseObject(tokenDiscoveryJson(),token) || token.contains("requestState") ||
+       token.value("state")!="ready" || (token.value("accountKind")!="public"&&token.value("accountKind")!="private") ||
+       token.value("accountId")!=accountId().toLower() || token.value("zoneId")!=m_readinessZone ||
+       token.value("tokenReviewAvailable")!=true || token.value("holdingStatus")!="initialized" ||
+       (token.value("accountKind")=="public"&&ownedAccountKind(accountsJson(),recipient)!="private") || !isHex64(recipient) ||
+       !amount || !isCanonicalU128(units) || units=="0")return;
+    token.insert("requestState","saving");
+    const auto snapshot=compactJson(token),wallet=storagePath();
+    const auto generation=m_requestContextGeneration;
+    setTokenDiscoveryJson(snapshot);
+    auto callback=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+        if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
+        QJsonObject result;
+        const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
+        const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
+        if(snapshot==tokenDiscoveryJson()){
+            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            setTokenDiscoveryJson(compactJson(token));
+        }
+        refreshApprovals();
+    };
+    m_logos->field_wallet.wallet_prepare_owned_private_token_callAsyncResult(
+        token.value("accountId").toString(),token.value("zoneId").toString(),token.value("programId").toString(),
+        token.value("definitionId").toString(),recipient,*amount,callback,Timeout(60000));
+}
+
 void FieldWalletBackend::reviewTokenTransferWithTip(QString) {}
 void FieldWalletBackend::executeTokenTransfer(QString) {}
 void FieldWalletBackend::cancelPendingTokenTransfer(qulonglong) {}
@@ -7286,16 +7437,46 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 if (rebuild.value(QStringLiteral("status")).toString() == QStringLiteral("recorded_match") &&
                     rebuild.value(QStringLiteral("localRebuild")) == QJsonValue(false))
                     shown.insert(QStringLiteral("sourceRebuild"), rebuild);
+                const auto trust=result.value("tokenTrust").toObject();
+                const bool typed=isHex64(result.value("tokenDefinition").toString());
+                const bool trusted=typed&&canonicalTokenTrust(trust,registry,zoneId,programId);
+                if(trusted) shown.insert("tokenTrust",trust);
                 if (const auto preview = reviewedEffectPreview(
                         result.value(QStringLiteral("effectPreview")).toObject(),
-                        shown.value(QStringLiteral("registry")).toObject()))
+                        shown.value(QStringLiteral("registry")).toObject(),trusted?trust:QJsonObject{}))
                     shown.insert(QStringLiteral("effectPreview"), *preview);
+                if (isHex64(result.value("tokenDefinition").toString()))
+                    shown.insert("tokenDefinition",result.value("tokenDefinition"));
                 const auto verifiedRegistry = shown.value(QStringLiteral("registry")).toObject();
+                const auto route=result.value("tokenRoute").toString();
+                if (!route.isEmpty()) shown.insert("tokenRoute",route);
+                const bool initialize=route=="private_token_initialize_v1";
+                const bool sourcePrivate=initialize||route=="private_to_public_token_v1"||route=="private_to_owned_private_token_v1";
+                const bool destPrivate=route!="private_to_public_token_v1"&&!initialize;
+                if(route=="public_to_owned_private_token_v1"||sourcePrivate){
+                    const auto recipient=result.value("tokenPrivateRecipient").toString();
+                    const auto units=result.value("tokenAmountLe16").toString();
+                    if(result.value("ownedPrivateReviewAvailable")==true &&
+                       trusted &&
+                       isHex64(verifiedRegistry.value("liveImage").toString()) &&
+                       isHex64(shown.value("accountId").toString()) && isHex64(shown.value("tokenDefinition").toString()) &&
+                       isHex64(recipient) && (destPrivate?ownedAccountKind(accountsJson(),recipient)=="private":ownedAccountKind(accountsJson(),recipient)!="private") &&
+                       ownedAccountKind(accountsJson(),shown.value("accountId").toString())==(sourcePrivate?"private":"public") &&
+                       (initialize?(units.isEmpty()&&recipient==shown.value("tokenDefinition").toString()&&
+                           shown.value("effectPreview").toObject().value("instructionHex")=="01"+recipient):
+                           (units.size()==32 && isHex64(units+units) && units!=QString(32,'0') &&
+                            shown.value("effectPreview").toObject().value("instructionHex")=="02"+recipient+units))){
+                        shown.insert("ownedPrivateReviewAvailable",true);
+                        shown.insert("tokenPrivateRecipient",recipient);
+                        shown.insert("tokenAmountLe16",units);
+                    }
+                }
+
                 const auto verifiedPreview = shown.value(QStringLiteral("effectPreview")).toObject();
                 shown.insert(QStringLiteral("publicationAvailable"),
-                    result.value(QStringLiteral("publicationAvailable")) == QJsonValue(true) &&
+                    route.isEmpty() && result.value(QStringLiteral("publicationAvailable")) == QJsonValue(true) &&
                     isHex64(shown.value(QStringLiteral("accountId")).toString()) &&
-                    verifiedRegistry.value(QStringLiteral("loaderImmutable")) == QJsonValue(true) &&
+                    (typed?trusted:(verifiedRegistry.value(QStringLiteral("loaderImmutable")) == QJsonValue(true) && verifiedRegistry.value("status")==QJsonValue("fresh"))) &&
                     isHex64(verifiedRegistry.value(QStringLiteral("liveImage")).toString()) &&
                     verifiedPreview.value(QStringLiteral("decodeStatus")) == QJsonValue("decoded"));
             } else {
@@ -7358,32 +7539,63 @@ void FieldWalletBackend::forgetApprovalProgramFee()
     setApprovalProgramVerificationBusy(false);
 }
 void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int bufferPercent)
+{ reviewProgramFeeImpl(requestText,bufferPercent,false); }
+void FieldWalletBackend::reviewOwnedPrivateTokenFee(QString requestText,int bufferPercent)
+{ reviewProgramFeeImpl(requestText,bufferPercent,true); }
+void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPercent,bool privateRoute)
 {
     if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||
        walletState()!=QStringLiteral("open")||bufferPercent<0||bufferPercent>1000)return;
     auto id=approvalRequestId(requestText);QJsonObject shown;
     if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
        shown.value(QStringLiteral("requestId")).toString()!=requestText||
-       shown.value(QStringLiteral("publicationAvailable"))!=QJsonValue(true))return;
+       (privateRoute ? (shown.value("tokenRoute")!="public_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_to_public_token_v1"&&shown.value("tokenRoute")!="private_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_token_initialize_v1") ||
+                      shown.value("ownedPrivateReviewAvailable")!=true
+                    : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true))return;
     forgetApprovalProgramFee();auto generation=m_programVerificationGeneration;auto wallet=storagePath();
     shown.remove(QStringLiteral("feeReview"));setApprovalProgramVerificationBusy(true);setApprovalError(QString());
-    if(!requestGenericFee(m_logos->field_wallet,*id,qulonglong(bufferPercent),
-        [this,generation,wallet,requestText,shown,bufferPercent](logos::AsyncResult<QString> outcome) mutable {
+    auto callback=[this,generation,wallet,requestText,shown,bufferPercent,privateRoute](logos::AsyncResult<QString> outcome) mutable {
             if(generation!=m_programVerificationGeneration||wallet!=storagePath())return;
             setApprovalProgramVerificationBusy(false);QJsonObject r;
             if(!outcome.ok()||!parseObject(outcome.value,r)||r.value("ok")!=QJsonValue(true)||
                 QString::number(r.value("requestId").toVariant().toULongLong())!=requestText||
                 !isHex64(r.value("approvalDigest").toString())||r.value("unsigned")!=QJsonValue(true)){
-                setApprovalError(QStringLiteral("Fee unavailable. Check again."));return;
+                if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
+                    setApprovalError(QStringLiteral("Fee check unverified. Check Activity; do not retry."));
+                    refreshApprovals();
+                }else setApprovalError(QStringLiteral("Fee unavailable. Check again."));
+                return;
             }
             // A new valid registry entry can still differ from the one on screen.
             const auto registry = shown.value("registry").toObject();
             const auto preview = shown.value("effectPreview").toObject();
-            if (registry.value("loaderImmutable") != QJsonValue(true) ||
-                r.value("effectScope") != QJsonValue("single_public_actor_v1") ||
+            const auto definition = shown.value("tokenDefinition").toString();
+            const auto actor = r.value("tokenActor").toString();
+            const auto raw = r.value("tokenAmountRaw").toString();
+            const auto bytes = r.value("instructionHex").toString();
+            const auto amount = field_wallet_ui::decimalToLe16Hex(raw);
+            const auto privateRecipient=shown.value("tokenPrivateRecipient").toString();
+            const bool initialize=shown.value("tokenRoute")=="private_token_initialize_v1";
+            const bool sourcePrivate=initialize||shown.value("tokenRoute")=="private_to_public_token_v1"||shown.value("tokenRoute")=="private_to_owned_private_token_v1";
+            const bool destPrivate=shown.value("tokenRoute")!="private_to_public_token_v1"&&!initialize;
+            const bool privateMatches=privateRoute && r.value("effectScope")==shown.value("tokenRoute") &&
+                r.value("tokenDefinition")==shown.value("tokenDefinition") &&
+                isHex64(privateRecipient) && r.value("recipient")==privateRecipient &&
+                r.value("recipientKind")==QJsonValue(initialize?"token_definition":destPrivate?"owned_private":"public") && r.value("payerKind")==QJsonValue(sourcePrivate?"private":"public") &&
+                r.value("publicFeePayerVisible")==QJsonValue(!sourcePrivate) && r.value("payer")==shown.value("accountId") &&
+                (initialize?(raw.isEmpty()&&privateRecipient==definition&&shown.value("tokenAmountLe16").toString().isEmpty()):
+                    (amount && *amount==shown.value("tokenAmountLe16").toString() && isCanonicalU128(raw) && raw!="0"));
+            const bool scopeMatches = privateRoute ? privateMatches : definition.isEmpty()
+                ? r.value("effectScope") == QJsonValue("single_public_actor_v1")
+                : r.value("effectScope") == QJsonValue("public_token_pair_v1") &&
+                  r.value("tokenDefinition").toString() == definition && isHex64(actor) &&
+                  ((bytes == "01" + definition && actor == definition && raw.isEmpty()) ||
+                   (amount && isCanonicalU128(raw) && raw != "0" && bytes == "02" + actor + *amount));
+            if ((!definition.isEmpty() ? (!canonicalTokenTrust(shown.value("tokenTrust").toObject(),registry,shown.value("zoneId").toString(),shown.value("programId").toString())||r.value("tokenTrust")!=shown.value("tokenTrust")) : registry.value("loaderImmutable") != QJsonValue(true)) ||
+                !scopeMatches ||
                 !isHex64(r.value("image").toString()) || r.value("image") != registry.value("liveImage") ||
-                !isHex64(r.value("idlSha256").toString()) || r.value("idlSha256") != preview.value("idlSha256") ||
-                r.value("instructionHex") != preview.value("instructionHex") ||
+                !isHex64(r.value("idlSha256").toString()) || r.value("idlSha256") != (privateRoute ? shown.value("tokenTrust").toObject().value("idlSha256") : preview.value("idlSha256")) ||
+                (!privateRoute && r.value("instructionHex") != preview.value("instructionHex")) ||
                 !isHex64(r.value("signer").toString()) || r.value("signer") != shown.value("accountId") ||
                 !isHex64(r.value("zone").toString()) || r.value("zone") != shown.value("zoneId") ||
                 r.value("program") != shown.value("programId")) {
@@ -7391,6 +7603,18 @@ void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int buffer
                 setApprovalError(QStringLiteral("The program review no longer matches. Check Registry again."));
                 return;
             }
+            if(sourcePrivate){
+                if(r.value("reserveIsMaximum")!=false||r.contains("maxCharge")||
+                   r.value("feeReserve")!=r.value("minimumReserve")||
+                   !isCanonicalDecimal(r.value("feeReserve"),39)||
+                   !isCanonicalDecimal(r.value("feeEstimate"),39)||
+                   !isCanonicalDecimal(r.value("nativeClaimAmount"),39)||
+                   !r.value("nativeClaimCount").isDouble()||
+                   r.value("nativeClaimCount").toInt(-1)<0||r.value("nativeClaimCount").toInt(-1)>4||
+                   r.value("nativeClaimLimit")!=4||r.value("nativeClaimsMayChange")!=true){
+                    setApprovalError(QStringLiteral("Private reserve response could not be verified."));return;
+                }
+            }else
             for(auto name:{"feeEstimate","minimumReserve","maxCharge","nextReserve","gasLimit"})
                 if(!isCanonicalDecimal(r.value(QString::fromLatin1(name)),39)){
                     setApprovalError(QStringLiteral("Fee response could not be verified."));return;
@@ -7398,34 +7622,55 @@ void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int buffer
             r.insert("estimatedGas",gasEstimate(r));
             r.insert("bufferPercent",bufferPercent);shown.insert("feeReview",r);
             setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
-        })){
+        };
+    if(privateRoute)
+        m_logos->field_wallet.approval_review_owned_private_token_callAsyncResult(*id,qulonglong(bufferPercent),callback,Timeout(60000));
+    else if(!requestGenericFee(m_logos->field_wallet,*id,qulonglong(bufferPercent),callback)){
         setApprovalProgramVerificationBusy(false);setApprovalError(QStringLiteral("Unsigned fee review unavailable."));
     }
 }
 void FieldWalletBackend::executeApprovalProgram(QString requestText,QString digest)
+{ executeProgramImpl(requestText,digest,false); }
+void FieldWalletBackend::executeOwnedPrivateToken(QString requestText,QString digest)
+{ executeProgramImpl(requestText,digest,true); }
+void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,bool privateRoute)
 {
     if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||walletState()!=QStringLiteral("open"))return;
     auto id=approvalRequestId(requestText);QJsonObject shown;
-    if(!id||!isHex64(digest)||!parseObject(approvalProgramVerificationJson(),shown)||
-       shown.value("requestId").toString()!=requestText||shown.value("publicationAvailable")!=QJsonValue(true)||
-       shown.value("feeReview").toObject().value("approvalDigest").toString()!=digest)return;
+    if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
+       shown.value("requestId").toString()!=requestText||
+       (privateRoute ? (shown.value("tokenRoute")!="public_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_to_public_token_v1"&&shown.value("tokenRoute")!="private_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_token_initialize_v1") ||
+            shown.value("ownedPrivateReviewAvailable")!=true ||
+            shown.value("feeReview").toObject().value("effectScope")!=shown.value("tokenRoute")
+        : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true)||
+       !shown.value("feeReview").isObject())return;
+    const auto approved=shown.value("feeReview").toObject().value("approvalDigest").toString();
+    const bool risk=shown.value("tokenTrust").toObject().value("category")==QJsonValue("canonical_testnet_mutable_public_v1");
+    if(!isHex64(approved)||digest!=(risk?QStringLiteral("mutable-testnet-v1/")+approved:approved))return;
     // One click consumes the displayed quote, even on a lost reply.
     forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
     auto wallet=storagePath();
-    if(!executeGenericCall(m_logos->field_wallet,*id,digest,[this,wallet,requestText](logos::AsyncResult<QString> outcome){
-        setApprovalBusy(false);if(wallet!=storagePath())return;
+    const auto requestContext=m_requestContextGeneration;
+    auto callback=[this,wallet,requestText,requestContext,privateRoute](logos::AsyncResult<QString> outcome){
+        if(wallet!=storagePath()||requestContext!=m_requestContextGeneration)return;
+        setApprovalBusy(false);
         QJsonObject r;
         if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("ok")==QJsonValue(true)&&
             QString::number(r.value("requestId").toVariant().toULongLong())==requestText&&
             r.value("status").toString()==QStringLiteral("submitted")&&isHex64(r.value("txHash").toString())){
             setApprovalResult(outcome.value);
-        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code").toString()==QStringLiteral("generic_not_sent_review_again")){
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&
+            QStringList{"generic_not_sent_review_again","token_context_changed","generic_review_unavailable",
+                        "generic_approval_mismatch","token_mutable_risk_not_acknowledged","token_review_again"}.contains(r.value("code").toString())){
             setApprovalError(QStringLiteral("Not sent. Check fee again."));
         } else {
             setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));
         }
         refreshApprovals();
-    })){
+    };
+    if(privateRoute)
+        m_logos->field_wallet.approval_execute_owned_private_token_callAsyncResult(*id,digest,callback,Timeout(120000));
+    else if(!executeGenericCall(m_logos->field_wallet,*id,digest,callback)){
         setApprovalBusy(false);setApprovalError(QStringLiteral("Program execution unavailable."));
     }
 }

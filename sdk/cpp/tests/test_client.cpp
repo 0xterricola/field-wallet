@@ -55,6 +55,12 @@ struct MockWallet {
     }
 
 
+    std::string provider_get_public_token_balance(const std::string&,const std::string&,
+        const std::string&,const std::string&,MockCallError* error)
+    {
+        return invoke("token_balance", error);
+    }
+
     std::string provider_get_balance(
         const std::string& accountId, MockCallError* error)
     {
@@ -444,6 +450,54 @@ int main()
               hasError(client.attachProgramIdl("21", std::string(kProgramIdlMaxBytes + 1, ' ')),
                        ErrorKind::InvalidInput) &&
               wallet.calls == before, "invalid IDL attachments are not dispatched");
+    }
+
+    {
+        wallet.fail=false;
+        wallet.throwException=false;
+        const PublicToken t{std::string(64,'a'),std::string(64,'b'),std::string(64,'c'),std::string(64,'d')};
+        const std::string to(64,'e');
+        const auto calls=wallet.calls;
+        wallet.response=R"({"ok":true,"requestId":77})";
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenInitialization(t)) &&
+            wallet.observedProgramCall.instructionHex=="token-v1/"+t.definitionId+"/01"+t.definitionId,
+            "typed initialization binds definition");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransfer(t,to,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed transfer binds amount and definition");
+        check(hasError(client.requestPublicTokenTransfer(t,to,"0"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPublicTokenTransfer(t,t.accountId,"1"),ErrorKind::InvalidInput) &&
+            wallet.calls==calls+2,"no invalid proposal dispatch");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransferToOwnedPrivate(t,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-owned-private-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "explicit private-destination route queues only");
+        check(hasError(client.requestPublicTokenTransferToOwnedPrivate(t,to,"0"),ErrorKind::InvalidInput)&&
+            hasError(client.requestPublicTokenTransferToOwnedPrivate(t,t.accountId,"1"),ErrorKind::InvalidInput)&&
+            wallet.calls==calls+3,"invalid private-destination proposal not sent");
+        const PrivateToken privateToken{t.accountId,t.zoneId,t.programId,t.definitionId};
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToPublic(privateToken,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-private-to-public-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed private to public proposal");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToOwnedPrivate(privateToken,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-private-to-owned-private-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed private to owned private proposal");
+        check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"0"),ErrorKind::InvalidInput)&&
+            wallet.calls==calls+5,"invalid private source proposal not sent");
+        wallet.response="{}";
+        check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"7"),ErrorKind::UnknownOutcome)&&
+            wallet.calls==calls+6,"no private source retry on malformed response");
+        check(hasError(client.requestPublicTokenTransfer(t,to,"7"),ErrorKind::UnknownOutcome) &&
+            wallet.calls==calls+7,"no token retry on malformed response");
+        check(hasError(client.requestPublicTokenTransferToOwnedPrivate(t,to,"7"),ErrorKind::UnknownOutcome) &&
+            wallet.calls==calls+8,"no private-destination token retry on malformed response");
+        nlohmann::json reply={{"ok",true},{"accountId",t.accountId},{"zoneId",t.zoneId},
+            {"programId",t.programId},{"definitionId",t.definitionId},{"balance","0"}};
+        wallet.response=reply.dump();
+        check(std::holds_alternative<PublicTokenBalance>(client.getPublicTokenBalance(t)),"verified token zero");
+        for (auto k:{"zoneId","accountId","programId","definitionId","balance"}) {
+            auto bad=reply;bad[k]=to;wallet.response=bad.dump();
+            check(hasError(client.getPublicTokenBalance(t),ErrorKind::InvalidResponse),"unbound token read");
+        }
     }
 
     std::cout << "PASS: " << passed << '/'

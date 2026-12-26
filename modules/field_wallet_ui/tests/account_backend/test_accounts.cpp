@@ -522,6 +522,7 @@ private slots:
 
     void programSourceCheckIsReadOnlyAndCorrelated() {
         auto& st = account_test::state;
+        st.inventories[st.storage]={account_test::account(publicId,"public"),account_test::account(privateId,"private")};
         FieldWalletBackend backend;
         backend.refreshWallet();
         const QString program(64, '5');
@@ -550,12 +551,13 @@ private slots:
         const QJsonObject freshRegistry{{"loaderImmutable", true}, {"liveImage", QString(64, 'a')}, {"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
             {"claim", QJsonObject{{"name", "example"}, {"idl", QJsonObject{{"cidHex", "01"},
                 {"sha256", idlSha}, {"size", 808}}}}}};
-        const auto withPreview = [&](QJsonObject p, QJsonObject r) {
+        const auto withPreview = [&](QJsonObject p, QJsonObject r, QString definition = {}) {
             QJsonObject reply{{"ok", true}, {"requestId", 9},
                 {"programId", other}, {"zoneId", QString(64, 'c')},
                 {"accountId", QString(64, 'b')}, {"publicationAvailable", true},
                 {"artifactStatus", "registry_only"}, {"executionAuthorized", false},
                 {"effectPreview", p}};
+            if (!definition.isEmpty()) reply.insert("tokenDefinition",definition);
             if (!r.isEmpty()) reply.insert("registry", r);
             st.programSourceReply = account_test::encode(reply);
             backend.verifyApprovalProgramSource("9", other, QString(64, 'c'));
@@ -614,6 +616,98 @@ private slots:
             return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
         };
         QVERIFY(review(quote).contains("feeReview"));
+        const QString recipient(64,'8'), definition(64,'9');
+        const auto instruction="02"+recipient+"05"+QString(30,'0');
+        auto tokenPreview=verified;
+        tokenPreview.insert("instructionHex",instruction);
+        tokenPreview.insert("instructionBytes",49);
+        auto tokenQuote=quote;
+        tokenQuote.insert("instructionHex",instruction);
+        tokenQuote.insert("effectScope","public_token_pair_v1");
+        tokenQuote.insert("tokenDefinition",definition);
+        tokenQuote.insert("tokenAmountRaw","5");
+        tokenQuote.insert("tokenActor",recipient);
+        const QString tokenProgram="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        const QString tokenZone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString tokenImage="f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170";
+        const QString tokenIdl="11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4";
+        const QJsonObject trust{{"category","canonical_testnet_mutable_public_v1"},{"mutable",true},
+            {"zone",tokenZone},{"program",tokenProgram},{"image",tokenImage},
+            {"elfSha256","543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313"},
+            {"idlSha256",tokenIdl},{"idlSize",3888},{"sourceCommit","1a549ea9ef0044ca08f8b4926b85b28bdaf93010"},
+            {"headerSha256","904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce"},
+            {"registrySnapshotSha256",QString(64,'a')},{"registryStatus","not_registered"}};
+        const QJsonObject tokenRegistry{{"status","not_registered"},{"loaderImmutable",false},
+            {"liveImage",tokenImage},{"claimVerified",false},{"claim",QJsonValue(QJsonValue::Null)}};
+        tokenPreview.insert("decoder","field_token_idl");
+        tokenPreview.insert("idl",QJsonObject{{"sha256",tokenIdl},{"size",3888}});
+        tokenQuote.insert("program",tokenProgram);tokenQuote.insert("zone",tokenZone);
+        tokenQuote.insert("image",tokenImage);tokenQuote.insert("idlSha256",tokenIdl);
+        tokenQuote.insert("tokenTrust",trust);
+        const auto acceptsToken=[&](const QJsonObject& terms,const QJsonObject& evidence) {
+            st.programSourceReply=account_test::encode({{"ok",true},{"requestId",9},
+                {"programId",tokenProgram},{"zoneId",tokenZone},{"accountId",QString(64,'b')},
+                {"publicationAvailable",true},{"executionAuthorized",false},{"artifactStatus","field_source_match"},
+                {"tokenDefinition",definition},{"registry",tokenRegistry},{"tokenTrust",evidence},
+                {"effectPreview",tokenPreview}});
+            backend.verifyApprovalProgramSource("9",tokenProgram,tokenZone);
+            st.programQuoteReply=account_test::encode(terms);
+            backend.reviewApprovalProgramFee("9",10);
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8())
+                .object().contains("feeReview");
+        };
+        QVERIFY(acceptsToken(tokenQuote,trust));
+        for (const auto key : {"tokenDefinition","tokenActor","tokenAmountRaw","effectScope"}) {
+            auto changed=tokenQuote;
+            changed.insert(key,key==QString("tokenAmountRaw") ? QString("6") : QString(64,'f'));
+            QVERIFY(!acceptsToken(changed,trust));
+        }
+        // Distinct route accepts only a matching owned-private recipient; generic
+        // review/confirm cannot consume the separately approved digest.
+        const QString privateUnits="05"+QString(30,'0');
+        auto privatePreview=verified;
+        privatePreview.insert("instructionHex","02"+privateId+privateUnits);
+        privatePreview.insert("instructionBytes",49);
+        auto privateSource=QJsonObject{{"ok",true},{"requestId",9},{"programId",tokenProgram},
+            {"zoneId",tokenZone},{"accountId",publicId},{"publicationAvailable",false},
+            {"executionAuthorized",false},{"tokenRoute","public_to_owned_private_token_v1"},
+            {"ownedPrivateReviewAvailable",true},{"tokenPrivateRecipient",privateId},
+            {"tokenAmountLe16",privateUnits},{"tokenDefinition",definition},
+            {"effectPreview",privatePreview},{"registry",tokenRegistry},{"tokenTrust",trust}};
+        st.programSourceReply=account_test::encode(privateSource);
+        backend.verifyApprovalProgramSource("9",tokenProgram,tokenZone);
+        auto privateQuote=quote;
+        privateQuote.insert("program",tokenProgram);privateQuote.insert("zone",tokenZone);privateQuote.insert("image",tokenImage);privateQuote.insert("idlSha256",tokenIdl);privateQuote.insert("tokenTrust",trust);
+        privateQuote.insert("effectScope","public_to_owned_private_token_v1");
+        privateQuote.insert("signer",publicId);
+        privateQuote.insert("payer",publicId);
+        privateQuote.insert("payerKind","public");
+        privateQuote.insert("publicFeePayerVisible",true);
+        privateQuote.insert("recipient",privateId);
+        privateQuote.insert("recipientKind","owned_private");
+        privateQuote.insert("tokenDefinition",definition);
+        privateQuote.insert("tokenAmountRaw","5");
+        st.programQuoteReply=account_test::encode(privateQuote);
+        backend.reviewApprovalProgramFee("9",10);
+        QCOMPARE(st.privateTokenReviews,0);
+        backend.reviewOwnedPrivateTokenFee("9",10);
+        QCOMPARE(st.privateTokenReviews,1);
+        QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
+        backend.executeApprovalProgram("9",QString(64,'d'));
+        QCOMPARE(st.privateTokenExecutes,0);
+        backend.executeOwnedPrivateToken("9",QString(64,'d'));
+        QCOMPARE(st.privateTokenExecutes,0);
+        backend.executeOwnedPrivateToken("9","mutable-testnet-v1/"+QString(64,'d'));
+        QCOMPARE(st.privateTokenExecutes,1);
+        backend.executeOwnedPrivateToken("9",QString(64,'d'));
+        QCOMPARE(st.privateTokenExecutes,1);
+        for(const auto key:{"zone","program","image","elfSha256","idlSha256","registrySnapshotSha256","category"}){
+            auto bad=trust;bad.insert(key,"wrong");
+            QVERIFY(!acceptsToken(tokenQuote,bad));
+        }
+        auto changedTrust=trust;changedTrust.insert("registrySnapshotSha256",QString(64,'f'));
+        auto changedQuote=tokenQuote;changedQuote.insert("tokenTrust",changedTrust);
+        QVERIFY(!acceptsToken(changedQuote,trust));
         for (const auto immutable : {QJsonValue(false), QJsonValue(QJsonValue::Null)}) {
             auto blocked = freshRegistry;
             blocked.insert("loaderImmutable", immutable);
@@ -3207,6 +3301,25 @@ private slots:
         QCOMPARE(tokenView(backend).value("state").toString(), QString("ready"));
         backend.trackDiscoveredToken();
         drainTokens();
+    }
+
+    void tokenRequestRequiresRegisteredImmutablePublicHoldingContext() {
+        readyReply(publicId, zone);
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        account_test::finishAllReadiness();
+        const QString definition(64,'2');
+        auto reply = tokenReply(publicId,definition,"not_initialized");
+        reply.insert("tokenReviewAvailable",true);
+        for (const auto evidence : {"published_mutable_artifact","registered_immutable_artifact"}) {
+            reply.insert("programEvidence",evidence);
+            account_test::state.tokenReplies[definition]=account_test::encode(reply);
+            backend.discoverToken(publicId,definition);
+            drainTokens();
+            backend.prepareTokenInitialization();
+            QCOMPARE(tokenView(backend).value("requestState").toString(),
+                QString(evidence).startsWith("registered") ? QString("queued") : QString());
+        }
     }
 
     void tokenBalancesDistinguishVerifiedZeroFromUninitializedAndUnavailable() {

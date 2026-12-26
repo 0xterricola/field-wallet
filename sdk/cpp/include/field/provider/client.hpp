@@ -113,6 +113,95 @@ public:
         return decodeBalance(*wire, accountId);
     }
 
+    // Existing account.balance.read grant, public accounts only.
+    Result<PublicTokenBalance> getPublicTokenBalance(const PublicToken& asset)
+    {
+        if (!validPublicToken(asset)) return Error{ErrorKind::InvalidInput,"invalid_token"};
+        const auto wire=transport_.getPublicTokenBalance(asset);
+        if (!wire) return transportFailure();
+        const auto reply=detail::parseResponse(*wire);
+        if (!reply) return detail::invalidResponse();
+        if (auto error=detail::refusal(*reply)) return *error;
+        for (const auto& [key,value] : std::initializer_list<std::pair<const char*,std::string>>{
+                {"accountId",asset.accountId},{"zoneId",asset.zoneId},
+                {"programId",asset.programId},{"definitionId",asset.definitionId}})
+            if (!reply->contains(key) || reply->at(key)!=value) return detail::invalidResponse();
+        if (!reply->contains("balance") || !reply->at("balance").is_string())
+            return detail::invalidResponse();
+        const auto raw=reply->at("balance").template get<std::string>();
+        if (!encodeAmountLe16Hex(raw)) return detail::invalidResponse();
+        return PublicTokenBalance{asset,raw};
+    }
+
+    // public_program.propose queues a typed request, never an approval.
+    Result<PublicProgramProposal> requestPublicTokenInitialization(const PublicToken& asset)
+    {
+        if (!validPublicToken(asset)) return Error{ErrorKind::InvalidInput,"invalid_token"};
+        return queueToken(asset,"01"+asset.definitionId);
+    }
+
+    Result<PublicProgramProposal> requestPublicTokenTransfer(const PublicToken& asset,
+        const std::string& recipient, std::string_view rawUnits)
+    {
+        const auto amount=encodeTransferAmount(rawUnits);
+        if (!amount || !validPublicToken(asset) || !canonicalProgramId(recipient) ||
+            recipient==asset.accountId || recipient==asset.programId || recipient==asset.definitionId)
+            return Error{ErrorKind::InvalidInput,"invalid_token_transfer"};
+        return queueToken(asset,"02"+recipient+*amount);
+    }
+
+    // Explicitly request a public token transfer into an owned private
+    // holding. The app must already have separate private-account access
+    // and TransactionPropose for that exact recipient, and public program
+    // propose for the public source. Wallet enforces every grant; this queues
+    // a request only and does not sign, execute, or read private token state.
+    Result<PublicProgramProposal> requestPublicTokenTransferToOwnedPrivate(
+        const PublicToken& asset,const std::string& recipient,std::string_view rawUnits)
+    {
+        const auto amount=encodeTransferAmount(rawUnits);
+        if(!amount||!validPublicToken(asset)||!canonicalProgramId(recipient)||
+           recipient==asset.accountId||recipient==asset.programId||recipient==asset.definitionId)
+            return Error{ErrorKind::InvalidInput,"invalid_token_transfer"};
+        return queueToken(asset,"02"+recipient+*amount,true);
+    }
+
+    // Private-source token sends are typed, proposal-only. Requires scoped
+    // TransactionPropose for source, plus separate grant for owned private destination.
+    Result<PublicProgramProposal> requestPrivateTokenTransferToPublic(
+        const PrivateToken& asset,const std::string& recipient,std::string_view units)
+    {return requestPrivateTokenTransfer(asset,recipient,units,false);}
+    Result<PublicProgramProposal> requestPrivateTokenTransferToOwnedPrivate(
+        const PrivateToken& asset,const std::string& recipient,std::string_view units)
+    {return requestPrivateTokenTransfer(asset,recipient,units,true);}
+
+private:
+    Result<PublicProgramProposal> requestPrivateTokenTransfer(const PrivateToken& asset,
+        const std::string& recipient,std::string_view rawUnits,bool private_destination)
+    {
+        const PublicToken ids{asset.accountId,asset.zoneId,asset.programId,asset.definitionId};
+        const auto amount=encodeTransferAmount(rawUnits);
+        if(!amount||!validPublicToken(ids)||!canonicalProgramId(recipient)||
+           recipient==ids.accountId||recipient==ids.programId||recipient==ids.definitionId)
+            return Error{ErrorKind::InvalidInput,"invalid_token_transfer"};
+        return queueTokenEnvelope(ids,"02"+recipient+*amount,
+            private_destination?"token-private-to-owned-private-v1/":"token-private-to-public-v1/");
+    }
+    Result<PublicProgramProposal> queueToken(const PublicToken& asset,const std::string& instruction,
+                                            bool ownedPrivate=false)
+    {return queueTokenEnvelope(asset,instruction,ownedPrivate?"token-owned-private-v1/":"token-v1/");}
+    Result<PublicProgramProposal> queueTokenEnvelope(const PublicToken& asset,const std::string& instruction,
+        const std::string& prefix)
+    {
+        const ProgramIntent wireIntent{asset.accountId,asset.zoneId,asset.programId,
+            prefix+asset.definitionId+"/"+instruction};
+        const auto wire=connectionCall([&]{return transport_.proposeProgramCall(wireIntent);});
+        if (!wire) return detail::unknownProposalOutcome();
+        const auto result=decodeProgramCallProposal(*wire);
+        if (const auto* error=std::get_if<Error>(&result)) return *error;
+        return PublicProgramProposal{std::get<TransferProposal>(result).requestId};
+    }
+
+public:
     // Queues one public program call (the app's exact instruction bytes) for
     // review in Field. Acknowledgement means queued, not approved or sent:
     // poll getTransactionStatus. Exactly one invocation; an unclear reply is

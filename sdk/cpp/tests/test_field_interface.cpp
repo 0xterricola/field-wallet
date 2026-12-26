@@ -166,6 +166,13 @@ int main()
     check(std::holds_alternative<sdk::NativeBalance>(client.getBalance(account)),
           "balance decodes Field's reply");
 
+    const sdk::PublicToken token{account,std::string(64,'e'),std::string(64,'c'),other};
+    recorder.replies["provider_get_public_token_balance"] = json{
+        {"ok",true},{"balance","5"},{"accountId",account},{"zoneId",token.zoneId},
+        {"programId",token.programId},{"definitionId",other}}.dump();
+    check(std::holds_alternative<sdk::PublicTokenBalance>(client.getPublicTokenBalance(token)),
+          "token balance dispatches through the declared interface");
+
     // provider_propose_program_call: an app's exact bytes for any public
     // program, persisted for review, never executed here. Two unrelated programs
     // use the same call; the SDK names neither.

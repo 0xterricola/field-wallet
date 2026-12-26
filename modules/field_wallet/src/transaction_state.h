@@ -3,6 +3,7 @@
 
 #include "transaction_request_repository.h"
 #include "transfer_identity.h"
+#include "token_attempt_journal.h"
 
 #include <nlohmann/json.hpp>
 
@@ -43,7 +44,9 @@ public:
                 existing.wallet_storage_path == request.wallet_storage_path &&
                 existing.caller_key == request.caller_key &&
                 existing.program_id == request.program_id &&
-                existing.status != TransactionRequestStatus::Rejected)
+                existing.status != TransactionRequestStatus::Rejected &&
+                !(existing.status == TransactionRequestStatus::Included && !existing.private_token_preview &&
+                  !existing.token_definition.empty() && !request.token_definition.empty()))
                 return {std::nullopt, "program_proposal_pending"};
         TransactionRequestStore candidate = store_;
         const auto id = candidate.createProgramCallReview(request);
@@ -630,14 +633,40 @@ public:
             });
     }
 
+    bool beginOwnedPrivatePreview(uint64_t id)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.beginOwnedPrivatePreview(id);
+        });
+    }
+
+    bool completeOwnedPrivatePreview(uint64_t id)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.completeOwnedPrivatePreview(id);
+        });
+    }
+
+    bool beginOwnedPrivateExecution(uint64_t id,const token_review::OwnedPrivateIntent& review,
+                                   const std::string& digest)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.beginOwnedPrivateExecution(id,review,digest);
+        });
+    }
+
     bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
-                               const std::string& digest)
+                               const std::string& digest,
+                               const std::optional<token_review::Intent>& token = std::nullopt)
     {
         return persistMutation([&](TransactionRequestStore& store) {
             // Unknown or quarantined records are fail-closed. No other app
             // may bypass the same signer/program barrier.
             if(unsafe_||unmatched_quarantine_||!quarantined_.empty()) return false;
-            return store.beginProgramExecution(id,review,digest);
+            return store.beginProgramExecution(id,review,digest,token);
         });
     }
 
@@ -675,6 +704,15 @@ public:
             if(request->kind==TransactionRequestKind::PublicProgramCallReview) {
                 record["programId"]=request->program_id;
                 record["programApprovalDigest"]=request->program_approval_digest;
+                if(ownedPrivateTokenRequest(*request)) {
+                    record["tokenRoute"]=request->token_route;
+                    record["tokenPrivateRecipient"]=request->token_private_recipient;
+                    record["tokenDefinition"]=request->token_definition;
+                    record["programZoneId"]=request->program_zone_id;
+                    record["programInstructionHex"]=request->program_instruction_hex;
+                    record["callerKey"]=request->caller_key;
+                    record["privateTokenPreview"]=request->private_token_preview;
+                }
             }
         }
         record["evidence"] = evidence;
@@ -766,6 +804,25 @@ public:
                     id,
                     result);
             });
+    }
+
+    // Only after reopening this wallet. A matching hash is a lookup hint.
+    bool recoverTokenHash(const TransactionRequest& request, const std::string& scope)
+    {
+        if (scope.empty() || request.wallet_storage_path != scope ||
+            request.result != kRecoveredAfterRestart || (!request.token_approval&&!request.private_token_approval) ||
+            request.status != TransactionRequestStatus::Indeterminate) return false;
+        const auto dir=std::filesystem::path(scope).parent_path();
+        const auto hash=request.private_token_approval?
+            token_review::recoveredHash(dir,*request.private_token_approval):
+            token_review::recoveredHash(dir,*request.token_approval);
+        if (!hash) return false;
+        return persistMutation([&](TransactionRequestStore& store) {
+            const auto now=store.find(request.id);
+            return now && now->wallet_storage_path==scope &&
+                now->program_approval_digest==request.program_approval_digest &&
+                store.attachRecoveredEvidence(request.id,nlohmann::json{{"tx_hash",*hash}}.dump());
+        });
     }
 
     bool markIndeterminate(
@@ -1043,15 +1100,30 @@ private:
                 return record.contains(key) && record[key].is_string()
                     ? record[key].get<std::string>() : std::string();
             };
+            const bool private_route=request&&ownedPrivateTokenRequest(*request);
+            const bool private_marker=private_route&&
+                record.contains("privateTokenPreview")&&record["privateTokenPreview"].is_boolean()&&
+                record.contains("programApprovalDigest")&&record["programApprovalDigest"].is_string()&&
+                record["privateTokenPreview"]==request->private_token_preview&&
+                field("tokenRoute")==request->token_route&&
+                field("tokenPrivateRecipient")==request->token_private_recipient&&
+                field("tokenDefinition")==request->token_definition&&
+                field("programZoneId")==request->program_zone_id&&
+                field("programInstructionHex")==request->program_instruction_hex&&
+                field("callerKey")==request->caller_key&&
+                field("programId")==request->program_id&&
+                field("programApprovalDigest")==request->program_approval_digest&&
+                (request->private_token_preview||!request->program_approval_digest.empty());
             const bool matches = request.has_value() &&
                 field("walletStoragePath") == request->wallet_storage_path &&
                 field("accountId") == request->account_id &&
                 field("destinationAccountId") == request->destination_account_id &&
                 field("amountLe16Hex") == request->amount_le16_hex &&
-                (request->kind!=TransactionRequestKind::PublicProgramCallReview ||
-                 (!request->program_approval_digest.empty()&&
-                  field("programId")==request->program_id&&
-                  field("programApprovalDigest")==request->program_approval_digest));
+                (private_route?private_marker:
+                 (request->kind!=TransactionRequestKind::PublicProgramCallReview ||
+                  (!record.contains("tokenRoute")&&!request->program_approval_digest.empty()&&
+                   field("programId")==request->program_id&&
+                   field("programApprovalDigest")==request->program_approval_digest)));
 
             if (!matches) {
                 ++unmatched_quarantine_;

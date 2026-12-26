@@ -8,6 +8,7 @@
 #include "provider_permissions.h"
 #include "program_call_review.h"
 #include "generic_approval_intent.h"
+#include "token_owned_private_intent.h"
 #include "private_recipient_keys.h"
 
 #include <cstdint>
@@ -110,6 +111,16 @@ struct TransactionRequest {
     std::string program_zone_id;
     std::string program_id;
     std::string program_instruction_hex;
+    std::string token_definition;
+    std::optional<token_review::Intent> token_approval;
+    // V9 distinct public→owned-private fungible-token request. Legacy V8
+    // readers cannot reinterpret this as a public token transfer.
+    std::string token_route;
+    std::string token_private_recipient;
+    std::optional<token_review::OwnedPrivateIntent> private_token_approval;
+    // Durable unsigned preview in flight, or unverifiable outcome from it.
+    // This is NOT an execution approval and must never authorize a retry.
+    bool private_token_preview = false;
     // Set atomically only immediately before a generic submission attempt.
     // A pending app proposal or fee quote is never an execution approval.
     std::optional<generic_approval::Review> program_approval;
@@ -131,13 +142,45 @@ struct TransactionRequest {
     std::optional<UserMaximumReview> user_maximum_review;
 };
 
+inline bool ownedPrivateTokenRequest(const TransactionRequest& q)
+{
+    return q.kind==TransactionRequestKind::PublicProgramCallReview &&
+        token_review::privateTokenRoute(q.token_route) &&
+        (!token_review::privateInitializeRoute(q.token_route)||q.origin==TransactionOrigin::Wallet) &&
+        q.account_kind==(token_review::privateSourceRoute(q.token_route)?AccountKind::Private:AccountKind::Public)&&q.signing_source==SigningSource::Software&&
+        token_review::validOwnedPrivateCallerKey(q.caller_key)&&
+        (q.origin==TransactionOrigin::Wallet?q.caller_key=="wallet:token":
+            q.caller_key=="module|"+std::to_string(q.module_name.size())+":"+q.module_name+
+                "|"+std::to_string(q.module_instance.size())+":"+q.module_instance)&&
+        token_review::ownedPrivateCallShape(q.program_zone_id,q.program_id,q.account_id,
+            q.token_private_recipient,q.token_definition,q.program_instruction_hex,q.token_route);
+}
+
 // The durable review must be bound to the exact app proposal and storage
 // scope. Session and freshness checks are enforced by the adapter.
 inline bool programApprovalMatches(const TransactionRequest& q,
     const generic_approval::Review& review,const std::string& digest)
 {
     const auto& i=review.identity;
-    const auto calculated=generic_approval::digest(review);
+    std::optional<std::string> calculated;
+    if (ownedPrivateTokenRequest(q)) {
+        if(q.token_approval||q.private_token_preview||!q.private_token_approval||
+           q.private_token_approval->route!=q.token_route||
+           q.private_token_approval->definition!=q.token_definition||
+           q.private_token_approval->recipient!=q.token_private_recipient||
+           q.private_token_approval->payer!=q.account_id||
+           generic_approval::canonicalTerms(q.private_token_approval->root)!=generic_approval::canonicalTerms(review))
+            return false;
+        calculated=token_review::digest(*q.private_token_approval);
+    } else {
+        if(!q.token_route.empty()||!q.token_private_recipient.empty()||q.private_token_approval||
+           q.private_token_preview||q.token_definition.empty() != !q.token_approval) return false;
+        if (q.token_approval && (q.token_approval->definition != q.token_definition ||
+            generic_approval::canonicalTerms(q.token_approval->root) != generic_approval::canonicalTerms(review) ||
+            i.image != kTokenDeployment.image || i.idl_sha256 != token_review::kIdlSha256))
+            return false;
+        calculated=q.token_approval ? token_review::digest(*q.token_approval) : generic_approval::digest(review);
+    }
     return calculated&&*calculated==digest&&i.request_id==q.id&&
         i.caller_key==q.caller_key&&i.wallet_scope_hash==sha256Hex(q.wallet_storage_path)&&
         i.zone==q.program_zone_id&&i.signer==q.account_id&&i.program==q.program_id&&
@@ -182,6 +225,14 @@ inline bool isWalletRequestForStorage(
            request.wallet_storage_path == storage_path;
 }
 
+inline bool walletTokenRequest(const TransactionRequest& request)
+{
+    return request.origin == TransactionOrigin::Wallet &&
+        request.kind == TransactionRequestKind::PublicProgramCallReview &&
+        !request.token_definition.empty() && request.caller_key == "wallet:token" &&
+        request.module_name == "Field Wallet" && request.module_instance.empty();
+}
+
 inline bool isProviderRequestForStorage(
     const TransactionRequest& request,
     const std::string& storage_path)
@@ -198,11 +249,14 @@ inline bool isProviderProgramActivity(const TransactionRequest& request,
                                       const std::string& storage_path,
                                       const std::string& zone)
 {
-    return isProviderRequestForStorage(request,storage_path) && !zone.empty() &&
+    return (isProviderRequestForStorage(request,storage_path) ||
+        (walletTokenRequest(request) && isWalletRequestForStorage(request,storage_path))) && !zone.empty() &&
         request.kind==TransactionRequestKind::PublicProgramCallReview &&
-        request.account_kind==AccountKind::Public && request.program_zone_id==zone &&
-        request.program_approval.has_value() &&
-        programApprovalMatches(request,*request.program_approval,request.program_approval_digest) &&
+        (request.account_kind==AccountKind::Public||ownedPrivateTokenRequest(request)) && request.program_zone_id==zone &&
+        ((request.program_approval.has_value() &&
+          programApprovalMatches(request,*request.program_approval,request.program_approval_digest)) ||
+         (ownedPrivateTokenRequest(request)&&request.private_token_preview&&
+          request.status!=TransactionRequestStatus::Pending&&request.status!=TransactionRequestStatus::Rejected)) &&
         request.adopted_request_id==0 &&
         request.status!=TransactionRequestStatus::Pending &&
         request.status!=TransactionRequestStatus::Rejected;
@@ -211,7 +265,7 @@ inline bool isProviderProgramActivity(const TransactionRequest& request,
 inline bool isWalletActivityRequestForStorage(const TransactionRequest& request,
     const std::string& storage_path,const std::string& zone)
 {
-    return isWalletRequestForStorage(request,storage_path)||
+    return (isWalletRequestForStorage(request,storage_path) && !walletTokenRequest(request))||
         isProviderProgramActivity(request,storage_path,zone);
 }
 
@@ -1040,15 +1094,72 @@ public:
         return true;
     }
 
+    // The unsigned private-destination ABI invocation must be durable
+    // before it is entered. Unlike an approved dispatch, this marker holds no
+    // approved fee terms and does not permit signing or retry.
+    bool beginOwnedPrivatePreview(uint64_t id)
+    {
+        auto it=requests_.find(id);
+        if(it==requests_.end())return false;
+        auto& q=it->second;
+        if(!ownedPrivateTokenRequest(q)||q.status!=TransactionRequestStatus::Pending||
+           q.private_token_preview||q.private_token_approval||q.program_approval)return false;
+        for(const auto& [other_id,other]:requests_) {
+            if(other_id==id||other.kind!=q.kind||other.wallet_storage_path!=q.wallet_storage_path||
+               other.account_id!=q.account_id||other.program_zone_id!=q.program_zone_id||
+               other.program_id!=q.program_id)continue;
+            if(other.status==TransactionRequestStatus::Executing||
+               other.status==TransactionRequestStatus::Indeterminate||
+               other.status==TransactionRequestStatus::Succeeded||
+               (other.status==TransactionRequestStatus::Included&&other.private_token_preview))return false;
+        }
+        q.private_token_preview=true;q.status=TransactionRequestStatus::Executing;
+        return true;
+    }
+
+    // Only after the trusted Session supplies a proven unsigned result with no
+    // hash. A malformed result or interrupted preview must remain quarantined.
+    bool completeOwnedPrivatePreview(uint64_t id)
+    {
+        auto it=requests_.find(id);
+        if(it==requests_.end())return false;
+        auto& q=it->second;
+        if(!ownedPrivateTokenRequest(q)||!q.private_token_preview||
+           q.status!=TransactionRequestStatus::Executing||q.program_approval||
+           q.private_token_approval)return false;
+        q.private_token_preview=false;q.status=TransactionRequestStatus::Pending;
+        return true;
+    }
+
+    // Atomically replace the unsigned marker with the exact reviewed approval.
+    // This is the only route-specific transition into approved dispatch.
+    bool beginOwnedPrivateExecution(uint64_t id,const token_review::OwnedPrivateIntent& review,
+                                   const std::string& digest)
+    {
+        auto it=requests_.find(id);
+        if(it==requests_.end())return false;
+        auto q=it->second;
+        if(!ownedPrivateTokenRequest(q)||!q.private_token_preview||
+           q.status!=TransactionRequestStatus::Executing||q.program_approval||
+           q.private_token_approval)return false;
+        q.private_token_preview=false;q.private_token_approval=review;
+        if(!programApprovalMatches(q,review.root,digest))return false;
+        q.program_approval=review.root;q.program_approval_digest=digest;
+        it->second=std::move(q);
+        return true;
+    }
+
     // App-origin generic program calls may enter Executing only through this
     // separate durable intent barrier. The native execution path stays closed.
     bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
-                               const std::string& digest)
+                               const std::string& digest,
+                               const std::optional<token_review::Intent>& token = std::nullopt)
     {
         const auto it=requests_.find(id);
         if(it==requests_.end()) return false;
-        auto& q=it->second;
-        if(q.kind!=TransactionRequestKind::PublicProgramCallReview||
+        auto q=it->second;
+        q.token_approval=token;
+        if(q.kind!=TransactionRequestKind::PublicProgramCallReview||!q.token_route.empty()||
            q.status!=TransactionRequestStatus::Pending||q.program_approval||
            !programApprovalMatches(q,review,digest)) return false;
         for(const auto& [other_id,other]:requests_) {
@@ -1057,10 +1168,12 @@ public:
                other.program_id!=q.program_id) continue;
             if(other.status==TransactionRequestStatus::Executing||
                other.status==TransactionRequestStatus::Indeterminate||
-               other.status==TransactionRequestStatus::Succeeded) return false;
+               other.status==TransactionRequestStatus::Succeeded||
+               (other.status==TransactionRequestStatus::Included&&other.private_token_preview)) return false;
         }
         q.program_approval=review;q.program_approval_digest=digest;
         q.status=TransactionRequestStatus::Executing;
+        it->second=std::move(q);
         return true;
     }
 
@@ -1113,7 +1226,7 @@ public:
     {
         const auto it = requests_.find(id);
 
-        if (it == requests_.end() ||
+        if (it == requests_.end() || it->second.private_token_preview ||
             it->second.status !=
                 TransactionRequestStatus::Executing) {
             return false;
@@ -1133,7 +1246,7 @@ public:
     {
         const auto it = requests_.find(id);
 
-        if (it == requests_.end() ||
+        if (it == requests_.end() || it->second.private_token_preview ||
             it->second.status !=
                 TransactionRequestStatus::Executing) {
             return false;
@@ -1216,6 +1329,9 @@ public:
         if(!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=expected_hash||
            !receipt.is_object()||!receipt.contains("zone")||!receipt["zone"].is_string()||
            !validSequencerReceipt(receipt,expected_hash,receipt["zone"].get<std::string>()))return false;
+        if(ownedPrivateTokenRequest(q)&&(!q.private_token_approval||
+           !token_review::ownedPrivateReceiptWithinReview(*q.private_token_approval,expected_hash,receipt)||
+           !token_review::privateSourceReceiptMatchesDispatch(*q.private_token_approval,d,receipt)))return false;
         // Never replace a previous observation with a differing receipt.
         if(d.contains("field_receipt_v1")&&d["field_receipt_v1"]!=receipt)return false;
         d["field_receipt_v1"]=receipt;
@@ -1310,9 +1426,19 @@ public:
             return false;
         const bool program_call =
             request.kind == TransactionRequestKind::PublicProgramCallReview;
+        const bool owned_private=ownedPrivateTokenRequest(request);
+        if ((!request.token_route.empty()||!request.token_private_recipient.empty()||
+             request.private_token_approval||request.private_token_preview)&&!owned_private)
+            return false;
+        if (!program_call && (request.token_approval || !request.token_definition.empty()))
+            return false;
         if (program_call) {
-            if (request.origin != TransactionOrigin::Provider ||
-                request.account_kind != AccountKind::Public ||
+            if (owned_private && request.token_approval) return false;
+            if (!owned_private && !request.token_definition.empty() && !token_review::parsePublicCall(
+                request.account_id, request.program_id, request.token_definition, request.program_instruction_hex))
+                return false;
+            if ((request.origin != TransactionOrigin::Provider && !walletTokenRequest(request)) ||
+                (request.account_kind != AccountKind::Public && !owned_private) ||
                 request.signing_source != SigningSource::Software ||
                 request.wallet_storage_path.empty() ||
                 request.caller_key.empty() || request.module_name.empty() ||
@@ -1327,11 +1453,17 @@ public:
                 return false;
             const bool undecided=request.status==TransactionRequestStatus::Pending||
                                  request.status==TransactionRequestStatus::Rejected;
-            if (request.id == 0 || (undecided && (request.program_approval||
-                    !request.program_approval_digest.empty()||!request.result.empty())) ||
+            if (request.id == 0) return false;
+            if(request.private_token_preview) {
+                if(!owned_private||request.token_approval||request.private_token_approval||
+                   request.program_approval||!request.program_approval_digest.empty()||
+                   (request.status!=TransactionRequestStatus::Executing&&
+                    request.status!=TransactionRequestStatus::Indeterminate&&
+                    request.status!=TransactionRequestStatus::Included))return false;
+            } else if ((undecided && (request.token_approval||request.private_token_approval||
+                      request.program_approval||!request.program_approval_digest.empty()||!request.result.empty())) ||
                 (!undecided && (!request.program_approval||
-                    !programApprovalMatches(request,*request.program_approval,
-                                             request.program_approval_digest))))
+                    !programApprovalMatches(request,*request.program_approval,request.program_approval_digest))))
                 return false;
             const auto [it, inserted] = requests_.emplace(request.id, request);
             if (!inserted)

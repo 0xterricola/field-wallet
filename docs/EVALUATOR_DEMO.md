@@ -71,8 +71,7 @@ screenshots or videos are claimed.
 
 ## What this demo cannot show
 
-- Token sends: unfinished and disabled (public and private). This demo's
-  token coverage is read-only holdings/preview only.
+- Token initialization and four typed public/owned-private sends are implemented; this demo does not establish ordinary-package official-testnet acceptance.
 - Ordinary-package manual acceptance of Testimonial publication and the
   signed compact review UI: live publication passed in guarded acceptance,
   but that is historical evidence, not this clean-checkout demo and not a

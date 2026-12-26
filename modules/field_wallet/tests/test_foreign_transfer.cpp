@@ -453,7 +453,14 @@ LOGOS_TEST(private_token_holdings_need_synchronized_private_state)
     std::size_t at = 0;
     while ((at = kModuleSource.find("std::string FieldWalletModule::provider_", at)) != std::string::npos) {
         const auto end = kModuleSource.find("\n}\n", at);
-        LOGOS_ASSERT_TRUE(kModuleSource.substr(at, end - at).find("discoverTokenImpl(") == std::string::npos);
+        const auto body=kModuleSource.substr(at,end-at);
+        if (body.starts_with("std::string FieldWalletModule::provider_get_public_token_balance(")) {
+            const auto read=body.find("discoverTokenImpl(account_id,definition,nullptr,true)");
+            LOGOS_ASSERT_TRUE(read!=std::string::npos && body.find("discoverTokenImpl(",read+1)==std::string::npos);
+            LOGOS_ASSERT_TRUE(body.find("AccountBalanceRead")<read && body.find("AccountKind::Public")<read);
+            LOGOS_ASSERT_TRUE(body.find("if (!authorized())")<read && body.rfind("if (!authorized())")>read);
+            LOGOS_ASSERT_TRUE(discover.find("if (public_only && private_holder) return")<discover.find("get_account_private("));
+        } else LOGOS_ASSERT_TRUE(body.find("discoverTokenImpl(")==std::string::npos);
         LOGOS_ASSERT_TRUE(kModuleSource.substr(at, end - at).find("get_account_private(") == std::string::npos);
         at = end;
     }

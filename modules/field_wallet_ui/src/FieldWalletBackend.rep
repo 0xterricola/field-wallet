@@ -214,6 +214,7 @@ class FieldWalletBackend
     SLOT(void cancelPendingTokenInitialization(qulonglong requestId))
     SLOT(void resumePendingTokenInitialization(qulonglong requestId))
     SLOT(void prepareTokenTransfer())
+    SLOT(void prepareOwnedPrivateTokenTransfer(QString recipient, QString units))
     SLOT(void reviewTokenTransferWithTip(QString tipBaseUnits))
     SLOT(void executeTokenTransfer(QString attemptId))
     SLOT(void cancelPendingTokenTransfer(qulonglong requestId))
@@ -226,6 +227,8 @@ class FieldWalletBackend
     SLOT(void clearApprovalProgramVerification())
     SLOT(void reviewApprovalProgramFee(QString requestId, int bufferPercent))
     SLOT(void clearApprovalProgramFee())
+    SLOT(void reviewOwnedPrivateTokenFee(QString requestId, int bufferPercent))
+    SLOT(void executeOwnedPrivateToken(QString requestId, QString digest))
     SLOT(void executeApprovalProgram(QString requestId, QString digest))
 
     SLOT(void refreshKeycard())

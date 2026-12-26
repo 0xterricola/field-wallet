@@ -71,7 +71,7 @@ signer; verify them against the final publication before installing.
 - **Apps:** apps connect with least-privilege, wallet- and zone-bound scopes. Private accounts
   need a separate approval. App transfer proposals are reviewed in Send and approved once;
   apps never sign or submit ([provider](docs/PROVIDER.md), [SDK](sdk/cpp/README.md)).
-- **Tokens:** read-only holdings and a readable summary of a token transfer ([tokens](docs/TOKENS.md)). Token sends are unfinished and disabled.
+- **Tokens:** tracked holdings and reviewed initialization/transfers on public and owned private accounts. Ordinary-package live acceptance is pending; [token trust and limits](docs/TOKENS.md).
 - **CLI:** `field-wallet-cli` sends on every route, with the same reviews
   ([CLI](docs/CLI.md)).
 
@@ -90,7 +90,7 @@ actor-authorized program calls (`c4a403de` is not in 0.8.1). Field keeps that
 route closed and uses its own adapter over unchanged official LEZ 0.4.1 for
 reviewed generic public calls. Open items, kept explicit
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- token transfers: unfinished and disabled (public and private sends);
+- ordinary-package token initialization and four-route transfer acceptance; external private token delivery is not qualified;
 - Testimonial V2 publication: live publication passed through the adapter in
   guarded acceptance; final manual acceptance of the ordinary user packages,
   including the signed compact review UI, is pending

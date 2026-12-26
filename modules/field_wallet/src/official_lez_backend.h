@@ -21,6 +21,21 @@ public:
         const generic_approval::FreshQuote& fresh,const std::function<bool()>& barrier) {
         return session_.submitGeneric(review,digest,fresh,false,true,barrier);
     }
+    TransferReply submitToken(const token_review::Intent& review,const std::string& digest,
+        const token_review::Intent& refreshed,const generic_approval::FreshQuote& fresh,
+        const std::filesystem::path& storage,const std::function<bool()>& barrier,bool risk_acknowledged=false) {
+        return session_.submitReviewedTokenPublic(review,digest,refreshed,fresh,true,
+                                                  storage.parent_path(),barrier,risk_acknowledged);
+    }
+    OwnedPrivateQuoteReply quoteOwnedPrivateToken(const token_review::OwnedPrivateRequest& request,
+        unsigned buffer,const std::function<bool()>& current,const std::function<bool()>& preview) {
+        return session_.quoteOwnedPrivateToken(request,buffer,current,preview);
+    }
+    OwnedPrivateDispatchReply submitOwnedPrivateToken(const token_review::OwnedPrivateIntent& review,
+        const std::string& digest,const std::function<bool()>& current,
+        const std::function<bool()>& preview,const std::function<bool()>& consume,bool risk_acknowledged=false) {
+        return session_.submitReviewedOwnedPrivateToken(review,digest,current,preview,consume,risk_acknowledged);
+    }
     Result<std::vector<NativePendingCredit>> pendingNativeCredits() {
         return session_.pendingNativeCredits();
     }

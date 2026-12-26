@@ -21,7 +21,8 @@
 #include "native_fee_buffer.h"
 #include "private_receipt_journal.h"
 
-namespace field::official_lez { struct RuntimeModules; }
+namespace field::official_lez { struct RuntimeModules; struct TransferReply; }
+namespace logos { struct LogosCaller; }
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -146,6 +147,9 @@ public:
     std::string provider_get_accounts();
 
     /// Read an approved account balance for the authenticated dApp caller.
+    std::string provider_get_public_token_balance(const std::string& account_id,
+        const std::string& expected_zone, const std::string& program_id,
+        const std::string& definition);
     std::string provider_get_balance(const std::string& account_id);
 
     /// Persist one app-origin public program call (the app's exact
@@ -159,6 +163,13 @@ public:
     std::string approval_review_program_call(uint64_t request_id, uint64_t buffer_percent);
     std::string approval_execute_program_call(uint64_t request_id, const std::string& digest);
     std::string approval_clear_program_fee();
+    // Dedicated trusted confirmation for the explicit owned-private token
+    // destination. Generic program Confirm cannot authorize this route.
+    std::string wallet_prepare_owned_private_token_call(const std::string& account_id,
+        const std::string& expected_zone,const std::string& program_id,
+        const std::string& definition,const std::string& recipient,const std::string& amount_le16_hex);
+    std::string approval_review_owned_private_token_call(uint64_t request_id,uint64_t buffer_percent);
+    std::string approval_execute_owned_private_token_call(uint64_t request_id,const std::string& digest);
 
     /// Prepare a wallet-owned public native transfer without executing it.
     // Prepare a public-to-owned-private native transfer without submission.
@@ -310,6 +321,9 @@ public:
     /// No token transaction is journaled, signed or submitted.
     std::string wallet_discover_token(const std::string& account_id,
                                       const std::string& definition_id);
+    std::string wallet_prepare_token_call(const std::string& account_id,
+        const std::string& expected_zone, const std::string& program_id,
+        const std::string& definition, const std::string& instruction_hex);
     std::string wallet_preflight_token_transfer(const std::string& sender,
                                                 const std::string& recipient,
                                                 const std::string& definition,
@@ -395,6 +409,7 @@ private:
     field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request);
     bool programApprovalContext(const field::TransactionRequest& request) const;
     struct GenericQuoteSnapshot {
+        std::optional<field::token_review::Intent> token;
         field::generic_approval::FreshQuote fresh;
         field::generic_approval::Review suggested;
         std::string next_reserve;
@@ -403,6 +418,12 @@ private:
     std::optional<GenericQuoteSnapshot> genericProgramQuote(const field::TransactionRequest& request,
                                                            unsigned buffer_percent);
     std::optional<field::generic_approval::Review> active_program_review_;
+    std::optional<field::token_review::Intent> active_token_review_;
+    std::optional<field::token_review::OwnedPrivateIntent> active_private_token_review_;
+    bool ownedPrivateTokenApprovalContext(const field::TransactionRequest& q,bool allow_preview) const;
+    bool ownedPrivateProviderDestinationAllowed(const logos::LogosCaller& caller,
+        const field::TransactionRequest& q,const std::string& scope,const std::string& zone) const;
+    bool finishOwnedPrivatePreview(uint64_t request_id,const field::official_lez::TransferReply& result);
     std::atomic<std::uint64_t> generic_review_generation_{0};
     std::uint64_t active_program_review_generation_=0;
     std::optional<std::string> storedProgramIdl(const field::RegistryContentRef& ref);
@@ -415,7 +436,8 @@ private:
     std::optional<std::string> refuseIfNotOperational(const char* op);
 
     nlohmann::json discoverTokenImpl(const std::string& account_id,
-                                     const std::string& definition_id);
+                                     const std::string& definition_id,
+                                     std::string* verified_elf_hex = nullptr, bool public_only = false);
     std::string syncActivityImpl(
         const std::string& first_block,
         const std::string& max_blocks,

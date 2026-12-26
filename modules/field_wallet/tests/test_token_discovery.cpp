@@ -294,3 +294,50 @@ LOGOS_TEST(token_registry_supports_multiple_deployments)
     LOGOS_ASSERT_FALSE(
         field::parseTokenProgramRegistry(doc.dump()).has_value());
 }
+
+#include "token_deployment.h"
+
+LOGOS_TEST(token_deployment_rejects_wrong_zone_header_and_context_before_reads)
+{
+    const auto& pin = field::kTokenDeployment;
+    int reads = 0;
+    auto read = [&](const std::string&) -> std::optional<std::string> {
+        ++reads;
+        return std::nullopt;
+    };
+    auto current = [] { return true; };
+    auto raw = accountWithActor(std::string(pin.loader),
+        "00" + std::string(pin.image) + std::string(pin.segment_accounts.front()) + "00");
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(kZone, pin.program, raw, read, current));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, kProgram, raw, read, current));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program, raw, read, [] { return false; }));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program,
+        accountWithActor(std::string(pin.loader), kHeader), read, current));
+    LOGOS_ASSERT_EQ(reads, 0);
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program, raw, read, current));
+    LOGOS_ASSERT_EQ(reads, 1);
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(kProgram).empty());
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(
+        "044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8") == "TKNA");
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(
+        "69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c") == "TKNB");
+}
+
+#include "token_deployment.h"
+
+LOGOS_TEST(token_published_header_accepts_only_exact_image_chain_and_freeze)
+{
+    const auto prefix = "00" + std::string(field::kTokenDeployment.image) +
+        std::string(field::kTokenSegments.front());
+    const auto mutable_header = field::tokenDeploymentHeaderImmutable(prefix + "00");
+    const auto immutable_header = field::tokenDeploymentHeaderImmutable(prefix + "01");
+    LOGOS_ASSERT_TRUE(mutable_header.has_value() && !*mutable_header);
+    LOGOS_ASSERT_TRUE(immutable_header.has_value() && *immutable_header);
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(prefix + "02").has_value());
+    auto wrong = prefix + "01";
+    wrong[2] = wrong[2] == 'a' ? 'b' : 'a';
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(wrong).has_value());
+    wrong = prefix + "01";
+    wrong[66] = wrong[66] == 'a' ? 'b' : 'a';
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(wrong).has_value());
+}

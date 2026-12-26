@@ -441,8 +441,9 @@ LOGOS_TEST(sdk_t08_no_direct_app_signing_or_submission)
         LOGOS_ASSERT_TRUE(adopt.find(std::string("\"") + secret) == std::string::npos);
 }
 
-// SDK-T09: a native transfer grant (or a read grant) never authorizes program
-// calls, and program calls never execute on official Core 0.8.1.
+// SDK-T09: a native transfer grant never authorizes arbitrary program calls.
+// The exact versioned private token transfer request is the only typed exception;
+// it still needs dedicated account consent and wallet approval.
 LOGOS_TEST(sdk_t09_transfer_scope_never_authorizes_generic_calls)
 {
     Dir pdir;
@@ -463,5 +464,17 @@ LOGOS_TEST(sdk_t09_transfer_scope_never_authorizes_generic_calls)
     LOGOS_ASSERT_FALSE(isAppNativeTransferKind(TransactionRequestKind::PublicProgramCallReview));
     LOGOS_ASSERT_TRUE(adopt.find("\"app_route_unsupported\"") != std::string::npos);
     const auto call = functionBody("std::string FieldWalletModule::provider_propose_program_call(");
-    LOGOS_ASSERT_TRUE(call.find("Capability::TransactionPropose") == std::string::npos);
+    const auto prefix=call.find("const bool private_source=payload.starts_with(\"token-private-to-public-v1/\")||payload.starts_with(\"token-private-to-owned-private-v1/\")");
+    const auto scoped=call.find("private_source?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose");
+    const auto account=call.find("approved->account_kind != (private_source?field::AccountKind::Private:field::AccountKind::Public)");
+    const auto typed=call.find("field::token_review::ownedPrivateCallShape");
+    const auto consent=call.find("field::authorizedOwnedPrivateTokenProposal");
+    const auto queued=call.find("transaction_state_.createProgramCallReview");
+    LOGOS_ASSERT_TRUE(prefix!=std::string::npos&&scoped!=std::string::npos&&account!=std::string::npos&&
+        typed!=std::string::npos&&consent!=std::string::npos&&queued!=std::string::npos);
+    LOGOS_ASSERT_TRUE(prefix<scoped&&scoped<account&&account<typed&&typed<consent&&consent<queued);
+    LOGOS_ASSERT_TRUE(call.find("Capability::TransactionPropose",scoped+std::string("private_source?field::Capability::TransactionPropose").size())==std::string::npos);
+    LOGOS_ASSERT_TRUE(call.find("token-private-initialize-v1/")==std::string::npos);
+    LOGOS_ASSERT_TRUE(call.find(".quoteOwnedPrivateToken(")==std::string::npos);
+    LOGOS_ASSERT_TRUE(call.find(".submitOwnedPrivateToken(")==std::string::npos);
 }

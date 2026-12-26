@@ -55,7 +55,7 @@ still requires final package/GUI acceptance and the catalog release process.
   use the network quote plus a configurable buffer (10% default); private
   fees remain reserves, not enforceable maximums. Generic program quotes
   remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Token sends are unfinished and disabled. First credit to an unadmitted
+- Typed token initialization and four transfer routes need final ordinary-package live acceptance. Foreign-private token delivery is not qualified. First credit to an unadmitted
   external account through Field and resumable restore need upstream changes
   (`docs/OFFICIAL_CORE_BLOCKERS.md`). Verified execution receipts and actual
   receipt gas are adapter-supported when available, with Gas used, Estimated

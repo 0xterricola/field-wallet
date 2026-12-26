@@ -567,12 +567,13 @@ inline const char* registeredIdlRefusal(const RegistryContentRef& ref, const std
 // entry and bytes that hash to its IDL reference.
 inline nlohmann::json programIdlPreview(const ProgramRegistryLookup& lookup,
                                         const std::optional<std::string>& idl,
-                                        const std::string& instruction_hex)
+                                        const std::string& instruction_hex,
+                                        const RegistryContentRef* field_attested_idl = nullptr)
 {
     using namespace idl_detail;
     nlohmann::json out{{"kind", "raw_instruction"}, {"instructionHex", instruction_hex},
         {"instructionBytes", instruction_hex.size() / 2}, {"adapter", nullptr},
-        {"decoder", "registry_idl"}, {"decodeStatus", "registry_not_fresh"},
+        {"decoder", field_attested_idl ? "field_token_idl" : "registry_idl"}, {"decodeStatus", "registry_not_fresh"},
         {"decodeReason", ""}, {"idlVerified", false}, {"idl", nullptr},
         {"decoded", nullptr}, {"executionAuthorized", false}};
     const auto stop = [&](const std::string& status, const std::string& reason) {
@@ -581,9 +582,11 @@ inline nlohmann::json programIdlPreview(const ProgramRegistryLookup& lookup,
         return out;
     };
     try {
-        if (std::string_view(lookup.status) != "fresh" || !lookup.entry)
+        if (!field_attested_idl && (std::string_view(lookup.status) != "fresh" || !lookup.entry))
             return stop("registry_not_fresh", lookup.status);
-        const auto& ref = lookup.entry->idl;
+        // The only alternative caller is the exact canonical token source
+        // attestation. This does not synthesize a registry claim.
+        const auto& ref = field_attested_idl ? *field_attested_idl : lookup.entry->idl;
         out["idl"] = {{"sha256", ref.sha256}, {"size", ref.size}, {"format", nullptr}};
         if (!idl) return stop("idl_not_attached", "");
         if (const char* refused = registeredIdlRefusal(ref, *idl)) return stop(refused, "");

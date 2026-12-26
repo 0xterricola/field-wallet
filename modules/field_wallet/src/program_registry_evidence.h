@@ -48,6 +48,11 @@ struct ProgramRegistryLookup {
     std::optional<RegistryEntry> entry; // only for fresh and stale
     std::string live_image;             // target header image, when read
     bool immutable = false;             // meaningful only with live_image
+    // Internal exact observations used by narrow deployment trust contracts.
+    // None are a deployer claim, and none are emitted as a verified registry entry.
+    std::string target_header_hex;
+    std::string registry_header_hex;
+    std::optional<std::string> registry_entry_hex;
 };
 
 namespace registry_detail {
@@ -140,6 +145,9 @@ ProgramRegistryLookup lookupProgramRegistry(
         ProgramRegistryLookup out;
         out.live_image = header->image_id;
         out.immutable = header->immutable;
+        out.target_header_hex = *header_state.data_hex;
+        out.registry_header_hex = *before;
+        out.registry_entry_hex = entry_state.data_hex;
         if (!entry_state.data_hex || entry_state.data_hex->empty()) {
             out.status = "not_registered";
             return out;

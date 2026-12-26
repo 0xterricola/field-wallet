@@ -35,6 +35,8 @@ struct Review {
     Identity identity;
     std::uint64_t height=0, gas_limit=0, wire_bytes=0;
     std::string estimated_fee, reserve_at_head, approved_maximum;
+    // Private payer quotes deliberately have no enforceable maximum.
+    bool reserve_only=false;
 };
 
 struct FreshQuote {
@@ -65,9 +67,11 @@ inline bool identityValid(const Identity& i) {
 inline bool reviewValid(const Review& r) {
     if (!identityValid(r.identity)||!r.height||!r.gas_limit||!r.wire_bytes||
         !canonicalDecimal(r.estimated_fee)||!canonicalDecimal(r.reserve_at_head)||
-        !canonicalDecimal(r.approved_maximum)) return false;
+        (!r.reserve_only && !canonicalDecimal(r.approved_maximum)) ||
+        (r.reserve_only && !r.approved_maximum.empty())) return false;
     const auto est=*detail::parseU128Decimal(r.estimated_fee);
     const auto reserve=*detail::parseU128Decimal(r.reserve_at_head);
+    if(r.reserve_only)return reserve>0 && est<=reserve;
     const auto maximum=*detail::parseU128Decimal(r.approved_maximum);
     return reserve>0 && est<=reserve && reserve<=maximum;
 }
@@ -77,7 +81,7 @@ inline std::optional<nlohmann::json> canonicalTerms(const Review& r) {
     const auto& i=r.identity;
     // Canonical JSON with sorted keys (nlohmann::json's ordered map), decimal
     // text for amounts and exact hex bytes for message; domain/version prefix.
-    const nlohmann::json j={
+    nlohmann::json j={
         {"request",std::to_string(i.request_id)},{"session",std::to_string(i.session_generation)},
         {"caller",i.caller_key},{"wallet",i.wallet_scope_hash},{"zone",i.zone},
         {"signer",i.signer},{"program",i.program},{"image",i.image},{"idl",i.idl_sha256},
@@ -87,12 +91,13 @@ inline std::optional<nlohmann::json> canonicalTerms(const Review& r) {
         {"wire",std::to_string(r.wire_bytes)},{"estimate",r.estimated_fee},
         {"reserve",r.reserve_at_head},{"maximum",r.approved_maximum}
     };
+    if(r.reserve_only){j.erase("maximum");j["fee_model"]="private_reserve_not_cap";}
     return j;
 }
 
 inline std::optional<std::string> digest(const Review& r) {
     auto terms=canonicalTerms(r);
-    if(!terms) return std::nullopt;
+    if(!terms||r.reserve_only) return std::nullopt;
     std::string domain="Field/generic-public-intent/v1";
     domain.push_back('\0');
     return sha256Hex(domain+terms->dump());
@@ -119,8 +124,9 @@ inline std::optional<Review> parseTerms(const nlohmann::json& j) {
        !text("image",i.image)||!text("idl",i.idl_sha256)||!text("instruction",i.instruction_hex)||
        !text("nonce",i.nonce)||!text("root_state",i.root_state_hash)||
        !number("height",r.height)||!number("gas",r.gas_limit)||!number("wire",r.wire_bytes)||
-       !text("estimate",r.estimated_fee)||!text("reserve",r.reserve_at_head)||
-       !text("maximum",r.approved_maximum)) return std::nullopt;
+        !text("estimate",r.estimated_fee)||!text("reserve",r.reserve_at_head)) return std::nullopt;
+    if(j.contains("fee_model")){if(j["fee_model"]!="private_reserve_not_cap")return std::nullopt;r.reserve_only=true;}
+    else if(!text("maximum",r.approved_maximum))return std::nullopt;
     auto canonical=canonicalTerms(r);
     if(!canonical||*canonical!=j) return std::nullopt;
     return r;

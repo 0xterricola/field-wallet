@@ -1581,3 +1581,283 @@ LOGOS_TEST(generic_fee_review_refuses_every_changed_authority_and_fee_boundary)
     LOGOS_ASSERT_TRUE(refusal(review,std::string(64,'0'),fresh,false,true)!=nullptr);
     auto malformed=review;malformed.approved_maximum="0250";LOGOS_ASSERT_FALSE(digest(malformed).has_value());
 }
+
+LOGOS_TEST(wallet_token_restart_recovers_only_the_matching_hash_without_retry)
+{
+    const auto dir=cleanDir("field_token_restart");
+    std::filesystem::create_directories(dir);
+    field::TransactionState state; state.initialize(dir);
+    const auto path=std::filesystem::canonical(dir);
+    LOGOS_ASSERT_TRUE(chmod(path.c_str(),0700)==0);
+    const std::string definition(64,'d');
+    auto q=programCall("Field Wallet",std::string(field::kTokenDeployment.program),"01"+definition);
+    q.program_zone_id=std::string(field::kTokenDeployment.zone);
+    q.origin=field::TransactionOrigin::Wallet;
+    q.caller_key="wallet:token";
+    q.wallet_storage_path=(path/"wallet.json").string();
+    q.token_definition=definition;
+    auto id=state.createProgramCallReview(q).id;
+    LOGOS_ASSERT_TRUE(id.has_value());
+    auto token=field::token_review::parsePublicCall(q.account_id,q.program_id,definition,q.program_instruction_hex);
+    LOGOS_ASSERT_TRUE(token.has_value());
+    token->counterparty_state_hash=std::string(64,'e');
+    token->definition_state_hash=std::string(64,'e');
+    token->header_sha256="596178927d90dcbab8beb2e5323959d6ee6467c4caba6616f44f62d91a1f5a70";
+    token->trust={field::token_review::kRegisteredImmutable,std::string(64,'c'),token->header_sha256,std::string(field::kTokenDeployment.user_elf_sha256)};
+    auto& v=token->root;
+    v.identity={*id,1,q.caller_key,field::sha256Hex(q.wallet_storage_path),q.program_zone_id,
+        q.account_id,q.program_id,std::string(field::kTokenDeployment.image),std::string(field::token_review::kIdlSha256),
+        q.program_instruction_hex,"1",std::string(64,'b')};
+    v.height=10;v.gas_limit=100;v.wire_bytes=200;v.estimated_fee="100";
+    v.reserve_at_head="200";v.approved_maximum="250";
+    const auto digest=field::token_review::digest(*token);
+    LOGOS_ASSERT_TRUE(digest.has_value());
+    LOGOS_ASSERT_FALSE(state.beginProgramExecution(*id,v,*digest));
+    LOGOS_ASSERT_TRUE(state.beginProgramExecution(*id,v,*digest,*token));
+    field::generic_approval::FreshQuote fee{v.identity,11,80,200,"220","260",true,true,true,true};
+    LOGOS_ASSERT_TRUE(field::token_review::recordAttempt(path,*token,*digest,*token,fee,true,true));
+    const std::string hash(64,'9');
+    LOGOS_ASSERT_TRUE(field::token_review::recordSubmissionHash(path,*token,hash));
+    field::TransactionState restart; restart.initialize(dir);
+    const auto recovered=restart.find(*id);
+    LOGOS_ASSERT_TRUE(recovered && recovered->status==field::TransactionRequestStatus::Indeterminate);
+    LOGOS_ASSERT_FALSE(restart.recoverTokenHash(*recovered,"/wrong"));
+    LOGOS_ASSERT_TRUE(restart.recoverTokenHash(*recovered,q.wallet_storage_path));
+    LOGOS_ASSERT_FALSE(restart.beginProgramExecution(*id,v,*digest,*token));
+    field::TransactionState again; again.initialize(dir);
+    const auto persisted=again.find(*id);
+    LOGOS_ASSERT_TRUE(persisted && field::pollableTxHash(*persisted)==hash);
+    std::filesystem::remove_all(dir);
+}
+
+namespace {
+field::TransactionRequest ownedPrivateProgramRequest(const std::string& scope,bool app=false)
+{
+    const std::string dest(64,'d');
+    auto q=programCall(app?"private_app":"Field Wallet",std::string(field::kTokenDeployment.program),
+        "02"+dest+"01"+std::string(30,'0'));
+    q.origin=app?field::TransactionOrigin::Provider:field::TransactionOrigin::Wallet;
+    if(!app)q.caller_key="wallet:token";
+    q.wallet_storage_path=scope;q.program_zone_id=std::string(field::kTokenDeployment.zone);
+    q.token_definition=std::string(64,'e');q.token_private_recipient=dest;
+    q.token_route=field::token_review::kOwnedPrivateRoute;
+    return q;
+}
+field::token_review::OwnedPrivateIntent journalOwnedPrivateReview(field::TransactionRequest q,uint64_t id)
+{
+    field::token_review::OwnedPrivateIntent i;
+    i.definition=q.token_definition;i.recipient=q.token_private_recipient;
+    i.amount_le16=q.program_instruction_hex.substr(66);i.payer=q.account_id;
+    i.recipient_nonce="0";i.recipient_state_hash=std::string(64,'b');
+    i.definition_state_hash=std::string(64,'c');
+    i.header_sha256=field::token_review::ownedPrivatePinnedHeaderHash();
+    i.catalog_sha256=std::string(64,'f');
+    i.root.identity={id,1,q.caller_key,field::sha256Hex(q.wallet_storage_path),q.program_zone_id,
+        q.account_id,q.program_id,std::string(field::kTokenDeployment.image),
+        std::string(field::token_review::kIdlSha256),q.program_instruction_hex,"1",std::string(64,'9')};
+    i.root.height=10;i.root.gas_limit=427248;i.root.wire_bytes=235823;
+    i.root.estimated_fee="5276592";i.root.reserve_at_head="5304568";i.root.approved_maximum="5304568";
+    return i;
+}
+}
+
+LOGOS_TEST(owned_private_token_v9_journal_never_downgrades_and_requires_explicit_preview)
+{
+    const auto q=ownedPrivateProgramRequest("/mock/wallet.json",true);
+    field::TransactionRequestStore store;
+    auto id=store.createProgramCallReview(q);LOGOS_ASSERT_TRUE(id.has_value());
+    auto json=nlohmann::json::parse(field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_EQ(json["version"].get<int>(),9);
+    LOGOS_ASSERT_TRUE(field::transactionStoreFromJsonString(json.dump()).has_value());
+    auto bad=json;bad["version"]=8;
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(bad.dump()).has_value());
+    bad=json;bad["requests"][0]["tokenPrivateRecipient"]=std::string(64,'f');
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(bad.dump()).has_value());
+    bad=json;bad["requests"][0]["tokenRoute"]="";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(bad.dump()).has_value());
+    bad=json;bad["requests"][0]["callerKey"]="wallet:token";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(bad.dump()).has_value());
+    const auto i=journalOwnedPrivateReview(q,*id);
+    const auto d=field::token_review::digest(i);LOGOS_ASSERT_TRUE(d.has_value());
+    LOGOS_ASSERT_FALSE(store.beginOwnedPrivateExecution(*id,i,*d));
+    LOGOS_ASSERT_FALSE(store.beginProgramExecution(*id,i.root,*d));
+    LOGOS_ASSERT_TRUE(store.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(store.markSucceeded(*id,"{}"));
+    LOGOS_ASSERT_FALSE(store.markExecutionFailed(*id,"{}"));
+    auto preview_json=field::transactionStoreToJsonString(store);
+    auto restored=field::transactionStoreFromJsonString(preview_json);
+    LOGOS_ASSERT_TRUE(restored.has_value()&&restored->find(*id)->private_token_preview);
+    LOGOS_ASSERT_TRUE(store.completeOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(store.find(*id)->status==field::TransactionRequestStatus::Pending);
+    LOGOS_ASSERT_TRUE(store.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(store.beginOwnedPrivateExecution(*id,i,std::string(64,'0')));
+    auto wrong=i;wrong.root.identity.caller_key="module|5:other|0:";
+    const auto other_digest=field::token_review::digest(wrong);
+    LOGOS_ASSERT_TRUE(other_digest.has_value());
+    LOGOS_ASSERT_FALSE(store.beginOwnedPrivateExecution(*id,wrong,*other_digest));
+    LOGOS_ASSERT_TRUE(store.beginOwnedPrivateExecution(*id,i,*d));
+    LOGOS_ASSERT_FALSE(store.completeOwnedPrivatePreview(*id));
+    auto approved=field::transactionStoreFromJsonString(field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_TRUE(approved&&approved->find(*id)->private_token_approval.has_value());
+    LOGOS_ASSERT_FALSE(approved->find(*id)->private_token_preview);
+}
+
+LOGOS_TEST(owned_private_token_preview_restart_quarantines_without_approval)
+{
+    const auto dir=cleanDir("field_private_token_preview_restart");
+    std::filesystem::create_directories(dir);
+    field::TransactionState state;state.initialize(dir);
+    auto q=ownedPrivateProgramRequest((dir/"wallet.json").string());
+    auto id=state.createProgramCallReview(q).id;LOGOS_ASSERT_TRUE(id.has_value());
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivatePreview(*id));
+    field::TransactionState restart;restart.initialize(dir);
+    const auto recovered=restart.find(*id);
+    LOGOS_ASSERT_TRUE(recovered&&recovered->status==field::TransactionRequestStatus::Indeterminate&&
+        recovered->private_token_preview&&!recovered->program_approval&&!recovered->private_token_approval);
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(restart.completeOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(restart.cancelWalletPending(*id));
+    LOGOS_ASSERT_FALSE(restart.createProgramCallReview(q).id.has_value());
+    std::filesystem::remove_all(dir);
+}
+
+LOGOS_TEST(owned_private_token_preview_sidecar_recovers_only_matching_hash)
+{
+    const auto dir=cleanDir("field_private_token_preview_sidecar");
+    std::filesystem::create_directories(dir);
+    field::TransactionState state;state.initialize(dir);
+    auto q=ownedPrivateProgramRequest((dir/"wallet.json").string(),true);
+    const auto id=state.createProgramCallReview(q).id;LOGOS_ASSERT_TRUE(id.has_value());
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivatePreview(*id));
+    const std::string hash(64,'f');
+    LOGOS_ASSERT_TRUE(state.quarantine(*id,nlohmann::json{{"tx_hash",hash},
+        {"success",false},{"error","token_result_unverified"},{"is_dry_run",false}}.dump()));
+    field::TransactionState restart;restart.initialize(dir);
+    auto recovered=restart.find(*id);
+    LOGOS_ASSERT_TRUE(recovered&&recovered->private_token_preview&&
+        recovered->status==field::TransactionRequestStatus::Indeterminate&&field::pollableTxHash(*recovered)==hash);
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(restart.completeOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(restart.isQuarantined(*id));
+    std::filesystem::remove_all(dir);
+}
+
+LOGOS_TEST(owned_private_token_approved_restart_recovers_matching_hash_and_caps_receipt)
+{
+    const auto dir=cleanDir("field_private_token_approved_restart");
+    std::filesystem::create_directories(dir);
+    const auto path=std::filesystem::canonical(dir);
+    LOGOS_ASSERT_TRUE(chmod(path.c_str(),0700)==0);
+    field::TransactionState state;state.initialize(path);
+    const auto q=ownedPrivateProgramRequest((path/"wallet.json").string());
+    const auto id=state.createProgramCallReview(q).id;LOGOS_ASSERT_TRUE(id.has_value());
+    const auto i=journalOwnedPrivateReview(q,*id);
+    const auto digest=field::token_review::digest(i);LOGOS_ASSERT_TRUE(digest.has_value());
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivateExecution(*id,i,*digest));
+    field::token_review::OwnedPrivateFreshQuote fee{{i.root.identity,10,423751,i.root.wire_bytes,
+        i.root.reserve_at_head,"6000000",true,true,true,true},true,true,true,true,true,true};
+    LOGOS_ASSERT_TRUE(field::token_review::recordAttempt(path,i,*digest,i,fee,true,true));
+    const std::string hash(64,'b');
+    LOGOS_ASSERT_TRUE(field::token_review::recordSubmissionHash(path,i,hash));
+    field::TransactionState restart;restart.initialize(path);
+    auto recovered=restart.find(*id);
+    LOGOS_ASSERT_TRUE(recovered&&recovered->status==field::TransactionRequestStatus::Indeterminate&&recovered->private_token_approval);
+    LOGOS_ASSERT_FALSE(restart.recoverTokenHash(*recovered,"/wrong"));
+    LOGOS_ASSERT_TRUE(restart.recoverTokenHash(*recovered,q.wallet_storage_path));
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivateExecution(*id,i,*digest));
+    const nlohmann::json receipt={{"ok",true},{"format",field::kReceiptFormat},{"status","found"},
+        {"hash",hash},{"zone",q.program_zone_id},{"endpoint","https://testnet.lez.logos.co"},{"success",true},
+        {"block","11"},{"gas_exec","423751"},{"gas_stor","235823"},{"fee_base","5276592"},
+        {"tip","0"},{"refund","27976"},{"charged","5276592"}};
+    auto bad=receipt;bad["refund"]="27977";
+    LOGOS_ASSERT_FALSE(restart.recordSequencerReceipt(*id,hash,bad));
+    LOGOS_ASSERT_TRUE(restart.recordSequencerReceipt(*id,hash,receipt));
+    field::TransactionState again;again.initialize(path);
+    LOGOS_ASSERT_TRUE(again.find(*id)->status==field::TransactionRequestStatus::Included);
+    std::filesystem::remove_all(path);
+}
+
+LOGOS_TEST(private_source_token_reserve_journal_replay_and_actual_refund)
+{
+    const auto dir=cleanDir("field_private_source_reserve_journal");
+    std::filesystem::create_directories(dir);
+    const auto path=std::filesystem::canonical(dir);
+    LOGOS_ASSERT_TRUE(chmod(path.c_str(),0700)==0);
+    field::TransactionState state;state.initialize(path);
+    auto q=ownedPrivateProgramRequest((path/"wallet.json").string());
+    q.account_kind=field::AccountKind::Private;q.token_route=field::token_review::kPrivateSourcePublicRoute;
+    const auto id=state.createProgramCallReview(q).id;LOGOS_ASSERT_TRUE(id.has_value());
+    auto i=journalOwnedPrivateReview(q,*id);
+    i.route=q.token_route;i.root.reserve_only=true;i.root.approved_maximum.clear();
+    i.trust={field::token_review::kRegisteredImmutable,std::string(64,'a'),i.header_sha256,
+        std::string(field::kTokenDeployment.user_elf_sha256)};
+    i.accepts_reserve_and_claim_scope=true;i.native_claim_count=4;i.native_claim_amount="15238140";
+    i.root.reserve_at_head="8597979";i.root.estimated_fee="5291064";
+    auto digest=field::token_review::digest(i);LOGOS_ASSERT_TRUE(digest.has_value());
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(state.completeOwnedPrivatePreview(*id)); // ordinary Cancel remains available
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(state.beginOwnedPrivateExecution(*id,i,*digest));
+    field::token_review::OwnedPrivateFreshQuote fee{{i.root.identity,10,423751,i.root.wire_bytes,
+        i.root.reserve_at_head,"186279820",true,true,true,true},false,false,true,true,true,true,true};
+    LOGOS_ASSERT_TRUE(field::token_review::recordAttempt(path,i,*digest,i,fee,true,true));
+    const std::string hash(64,'b');
+    LOGOS_ASSERT_TRUE(field::token_review::recordSubmissionHash(path,i,hash));
+    // Actual native reserve exceeded the reviewed estimate: this is not a cap.
+    auto payer=field::detail::base58AccountId(i.payer);LOGOS_ASSERT_TRUE(payer.has_value());
+    nlohmann::json dispatch={{"success",true},{"tx_hash",hash},{"is_dry_run",false},
+        {"error",""},{"fee",{{"kind","private"},{"payer",*payer},{"tip","0"},
+        {"reserve","9000000"},{"refund_to",nullptr}}}};
+    LOGOS_ASSERT_TRUE(state.markSucceeded(*id,dispatch.dump()));
+    field::TransactionState restart;restart.initialize(path);
+    auto recovered=restart.find(*id);
+    LOGOS_ASSERT_TRUE(recovered&&recovered->private_token_approval&&
+        recovered->private_token_approval->root.reserve_only);
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_FALSE(restart.beginOwnedPrivateExecution(*id,i,*digest));
+    const nlohmann::json receipt={{"ok",true},{"format",field::kReceiptFormat},{"status","found"},
+        {"hash",hash},{"zone",q.program_zone_id},{"endpoint","https://testnet.lez.logos.co"},{"success",true},
+        {"block","11"},{"gas_exec","423751"},{"gas_stor","235823"},{"fee_base","5291064"},
+        {"tip","0"},{"refund","3708936"},{"charged","5291064"}};
+    auto bad=receipt;bad["refund"]="1";
+    LOGOS_ASSERT_FALSE(restart.recordSequencerReceipt(*id,hash,bad));
+    LOGOS_ASSERT_TRUE(restart.recordSequencerReceipt(*id,hash,receipt));
+    const auto again=restart.createProgramCallReview(q).id;LOGOS_ASSERT_TRUE(again.has_value()&&*again!=*id);
+    LOGOS_ASSERT_TRUE(restart.cancelWalletPending(*again));
+    std::filesystem::remove_all(path);
+}
+
+LOGOS_TEST(private_token_initialize_wallet_only_and_durable_review)
+{
+    field::TransactionRequestStore store;
+    auto q=ownedPrivateProgramRequest("/mock/private-init-wallet");
+    q.account_kind=field::AccountKind::Private;
+    q.token_route=field::token_review::kPrivateInitializeRoute;
+    q.token_private_recipient=q.token_definition;
+    q.program_instruction_hex="01"+q.token_definition;
+    auto app=q;app.origin=field::TransactionOrigin::Provider;app.caller_key="module|5:app_a|0:";
+    app.module_name="app_a";
+    LOGOS_ASSERT_FALSE(store.createProgramCallReview(app).has_value());
+    auto wrong=q;wrong.token_private_recipient=std::string(64,'f');
+    LOGOS_ASSERT_FALSE(store.createProgramCallReview(wrong).has_value());
+    const auto id=store.createProgramCallReview(q);LOGOS_ASSERT_TRUE(id.has_value());
+    auto i=journalOwnedPrivateReview(q,*id);
+    i.route=q.token_route;i.root.reserve_only=true;i.root.approved_maximum.clear();
+    i.root.identity.root_state_hash=field::sha256Hex(std::string_view{});
+    i.recipient_state_hash=i.definition_state_hash;
+    i.trust={field::token_review::kRegisteredImmutable,std::string(64,'a'),i.header_sha256,
+        std::string(field::kTokenDeployment.user_elf_sha256)};
+    i.accepts_reserve_and_claim_scope=true;
+    const auto digest=field::token_review::digest(i);LOGOS_ASSERT_TRUE(digest.has_value());
+    auto changed=i;changed.root.identity.root_state_hash=std::string(64,'a');
+    LOGOS_ASSERT_FALSE(field::token_review::canonicalTerms(changed));
+    LOGOS_ASSERT_TRUE(store.beginOwnedPrivatePreview(*id));
+    LOGOS_ASSERT_TRUE(store.beginOwnedPrivateExecution(*id,i,*digest));
+    const auto restored=field::transactionStoreFromJsonString(field::transactionStoreToJsonString(store));
+    LOGOS_ASSERT_TRUE(restored.has_value());
+    LOGOS_ASSERT_TRUE(restored->find(*id)->private_token_approval.has_value());
+    LOGOS_ASSERT_EQ(restored->find(*id)->private_token_approval->route,q.token_route);
+    LOGOS_ASSERT_FALSE(store.beginOwnedPrivateExecution(*id,i,*digest));
+}

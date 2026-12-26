@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Pure, bounded, unsigned, root-only generic quote over the pinned official LEZ library.
+//! Pure, bounded, unsigned, single-signer generic quote over the pinned official LEZ library.
 //! Receives public data through stdin. No wallet, key, signer, network or filesystem input.
 use std::{collections::{BTreeMap,BTreeSet,HashMap},io::{self,Read}};
 use lee::{AccountId,Actor,ActorState,Authority,FeeDeclaration,PublicTransaction,Simulation,simulate_public_transaction,public_transaction::{Message,WitnessSet,WitnessEntry},privacy_preserving_transaction::circuit::{ProgramCatalog,ProgramKind,Dependency},program::Program,signature::SchnorrAuthData};
@@ -35,12 +35,60 @@ fn signed_size(m:&Message)->Result<u64,String>{
     let extra=witness+if m.nonces.values().next()==Some(&Nonce(0)){init}else{0};
     tx.charged_bytes().map_err(|e|e.to_string())?.checked_add(extra as u64).ok_or_else(||"wire-size overflow".into())
 }
+// Separate bounded public-only catalog reconstruction. Never accepts a
+// wallet, actor state, caller-selected program image or full binary.
+fn owned_private_catalog(v:&Value)->Result<Value,String>{
+    const IMAGE:&str="f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170";
+    const ELF_BYTES:usize=225476;
+    if v.as_object().map(|o|o.len())!=Some(3)||v["image"].as_str()!=Some(IMAGE){
+        return Err("private token catalog not pinned".into())
+    }
+    let user=hex(&v["user_elf"],ELF_BYTES)?;
+    if user.len()!=ELF_BYTES{return Err("private token ELF length".into())}
+    let bin=risc0_binfmt::ProgramBinary::new(&user,risc0_zkos_v1compat::V1COMPAT_ELF).encode();
+    if bin.is_empty()||bin.len()>512*1024{return Err("private catalog size".into())}
+    let program=Program::new(bin.clone().into()).map_err(|_|"private catalog decode")?;
+    let want=hex(&v["image"],32)?;
+    let image:Vec<u8>=program.id().iter().flat_map(|x|x.to_le_bytes()).collect();
+    if image!=want{return Err("private catalog image mismatch".into())}
+    let binary=bin.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    Ok(json!({"ok":true,"format":"field-token-private-catalog/1","image":IMAGE,"binary":binary}))
+}
 fn quote(v:Value)->Result<Value,String>{
-    if v["format"]!="field-official-root-quote/1"{return Err("unsupported quote format".into())}
+    if v["format"].as_str()==Some("field-token-private-catalog/1"){return owned_private_catalog(&v)}
+    // Keep these wire formats disjoint. Root-only approvals must never
+    // authorize a second actor, even an unsigned one.
+    let format = match v["format"].as_str() {
+        Some("field-official-root-quote/1") if v.get("counterparty").is_none() =>
+            "field-official-root-quote/1",
+        Some("field-official-pair-quote/1") => "field-official-pair-quote/1",
+        _ => return Err("unsupported quote format".into()),
+    };
     let sender=id(&v["signer"])?;let program_id=id(&v["program"])?;
     if sender==program_id{return Err("unsupported actor shape".into())}
     let root=Actor::new(sender,program_id);
     let state=ActorState::from(hex(&v["actor_state"],STATE_BYTES)?);
+    let mut actors = vec![(root, Authority::Signer)];
+    let mut states = HashMap::from([(root, state)]);
+    let mut admitted = BTreeSet::from([sender]);
+    if format == "field-official-pair-quote/1" {
+        let other = &v["counterparty"];
+        if other.as_object().map(|o| o.len()) != Some(2) {
+            return Err("expected counterparty account and actor_state".into());
+        }
+        let account = id(&other["account"])?;
+        if account == sender || account == program_id {
+            return Err("invalid counterparty".into());
+        }
+        let actor = Actor::new(account, program_id);
+        let data = hex(&other["actor_state"], STATE_BYTES)?;
+        if data.is_empty() {
+            return Err("missing counterparty state".into());
+        }
+        actors.push((actor, Authority::None));
+        states.insert(actor, ActorState::from(data));
+        admitted.insert(account);
+    }
     let instruction=hex(&v["instruction"],INSTRUCTION_BYTES)?;
     if instruction.is_empty(){return Err("empty instruction".into())}
     // Production quote callers pass only the user ELF read from the immutable
@@ -68,11 +116,11 @@ fn quote(v:Value)->Result<Value,String>{
        next_exec>fee_core::market::BASE_FEE_EXEC_MAX||next_stor>fee_core::market::BASE_FEE_STOR_MAX||
        max_gas==0||max_gas>fee_core::market::MAX_GAS_EXEC{return Err("invalid fee state".into())}
     let budget=max_gas.min(MAX_ACTION_CYCLES);
-    let m=Message::new(root,instruction,vec![(root,Authority::Signer)],BTreeMap::from([(sender,nonce)]),
+    let m=Message::new(root,instruction,actors,BTreeMap::from([(sender,nonce)]),
         Some(FeeDeclaration::new(sender,budget,0,0)),vec![]);
     let wire=signed_size(&m)?;
     let tx=PublicTransaction::new(m,WitnessSet::from_raw_parts(vec![]));
-    let sim=Simulation{public_actor_states:HashMap::from([(root,state)]),admitted_accounts:Some(BTreeSet::from([sender]))};
+    let sim=Simulation{public_actor_states:states,admitted_accounts:Some(admitted)};
     let mut catalog=ProgramCatalog::default();catalog.programs.insert(program_id,Dependency{program,kind:ProgramKind::Disclosed});
     let (cycles,first)=simulate_public_transaction(&tx,&sim,&catalog,budget);
     first.map_err(|e|format!("{e:?}"))?;
@@ -83,9 +131,9 @@ fn quote(v:Value)->Result<Value,String>{
     let estimate=fee_core::assess::fee_for(cycles,wire,0,exec,stor);
     let reserve=fee_core::assess::fee_for(gas,wire,0,exec,stor);
     let next=fee_core::assess::fee_for(gas,wire,0,next_exec,next_stor);
-    // Root-only call cannot access native balance. The fee reserve is checked separately.
+    // Neither actor is granted native balance authority. The fee reserve is checked separately.
     if balance<reserve{return Err("insufficient balance".into())}
-    Ok(json!({"ok":true,"format":"field-official-root-quote/1","height":height.to_string(),
+    Ok(json!({"ok":true,"format":format,"height":height.to_string(),
        "cycles":cycles.to_string(),"gas_limit":gas.to_string(),"wire_bytes":wire.to_string(),
        "fee_at_head":estimate.to_string(),"reserve_at_head":reserve.to_string(),"next_reserve":next.to_string()}))
 }

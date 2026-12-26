@@ -110,6 +110,7 @@ struct State {
     QString connectionApprovalReply;
     QString programSourceReply;
     QString programQuoteReply;
+    int privateTokenPrepares = 0, privateTokenReviews = 0, privateTokenExecutes = 0;
     int foreignPrivatePrepares = 0;
     QString lastForeignKeys;
     bool foreignSenderPrivate = false;
@@ -550,6 +551,33 @@ struct TestFieldWallet {
             }
             cb(logos::AsyncResult<QString>{reply, {}});
         };
+    }
+
+    template<class Callback>
+    void wallet_prepare_token_callAsyncResult(const QString&, const QString&, const QString&,
+        const QString&, const QString&, Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":88})"), {}});
+    }
+
+    template<class Callback>
+    void wallet_prepare_owned_private_token_callAsyncResult(const QString&, const QString&, const QString&,
+        const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.privateTokenPrepares;
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":89})"), {}});
+    }
+    template<class Callback>
+    void approval_review_owned_private_token_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout)
+    {
+        ++account_test::state.privateTokenReviews;
+        cb(logos::AsyncResult<QString>{account_test::state.programQuoteReply, {}});
+    }
+    template<class Callback>
+    void approval_execute_owned_private_token_callAsyncResult(qulonglong, const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.privateTokenExecutes;
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":false,"code":"token_review_again"})"), {}});
     }
 
     template<class Callback>

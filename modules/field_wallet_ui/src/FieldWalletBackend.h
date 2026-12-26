@@ -140,6 +140,7 @@ public slots:
     void cancelPendingTokenInitialization(qulonglong requestId) override;
     void resumePendingTokenInitialization(qulonglong requestId) override;
     void prepareTokenTransfer() override;
+    void prepareOwnedPrivateTokenTransfer(QString recipient, QString units) override;
     void reviewTokenTransferWithTip(QString tipBaseUnits) override;
     void executeTokenTransfer(QString attemptId) override;
     void cancelPendingTokenTransfer(qulonglong requestId) override;
@@ -153,6 +154,8 @@ public slots:
     void clearApprovalProgramVerification() override;
     void reviewApprovalProgramFee(QString requestId, int bufferPercent) override;
     void clearApprovalProgramFee() override;
+    void reviewOwnedPrivateTokenFee(QString requestId, int bufferPercent) override;
+    void executeOwnedPrivateToken(QString requestId, QString digest) override;
     void executeApprovalProgram(QString requestId, QString digest) override;
     void bindWalletZone(QString zoneId) override;
 
@@ -178,6 +181,9 @@ public slots:
     void runAutoSync();
 
 private:
+    void queueTokenRequest(bool transfer);
+    void reviewProgramFeeImpl(QString requestId, int bufferPercent, bool privateRoute);
+    void executeProgramImpl(QString requestId, QString digest, bool privateRoute);
     void resetAutoSync();
     void scheduleAutoSync(int delay_ms);
     void applyPrivateSync(const QJsonValue& value);

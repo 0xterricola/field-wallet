@@ -17,8 +17,8 @@ not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES
 - Provider SDK: least-privilege scopes, separate private-account approval,
   proposals on all seven native routes and program calls, four worked
   examples. Mock-tested; no third-party app yet.
-- Tokens: read-only holdings and a transfer effect preview; token sends
-  (public and private) are unfinished and disabled — an open LP-0021 gap.
+- Tokens: typed reviewed initialization and four public/owned-private transfer
+  routes; automated/DEV MODE evidence, final ordinary-package live acceptance pending.
 - Testimonial: connect, account choice, review and publication through
   Field's adapter over unchanged official LEZ 0.4.1 (the standalone Core
   0.8.1 generic interface drops actor authorization and is not used); live
@@ -28,7 +28,7 @@ not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES
 - Private Receive: ordinary packages passed official-testnet acceptance
   2026-12-25 for both foreign-private routes, with the recorded
   receipt-identity constraint.
-- Not available: token sends, first credit to unadmitted external accounts
+- Not qualified: foreign-private token delivery. Not available: first credit to unadmitted external accounts
   through Field, generic execution through the standalone Core interface.
 
 ## Usability

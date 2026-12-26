@@ -45,6 +45,23 @@ inline std::optional<PermissionGrant> authorizedGrant(
     return grant;
 }
 
+// Token shielding proposals require two independent grants in the same
+// caller/wallet/zone: the public source can propose a public program, and
+// the already-consented private destination can receive a transaction
+// proposal. Neither grant permits signing or private state disclosure.
+inline bool authorizedOwnedPrivateTokenProposal(
+    const logos::LogosCaller& caller,const PermissionStore& store,
+    const std::string& source,const std::string& recipient,
+    const std::string& scope,const std::string& zone,
+    bool private_source=false,bool private_dest=true)
+{
+    if(source==recipient||source.empty()||recipient.empty())return false;
+    const auto from=authorizedGrant(caller,store,source,private_source?Capability::TransactionPropose:Capability::PublicProgramPropose,scope,zone);
+    const auto to=authorizedGrant(caller,store,recipient,Capability::TransactionPropose,scope,zone);
+    return from&&from->account_kind==(private_source?AccountKind::Private:AccountKind::Public)&&
+        (private_dest?(to&&to->account_kind==AccountKind::Private):true);
+}
+
 inline std::vector<PermissionGrant> authorizedGrants(
     const logos::LogosCaller& caller,
     const PermissionStore& store,

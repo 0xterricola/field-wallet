@@ -117,6 +117,15 @@ namespace marshalling {
     // Builds JSON { success, tx_hash, secrets, error } for both success (result + empty error) and failure (nullptr +
     // errorMessage) in case of generic transaction.
     std::string genericTransactionResultToJson(const FfiTransactionResult* result, const std::string& errorMessage);
+    // Narrow result surface for the proposed public-payer owned-private token
+    // route. No private secrets, raw revert or transport text are emitted.
+    // Returns success=false on malformed or unexpected terms and preserves a
+    // canonical returned hash as a reconciliation hint, never a receipt.
+    std::string ownedPrivateTokenResultToJson(const FfiTransactionResult* result,
+                                             FfiOperationError operation,
+                                             bool expected_dry_run,
+                                             const FfiBytes32& expected_payer,
+                                             bool private_source=false, size_t private_slots=1);
     nlohmann::json ffiAccountToJson(const FfiAccount& account);
     nlohmann::json ffiAccountListEntryToJson(const FfiAccountListEntry& entry);
     std::string ffiPrivateAccountKeysToJson(const FfiPrivateAccountKeys& keys);

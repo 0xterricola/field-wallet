@@ -45,10 +45,8 @@ inline constexpr bool kReleaseForeignPrivateSend = true;
 // (transfer_deshielded), with admission checked at preparation, review and
 // execution.
 inline constexpr bool kReleaseForeignDeshielding = true;
-// Token holding initialization and transfers. Closed: both need the
-// holder's authorization, which official lez_core 0.8.1 drops (as above),
-// and the deployed token program's mutable loader header has not been
-// verified live read-only on the target zone.
+// The published mutable token deployment is pinned for reads only.
+// Generic execution binds one root actor. Both writes need two actors.
 inline constexpr bool kReleaseTokenInitialization = false;
 inline constexpr bool kReleaseTokenTransfer = false;
 

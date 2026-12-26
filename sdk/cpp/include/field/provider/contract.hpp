@@ -105,6 +105,16 @@ struct NativeBalance {
 // entry. Otherwise it shows the raw bytes. Review only in this release: official
 // LEZ Core 0.8.1 cannot carry the signer's authorization for a program call,
 // so Field does not execute it.
+struct PublicToken {
+    std::string accountId, zoneId, programId, definitionId;
+};
+struct PrivateToken {
+    std::string accountId, zoneId, programId, definitionId;
+};
+struct PublicTokenBalance {
+    PublicToken asset;
+    std::string rawUnits;
+};
 struct ProgramIntent {
     std::string selectedAccount;
     std::string zoneId;
@@ -338,6 +348,14 @@ inline bool validProgramIntent(const ProgramIntent& intent)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
             return false;
     return true;
+}
+
+inline bool validPublicToken(const PublicToken& asset)
+{
+    return canonicalProgramId(asset.accountId) && canonicalProgramId(asset.zoneId) &&
+        canonicalProgramId(asset.programId) && canonicalProgramId(asset.definitionId) &&
+        asset.accountId != asset.programId && asset.accountId != asset.definitionId &&
+        asset.programId != asset.definitionId;
 }
 
 inline bool foreignPrivateRoute(TransferRoute route)

@@ -352,5 +352,4 @@ caller-identity limits, operator/module paths and the JSON-RPC Bridge rule.
   Core 0.8.1 generic interface, which drops actor authorization. Ordinary
   user-package manual acceptance of that path, including the signed compact
   review UI, is pending.
-- Token sends are unfinished and disabled; there is no token-transfer
-  proposal API to document yet.
+- Typed token proposals support public initialization and four transfer routes from public or private sources to public or owned-private holdings; private initialization is wallet-only. Field requires exact reviewed terms, destination access where applicable, and the separate [token trust policy](TOKENS.md). Final live acceptance is pending.

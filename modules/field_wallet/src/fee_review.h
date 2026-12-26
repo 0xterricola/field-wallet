@@ -26,6 +26,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -100,6 +101,51 @@ inline const char* feeReviewErrorCode(FeeReviewError error)
 }
 
 namespace detail {
+
+// LEZ Core's canonical text for a 32-byte account id (Bitcoin alphabet,
+// one '1' per leading zero byte), as it writes a declared fee's payer.
+inline std::optional<std::string> base58AccountId(const std::string& hex64)
+{
+    static const char kAlphabet[] =
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if (hex64.size() != 64)
+        return std::nullopt;
+    std::vector<unsigned char> bytes;
+    for (std::size_t i = 0; i < 64; i += 2) {
+        unsigned value = 0;
+        for (std::size_t j = i; j < i + 2; ++j) {
+            const char c = hex64[j];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
+            else return std::nullopt;
+            value = value * 16 + digit;
+        }
+        bytes.push_back(static_cast<unsigned char>(value));
+    }
+    std::size_t zeros = 0;
+    while (zeros < bytes.size() && bytes[zeros] == 0)
+        ++zeros;
+    std::vector<unsigned char> digits;   // base 58, least significant first
+    for (const unsigned char b : bytes) {
+        unsigned carry = b;
+        for (auto& d : digits) {
+            carry += static_cast<unsigned>(d) * 256;
+            d = static_cast<unsigned char>(carry % 58);
+            carry /= 58;
+        }
+        while (carry > 0) {
+            digits.push_back(static_cast<unsigned char>(carry % 58));
+            carry /= 58;
+        }
+    }
+    std::string out(zeros, '1');
+    for (auto it = digits.rbegin(); it != digits.rend(); ++it)
+        out += kAlphabet[*it];
+    return out;
+}
+
 
 inline bool decimalWithin(const std::string& value, const char* max)
 {

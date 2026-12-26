@@ -1,4 +1,5 @@
 #include "lez_core_ffi_marshalling.h"
+#include "../fee_review.h"
 
 #include <algorithm>
 #include <cctype>
@@ -641,6 +642,91 @@ namespace marshalling {
         obj[JsonKeys::Secrets] = secrets;
         addFeeOutcome(obj, isError ? nullptr : result);
         obj[JsonKeys::Error] = errorMessage;
+        return obj.dump();
+    }
+
+    std::string ownedPrivateTokenResultToJson(const FfiTransactionResult* result,
+                                             FfiOperationError operation,
+                                             bool expected_dry_run,
+                                             const FfiBytes32& expected_payer, bool private_source, size_t private_slots) {
+        // Never serialize or dereference secrets_data. The pinned ABI may
+        // return a nonnull empty boxed-slice pointer even when secrets_size
+        // is zero. Pinned wallet account_manager.rs::shared_secrets returns
+        // one slot per private state: this exact submitted route has one
+        // owned private destination, while an unsigned dry run has zero.
+        // Validate count/pointer only; official result free handles ownership.
+        // Any unexpected shape retains a valid hash only for reconciliation.
+        std::string hash;
+        if (result && result->tx_hash &&
+            ::strnlen(result->tx_hash,65)==64) {
+            std::string candidate(result->tx_hash,64);
+            if (std::all_of(candidate.begin(),candidate.end(),[](char c) {
+                    return (c>='0'&&c<='9')||(c>='a'&&c<='f');
+                }) && candidate.find_first_not_of('0')!=std::string::npos)
+                hash=std::move(candidate);
+        }
+        nlohmann::json obj={{JsonKeys::Success,false},{JsonKeys::TxHash,hash},
+            {JsonKeys::Error,"token_result_unverified"},{"is_dry_run",false},
+            {"dry_run",nullptr},{"fee",nullptr}};
+        if (operation!=FfiOperationError_Success || !result || !result->success ||
+            result->is_dry_run!=expected_dry_run ||
+            (expected_dry_run ? result->secrets_size!=0 :
+                (result->secrets_size!=private_slots||!result->secrets_data)) ||
+            (expected_dry_run ? result->tx_hash!=nullptr : hash.empty()) ||
+            result->fee.kind!=(private_source?FfiFeeKind_Private:FfiFeeKind_Public))
+            return obj.dump();
+        if(private_source){
+            const auto& fee=result->fee.private_fee;
+            if(std::memcmp(fee.payer.data,expected_payer.data,32)!=0||
+               fee.tip!=0||fee.has_refund_to||
+               std::all_of(std::begin(fee.reserve.data),std::end(fee.reserve.data),[](auto b){return b==0;}))
+                return obj.dump();
+            if(expected_dry_run){
+                const auto& report=result->dry_run;
+                if(report.revert_reason||!report.fee_state.height||!report.wire_bytes||
+                    report.claims>4||std::lexicographical_compare(std::rbegin(report.headroom_reserve.data),
+                        std::rend(report.headroom_reserve.data),std::rbegin(fee.reserve.data),std::rend(fee.reserve.data))||
+                    ((report.claims==0)!=std::all_of(std::begin(report.swept.data),std::end(report.swept.data),[](auto b){return b==0;})))
+                    return obj.dump();
+                obj["dry_run"]=dryRunReportToJson(report);
+                obj["is_dry_run"]=true;
+            }
+            obj[JsonKeys::Success]=true;obj[JsonKeys::Error]="";
+            obj["fee"]=declaredFeeToJson(result->fee);
+            return obj.dump();
+        }
+        const auto& fee=result->fee.public_fee;
+        if (std::memcmp(fee.payer.data,expected_payer.data,32)!=0 || fee.tip!=0 ||
+            fee.gas_limit<field::kPrivateVerifyGas ||
+            std::all_of(std::begin(fee.payer.data),std::end(fee.payer.data),[](auto b){return b==0;}) ||
+            std::all_of(std::begin(fee.max_fee.data),std::end(fee.max_fee.data),[](auto b){return b==0;}))
+            return obj.dump();
+        if (expected_dry_run) {
+            // Do not expose arbitrary program failure text or private claim
+            // data. A rejected shape is conservatively unverifiable, not
+            // proof that nothing was submitted.
+            const auto& report=result->dry_run;
+            const auto less=[](const FfiU128& a,const FfiU128& b) {
+                return std::lexicographical_compare(std::rbegin(a.data),std::rend(a.data),
+                                                    std::rbegin(b.data),std::rend(b.data));
+            };
+            if (std::all_of(std::begin(report.reserve_at_head.data),std::end(report.reserve_at_head.data),
+                           [](auto b){return b==0;}) ||
+                less(report.reserve_at_head,report.fee_at_head) ||
+                less(fee.max_fee,report.reserve_at_head))
+                return obj.dump();
+            if (report.revert_reason || !report.fee_state.height || !report.wire_bytes ||
+                report.claims || report.headroom_blocks || report.exec_ceiling ||
+                report.stor_ceiling ||
+                std::any_of(std::begin(report.swept.data),std::end(report.swept.data),[](auto b){return b!=0;}) ||
+                std::any_of(std::begin(report.headroom_reserve.data),std::end(report.headroom_reserve.data),[](auto b){return b!=0;}))
+                return obj.dump();
+            obj["dry_run"]=dryRunReportToJson(report);
+            obj["is_dry_run"]=true;
+        }
+        obj[JsonKeys::Success]=true;
+        obj[JsonKeys::Error]="";
+        obj["fee"]=declaredFeeToJson(result->fee);
         return obj.dump();
     }
 

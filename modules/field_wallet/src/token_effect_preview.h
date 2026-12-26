@@ -5,8 +5,7 @@
 // and always the definition ID), the exact amount in raw units, the
 // recipient and the token program, and states whether that program is the
 // verified deployment for the wallet's zone. Display only: token writes stay
-// unavailable on official Core 0.8.1 (the holder's actor authorization is not
-// preserved; upstream c4a403de), and this preview never enables them.
+// unavailable until the executor binds the full actor set and deployment.
 
 #include <nlohmann/json.hpp>
 
@@ -15,7 +14,7 @@
 
 namespace field {
 
-inline constexpr const char* kTokenWriteBlocker = "official_core_actor_authorization_unavailable";
+inline constexpr const char* kTokenWriteBlocker = "token_execution_unavailable";
 
 namespace detail {
 // LE u128 hex (32 chars) to a decimal string; "" when malformed.
@@ -82,8 +81,9 @@ inline nlohmann::json tokenTransferEffectPreview(const std::string& token_name,
     out["summary"] = "Transfer " + (amount.empty() ? std::string("?") : amount) +
         " raw units of " + asset + " to " + detail::shortId(recipient) + " with " +
         (program_verified ? "the verified token program " : "an UNVERIFIED program ") +
-        detail::shortId(program_id) + ". Review only: token transfers cannot be sent on "
-        "official LEZ Core 0.8.1.";
+        detail::shortId(program_id) + ". The recipient must have a matching holding. "
+        "No allowance is requested. The network fee is separate. "
+        "Token transfers cannot be sent in this version.";
     return out;
 }
 

@@ -62,6 +62,11 @@ Item {
 
         function reviewApprovalProgramFee(requestId, buffer) {}
         function executeApprovalProgram(requestId, digest) {}
+        property int privateTokenReviewCalls: 0
+        property int privateTokenExecuteCalls: 0
+        function reviewOwnedPrivateTokenFee(requestId, buffer) { privateTokenReviewCalls++ }
+        function executeOwnedPrivateToken(requestId, digest) { privateTokenExecuteCalls++ }
+        function prepareOwnedPrivateTokenTransfer(recipient, units) {}
         function verifyApprovalProgramSource(requestId, programId, zoneId) {
             programVerificationCalls++
             programVerificationArguments = [requestId, programId, zoneId]
@@ -123,6 +128,8 @@ Item {
         property int tokenTransferReviewCalls: 0
         property int tokenTransferExecuteCalls: 0
         property string tokenTransferReviewTip: ""
+        property int holdingRequests: 0
+        function prepareTokenInitialization() { holdingRequests++ }
         function prepareTokenTransfer() { tokenTransferPrepareCalls++ }
         function resumePendingTokenTransfer(id) { tokenTransferPrepareCalls++ }
         function reviewTokenTransferWithTip(tip) {
@@ -1329,6 +1336,19 @@ Item {
                 tryCompare(label, "visible", true)
                 verify(label.text.indexOf("private state after a verified sync") >= 0)
                 verify(label.text.indexOf("Not visible to apps") >= 0)
+                var uninitialized=JSON.parse(fakeBackend.tokenDiscoveryJson)
+                uninitialized.holdingStatus="not_initialized"
+                delete uninitialized.balanceRaw
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(uninitialized)
+                verify(!findChild(view,"initializeTokenButton").visible)
+                verify(findChild(view,"tokenInitializationPreviewNotice").text.indexOf("Private holding initialization could not be verified")>=0)
+                uninitialized.tokenReviewAvailable=true
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(uninitialized)
+                var initialize=findChild(view,"initializeTokenButton")
+                tryVerify(function(){return initialize.visible && initialize.enabled})
+                var before=fakeBackend.holdingRequests
+                initialize.clicked()
+                compare(fakeBackend.holdingRequests,before+1)
                 fakeBackend.tokenDiscoveryJson = JSON.stringify({state: "unable_to_verify",
                     code: "private_sync_stale"})
                 tryVerify(function() { return label.text.indexOf("not synchronized") >= 0 })
@@ -1337,6 +1357,43 @@ Item {
             } finally {
                 fakeBackend.tokenDiscoveryJson = ""
                 fakeBackend.accountKind = previousKind
+            }
+        }
+
+        function test_privateTrackedTokenSendEntersOrdinaryTokenComposer() {
+            var previousKind=fakeBackend.accountKind
+            var previousAssets=fakeBackend.trackedAssetsJson
+            var previousState=fakeBackend.tokenDiscoveryJson
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var send=findChild(view,"sendButton")
+            try {
+                fakeBackend.accountKind="private"
+                fakeBackend.trackedAssetsJson=JSON.stringify([{
+                    accountId:fakeBackend.accountId,definitionId:"55".repeat(32),state:"ready",
+                    holdingStatus:"initialized",name:"Tracked token",balanceRaw:"42"}])
+                tryVerify(function(){return send.visible && send.enabled})
+                revealInWallet(send)
+                mouseClick(send)
+                var composer=findChild(view,"sendDialog")
+                tryCompare(composer,"opened",true)
+                var picker=findChild(composer,"sendTokenAssetPicker") || findChild(view,"sendTokenAssetPicker")
+                verify(picker !== null)
+                tryCompare(picker,"assetCount",1)
+                tryCompare(picker,"visible",true)
+                var choice
+                tryVerify(function(){choice=findChild(picker,"tokenAssetSendChoice"); return !!choice && choice.visible && choice.enabled})
+                choice.clicked()
+                tryCompare(dialog,"opened",true)
+                verify(dialog.contextValid)
+                compare(findChild(view,"tokenDefinitionInput").text,"55".repeat(32))
+                dialog.close()
+            } finally {
+                if(dialog.opened)dialog.close()
+                var composer=findChild(view,"sendDialog")
+                if(composer.opened)composer.close()
+                fakeBackend.trackedAssetsJson=previousAssets
+                fakeBackend.tokenDiscoveryJson=previousState
+                fakeBackend.accountKind=previousKind
             }
         }
 
@@ -2931,6 +2988,68 @@ Item {
         // Registry evidence is shown beside the bytecode match, as the author's claim:
         // fresh, stale, not registered or unavailable, and never as a verified rebuild.
 
+        function test_canonicalMutableTokenRequiresExactRiskAcknowledgment() {
+            var previousZone=fakeBackend.zoneBindingJson
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var image="f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170"
+            var idl="11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4"
+            var definition="dd".repeat(32), signer="11".repeat(32), recipient="22".repeat(32)
+            var instruction="02"+recipient+"05"+"00".repeat(15)
+            var trust={category:"canonical_testnet_mutable_public_v1", mutable:true, zone:zone, program:program, image:image,
+                elfSha256:"543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313", idlSha256:idl, idlSize:3888,
+                sourceCommit:"1a549ea9ef0044ca08f8b4926b85b28bdaf93010", headerSha256:"904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce",
+                registrySnapshotSha256:"aa".repeat(32),registryStatus:"not_registered"}
+            fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
+            fakeBackend.approvalTransactionsJson=JSON.stringify([{requestId:"51",type:"public_program_proposal",
+                accountKind:"public",accountId:signer,publicProgramId:program,tokenDefinition:definition,
+                instructionBytes:49,effectPreview:{kind:"raw_instruction",instructionHex:instruction,instructionBytes:49},
+                moduleName:"app_a",moduleInstance:"instance"}])
+            try {
+                var pending=findChild(view,"pendingProviderApprovalButton")
+                tryVerify(function(){return pending.visible&&pending.enabled})
+                mouseClick(pending)
+                tryVerify(function(){return view.approvalVisible})
+                findChild(view,"verifyProgramSourceButton").clicked()
+                var r={ok:true,requestId:"51",programId:program,zoneId:zone,accountId:signer,
+                    tokenDefinition:definition,publicationAvailable:true,executionAuthorized:false,tokenTrust:trust,
+                    registry:{status:"not_registered",claimVerified:false,claim:null,liveImage:image,loaderImmutable:false},
+                    effectPreview:{kind:"raw_instruction",instructionHex:instruction,instructionBytes:49,adapter:null,
+                        decoder:"field_token_idl",decodeStatus:"decoded",idlVerified:true,idlSha256:idl,
+                        decoded:{message:"Transfer",tag:2,fields:[]}},
+                    feeReview:{requestId:"51",unsigned:true,bufferPercent:10,approvalDigest:"bb".repeat(32),
+                        feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",effectScope:"public_token_pair_v1",
+                        signer:signer,program:program,zone:zone,image:image,idlSha256:idl,instructionHex:instruction,
+                        tokenDefinition:definition,tokenActor:recipient,tokenAmountRaw:"5",tokenTrust:trust}}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                var confirm=findChild(view,"genericProgramConfirmButton")
+                var ack=findChild(view,"programMutableRiskAcknowledgment")
+                tryCompare(ack,"visible",true)
+                verify(!confirm.enabled)
+                verify(findChild(view,"programRiskWarning").text.indexOf("does not bind exact code at settlement")>=0)
+                ack.clicked()
+                tryCompare(confirm,"enabled",true)
+                r.feeReview.approvalDigest="cc".repeat(32)
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                tryCompare(confirm,"enabled",false)
+                var bad=JSON.parse(JSON.stringify(r));bad.tokenTrust.elfSha256="ff".repeat(32)
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(bad)
+                tryCompare(ack,"visible",false)
+                verify(!confirm.enabled)
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                tryCompare(ack,"visible",true)
+                ack.clicked()
+                tryCompare(confirm,"enabled",true)
+                r.registry.status="stale"
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                tryCompare(confirm,"enabled",false)
+            } finally {
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.clearApprovalProgramVerification()
+                fakeBackend.zoneBindingJson=previousZone
+                tryVerify(function(){return !view.approvalVisible})
+            }
+        }
         function test_programVerificationIsExplicitAndContextBound() {
             var previousZone = fakeBackend.zoneBindingJson
             var zone = "ab".repeat(32), program = "22".repeat(32)
@@ -3097,6 +3216,97 @@ Item {
                 fakeBackend.approvalTransactionsJson="[]"
                 fakeBackend.clearApprovalProgramVerification()
                 fakeBackend.zoneBindingJson=previousZone
+                tryVerify(function(){return !view.approvalVisible})
+            }
+        }
+        function test_ownedPrivateTokenReviewUsesDedicatedConfirmation_data() {
+            return [
+                {tag:"public_to_owned_private",route:"public_to_owned_private_token_v1",sourceKind:"public",recipientKind:"owned_private"},
+                {tag:"private_to_public",route:"private_to_public_token_v1",sourceKind:"private",recipientKind:"public"},
+                {tag:"private_to_owned_private",route:"private_to_owned_private_token_v1",sourceKind:"private",recipientKind:"owned_private"},
+                {tag:"private_initialize",route:"private_token_initialize_v1",sourceKind:"private",recipientKind:"token_definition"}
+            ]
+        }
+        function test_ownedPrivateTokenReviewUsesDedicatedConfirmation(data) {
+            var previousZone=fakeBackend.zoneBindingJson
+            var previousAccount=fakeBackend.accountId, previousKind=fakeBackend.accountKind
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",source="11".repeat(32)
+            var trust={category:"canonical_testnet_mutable_public_v1",mutable:true,zone:zone,program:program,
+                image:"f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170",
+                elfSha256:"543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313",
+                idlSha256:"11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4",idlSize:3888,
+                sourceCommit:"1a549ea9ef0044ca08f8b4926b85b28bdaf93010",headerSha256:"904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce",
+                registrySnapshotSha256:"aa".repeat(32),registryStatus:"not_registered"}
+            var recipient="33".repeat(32),definition="44".repeat(32),units="05"+"00".repeat(15)
+            var route=data.route, initializing=data.route==="private_token_initialize_v1"
+            if(initializing){recipient=definition;units="";fakeBackend.accountId=source;fakeBackend.accountKind="private"}
+            var bytes=initializing?"01"+definition:"02"+recipient+units
+            fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
+            fakeBackend.privateTokenReviewCalls=0
+            fakeBackend.privateTokenExecuteCalls=0
+            fakeBackend.approvalTransactionsJson=JSON.stringify([{
+                requestId:"51",type:"public_program_proposal",accountKind:data.sourceKind,accountId:source,
+                publicProgramId:program,tokenRoute:route,tokenDefinition:definition,tokenPrivateRecipient:recipient,
+                instructionBytes:initializing?33:49,effectPreview:{kind:"raw_instruction",instructionHex:bytes,instructionBytes:initializing?33:49},walletToken:initializing,moduleName:initializing?"Field Wallet":"app_a",moduleInstance:initializing?"":"instance"}])
+            try {
+                var pending=findChild(view,initializing?"draftsButton":"pendingProviderApprovalButton")
+                tryVerify(function(){return pending.visible && pending.enabled})
+                mouseClick(pending)
+                tryVerify(function(){return view.approvalVisible})
+                findChild(view,"verifyProgramSourceButton").clicked()
+                var r={ok:true,requestId:"51",programId:program,zoneId:zone,accountId:source,
+                    tokenRoute:route,tokenPrivateRecipient:recipient,tokenDefinition:definition,tokenAmountLe16:units,
+                    ownedPrivateReviewAvailable:true,publicationAvailable:false,executionAuthorized:false,
+                    tokenTrust:trust,registry:{status:"not_registered",claimVerified:false,loaderImmutable:false,liveImage:trust.image,claim:null}}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                var check=findChild(view,"genericProgramCheckFeeButton"),confirm=findChild(view,"genericProgramConfirmButton")
+                tryCompare(check,"enabled",true)
+                verify(!confirm.enabled)
+                check.clicked()
+                compare(fakeBackend.privateTokenReviewCalls,1)
+                r.feeReview={requestId:"51",unsigned:true,bufferPercent:10,approvalDigest:"dd".repeat(32),
+                    feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",effectScope:route,
+                    signer:source,payer:source,payerKind:data.sourceKind,publicFeePayerVisible:data.sourceKind==="public",
+                    tokenDefinition:definition,tokenAmountRaw:initializing?"":"5",recipient:recipient,recipientKind:data.recipientKind,
+                    program:program,zone:zone,image:r.registry.liveImage,idlSha256:trust.idlSha256,tokenTrust:trust}
+                if(data.sourceKind==="private") {
+                    delete r.feeReview.maxCharge
+                    delete r.feeReview.nextReserve
+                    r.feeReview.feeReserve="2"
+                    r.feeReview.reserveIsMaximum=false
+                    r.feeReview.nativeClaimCount=4
+                    r.feeReview.nativeClaimAmount="9"
+                    r.feeReview.nativeClaimLimit=4
+                    r.feeReview.nativeClaimsMayChange=true
+                }
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                tryCompare(confirm,"enabled",false)
+                findChild(view,"programMutableRiskAcknowledgment").clicked()
+                tryCompare(confirm,"enabled",true)
+                verify(findChild(view,"programEffectSummary").text.indexOf(initializing?"Initialize":"5 raw units")>=0)
+                if(data.sourceKind==="private") {
+                    var feeText=findChild(view,"genericProgramFeeSummary").text
+                    verify(feeText.indexOf("reserve")>=0 || feeText.indexOf("Reserve")>=0)
+                    verify(feeText.indexOf("Maximum debit")<0)
+                    verify(findChild(view,"programRiskWarning").text.indexOf("deployer")>=0)
+                }
+                for(var key of ["recipient","payer","tokenDefinition","tokenAmountRaw","effectScope","publicFeePayerVisible"]){
+                    var altered=JSON.parse(JSON.stringify(r))
+                    altered.feeReview[key]="ff"
+                    fakeBackend.approvalProgramVerificationJson=JSON.stringify(altered)
+                    tryCompare(confirm,"enabled",false)
+                }
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                tryCompare(confirm,"enabled",false)
+                findChild(view,"programMutableRiskAcknowledgment").clicked()
+                tryCompare(confirm,"enabled",true)
+                confirm.clicked()
+                compare(fakeBackend.privateTokenExecuteCalls,1)
+            } finally {
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.clearApprovalProgramVerification()
+                fakeBackend.zoneBindingJson=previousZone
+                fakeBackend.accountId=previousAccount;fakeBackend.accountKind=previousKind
                 tryVerify(function(){return !view.approvalVisible})
             }
         }
@@ -5779,6 +5989,34 @@ Item {
             verify(!guidance.visible)
         }
 
+        function test_registeredTokenQueuesHoldingOnceWithoutSigning() {
+            tryVerify(function() { return view.accountControlsEnabled && view.liveAccountKind === "public" })
+            var dialog = findChild(view,"tokenDiscoveryDialog")
+            var definition = "de".repeat(32)
+            view.openTokenAsset(definition,false)
+            try {
+                tryCompare(dialog,"opened",true)
+                var token = {state:"ready", accountId:view.liveAccountId.toLowerCase(), accountKind:"public",
+                    definitionId:definition, programId:"bc".repeat(32), zoneId:"ab".repeat(32),
+                    name:"Registered token", totalSupplyRaw:"90", holdingStatus:"not_initialized",
+                    programVerified:true, tokenReviewAvailable:true, previewSupported:false, executionSupported:false}
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                var button = findChild(dialog,"initializeTokenButton")
+                tryCompare(button,"enabled",true)
+                var requests = fakeBackend.holdingRequests
+                var executions = fakeBackend.tokenExecuteCalls
+                button.clicked()
+                compare(fakeBackend.holdingRequests,requests+1)
+                token.requestState="queued"
+                fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
+                tryCompare(button,"enabled",false)
+                compare(fakeBackend.tokenExecuteCalls,executions)
+            } finally {
+                dialog.close()
+                tryCompare(dialog,"opened",false)
+            }
+        }
+
         function test_tokenTransferRequiresPreflightAndFeeReview() {
             tryVerify(function() {
                 return view.accountControlsEnabled
@@ -5833,6 +6071,8 @@ Item {
                 // Unverified deployments cannot expose preflight.
                 fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
                 tryCompare(toggle, "visible", false)
+                tryCompare(findChild(dialog, "tokenHoldingStatus"), "text",
+                           "Balance unavailable for an unverified program")
 
                 token.programVerified = true
                 fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
@@ -5899,7 +6139,17 @@ Item {
                 })
 
                 tryCompare(status, "text",
-                    "Holdings and token definition verified. Prepare a request to review the native network fee.")
+                    "Holdings and token definition verified. Network fee unavailable. No transaction signed.")
+                fakeBackend.tokenTransferPreflightJson = JSON.stringify({
+                    state: "verified", previewSupported: true, executionSupported: true,
+                    unsignedFee: {height: "20", fee_at_head: "228296", reserve_at_head: "340232",
+                                  cycles: "27983", gas_limit: "41975"}
+                })
+                tryVerify(function() {
+                    return status.text.indexOf("0.000228296 TestToken") >= 0
+                        && status.text.indexOf("Estimated gas 27983") >= 0
+                        && status.text.indexOf("No transaction signed") >= 0
+                })
 
                 var prepare = findChild(dialog, "prepareTokenTransferButton")
                 var review = findChild(dialog, "reviewTokenTransferButton")
@@ -6136,6 +6386,22 @@ Item {
                 dialog.close()
                 fakeBackend.clearTokenDiscovery()
             }
+        }
+
+        function test_tokenHoldingUsesPublishedPrecisionOnly() {
+            var asset = {balanceRaw: "500495008841734661376", decimals: 18, symbol: "TKNB"}
+            compare(view.holdingAmount(asset), "500495008841734661376 raw units")
+            asset.programEvidence = "published_mutable_artifact"
+            compare(view.holdingAmount(asset), "500.495008841734661376 TKNB (500495008841734661376 raw units)")
+            asset.programEvidence = "published_immutable_artifact"
+            compare(view.holdingAmount(asset), "500.495008841734661376 TKNB (500495008841734661376 raw units)")
+            asset.symbol = "TKNA"
+            asset.balanceRaw = "1"
+            compare(view.holdingAmount(asset), "0.000000000000000001 TKNA (1 raw units)")
+            asset.balanceRaw = "0"
+            compare(view.holdingAmount(asset), "0 TKNA (0 raw units)")
+            asset.balanceRaw = "1e5"
+            compare(view.holdingAmount(asset), "Balance unavailable")
         }
 
         function test_tokenAmountsAreExactAtFullWidth() {

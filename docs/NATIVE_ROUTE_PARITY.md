@@ -28,9 +28,7 @@ evidence.
   pending-receive wrapper, and #101 is not official. Field reports
   `pending_recipient_receive` and never claims credit. Only the LEZ CLI can
   receive.
-- **Token writes and generic program execution.** These need a compatible
-  official Core (actor authorization c4a403de; token loader). Both stay
-  disabled on every surface.
+- **Standalone generic program execution and token writes.** Official Core 0.8.1 lacks the authorization fix. Field instead uses reviewed adapter paths over unchanged LEZ; the separate typed token routes still require final ordinary-package acceptance.
 - **First credit to a new external public account.** Unsupported on official
   Core 0.8.1. The recipient must already exist on chain.
 - **Hardware signing.** Out of scope for 0.2.0; use software accounts.

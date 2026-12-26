@@ -1,101 +1,89 @@
 # Fungible tokens
 
-Field shows fungible-token balances for public accounts and, from verified
-synchronized private state, for private accounts. It does not sign or submit
-token transactions in this release.
+Field tracks public and synchronized private fungible-token holdings, and
+uses typed, wallet-reviewed operations over the unchanged official LEZ 0.4.1
+ABI (`3478211`). These are distinct from native TestToken payments.
 
-## What works
+## Using tokens
 
-- **Add token.** From Assets, enter a token definition address. The core
-  reads the definition, its program and the account's holding from the
-  verified zone (`wallet_discover_token`). It accepts only the selected
-  account of this wallet.
-- **Private holdings.** For a private account the holding is read with
-  LEZ Core `get_account_private` only while the private state is synchronized
-  (no incomplete sync, within 2 blocks of the tip), checked before and after
-  the read; otherwise the core refuses with `private_sync_stale` and no
-  number is shown. Results carry `accountKind` and `holdingSource`
-  (`private_state_synced` or `public_state`); the interface labels a private
-  holding as read from synchronized private state, and the backend refuses a
-  reply whose source does not match the account kind. A private holding is
-  read-only: the transfer preflight refuses any account that is not public.
-- **Tracked tokens.** Tracked tokens are saved per wallet and per account.
-  Each entry records the zone it was found in, and is shown only while the
-  core reports that same verified zone.
-- **Balances.** A number appears only for a trusted token program and an
-  initialized holding, so `0` means a verified zero. Every other case shows a
-  reason instead of a number:
-  - no holding for this account;
-  - the account holds a different token;
-  - the holding could not be verified;
-  - untrusted program;
-  - unavailable (a failed or inconsistent read).
-- **Offline planning.** The holding initialization and transfer plans, the
-  transfer preflight (`wallet_preflight_token_transfer`) and their codecs are
-  covered by tests. They never reach the journal, signing or submission:
-  `previewSupported` and `executionSupported` are always `false`, and there is
-  no token transaction kind.
+1. Select an owned account in Assets and choose **Add token**. Enter the token
+   definition address; Field reads the definition, program and account holding
+   in the verified zone. Tracked tokens are scoped to wallet, account and zone.
+2. When no holding exists, initialize it through explicit wallet review.
+   Initialization creates an empty holding, not a mint or a transfer.
+3. For initialized holdings, select Send and choose a public recipient or
+   another owned private account. The candidate implements public-to-public,
+   public-to-owned-private, private-to-public and private-to-owned-private
+   routes. The destination must be an initialized holding for the same token.
+   Foreign-private fungible-token delivery is not qualified.
+4. Review the exact asset, raw units, destination, fee payer and program
+   evidence before approving. Native TestToken pays network fees, not the
+   fungible token. Public fees have an approved maximum; private fees use a
+   reserve, not an enforceable maximum. Approved private execution may claim pending
+   native fee credits in a bounded batch; review discloses this effect.
+   Gas details are secondary to the fee. No signing before approval and no
+   automatic resubmission.
 
-## Trusted token programs
+Private holdings require synchronized state checked before and after the read.
+An initialized, verified zero is different from a missing or unverifiable
+holding. A failed or stale read must not become a displayed zero.
 
-A program is trusted only when `token-programs.json` lists it. That file sits
-in the module's instance directory. It must be a regular file owned by the
-current user, with mode `0600` or stricter. Its format:
+## Testnet program trust and upgrade risk
 
-```json
-{"version": 1, "deployments": [
-  {"zoneId": "<64 hex>", "programId": "<64 hex>",
-   "loaderHeader": "<132 hex>", "abi": "actor_v04"}]}
-```
+For the canonical official testnet deployment, Field pins the exact zone,
+program, loader header, image, program segments, ELF digest and reference
+IDL. The program from `logos-blockchain/lez-programs` was independently
+rebuilt from `1a549ea9` byte for byte (225,476 bytes; SHA-256
+`543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313`).
+The live program was read-only checked at block 31317; its header was mutable
+and no deployer registry entry was present. Known examples are TKNA and TKNB;
+their raw units must not be interpreted using native TestToken precision.
 
-If the file is missing or malformed, no program is trusted. Balances from an
-untrusted program are never displayed.
+For this exact deployment on the official testnet only, the normal review
+discloses the mutable, unregistered program and requires explicit user
+acknowledgment of upgrade risk. Source matching is not publisher verification.
+A direct public transaction is not settlement-bound to the observed program
+image: a deployer can replace the code after review, before settlement. A
+pre-dispatch recheck narrows but cannot eliminate that race. Private-side
+transfers carry an image claim, which settlement verifies; this distinction
+has disposable-chain evidence, not final proof-enabled acceptance.
+Unexpected zone, header, image, artifact or IDL changes refuse the known
+program path rather than silently trusting a new deployment.
 
-## Why sends stay disabled
+This exception does not enable arbitrary mutable programs, generic mutable
+calls or mainnet mutable execution. The alternate typed immutable path
+requires a fresh registered program and the compatible known artifact.
+Other explicitly configured headers may be used for read-only discovery;
+they do not by themselves authorize code execution.
 
-There are two separate blockers. Neither one makes the path impossible; the
-path is untested on official Core.
+## SDK and evidence
 
-- **Token program provenance (needs live read-only verification).** LEZ
-  `3478211` builds in no fungible-token program; its built-in programs are
-  bridge, clock, fee, sequencer_stake and system_upgrader. The token program
-  from `logos-blockchain/lez-programs` `1a549ea9` is merged and deployed on
-  LEZ v0.4.1. Its program loader header is mutable, so the live deployment
-  must be checked read-only before Field records it.
-- **Core authorization (official Core 0.8.1).** The API is there:
-  `send_generic_public_transaction` and `send_program_deployment_transaction`.
-  But 0.8.1 builds account mentions without the `authorizes` flag, so the
-  wallet strips the holder's authorization and signature. A token transfer
-  needs the holder's authorization, so it would revert in simulation. Upstream
-  fixed this in `logos-execution-zone-module` `c4a403de` (PR #90), which is
-  not in 0.8.1. The current testnet needs an official, compatible backport on
-  Core 0.8.1 / LEZ `3478211`; Core 0.8.2 has no signed catalog package and
-  pins LEZ `149cb75`, which breaks key derivation, proofs and storage.
+Apps can propose typed token transfers through the SDK and submit them to
+ordinary Field review. Private account access and proposal scopes remain
+explicit. Apps never sign or dispatch; private holding initialization is
+wallet-only. See [Provider](PROVIDER.md) and [C++ SDK](../sdk/cpp/README.md).
 
-The candidate's live transfer acceptance ran on a non-official Core build.
-Sends need two things: the deployed program verified read-only on the live
-zone and recorded for it; and an official Core 0.8.1-compatible build with
-the authorization fix. Then the transfer path must be proven end to end: explicit
-approval, an applied transfer, and a matching sender debit, recipient credit
-and fee.
+Submitted means the sequencer accepted the hash; included does not mean
+successful execution. A verified receipt establishes the execution outcome
+and actual fee/gas where available; read back token balances to verify exact
+debits and credits. Unknown outcomes are never resent automatically.
 
-See [OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
+All four route implementations have automated and disposable-chain evidence;
+DEV MODE skips proofs and is not official-testnet release acceptance. The
+private initialization path has automated Session/state coverage. Final
+ordinary-package proof-enabled acceptance for initialization and transfers,
+including exact fees and balances, is still required. The standalone Core
+0.8.1 generic authorization limitation remains upstream; Field's adapter
+does not modify Core or LEZ. See [release capabilities](RELEASE_CAPABILITIES.md).
 
-## Transfer preview and receipts
 
-A token Send review shows the effect in plain terms: asset name and
-definition ID, the raw amount, the recipient, the program ID and whether that
-program is verified for the zone. It also says token writes are unavailable
-on official Core 0.8.1. A preview is not a transaction.
+### Durable attempt records
 
-Receipt semantics shared by native and token transfers: **submitted** means
-the sequencer accepted the transaction hash; **included** means it was seen
-in a block, not that its effect succeeded. Inclusion alone establishes
-neither gas used nor the actual fee; a verified execution receipt through
-Field's adapter, when available, is the evidence, and the signed UI displays
-Gas used separately from Estimated gas and Gas limit. For a payment to another wallet's private account,
-neither means the recipient received it: the recipient must claim it in
-Field's Inbox (see [Private Receive](PRIVATE_RECEIVE.md)); the standalone
-Core 0.8.1 wrapper has no pending-receive call, so Field uses its adapter.
-Token sends themselves remain unfinished and disabled, from both public and
-private accounts.
+Public-source admission nonces and private-source request attempts are reserved in
+owner-only append-only records before dispatch. A malformed, oversized,
+incomplete or unreadable marker or hash hint fails closed; neither recovery
+nor a new review deletes a marker or assumes no transaction was sent. A hash
+is a reconciliation hint, not evidence of application. This barrier addresses
+concurrent accidental resubmission and crash recovery; it does not protect
+against malicious processes with the same effective user ID, deletion,
+filesystem rollback or restoring an older wallet snapshot.

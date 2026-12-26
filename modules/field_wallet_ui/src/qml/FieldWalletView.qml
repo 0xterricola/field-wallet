@@ -280,6 +280,41 @@ Rectangle {
 
     property string programVerificationKey: ""
     property int programFeeBuffer: 10
+    readonly property bool ownedPrivateTokenApproval: !!activeApproval &&
+        (activeApproval.tokenRoute === "public_to_owned_private_token_v1" || privateSourceTokenApproval)
+    readonly property bool privateTokenInitialize: !!activeApproval && activeApproval.tokenRoute === "private_token_initialize_v1"
+    readonly property bool privateSourceTokenApproval: !!activeApproval &&
+        (privateTokenInitialize || activeApproval.tokenRoute === "private_to_public_token_v1" || activeApproval.tokenRoute === "private_to_owned_private_token_v1")
+    property string programRiskAcknowledgedDigest: ""
+    readonly property var programTokenTrust: {
+        if (!activeApproval || !activeApproval.tokenDefinition || !approvalRegistry || !zoneBinding ||
+                programVerificationKey !== providerApprovalKey) return null
+        try {
+            var r = JSON.parse(backend.approvalProgramVerificationJson || "{}")
+            var t = r.tokenTrust
+            if (!t || r.ok !== true || r.requestId !== String(activeApproval.requestId) ||
+                    r.programId !== activeApproval.publicProgramId || r.zoneId !== zoneBinding.zoneId ||
+                    r.tokenDefinition !== activeApproval.tokenDefinition ||
+                    t.zone !== zoneBinding.zoneId || !/^[0-9a-f]{64}$/.test(t.zone) ||
+                    t.program !== r.programId || !/^[0-9a-f]{64}$/.test(t.program) ||
+                    t.image !== approvalRegistry.liveImage || t.image !== "f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170" ||
+                    t.elfSha256 !== "543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313" ||
+                    t.idlSha256 !== "11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4" ||
+                    t.idlSize !== 3888 || t.sourceCommit !== "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" ||
+                    !/^[0-9a-f]{64}$/.test(t.registrySnapshotSha256 || "")) return null
+            var mut = t.category === "canonical_testnet_mutable_public_v1"
+            if ((!mut && t.category !== "registered_immutable_v1") || t.mutable !== mut ||
+                    approvalRegistry.loaderImmutable !== !mut || t.registryStatus !== approvalRegistry.status ||
+                    t.registryStatus !== (mut ? "not_registered" : "fresh") ||
+                    (mut ? (t.zone !== "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" ||
+                       t.program !== "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9" ||
+                       t.headerSha256 !== "904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce") :
+                       !/^[0-9a-f]{64}$/.test(t.headerSha256 || ""))) return null
+            return t
+        } catch(e) { return null }
+    }
+    readonly property bool programMutableToken: !!programTokenTrust && programTokenTrust.mutable
+    onGenericProgramFeeChanged: programRiskAcknowledgedDigest = ""
     readonly property var programExecutionContext: {
         if (!approvalVisible || !publicProgramApproval || !backend ||
                 !backend.reviewApprovalProgramFee || !backend.executeApprovalProgram ||
@@ -287,10 +322,19 @@ Rectangle {
             return null
         try {
             var r=JSON.parse(backend.approvalProgramVerificationJson || "{}")
-            if(r.ok !== true || r.publicationAvailable !== true || r.executionAuthorized !== false ||
+            if(r.ok !== true || r.executionAuthorized !== false ||
+                (ownedPrivateTokenApproval ? r.ownedPrivateReviewAvailable !== true ||
+                     (privateTokenInitialize && activeApproval.walletToken !== true) ||
+                     r.tokenRoute !== activeApproval.tokenRoute ||
+                     r.tokenPrivateRecipient !== activeApproval.tokenPrivateRecipient ||
+                     !activeApproval.effectPreview ||
+                     activeApproval.effectPreview.instructionHex !== (privateTokenInitialize ? "01" + r.tokenPrivateRecipient : "02" + r.tokenPrivateRecipient + r.tokenAmountLe16) ||
+                     !backend.reviewOwnedPrivateTokenFee || !backend.executeOwnedPrivateToken
+                    : !!r.tokenRoute || r.publicationAvailable !== true || !programDecoded) ||
                 r.requestId !== String(activeApproval.requestId) || r.programId !== activeApproval.publicProgramId ||
                 r.zoneId !== zoneBinding.zoneId || r.accountId !== activeApproval.accountId ||
-                activeApproval.accountKind !== "public" || !programDecoded || approvalRegistry.loaderImmutable !== true)
+                activeApproval.accountKind !== (privateSourceTokenApproval ? "private" : "public") ||
+                (activeApproval.tokenDefinition ? !programTokenTrust : approvalRegistry.loaderImmutable !== true))
                 return null
             return r
         } catch(e) { return null }
@@ -300,14 +344,46 @@ Rectangle {
         var f=programExecutionContext ? programExecutionContext.feeReview : null
         if(!f || f.unsigned !== true || f.bufferPercent !== programFeeBuffer ||
                 String(f.requestId) !== String(activeApproval.requestId) || !/^[0-9a-f]{64}$/.test(f.approvalDigest || "")) return null
-        if (f.effectScope !== "single_public_actor_v1" || f.signer !== activeApproval.accountId ||
+        var definition = activeApproval.tokenDefinition || ""
+        if (definition && (!programTokenTrust || JSON.stringify(f.tokenTrust) !== JSON.stringify(programTokenTrust))) return null
+        if (ownedPrivateTokenApproval) {
+            if (f.effectScope !== activeApproval.tokenRoute || f.tokenDefinition !== definition ||
+                    programExecutionContext.tokenDefinition !== definition ||
+                    f.recipient !== activeApproval.tokenPrivateRecipient ||
+                    f.recipient !== programExecutionContext.tokenPrivateRecipient ||
+                    f.recipientKind !== (privateTokenInitialize ? "token_definition" : activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "owned_private") || f.payerKind !== (privateSourceTokenApproval ? "private" : "public") ||
+                    f.payer !== activeApproval.accountId || f.publicFeePayerVisible !== !privateSourceTokenApproval ||
+                    !/^[0-9a-f]{64}$/.test(f.recipient) ||
+                    (privateTokenInitialize ? (f.recipient !== definition || f.tokenAmountRaw !== "" ||
+                        programExecutionContext.tokenAmountLe16 !== "") :
+                        (!/^[0-9a-f]{32}$/.test(programExecutionContext.tokenAmountLe16) ||
+                        root.le16ToDecimal(programExecutionContext.tokenAmountLe16) !== f.tokenAmountRaw ||
+                        root.le16ToDecimal(programExecutionContext.tokenAmountLe16) === "0"))) return null
+        } else if (definition) {
+            if (f.effectScope !== "public_token_pair_v1" || f.tokenDefinition !== definition ||
+                    programExecutionContext.tokenDefinition !== definition ||
+                    !/^[0-9a-f]{64}$/.test(f.tokenActor)) return null
+            if (f.instructionHex === "01" + definition) {
+                if (f.tokenActor !== definition || f.tokenAmountRaw !== "") return null
+            } else if (f.instructionHex.length !== 98 || f.instructionHex.slice(0,66) !== "02" + f.tokenActor ||
+                       root.le16ToDecimal(f.instructionHex.slice(66)) !== f.tokenAmountRaw) return null
+        } else if (f.effectScope !== "single_public_actor_v1") return null
+        if (f.signer !== activeApproval.accountId ||
                 f.program !== activeApproval.publicProgramId || f.zone !== zoneBinding.zoneId ||
                 !/^[0-9a-f]{64}$/.test(f.image || "") || f.image !== approvalRegistry.liveImage ||
-                f.idlSha256 !== programInstructionPreview.idlSha256 ||
-                f.instructionHex !== programInstructionPreview.instructionHex) return null
+                (ownedPrivateTokenApproval
+                    ? !programTokenTrust || f.idlSha256 !== programTokenTrust.idlSha256
+                    : !programInstructionPreview || f.idlSha256 !== programInstructionPreview.idlSha256 ||
+                      f.instructionHex !== programInstructionPreview.instructionHex)) return null
         if(!isDecimalString(f.feeEstimate) || !isDecimalString(f.minimumReserve) ||
-                !isDecimalString(f.maxCharge) || !isDecimalString(f.nextReserve) ||
-                compareDecimal(f.feeEstimate,f.minimumReserve)>0 || compareDecimal(f.minimumReserve,f.maxCharge)>0) return null
+                compareDecimal(f.feeEstimate,f.minimumReserve)>0) return null
+        if(privateSourceTokenApproval){
+            if(f.reserveIsMaximum !== false || f.maxCharge !== undefined ||
+                f.feeReserve !== f.minimumReserve || !isDecimalString(f.nativeClaimAmount) ||
+                !Number.isInteger(f.nativeClaimCount) || f.nativeClaimCount<0 || f.nativeClaimCount>4 ||
+                f.nativeClaimLimit!==4 || f.nativeClaimsMayChange!==true) return null
+        } else if(!isDecimalString(f.maxCharge)||!isDecimalString(f.nextReserve)||
+            compareDecimal(f.minimumReserve,f.maxCharge)>0) return null
         return f
     }
     function changeProgramFeeBuffer(percent) {
@@ -319,6 +395,7 @@ Rectangle {
 
     function clearProgramVerification() {
         programVerificationKey = ""
+        programRiskAcknowledgedDigest = ""
         programFeeBuffer = 10
 
         if (backend && backend.clearApprovalProgramVerification)
@@ -372,6 +449,8 @@ Rectangle {
             var registry = result.registry
             if (!registry || registry.claimVerified !== false)
                 return "Registry unavailable · Not executable"
+            if (programMutableToken)
+                return "Source matched by Field · Mutable · Not registered by deployer"
             if (registry.loaderImmutable === false)
                 return registry.status === "not_registered" ? "Mutable · Not registered · Blocked" : "Mutable program · Blocked"
             switch (registry.status) {
@@ -388,7 +467,7 @@ Rectangle {
     function programReadinessText() {
         if (programExecutionAvailable)
             return genericProgramFee
-                ? "Confirm signs this exact call; program-specific effects remain unverified."
+                ? (privateSourceTokenApproval ? (privateTokenInitialize ? "Confirm initializes an empty holding for this token in your private account. The fee reserve is not a maximum; up to four eligible native credits may be claimed into your account." : "Confirm approves this token transfer, private fee reserve (not a maximum), and up to four eligible native credits to your source account. Amounts may change.") : ownedPrivateTokenApproval ? "Confirm approves this exact token transfer and the maximum public fee." : "Confirm signs this exact call; program-specific effects remain unverified.")
                 : "Check the fee before confirming."
         if (!approvalRegistry)
             return "Check the registry and review the fee before confirming."
@@ -489,10 +568,11 @@ Rectangle {
     readonly property var programDecoded: {
         var preview = programInstructionPreview
         var r = approvalRegistry
-        if (!preview || !r || r.status !== "fresh" || !r.claim || !r.claim.idl ||
-                preview.decoder !== "registry_idl" || preview.decodeStatus !== "decoded" ||
+        if (!preview || !r || (programMutableToken ? preview.decoder !== "field_token_idl" || preview.idlSha256 !== programTokenTrust.idlSha256 :
+                r.status !== "fresh" || !r.claim || !r.claim.idl || preview.decoder !== "registry_idl" || preview.idlSha256 !== r.claim.idl.sha256) ||
+                preview.decodeStatus !== "decoded" ||
                 preview.idlVerified !== true || typeof preview.idlSha256 !== "string" ||
-                preview.idlSha256 !== r.claim.idl.sha256 || !preview.decoded ||
+                !preview.decoded ||
                 typeof preview.decoded.message !== "string" || !Array.isArray(preview.decoded.fields) ||
                 preview.decoded.fields.length > 128)
             return null
@@ -507,7 +587,7 @@ Rectangle {
     function idlDecodeStatusText(preview) {
         if (!preview) return ""
         switch (preview.decodeStatus) {
-        case "decoded": return "Decoded with the registered IDL (SHA-256 verified)"
+        case "decoded": return programMutableToken ? "Decoded with Field’s source-matched IDL (SHA-256 verified)" : "Decoded with the registered IDL (SHA-256 verified)"
         case "registry_not_fresh": return "Not decoded: no fresh registry entry for this program"
         case "idl_not_attached": return "Not decoded: registered IDL not attached. In the app, retry the IDL check for this request, then Check Registry here."
         case "idl_hash_mismatch":
@@ -614,6 +694,7 @@ Rectangle {
             activeApproval.type,
             activeApproval.publicProgramId,
             activeApproval.instructionBytes,
+            activeApproval.tokenRoute, activeApproval.tokenPrivateRecipient, activeApproval.tokenDefinition,
             activeApproval.effectPreview ? activeApproval.effectPreview.instructionHex : "",
             zoneBinding ? zoneBinding.zoneId : "",
             zoneBinding ? zoneBinding.pendingReopen : true
@@ -1694,6 +1775,7 @@ Rectangle {
         var valid = /^[0-9a-f]{64}$/
         if (!valid.test(id) || !valid.test(from))
             return "ambiguous"
+        if (entry.tokenAction === "token_transfer" && entry.tokenActor === id) return "involved"
         if (id === from || (valid.test(payer) && id === payer))
             return "involved"
         if (entry.kind === "private_receipt")
@@ -1918,7 +2000,11 @@ Rectangle {
         var detail = "#" + entry.requestId + " · "
         if (entry.kind === "public_program_call_review") {
             var source = String(entry.moduleName || "")
-            detail += "Program call" + (source ? " · " + source.charAt(0).toUpperCase() + source.slice(1) : "")
+            if (entry.tokenAction === "token_transfer")
+                detail += root.le16ToDecimal(entry.tokenAmountLe16) + " raw units to " + entry.tokenActor + " · Definition " + entry.tokenDefinition
+            else if (entry.tokenAction === "token_initialize")
+                detail += "Initialize holding · " + entry.tokenDefinition
+            else detail += "Program call" + (source ? " · " + source.charAt(0).toUpperCase() + source.slice(1) : "")
         }
         else if (entry.kind === "public_program_proposal")
             detail += "Program proposal"
@@ -2070,6 +2156,20 @@ Rectangle {
         if (x.length !== y.length)
             return x.length < y.length ? -1 : 1
         return x === y ? 0 : (x < y ? -1 : 1)
+    }
+
+    function holdingAmount(asset) {
+        if (!asset || !isDecimalString(asset.balanceRaw))
+            return "Balance unavailable"
+        var raw = asset.balanceRaw
+        if ((asset.programEvidence !== "published_mutable_artifact"
+                && asset.programEvidence !== "published_immutable_artifact") || asset.decimals !== 18
+                || (asset.symbol !== "TKNA" && asset.symbol !== "TKNB"))
+            return raw + " raw units"
+        var digits = raw.padStart(19, "0")
+        var fraction = digits.slice(-18).replace(/0+$/, "")
+        return groupDigits(digits.slice(0, -18)) + (fraction ? "." + fraction : "")
+                + " " + asset.symbol + " (" + raw + " raw units)"
     }
 
     // Base units -> "1,234.5" (grouped whole part, fraction trimmed), exact.
@@ -4124,7 +4224,7 @@ Rectangle {
                                     text: {
                                         if (modelData.state === "ready") {
                                             if (modelData.holdingStatus === "initialized")
-                                                return modelData.balanceRaw + " raw units"
+                                                return root.holdingAmount(modelData)
                                             if (modelData.holdingStatus === "not_initialized")
                                                 return "Holding not initialized"
                                             return "Holding unavailable"
@@ -4140,6 +4240,12 @@ Rectangle {
                                     color: root.secondary
                                     font.pixelSize: 11
                                 }
+                            }
+
+                            FieldActionButton {
+                                text: "Open"
+                                enabled: root.accountControlsEnabled
+                                onClicked: root.openTokenAsset(modelData.definitionId, false)
                             }
 
                             Button {
@@ -7337,6 +7443,13 @@ Rectangle {
 
     Popup {
         id: tokenDialog
+        property string pendingDefinition: ""
+        property bool pendingSend: false
+        readonly property bool reviewable: !!result && result.tokenReviewAvailable === true
+        readonly property bool privateSource: !!result && result.accountKind === "private"
+        property string ownedPrivateTokenRecipient: ""
+        property bool privateTokenDestination: false
+        readonly property string requestStatus: result && result.requestState || ""
         objectName: "tokenDiscoveryDialog"
         modal: true
         focus: true
@@ -7530,7 +7643,7 @@ Rectangle {
             && result !== null
             && result.state === "ready"
             && result.programVerified === true
-            && result.holdingStatus === "initialized"
+            && result.holdingStatus === "initialized" && (!privateSource || reviewable)
             && !result.initializationState
             && !executionAttempt
 
@@ -7576,11 +7689,18 @@ Rectangle {
             root.backend.refreshPendingWalletTransactions()
             preflightExpanded = false
             tokenScroll.contentY = 0
+            privateTokenDestination = false
+            ownedPrivateTokenRecipient = ""
             tokenTransferRecipient.text = ""
             tokenTransferAmount.text = ""
             tokenTransferTip.text = ""
             tokenDefinitionInput.text = ""
-            tokenDefinitionInput.forceActiveFocus()
+            if (pendingDefinition) {
+                tokenDefinitionInput.text = pendingDefinition
+                pendingDefinition = ""
+                preflightExpanded = pendingSend
+                root.backend.discoverToken(accountId, tokenDefinitionInput.text)
+            } else tokenDefinitionInput.forceActiveFocus()
         }
 
         onClosed: {
@@ -7711,6 +7831,22 @@ Rectangle {
                 }
 
                 Text {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    color: root.primary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    text: tokenDialog.requestStatus === "queued" ? "Saved. Open Drafts to review the network fee before signing."
+                        : tokenDialog.requestStatus === "saving" ? "Saving request…"
+                        : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
+                        : tokenDialog.requestStatus === "refused" ? "Request refused. Check the holding and program again."
+                        : tokenDialog.contextValid && tokenDialog.result && tokenDialog.result.accountKind === "public"
+                          && tokenDialog.result.programVerified && tokenDialog.result.holdingStatus === "initialized"
+                        ? "Receive at " + root.base58FromAccountHex(tokenDialog.accountId) +
+                          "\nDefinition  " + tokenDialog.result.definitionId : ""
+                }
+
+                Text {
                     objectName: "tokenHoldingSourceText"
                     Layout.fillWidth: true
                     visible: text.length > 0
@@ -7780,9 +7916,11 @@ Rectangle {
                             var r = tokenDialog.result
                             if (!r)
                                 return ""
+                            if (r.programVerified !== true)
+                                return "Balance unavailable for an unverified program"
                             switch (r.holdingStatus) {
                             case "initialized":
-                                return "Balance (raw units): " + r.balanceRaw
+                                return "Balance · " + root.holdingAmount(r)
                             case "not_initialized":
                                 return "Token holding not initialized"
                             case "conflicting_token":
@@ -7824,7 +7962,11 @@ Rectangle {
                         && tokenDialog.result.state === "ready"
                     text: tokenDialog.result
                         && tokenDialog.result.programVerified === true
-                        ? "Program matches trusted deployment registry"
+                        ? (tokenDialog.result.programEvidence === "published_mutable_artifact"
+                            ? (tokenDialog.reviewable ? "Source matched by Field · Mutable · Not registered by deployer" : "Published bytecode matches · Mutable program · Inspection only")
+                            : tokenDialog.result.programEvidence === "published_immutable_artifact"
+                                ? "Published bytecode matches · Immutable program · Source unverified"
+                                : "Program header matches local configuration · Source unverified")
                         : "Unverified program · Inspection only"
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
@@ -7909,8 +8051,48 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.reviewable
+                        DialogActionButton {
+                            Layout.fillWidth: true
+                            text: "Public account"
+                            visualRole: !tokenDialog.privateTokenDestination ? "primary" : "secondary"
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: {
+                                tokenDialog.privateTokenDestination = false
+                                tokenDialog.ownedPrivateTokenRecipient = ""
+                                root.backend.clearTokenTransferPreflight()
+                            }
+                        }
+                        DialogActionButton {
+                            Layout.fillWidth: true
+                            text: "My private account"
+                            visualRole: tokenDialog.privateTokenDestination ? "primary" : "secondary"
+                            enabled: !tokenDialog.requestStatus && !!root.backend.prepareOwnedPrivateTokenTransfer
+                            onClicked: {
+                                tokenDialog.privateTokenDestination = true
+                                tokenTransferRecipient.text = ""
+                                root.backend.clearTokenTransferPreflight()
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: tokenDialog.privateTokenDestination ? root.accounts.filter(function(a) {
+                            return a.accountKind === "private" && /^[0-9a-f]{64}$/.test(a.accountId)
+                        }) : []
+                        OwnedRecipientButton {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.ownedPrivateTokenRecipient === modelData.accountId
+                            text: root.transactionAccountLabel(modelData.accountId, "private")
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.ownedPrivateTokenRecipient = modelData.accountId
+                        }
+                    }
                     TextField {
                         id: tokenTransferRecipient
+                        visible: !tokenDialog.privateTokenDestination
                         objectName: "tokenTransferRecipient"
                         Layout.fillWidth: true
                         placeholderText: "Recipient account address"
@@ -7969,6 +8151,7 @@ Rectangle {
 
                     Button {
                         id: tokenPreflightAction
+                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
                         objectName: "tokenPreflightButton"
                         Layout.fillWidth: true
 
@@ -8008,6 +8191,7 @@ Rectangle {
 
                     Text {
                         objectName: "tokenPreflightStatus"
+                        visible: !tokenDialog.privateTokenDestination
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -8017,14 +8201,21 @@ Rectangle {
                             var r = tokenDialog.transferPreflight
 
                             if (!r)
-                                return "Token precision metadata is unavailable. Enter exact raw units; the network fee is paid separately in native "
+                                return "Enter exact raw units. The network fee is paid separately in native "
                                     + root.tokenSymbol + "."
 
                             switch (r.state) {
                             case "checking":
                                 return "Checking account and token state..."
                             case "verified":
-                                return "Holdings and token definition verified. Prepare a request to review the native network fee."
+                                if (r.unsignedFee) {
+                                    var fee = r.unsignedFee
+                                    return "Estimated network fee " + root.formatBaseUnits(fee.fee_at_head)
+                                        + " · Reserve " + root.formatBaseUnits(fee.reserve_at_head)
+                                        + " at block " + fee.height + "\nEstimated gas " + fee.cycles
+                                        + " · Gas limit " + fee.gas_limit + " · No transaction signed"
+                                }
+                                return "Holdings and token definition verified. Network fee unavailable. No transaction signed."
                             case "preparing":
                             case "verifying":
                                 return "Verifying the saved token transfer request..."
@@ -8040,14 +8231,32 @@ Rectangle {
                         }
                     }
 
+                    Text {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.privateTokenDestination || tokenDialog.privateSource
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        text: tokenDialog.privateSource ? "The recipient needs an initialized token holding. Your private source pays the network fee." : "The recipient must have a synchronized holding of this token. Your public account pays the native network fee and is visible on chain."
+                    }
+                    DialogActionButton {
+                        objectName: "prepareOwnedPrivateTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.privateTokenDestination || tokenDialog.privateSource
+                        enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus &&
+                            (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 : !!root.accountHexFromBase58(tokenTransferRecipient.text.trim())) &&
+                            /^[1-9][0-9]{0,38}$/.test(tokenTransferAmount.text)
+                        text: "Prepare token transfer"
+                        onClicked: root.backend.prepareOwnedPrivateTokenTransfer(
+                            tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient : root.accountHexFromBase58(tokenTransferRecipient.text.trim()), tokenTransferAmount.text)
+                    }
                     DialogActionButton {
                         objectName: "prepareTokenTransferButton"
                         Layout.fillWidth: true
-                        visible: tokenDialog.transferPreflight !== null
+                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.privateSource && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
                         enabled: visible && tokenDialog.contextValid
-                            && root.tokenTransferReleased
-                            && !root.backend.sendBusy
+                            && (root.tokenTransferReleased || tokenDialog.reviewable)
+                            && !tokenDialog.requestStatus && !root.backend.sendBusy
                             && !root.backend.sendReviewBusy
                             && !root.backend.sendExecuteBusy
                         text: tokenDialog.matchingPendingTransfer
@@ -8064,7 +8273,7 @@ Rectangle {
                     Text {
                         objectName: "tokenTransferReleaseNotice"
                         Layout.fillWidth: true
-                        visible: !root.tokenTransferReleased && tokenDialog.transferPreflight !== null
+                        visible: !root.tokenTransferReleased && !tokenDialog.reviewable && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
                         text: "Token transfers are not available yet."
                         color: root.secondary
@@ -8282,15 +8491,15 @@ Rectangle {
                     objectName: "initializeTokenButton"
                     Layout.fillWidth: true
 
-                    visible: tokenDialog.result !== null
+                    visible: (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                         && tokenDialog.result.holdingStatus === "not_initialized"
 
                     enabled: tokenDialog.contextValid
                         && visible
-                        && root.tokenInitializationReleased
+                        && !tokenDialog.requestStatus
                         && tokenDialog.result.programVerified === true
-                        && tokenDialog.result.previewSupported === true
+                        && (tokenDialog.reviewable || (root.tokenInitializationReleased && tokenDialog.result.previewSupported === true))
                         && !tokenDialog.result.initializationState
 
                     text: tokenDialog.matchingPendingInitialization
@@ -8330,7 +8539,7 @@ Rectangle {
                         && !tokenDialog.result.initializationState
                     text: tokenDialog.result
                         && tokenDialog.result.programVerified === true
-                        ? "Holding initialization awaits fee-preview support."
+                        ? "Holding initialization is unavailable in this version."
                         : "This token program is not trusted for transactions."
                     color: root.secondary
                     wrapMode: Text.WordWrap
@@ -8507,10 +8716,12 @@ Rectangle {
 
                     Text {
                         objectName: "tokenInitializationPreviewNotice"
-                        visible: tokenDialog.result !== null
+                        visible: tokenDialog.result !== null && !tokenDialog.reviewable
                             && (tokenDialog.result.executionSupported !== true
                                 || !root.tokenInitializationReleased)
-                        text: !root.tokenInitializationReleased
+                        text: tokenDialog.privateSource && tokenDialog.result.holdingStatus === "not_initialized"
+                            ? "Private holding initialization could not be verified for this token. Check the program and synchronize the private account."
+                            : !root.tokenInitializationReleased
                             ? "Token holding initialization is not available yet."
                             : "Preview only. Nothing was signed for submission or sent. "
                               + "Submitting holding initialization is not available for this token."
@@ -10347,6 +10558,13 @@ Rectangle {
                         font.pixelSize: 11
                     }
 
+                    TokenAssetPicker {
+                        objectName: "sendTokenAssetPicker"
+                        sending: true
+                        visible: sendDialog.adoptedFromRequest === "" && (root.liveAccountKind === "public" || root.liveAccountKind === "private")
+                            && root.accountControlsEnabled && assetCount > 0
+                    }
+
                     TextField {
                         id: sendRecipient
                         objectName: "sendRecipientField"
@@ -11894,10 +12112,57 @@ Rectangle {
         }
     }
 
+    function openTokenAsset(definition, send) {
+        if ((liveAccountKind !== "public" && liveAccountKind !== "private") || !accountControlsEnabled) return
+        tokenDialog.accountId = liveAccountId
+        tokenDialog.pendingDefinition = definition
+        tokenDialog.pendingSend = send
+        tokenDialog.open()
+    }
+
+    component TokenAssetPicker: ColumnLayout {
+        id: picker
+        required property bool sending
+        readonly property int assetCount: choices.count
+        Layout.fillWidth: true
+        visible: (root.liveAccountKind === "public" || (sending && root.liveAccountKind === "private"))
+            && root.accountControlsEnabled && choices.count > 0
+        Repeater {
+            id: choices
+            model: {
+                if (!root.backend || (root.liveAccountKind !== "public" && !(picker.sending && root.liveAccountKind === "private"))) return []
+                try {
+                    return JSON.parse(root.backend.trackedAssetsJson || "[]").filter(function(a) {
+                        return a.state !== "other_zone" && a.definitionId &&
+                            (!a.accountId || a.accountId === root.liveAccountId) &&
+                            (root.liveAccountKind !== "private" || (a.accountId === root.liveAccountId &&
+                                a.state === "ready" && a.holdingStatus === "initialized"))
+                    })
+                } catch(e) { return [] }
+            }
+            delegate: FieldActionButton {
+                required property var modelData
+                objectName: picker.sending ? "tokenAssetSendChoice" : "tokenAssetReceiveChoice"
+                text: (picker.sending ? "Send " : "Receive ") + (modelData.symbol || modelData.name || "token")
+                    + " · " + modelData.definitionId.slice(0,10) + "…"
+                onClicked: {
+                    var sending = picker.sending
+                    if (sending) sendDialog.close()
+                    else receiveDialog.close()
+                    root.openTokenAsset(modelData.definitionId, sending)
+                }
+            }
+        }
+    }
+
     function openDraftsEntry(expectedAccount, expectedKind) {
         if (!pendingListsAvailable || liveAccountId !== expectedAccount ||
                 liveAccountKind !== expectedKind)
             return
+        if (activeApproval && activeApproval.walletToken === true && activeApproval.accountId === expectedAccount) {
+            openCurrentAppRequest(providerApprovalKey)
+            return
+        }
         if (savedWalletRecords.length)
             openWalletDrafts(expectedAccount, expectedKind)
         else {
@@ -12208,6 +12473,8 @@ Rectangle {
                 subtitle: (receiveDialog.addressKind === "private" ? "Private account" : "Public account")
                     + " · " + receiveDialog.networkLabel
             }
+
+            TokenAssetPicker { sending: false }
 
             Text {
                 Layout.fillWidth: true
@@ -13250,17 +13517,41 @@ Rectangle {
                         color: root.primary
                         font.pixelSize: 12
                         text: visible && root.activeApproval
-                            ? "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, "public")
+                            ? "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
                             + "\nProgram · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
                             + "\nNetwork · " + root.compactNetworkLabel
-                            + "\nSource · Field has not verified a rebuild"
-                            + (root.approvalRegistry && root.approvalRegistry.loaderImmutable === false
+                            + (root.programMutableToken ? "\nSource · Reviewed image matches rebuilt source" : "\nSource · Field has not verified a rebuild")
+                            + (root.approvalRegistry && root.approvalRegistry.loaderImmutable === false && !root.programMutableToken
                                 ? "\nBlocked · The code can change before execution."
                                 : root.genericProgramFee
-                                ? "\nCode  ·  Simulation checked the immutable program image"
-                                  + "\nScope  ·  Only this signer's record in this program"
+                                ? (root.programMutableToken ? "\nCode · Simulation checked the reviewed mutable image" : "\nCode  ·  Simulation checked the immutable program image")
+                                  + (root.privateTokenInitialize
+                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition + "\nInitialize an empty holding for this private account. No tokens transferred or minted.\nAllowance · None"
+                                    : root.ownedPrivateTokenApproval
+                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition
+                                      + "\nSend · " + root.genericProgramFee.tokenAmountRaw + " raw units"
+                                      + "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient, root.genericProgramFee.recipientKind === "public" ? "public" : "private")
+                                      + "\n" + root.transactionDisplayAddress(root.genericProgramFee.recipient)
+                                      + "\nAllowance · None"
+                                    : root.genericProgramFee.effectScope === "public_token_pair_v1"
+                                    ? "\nDefinition  ·  " + root.genericProgramFee.tokenDefinition
+                                      + (root.genericProgramFee.tokenAmountRaw
+                                         ? "\nSend  ·  " + root.genericProgramFee.tokenAmountRaw + " raw units"
+                                           + "\nRecipient  ·  " + root.genericProgramFee.tokenActor
+                                         : "\nInitialize an empty holding for this signer")
+                                      + "\nAllowance  ·  None"
+                                    : "\nScope  ·  Only this signer's record in this program")
                                   + "\nNative spending  ·  Network fees only"
-                                : "\nProgram effects have not been simulated.") : ""
+                                : root.privateTokenInitialize ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee."
+                                : root.ownedPrivateTokenApproval && root.activeApproval.effectPreview &&
+                                    /^[0-9a-f]{98}$/.test(root.activeApproval.effectPreview.instructionHex) &&
+                                    root.activeApproval.effectPreview.instructionHex.slice(0,66) === "02" + root.activeApproval.tokenPrivateRecipient
+                                    ? "\nRequested amount · " + root.le16ToDecimal(root.activeApproval.effectPreview.instructionHex.slice(66)) + " raw units"
+                                      + "\nDefinition · " + root.activeApproval.tokenDefinition
+                                      + "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient, root.activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "private")
+                                      + "\n" + root.transactionDisplayAddress(root.activeApproval.tokenPrivateRecipient)
+                                      + "\nNot yet verified. Check Registry and fee."
+                                    : "\nProgram effects have not been simulated.") : ""
                     }
 
                     Text {
@@ -13271,7 +13562,26 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: fieldTheme.warning
                         font.pixelSize: 12
-                        text: "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
+                        text: root.privateSourceTokenApproval
+                            ? "Your selected private account pays the network fee. Eligible native credits may be received into that same account; fees and claims may change."
+                              + (root.programMutableToken ? " The deployer can upgrade this program; Field checks the reviewed image before sending." : "")
+                            : root.ownedPrivateTokenApproval
+                            ? "Your public account pays the native fee and is visible on chain. Check the token definition and your private recipient."
+                              + (root.programMutableToken ? " The deployer can upgrade this program; Field checks the reviewed image before sending." : "")
+                            : root.programMutableToken ? "Deployer can upgrade program; direct public transaction does not bind exact code at settlement. Token holdings could be changed by upgraded code."
+                            : root.genericProgramFee && root.genericProgramFee.effectScope === "public_token_pair_v1"
+                            ? "Check the definition and account addresses. The signer pays the native network fee."
+                            : "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
+                    }
+
+                    DialogActionButton {
+                        objectName: "programMutableRiskAcknowledgment"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+                        visible: root.programMutableToken && !!root.genericProgramFee
+                        visualRole: "secondary"
+                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + "I accept the deployer's upgrade risk"
+                        onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
                     }
 
                     Text {
@@ -13419,14 +13729,14 @@ Rectangle {
                             visible: root.programExecutionAvailable
                             Text {
                                 Layout.fillWidth: true
-                                visible: providerApprovalDialogBox.programAdvancedOpen
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
                                 text: "Fee buffer"
                                 color: root.secondary
                                 font.pixelSize: 11
                             }
                             RowLayout {
                                 Layout.fillWidth: true
-                                visible: providerApprovalDialogBox.programAdvancedOpen
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
                                 Repeater {
                                     model: [0, 10, 25]
                                     DialogActionButton {
@@ -13445,7 +13755,11 @@ Rectangle {
                                 text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
                                 visible: !root.genericProgramFee || providerApprovalDialogBox.programAdvancedOpen
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
-                                onClicked: root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                                onClicked: {
+                                    if(root.ownedPrivateTokenApproval)
+                                        root.backend.reviewOwnedPrivateTokenFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                                    else root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -13461,12 +13775,17 @@ Rectangle {
                                 wrapMode: Text.WordWrap
                                 objectName: "genericProgramFeeSummary"
                                 text: root.genericProgramFee ? "Estimated network fee · " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
-                                    + "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge) : ""
+                                    + (root.privateSourceTokenApproval
+                                        ? "\nFee reserve (not a maximum) · " + root.formatBaseUnits(root.genericProgramFee.feeReserve)
+                                            + "\nIncoming native credits · " + root.genericProgramFee.nativeClaimCount + " · " +
+                                              root.formatBaseUnits(root.genericProgramFee.nativeClaimAmount)
+                                            + "\nUp to four eligible credits to your source account; fees and credits may change."
+                                        : "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)) : ""
                                 color: root.primary
                             }
                             Text {
                                 Layout.fillWidth: true
-                                visible: !!root.genericProgramFee && (providerApprovalDialogBox.programAdvancedOpen
+                                visible: !root.privateSourceTokenApproval && !!root.genericProgramFee && (providerApprovalDialogBox.programAdvancedOpen
                                     || root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)<0)
                                 wrapMode: Text.WordWrap
                                 text: root.genericProgramFee ? (root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)>=0
@@ -13478,7 +13797,7 @@ Rectangle {
                                 objectName: "programAdvancedFeeTerms"
                                 Layout.fillWidth: true
                                 visible: providerApprovalDialogBox.programAdvancedOpen && !!root.genericProgramFee
-                                text: !visible ? "" : "Reviewed reserve · " + root.formatBaseUnits(root.genericProgramFee.minimumReserve)
+                                text: !visible ? "" : root.privateSourceTokenApproval ? "Unused reserve is returned as a native refund to your private source. The network may reprice this reserve." : "Reviewed reserve · " + root.formatBaseUnits(root.genericProgramFee.minimumReserve)
                                     + "\nMaximum fee · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)
                                     + "\nNext-block reserve ceiling · " + root.formatBaseUnits(root.genericProgramFee.nextReserve)
                                     + "\nUnused reserve is refunded."
@@ -13964,10 +14283,14 @@ Rectangle {
                             visible: root.programExecutionAvailable
                             visualRole: "primary"
                             text: "Confirm and send"
-                            enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying
+                            enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying &&
+                                (!root.programMutableToken || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
-                                if(root.genericProgramFee && root.activeApproval)
-                                    root.backend.executeApprovalProgram(String(root.activeApproval.requestId),root.genericProgramFee.approvalDigest)
+                                if(root.genericProgramFee && root.activeApproval) {
+                                    if(root.ownedPrivateTokenApproval)
+                                        root.backend.executeOwnedPrivateToken(String(root.activeApproval.requestId),(root.programMutableToken ? "mutable-testnet-v1/" : "")+root.genericProgramFee.approvalDigest)
+                                    else root.backend.executeApprovalProgram(String(root.activeApproval.requestId),(root.programMutableToken ? "mutable-testnet-v1/" : "")+root.genericProgramFee.approvalDigest)
+                                }
                             }
                         }
                 }

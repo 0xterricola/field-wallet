@@ -85,6 +85,10 @@ inline std::optional<nlohmann::json> runTrustedQuoteHelper(
     auto f=fcntl(fd[0],F_GETFL);if(f<0||fcntl(fd[0],F_SETFL,f|O_NONBLOCK)){killChild();return std::nullopt;}
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
     std::size_t offset=0;bool closed=false,eof=false;
+    // Only this separate fixed catalog result may exceed the original quote
+    // response bound. All other public quote/receipt formats remain 8 KiB.
+    const std::size_t output_limit=expected_format=="field-token-private-catalog/1"
+        ? 1024*1024+4096 : 8192;
     std::string output;output.reserve(1024);
     while(!eof&&std::chrono::steady_clock::now()<deadline){
         struct pollfd p{fd[0],static_cast<short>(POLLIN|(!closed?POLLOUT:0)),0};
@@ -101,7 +105,7 @@ inline std::optional<nlohmann::json> runTrustedQuoteHelper(
         }
         if(p.revents&(POLLIN|POLLHUP)){
             char buffer[1024];auto n=recv(fd[0],buffer,sizeof(buffer),0);
-            if(n>0){if(output.size()+static_cast<std::size_t>(n)>8192)break;output.append(buffer,n);}
+            if(n>0){if(output.size()+static_cast<std::size_t>(n)>output_limit)break;output.append(buffer,n);}
             else if(n==0)eof=true;
             else if(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)break;
         }

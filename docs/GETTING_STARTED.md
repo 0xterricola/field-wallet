@@ -191,7 +191,7 @@ Each of these is closed in Field, which says why. Details:
 | Feature | Why it is unavailable |
 |---|---|
 | Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package manual acceptance is pending. |
-| Token initialization and transfers | Unfinished and disabled. Needs live verification of the token program deployment and a completed, accepted send path for public and private accounts. Token balances and tracking are read-only. |
+| External private fungible-token delivery | Not qualified. Four public/owned-private token routes and initialization are implemented; final ordinary-package live acceptance is pending. See [Tokens](TOKENS.md). |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
 | Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
 
