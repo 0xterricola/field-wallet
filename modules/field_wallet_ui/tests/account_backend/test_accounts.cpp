@@ -1070,39 +1070,69 @@ private slots:
     void foreignPrivateRequestCanBeResumedOnlyWithPendingReceipt() {
         auto& st = account_test::state;
         const QString npk(64, '4');
-        const auto status = [&](const QString& receipt, const QString& recipient) {
-            return account_test::encode({{"ok", true}, {"requestId", 42},
-                {"kind", "public_to_foreign_private_native_transfer"},
-                {"accountId", publicId}, {"destinationAccountId", recipient},
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
+            {"feePolicyApproved", true}, {"blocker", ""}, {"foreignPrivateSendSubmissionEnabled", true}};
+        for (const QString& senderKind : {QString("public"), QString("private")}) {
+            const QString sender = senderKind == "public" ? publicId : privateId;
+            const QString kind = senderKind + "_to_foreign_private_native_transfer";
+            const QJsonObject status{{"ok", true}, {"requestId", 42},
+                {"kind", kind}, {"accountId", sender}, {"destinationAccountId", npk},
                 {"amountLe16Hex", "e8030000000000000000000000000000"},
-                {"signingSource", "software"}, {"status", "pending"},
-                {"recipientReceipt", QJsonObject{{"receipt", receipt}}},
+                {"signingSource", "software"}, {"status", "pending"}, {"outcomeUnknown", false},
+                {"recipientReceipt", QJsonObject{{"receipt", "pending_recipient_receive"}}},
                 {"recipientKeysFingerprint", "0123456789abcdef"},
                 {"adoptedSourceRequestId", 17}, {"adoptedSourceApp", "app_a"},
-                {"adoptedSourceInstance", "instance_a"}});
-        };
-        FieldWalletBackend backend;
-        backend.refreshWallet();
-        st.sendStatusReply = status("pending_recipient_receive", npk);
-        backend.resumePendingWalletSend(42);
-        account_test::finishSendStatus();
-        const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
-        QCOMPARE(prepared.value("kind").toString(), QString("public_to_foreign_private_native_transfer"));
-        QCOMPARE(prepared.value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
-        QVERIFY(prepared.value("resumed").toBool());
-        QCOMPARE(prepared.value("adoptedSourceRequestId").toString(), QString("17"));
-        QCOMPARE(prepared.value("adoptedSourceApp").toString(), QString("app_a"));
-        QCOMPARE(prepared.value("adoptedSourceInstance").toString(), QString("instance_a"));
-
-        for (const auto& [receipt, recipient] : {std::pair{QString("owned"), npk},
-                                                 std::pair{QString("pending_recipient_receive"), publicId}}) {
-            FieldWalletBackend refused;
-            refused.refreshWallet();
-            st.sendStatusReply = status(receipt, recipient);
-            refused.resumePendingWalletSend(42);
+                {"adoptedSourceInstance", "instance_a"}};
+            FieldWalletBackend backend;
+            backend.refreshWallet();
+            backend.selectAccount(sender);
+            backend.refreshExecutionAvailability();
+            st.sendStatusReply = account_test::encode(status);
+            backend.resumePendingWalletSend(42);
             account_test::finishSendStatus();
-            QVERIFY(refused.sendPreparedJson().isEmpty());
+            const auto prepared = QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object();
+            QCOMPARE(prepared.value("kind").toString(), kind);
+            QCOMPARE(prepared.value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
+            QVERIFY(prepared.value("resumed").toBool());
+            QCOMPARE(prepared.value("adoptedSourceRequestId").toString(), QString("17"));
+            QCOMPARE(prepared.value("adoptedSourceApp").toString(), QString("app_a"));
+            QCOMPARE(prepared.value("adoptedSourceInstance").toString(), QString("instance_a"));
+            QVERIFY(!prepared.contains("destinationViewingKeyHex"));
+            // Same-session Save for later then Review must reread the journal,
+            // even though the first preparation is still cached.
+            backend.resumePendingWalletSend(42);
+            QVERIFY(backend.sendBusy());
+            QVERIFY(backend.sendPreparedJson().isEmpty());
+            account_test::finishSendStatus();
+            QVERIFY(!backend.sendPreparedJson().isEmpty());
+            QCOMPARE(QJsonDocument::fromJson(backend.sendPreparedJson().toUtf8()).object()
+                .value("recipientKeysFingerprint").toString(), QString("0123456789abcdef"));
+            backend.resumePendingWalletSend(43);
+            QVERIFY(!backend.sendBusy());
+            QVERIFY(backend.sendError().contains("already prepared"));
+
+            const QList<QPair<QString, QJsonValue>> invalid{
+                {"recipientReceipt", QJsonObject{{"receipt", "owned"}}},
+                {"destinationAccountId", publicId}, {"recipientKeysFingerprint", "not_hex_01234567"},
+                {"outcomeUnknown", true}, {"status", "indeterminate"}, {"requestId", 43},
+                {"kind", senderKind == "public" ? "private_to_foreign_private_native_transfer"
+                    : "public_to_foreign_private_native_transfer"}};
+            for (const auto& [key, value] : invalid) {
+                FieldWalletBackend refused;
+                refused.refreshWallet();
+                refused.selectAccount(sender);
+                refused.refreshExecutionAvailability();
+                auto changed = status;
+                changed.insert(key, value);
+                st.sendStatusReply = account_test::encode(changed);
+                refused.resumePendingWalletSend(42);
+                account_test::finishSendStatus();
+                QVERIFY2(refused.sendPreparedJson().isEmpty(), qPrintable(key));
+            }
         }
+        QCOMPARE(st.foreignPrivatePrepares, 0);
+        QCOMPARE(st.walletExecutes, 0);
         st.sendStatusReply.clear();
     }
 

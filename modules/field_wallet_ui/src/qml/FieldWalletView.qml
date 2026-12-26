@@ -8656,7 +8656,7 @@ Rectangle {
         // Field Core (or the local parse) refused the receive keys: back to
         // the input, where the refusal is shown. Nothing was prepared.
         function returnToKeysIfRefused() {
-            if (!foreignKeysMode || !root.backend || !root.backend.sendRecipientKeysError)
+            if (resumedForeign || !foreignKeysMode || !root.backend || !root.backend.sendRecipientKeysError)
                 return
             autoReviewPending = false
             autoReviewTimedOut = false
@@ -8710,6 +8710,12 @@ Rectangle {
         property string recipientOwner: "other"       // mine | other
         property bool requestsMode: false             // Drafts: wallet-origin saved transactions
         property bool resumedFromDrafts: false
+        // A saved foreign-private request retains its key pair in Field Core.
+        // Only the list's recipient identity and fingerprint enter the UI.
+        property string resumedRecipientId: ""
+        property string resumedRecipientFingerprint: ""
+        property string resumedForeignRequestId: ""
+        readonly property bool resumedForeign: resumedFromDrafts && resumedForeignRequestId.length > 0
         property bool returnToDraftsAfterClose: false
         property bool enteredDraftList: false
         function maybeShowEmptyDrafts() {
@@ -9068,6 +9074,14 @@ Rectangle {
                     && result.signingSource === "software"
                     && result.kind === expectedTransferKind
                     && result.accountId === accountId.toLowerCase()
+                    && (!resumedForeign || (result.resumed === true
+                        && String(result.requestId) === resumedForeignRequestId
+                        && root.foreignPrivateSendEnabled
+                        && /^[0-9a-f]{16}$/.test(resumedRecipientFingerprint)
+                        && result.recipientKeysFingerprint === resumedRecipientFingerprint
+                        && result.recipientReceipt
+                        && result.recipientReceipt.receipt === "pending_recipient_receive"
+                        && root.le16ToDecimal(result.amountLe16Hex) === amountBaseUnits))
                     && recipientAccountId.length === 64
                     && result.destinationAccountId === recipientAccountId
                     && (result.destinationInitialKey || "") === initialKeyText
@@ -9324,7 +9338,7 @@ Rectangle {
 
         // Internal lowercase hex of the typed recipient (hex or Base58).
         readonly property string recipientAccountId: foreignKeysMode
-            ? (recipientKeys ? recipientKeys.npk : "")
+            ? (resumedForeign ? resumedRecipientId : (recipientKeys ? recipientKeys.npk : ""))
             : root.accountIdFromAddress(sendRecipient.text)
 
         readonly property bool recipientValid:
@@ -9398,7 +9412,7 @@ Rectangle {
         // Recipient guidance (never a gate): asked once per normalized
         // recipient, shown only for that recipient and the open wallet.
         onRecipientAccountIdChanged: {
-            if (recipientAccountId.length === 64 && accountKind === "public"
+            if (!foreignKeysMode && recipientAccountId.length === 64 && accountKind === "public"
                     && !ownedPrivateRecipient
                     && root.backend && root.backend.refreshRecipientReadiness)
                 root.backend.refreshRecipientReadiness(recipientAccountId)
@@ -9507,6 +9521,9 @@ Rectangle {
                 && root.liveAccountId === previousAccount && root.walletState === "open"
             returnToDraftsAfterClose = false
             resumedFromDrafts = false
+            resumedRecipientId = ""
+            resumedRecipientFingerprint = ""
+            resumedForeignRequestId = ""
             enteredDraftList = false
             autoReviewPending = false
             autoReviewTimedOut = false
@@ -9708,6 +9725,10 @@ Rectangle {
                                 || sendDialog.requestReviewBlocked(modelData.requestId)
                             readonly property bool foreignPrivate: modelData.kind === "public_to_foreign_private_native_transfer"
                                 || modelData.kind === "private_to_foreign_private_native_transfer"
+                            readonly property bool foreignReviewAvailable: !foreignPrivate
+                                || (root.foreignPrivateSendEnabled
+                                    && /^[0-9a-f]{16}$/.test(String(modelData.recipientKeysFingerprint || ""))
+                                    && /^[0-9a-f]{64}$/.test(String(modelData.destinationAccountId || "")))
                             readonly property string routeLabel: {
                                 switch (modelData.kind) {
                                 case "public_native_transfer": return "Public send"
@@ -9754,6 +9775,8 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: (draftCard.foreignPrivate ? "Recipient key · " : "To · ")
                                         + (root.privacyMode ? "Hidden in Privacy Mode"
+                                            : draftCard.foreignPrivate && modelData.recipientKeysFingerprint
+                                                ? modelData.recipientKeysFingerprint
                                             : root.base58FromAccountHex(modelData.destinationAccountId)
                                                 ? root.shortAccount(root.base58FromAccountHex(modelData.destinationAccountId))
                                                 : "Address unavailable")
@@ -9779,10 +9802,10 @@ Rectangle {
                                     objectName: "draftStatus"
                                     Layout.fillWidth: true
                                     visible: draftCard.blocked || modelData.routeMismatch === true
-                                        || draftCard.foreignPrivate || modelData.signingSource !== "software"
+                                        || !draftCard.foreignReviewAvailable || modelData.signingSource !== "software"
                                     text: draftCard.blocked ? "Unknown outcome — check Activity. Do not retry."
                                         : modelData.routeMismatch === true ? "Recipient route changed; review unavailable."
-                                        : draftCard.foreignPrivate ? "Review requires the recipient’s receive keys again."
+                                        : !draftCard.foreignReviewAvailable ? "Private payment review is unavailable. Refresh the wallet and try again."
                                         : "Review unavailable for this signing source."
                                     color: fieldTheme.warning
                                     font.pixelSize: 12
@@ -9802,13 +9825,11 @@ Rectangle {
                                         text: "Review"
                                         visualRole: "secondary"
                                         Accessible.name: "Review draft " + modelData.requestId
-                                        // A send by receive keys is not resumed here (the
-                                        // keys are not re-entered from the list); it can be
-                                        // cancelled, and prepared again with the keys.
+                                        // Core reopens the exact persisted request, including
+                                        // receive keys for foreign-private drafts.
                                         visible: modelData.signingSource === "software" && modelData.outcomeUnknown !== true
                                             && modelData.routeMismatch !== true
-                                            && modelData.kind !== "public_to_foreign_private_native_transfer"
-                                            && modelData.kind !== "private_to_foreign_private_native_transfer"
+                                            && draftCard.foreignReviewAvailable
                                             && !sendDialog.requestReviewBlocked(modelData.requestId)
                                         enabled: !!root.backend
                                             && !!root.backend.resumePendingWalletSend
@@ -9828,14 +9849,19 @@ Rectangle {
                                                 return
                                             // The core re-reads and verifies the saved
                                             // request; a fresh fee review is required.
-                                            sendRecipient.text = root.publicAddress(modelData.destinationAccountId)
+                                            sendDialog.resumedFromDrafts = true
+                                            sendDialog.foreignKeysMode = draftCard.foreignPrivate
+                                            sendDialog.resumedForeignRequestId = draftCard.foreignPrivate ? String(id) : ""
+                                            sendDialog.resumedRecipientId = draftCard.foreignPrivate ? String(modelData.destinationAccountId) : ""
+                                            sendDialog.resumedRecipientFingerprint = draftCard.foreignPrivate ? String(modelData.recipientKeysFingerprint) : ""
+                                            sendRecipientKeys.text = ""
+                                            sendRecipient.text = draftCard.foreignPrivate ? "" : root.publicAddress(modelData.destinationAccountId)
                                             sendInitialKey.text = modelData.destinationInitialKey || ""
                                             sendAmount.text = root.baseUnitsToTokenText(
                                                 root.le16ToDecimal(modelData.amountLe16Hex))
                                             sendDialog.executeAttempt = ""
                                             sendDialog.applyRouteOfKind(String(modelData.kind),
                                                                         String(modelData.destinationAccountId))
-                                            sendDialog.resumedFromDrafts = true
                                             sendDialog.requestsMode = false
                                             sendDialog.beginPreparationAttempt()
                                             sendDialog.reviewing = true

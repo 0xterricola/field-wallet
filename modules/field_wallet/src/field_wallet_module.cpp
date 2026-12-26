@@ -6143,6 +6143,11 @@ std::string FieldWalletModule::wallet_list_pending_transactions()
             {"status", "pending"},
             {"outcomeUnknown", transaction_state_.isQuarantined(request.id)},
         });
+        // The UI can identify the exact saved key pair without exposing it.
+        if (!request.destination_viewing_key_hex.empty())
+            requests.back()["recipientKeysFingerprint"] = field::sha256Hex(
+                request.destination_account_id + "\n" +
+                request.destination_viewing_key_hex + "\n").substr(0, 16);
         if (request.source_request_id != 0) {
             const auto source = transaction_state_.find(request.source_request_id);
             requests.back()["adoptedSourceRequestId"] = request.source_request_id;
@@ -6192,6 +6197,7 @@ std::string FieldWalletModule::wallet_get_transaction_status(
 
     out["ok"] = true;
     out["requestId"] = request->id;
+    out["outcomeUnknown"] = transaction_state_.isQuarantined(request->id);
     out["kind"] = field::transactionKindName(request->kind);
     if (request->source_request_id != 0) {
         const auto source = transaction_state_.find(request->source_request_id);

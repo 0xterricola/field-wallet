@@ -4240,11 +4240,19 @@ void FieldWalletBackend::resumePendingWalletSend(
     }
 
     if (m_sendPreparedForContext) {
-        setSendError(QString());   // a new attempt: always a change for replicas
-        setSendError(QStringLiteral(
-            "A transaction is already prepared for this account. "
-            "Switch or refresh the account before preparing another."));
-        return;
+        QJsonObject previous;
+        const QString key = storagePath() + QLatin1Char('#') + QString::number(requestId);
+        // Save for later leaves the prepared draft in memory. Reopening the
+        // very same unsent request must not require an account switch.
+        if (!parseObject(sendPreparedJson(), previous) ||
+            previous.value(QStringLiteral("requestId")).toString() != QString::number(requestId) ||
+            m_sendAttemptedRequests.contains(key) || m_unresolvedReviews.contains(key)) {
+            setSendError(QString());
+            setSendError(QStringLiteral(
+                "A transaction is already prepared for this account. "
+                "Switch or refresh the account before preparing another."));
+            return;
+        }
     }
 
     if (walletState() != QStringLiteral("open") || walletBusy() ||
@@ -4254,6 +4262,7 @@ void FieldWalletBackend::resumePendingWalletSend(
         return;
     }
 
+    m_sendPreparedForContext = false; // discard the previous quote before rereading
     setSendError(QString());
     setSendPreparedJson(QString());
     setSendReviewError(QString());
@@ -4327,7 +4336,8 @@ void FieldWalletBackend::resumePendingWalletSend(
                         ? QStringLiteral("private_to_foreign_private_native_transfer")
                         : QStringLiteral("public_to_foreign_private_native_transfer")) &&
                     ownedAccountKind(accountsJson(), recipient).isEmpty() &&
-                    fingerprint.size() == 16 &&
+                    walletForeignPrivateSendAvailable() &&
+                    isLowerHex(fingerprint, 16) &&
                     receipt.value(QStringLiteral("receipt")).toString() ==
                         QStringLiteral("pending_recipient_receive");
 
@@ -4335,6 +4345,7 @@ void FieldWalletBackend::resumePendingWalletSend(
                     (foreignPrivate ? !foreignOk
                         : !sendRouteConsistent(kind, accountKind(), accountsJson(), sender, recipient)) ||
                     !id.isDouble() || id.toDouble() != static_cast<double>(requestId) ||
+                    status.value(QStringLiteral("outcomeUnknown")).toBool() ||
                     sender != expectedSender || !isLowerHex(recipient, 64) ||
                     !isLowerHex(amount, 32) || amount == QString(32, QLatin1Char('0')) ||
                     status.value(QStringLiteral("signingSource")).toString() !=

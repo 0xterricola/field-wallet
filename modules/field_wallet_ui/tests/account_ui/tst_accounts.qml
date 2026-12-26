@@ -3926,6 +3926,77 @@ Item {
             }
         }
 
+        function test_foreignPrivateDraftResumesWithoutKeysAndRequiresFreshReview() {
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.walletExecutionBlocker = ""
+            fakeBackend.walletForeignPrivateSendAvailable = true
+            fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
+                pendingReopen: false, zoneId: "ab".repeat(32), channelId: "cd".repeat(32),
+                genesisHash: "ef".repeat(32), network: "devnet", sequencer: "s", source: "pin"})
+            var send = findChild(view, "sendDialog")
+            var source = "aa".repeat(32), npk = "44".repeat(32)
+            for (var kind of ["public", "private"]) {
+                fakeBackend.accountId = source
+                fakeBackend.accountKind = kind
+                fakeBackend.accountsJson = JSON.stringify([{accountId: source, accountKind: kind}])
+                var saved = {requestId: "42", accountId: source, destinationAccountId: npk,
+                    kind: kind + "_to_foreign_private_native_transfer",
+                    amountLe16Hex: "00010000000000000000000000000000",
+                    signingSource: "software", status: "pending",
+                    recipientKeysFingerprint: "0123456789abcdef"}
+                fakeBackend.sendPendingTransactionsJson = JSON.stringify([saved])
+                fakeBackend.sendPreparedJson = ""
+                fakeBackend.sendFeeReviewJson = ""
+                var reviews = fakeBackend.reviews
+                send.accountId = source
+                send.accountKind = kind
+                send.requestsMode = true
+                send.open()
+                tryCompare(send, "opened", true)
+                var rows = findChild(view, "recoveredPendingRepeater")
+                tryCompare(rows, "count", 1)
+                var review = findChild(rows.itemAt(0), "resumePendingButton")
+                tryVerify(function() { return review.visible && review.enabled })
+                compare(findChild(rows.itemAt(0), "draftDestination").text, "Recipient key · 0123456789abcdef")
+                clickSendAction(review)
+                tryCompare(fakeBackend, "resumedRequest", "42")
+                verify(send.reviewing && send.foreignKeysMode && send.resumedForeign)
+                compare(findChild(view, "sendRecipientKeysField").text, "")
+                compare(send.expectedTransferKind, saved.kind)
+                verify(!send.canConfirm)
+                var response = Object.assign({}, saved, {resumed: true,
+                    recipientReceipt: {receipt: "pending_recipient_receive"}})
+                // A wrong request, changed amount or different receive-key pair cannot review.
+                for (var change of [{requestId: "43"}, {amountLe16Hex: "01010000000000000000000000000000"},
+                        {recipientKeysFingerprint: "fedcba9876543210"}, {resumed: false}]) {
+                    fakeBackend.sendPreparedJson = JSON.stringify(Object.assign({}, response, change))
+                    wait(20)
+                    compare(send.preparedTransaction, null)
+                    compare(fakeBackend.reviews, reviews)
+                    verify(!send.canConfirm)
+                }
+                fakeBackend.sendPreparedJson = JSON.stringify(response)
+                tryVerify(function() { return send.preparedTransaction !== null })
+                tryCompare(fakeBackend, "reviews", reviews + 1)
+                verify(!send.canConfirm)
+                fakeBackend.sendFeeReviewJson = JSON.stringify(kind === "public"
+                    ? {requestId: "42", kind: "public", maxCharge: "1200", bufferPercent: "10",
+                        reserveAtHead: "1090", tip: "0", feeAtHead: "900", payer: "P", height: "5"}
+                    : {requestId: "42", kind: "private", maxCharge: "5000",
+                        tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
+                tryVerify(function() { return send.canConfirm })
+                verify(send.confirmationSummary.indexOf("0123456789abcdef") >= 0)
+                compare(fakeBackend.walletExecutes, 0)
+                compare(fakeBackend.foreignPrepareCalls.length, 0)
+                fakeBackend.walletForeignPrivateSendAvailable = false
+                verify(!send.canConfirm)
+                fakeBackend.walletForeignPrivateSendAvailable = true
+                send.close()
+                tryCompare(send, "opened", false)
+                verify(!send.resumedForeign)
+            }
+        }
+
         function test_deshieldingPendingRequestResumesWithItsOwnLabel() {
             var originalAccounts = fakeBackend.accountsJson
             var originalPending = fakeBackend.sendPendingTransactionsJson
