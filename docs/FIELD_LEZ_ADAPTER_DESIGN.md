@@ -1,4 +1,4 @@
-# Field-owned LEZ adapter (experimental, pre-release)
+# Field-owned LEZ adapter (pre-release; ordinary-package manual acceptance pending)
 
 ## Why
 
@@ -12,7 +12,12 @@ Official LEZ Core 0.8.1 at `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` drops the 
 - Quote engine reads only bounded public state/program bytes and fee state. It reconstructs the protocol's fixed kernel plus immutable on-chain user ELF, recomputes image, simulates with no witnesses, sizes the wire and calculates fees in integer base units. The helper receives a minimal environment, closes unrelated descriptors, no shell or app-provided executable path. Output/timeout bounded; alternate source paths are forbidden in a release.
 - Explicit review digest includes request, app/session, wallet/zone, nonce, root state hash, immutable image, IDL hash, exact instruction, wire/gas, fee maximum and zero tip. This is a canonical reviewed intent digest, not a serialized signed-transaction digest. The official ABI constructs the transaction internally. Any context/repricing beyond approved terms refuses before signing. Cancel/edit/revocation invalidates the quote.
 - The durable journal records exact intent and digest before the single FFI submission. Executing recovered after restart becomes indeterminate; no automatic retry. Unknown/quarantine blocks an equivalent signer+zone+program call across apps. Native execution path cannot accept program requests. A lost result retains a known hash without promising success. The public maximum is enforced on chain; private native fees retain their original reserve semantics.
-- Inclusion is not proof of a program effect. App status exposes only the authorized request's bounded public root actor readback. Testimonial compares exact canonical V2 record bytes, zone, program and signer before displaying Published. The wallet remains app-neutral.
+- Inclusion alone is not proof of a program effect. The adapter supports
+  verified execution receipts and actual receipt gas when available for known
+  local transactions; the signed UI displays Gas used, Estimated gas and Gas
+  limit separately. Final manual Testimonial/gas/UI acceptance is pending
+  where that evidence is not yet recorded. The stock Core interface's lack of
+  a remote receipt lookup does not remove this Field capability. App status exposes only the authorized request's bounded public root actor readback. Testimonial compares exact canonical V2 record bytes, zone, program and signer before displaying Published. The wallet remains app-neutral.
 
 ## Offline migration (manual; no automatic moves)
 
@@ -38,7 +43,16 @@ same key. [Basecamp security](BASECAMP_SECURITY.md) explains this distinction
 and the limitations of signed-package versus runtime identity and launch-only
 policies.
 
-## Evidence status (2026-12-24)
+## Evidence status (2026-12-26)
+
+Guarded/monitored acceptance below is historical evidence only. It is not a
+user workflow and must not be presented as required activation: ordinary
+packages install and run in stock Basecamp with no activation monitor,
+operator service, environment opt-in or special launch flag (see
+[USER_RELEASE_CONTRACT.md](USER_RELEASE_CONTRACT.md)). Final manual acceptance
+of the ordinary user packages, including the signed compact review UI
+(`f121fa8`), is pending. Disposable DEV MODE evidence is labelled as such
+and is not live proof.
 
 - All seven native routes pass full Field CLI lifecycle on a fresh disposable sequencer in DEV MODE (proof skipped); exact recipients and duplicate approvals tested, foreign-private receipts independently received. Not public-testnet proof.
 - Generic root-only intent barrier executed the canonical Testimonial V2 image once on a disposable chain; stale, duplicate and unpersisted approvals refused. Actual charge 96,760 base units for that synthetic vector, cap 178,670, root state exact.

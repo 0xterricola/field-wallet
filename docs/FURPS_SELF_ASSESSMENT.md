@@ -1,8 +1,10 @@
 # FURPS self-assessment (LP-0021 integration branch)
 
-Self-assessment by the submitter (0xterricola). It is not an acceptance
-claim. "Mock" means automated tests against recorded stand-ins; "live" means
-a real chain. No public-testnet native Send was made with this revision; Testimonial V2 registry deployment and provenance are separate evidence.
+Self-assessment by the submitter (0xterricola), updated 2026-12-26. It is not
+an acceptance claim. "Mock" means automated tests against recorded stand-ins;
+"live" means proof-enabled execution on the official testnet or in ordinary
+Basecamp packages, as stated. Disposable DEV MODE runs (proofs skipped) are
+not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES.md).
 
 ## Functionality
 
@@ -15,12 +17,19 @@ a real chain. No public-testnet native Send was made with this revision; Testimo
 - Provider SDK: least-privilege scopes, separate private-account approval,
   proposals on all seven native routes and program calls, four worked
   examples. Mock-tested; no third-party app yet.
-- Tokens: read-only holdings and a transfer effect preview; writes blocked
-  upstream.
-- Testimonial: connect, account choice and review; publication blocked
-  upstream; submission identifier embedded and checked.
-- Not available on 0.8.1: private-payment receiving (#101), token and generic
-  program writes (`c4a403de`), first credit to unadmitted external accounts.
+- Tokens: read-only holdings and a transfer effect preview; token sends
+  (public and private) are unfinished and disabled — an open LP-0021 gap.
+- Testimonial: connect, account choice, review and publication through
+  Field's adapter over unchanged official LEZ 0.4.1 (the standalone Core
+  0.8.1 generic interface drops actor authorization and is not used); live
+  publication passed in guarded acceptance, ordinary-package manual
+  acceptance pending. Submission identifier embedded and checked; registry
+  entry revision 2.
+- Private Receive: ordinary packages passed official-testnet acceptance
+  2026-12-25 for both foreign-private routes, with the recorded
+  receipt-identity constraint.
+- Not available: token sends, first credit to unadmitted external accounts
+  through Field, generic execution through the standalone Core interface.
 
 ## Usability
 
@@ -35,7 +44,10 @@ a real chain. No public-testnet native Send was made with this revision; Testimo
   Public Send calculates an exact network reserve for two admitted accounts
   from pinned LEZ wire-size vectors; ambiguous state refuses safely.
   [Fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Gaps: no Basecamp user study; no screenshots recorded for this revision.
+- Compact review UI is in the signed build (`f121fa8`); manual acceptance
+  is pending and it is not claimed complete.
+- Gaps: no Basecamp user study; final screenshots/video for this revision
+  are release-only updates.
 
 ## Reliability
 
@@ -55,10 +67,16 @@ a real chain. No public-testnet native Send was made with this revision; Testimo
 
 ## Supportability
 
-- Pins: official `lez_core` 0.8.1 (`6f12c25`), LEZ 3478211; no forks.
+- Pins: unchanged official LEZ 3478211 (pinned by official `lez_core` 0.8.1
+  `6f12c25`) via Field's adapter, which owns its own session; Field does not
+  depend on a catalog `lez_core` module. No forks.
+- Receipts/gas: adapter supports verified execution receipts and actual
+  receipt gas when available; signed UI displays Gas used, Estimated gas and
+  Gas limit separately. Final manual Testimonial/gas/UI acceptance pending.
 - Tests: Core unit suites, backend, QML, SDK (12 suites), CLI, Python
   harness tests; automatic Linux all-routes CI job.
 - Docs: README, Getting started, CLI, SDK examples, provider, tokens,
   capabilities, Core blockers, evaluator demo, release rebind.
-- Gaps: Windows and Android are not built; licensing clearance and catalog
-  publication are open release gates.
+- Gaps: Windows and Android are not built; Linux release installation is
+  not yet validated; licensing clearance, catalog publication and LP-0021
+  adoption evidence are open gates.

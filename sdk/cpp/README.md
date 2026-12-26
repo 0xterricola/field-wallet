@@ -1,6 +1,6 @@
 # Field Provider SDK for C++
 
-Experimental, header-only C++20 client for native Logos module calls to Field.
+Header-only C++20 client for native Logos module calls to Field.
 It decodes responses strictly and never holds keys, signs, submits, retries an
 ambiguous proposal, or grants itself permission. Install with CMake's
 `Field::Provider` target; `nlohmann_json` 3.11 or newer is required.
@@ -26,7 +26,7 @@ status. It names no application: an app owns its own instruction encoding
 (the Testimonial and poll-vote examples each do). Field decodes a program call
 only with that program's registered IDL: the app may attach the IDL bytes, and
 Field keeps them only if they hash to the IDL reference of the program's fresh
-LEZ Program Registry entry. A decoded call is still review-only.
+LEZ Program Registry entry. A decoded call is still only a proposal until the user approves it in Field.
 It has no disconnect, public actor reads or source verification, because Field
 does not offer those to apps; source review happens in Field's own approval
 view. Two checks hold the SDK to Field's real interface: `test_field_interface`
@@ -44,7 +44,7 @@ Field.
 | `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app in the verified zone. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
 | `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
-| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. Review only: execution is unavailable on official Core 0.8.1 (see below). |
+| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. After the user's explicit approval in Field, a supported call executes through Field's adapter over the unchanged official LEZ 0.4.1 ABI (see Execution boundary); the standalone Core 0.8.1 generic interface is not used. |
 | `attachProgramIdl` | `provider_attach_program_idl` | Attaches the program's registered IDL (its exact canonical bytes, up to 120 KiB) to this app's pending program-call review. Field reads the program's registry entry and keeps the bytes only when the entry is fresh and their SHA-256 and size equal its IDL reference (`registry_not_fresh`, `program_idl_mismatch` otherwise). Idempotent; never an approval. The review then shows the decoded fields beside the exact bytes. |
 | `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
@@ -64,8 +64,8 @@ A proposal acknowledgment means queued. A missing or ambiguous proposal
 response is reported as an unknown outcome and must not cause an automatic
 retry; recover with `getPendingProgramCall` or `getTransactionStatus`.
 
-The SDK and example tests run without a live Field module. They are not
-evidence of a live Basecamp connection. The steps a user follows are in
+The SDK and example tests run without a live Field module (mock transport).
+They are not evidence of a live Basecamp connection or of on-chain execution. The steps a user follows are in
 [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md).
 
 The separate [Testimonial app](examples/testimonial-demo/README.md) writes
@@ -144,11 +144,22 @@ still holds its grants for the accounts involved in the same wallet and zone
 (Field checks again just before submitting). An equivalent transfer that is
 executing, submitted with an unknown outcome or quarantined blocks adoption.
 
-Program calls stay review-only. The stock official Core 0.8.1 generic adapter
-does not preserve the explicit actor authorization these programs need. A
-local fixture proved the path with the exact upstream correction `c4a403de`
-over pinned LEZ `3478211`; this branch does not change Field's Core or LEZ
-dependency pins. Token writes stay closed for the same class of reason.
+Program calls execute only after explicit user approval in Field, and only
+through Field's adapter over the unchanged official LEZ 0.4.1 ABI. The stock
+official Core 0.8.1 generic interface does not preserve the explicit actor
+authorization these programs need (`c4a403de` is not in 0.8.1), so Field does
+not use it for this path and does not change its Core or LEZ dependency pins.
+Supported calls are constrained to one owned public signer, an immutable
+registered program, a fresh registry entry with matching IDL, unsigned
+simulation and an approved fee maximum; mutable/unregistered programs and
+unsupported actor shapes cannot execute. Live Testimonial publication through
+this path passed in guarded acceptance; final manual acceptance of the
+ordinary user packages, including the signed compact review UI, is pending.
+Token sends are unfinished and stay disabled; there is no token-transfer
+proposal API in this SDK.
 
-Transaction inclusion is not proof of successful execution or the on-chain
-effect. The examples' status text preserves this distinction.
+Transaction inclusion alone is not proof of successful execution or the
+on-chain effect. Field's adapter supports verified execution receipts and
+actual receipt gas when available, and the signed UI displays Gas used,
+Estimated gas and Gas limit separately; final manual Testimonial/gas/UI
+acceptance is pending. The examples' status text preserves this distinction.

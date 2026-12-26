@@ -31,7 +31,9 @@ the evidence as it stands:
 
 The local build is recorded in [BUILD_RECEIPT.json](BUILD_RECEIPT.json). The subsequent independent canonical rebuild is recorded in [CANONICAL_VERIFICATION.json](deployments/lez-testnet/CANONICAL_VERIFICATION.json). It used the unchanged official builder digest and recorded source with a network-disabled compilation after fetching locked dependencies; the fully offline verifier path remains blocked by Git-source vendor configuration. No new image was deployed. The Testimonial app
 (`sdk/cpp/examples/testimonial-demo`) binds this program; Field reviews its calls generically from
-the registry and keeps them review-only on official LEZ Core 0.8.1.
+the registry and, after explicit user approval, executes them through its adapter over the
+unchanged official LEZ 0.4.1 ABI (not the standalone Core 0.8.1 generic interface, which
+drops actor authorization). Ordinary-package manual acceptance is pending.
 
 ## Read-only verification
 

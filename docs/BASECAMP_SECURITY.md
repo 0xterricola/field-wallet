@@ -49,7 +49,7 @@ warnings. Installed package file verification alone does not attest which
 instance is currently executing. Publisher verification unavailable must not
 be shown as verified.
 
-## Host policy and guarded acceptance
+## Host policy and historical guarded acceptance
 
 Basecamp 0.4.2 supports a launch-specific restrictions object via
 `--access-policy FILE_OR_JSON` (or `LOGOS_ACCESS_POLICY` when the command-line
@@ -65,11 +65,16 @@ checks its own caller identities; the direct adapter is not a shared module
 reachable by `logosctl` or the JSON-RPC Bridge. Never expose Field or Core via
 an operator bridge or load developer inspectors in a wallet environment.
 
-Guarded acceptance requires no competing Core, no loaded debugger/inspector,
-no TCP listener/operator client, verified testnet binding, disposable wallet
-root, an explicit activation marker with a freshness deadline and an external
-continuous monitor. At shutdown the marker is revoked. This is stronger than
-ordinary host startup and does not establish default Basecamp policy.
+Historical guarded acceptance runs required no competing Core, no loaded
+debugger/inspector, no TCP listener/operator client, verified testnet
+binding, disposable wallet root, an explicit activation marker with a
+freshness deadline and an external continuous monitor. That workflow is
+obsolete as a user or release procedure: ordinary packages must install and
+run in stock Basecamp without any activation monitor, operator service,
+environment opt-in or special launch flag. Guarded results are retained only
+as evidence of what was exercised then; they do not establish default
+Basecamp policy or substitute for final ordinary-package manual acceptance,
+which is pending.
 
 In an ordinary experimental release, the separate Field vault and host
 caller checks are the intended boundaries. The ordinary release remains

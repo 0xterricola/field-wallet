@@ -114,11 +114,12 @@ approve REQUEST_ID --accept-reserve BASE_UNITS      (private sender)
   or malformed keys are refused (`recipient_keys_invalid`) before anything is
   prepared. The result reports `recipientReceipt: pending_recipient_receive`:
   the recipient's wallet must receive the payment; submission is not receipt.
-  This CLI cannot receive private payments (official Core 0.8.1 has no
-  pending-receive call).
+  This CLI cannot receive private payments; receiving is a wallet-only
+  Inbox claim in Basecamp (see docs/PRIVATE_RECEIVE.md). The standalone
+  Core 0.8.1 wrapper has no pending-receive call; Field uses its adapter.
 - `approve` takes the flag that names what you accept: a public maximum, or a
-  private fee reserve (LEZ re-prices it at submission and refunds any surplus
-  privately; it is not a maximum). It must equal the recorded review. Approval
+  private fee reserve (LEZ re-prices it at submission and may refund surplus
+  privately; refunds are not guaranteed and the reserve is not a maximum). It must equal the recorded review. Approval
   runs a fresh dry run first; if the fee changed, nothing is sent
   (`fee_changed_review_again`) and the new terms are recorded for an explicit
   new approval. One dispatch per request: a second `approve` is refused

@@ -66,3 +66,30 @@ charge matched its 4,432-base-unit quote and was below the 4,876 cap.
 See [the run record](validation/2026-12-23-native-send-loopback.md).
 A final CLI receipt-parser-only correction passed its focused tests after the
 run. Final Basecamp, public-testnet and catalog acceptance remain separate.
+
+## Gas, actual fee and Activity
+
+- **Before approval**, review shows the fee terms for the route: for
+  public-funded routes the verified network fee/reserve, the user-approved
+  enforceable maximum and the maximum total debit; for private-funded routes
+  the reviewed reserve, which is not an enforceable maximum. Where the
+  unsigned dry run reports gas (for example shielding), that gas figure is an
+  estimate for the reviewed transaction, not a guarantee of the final charge.
+- **After submission**, Activity is scoped to the selected account (with an
+  all-accounts view) and labels outcomes conservatively: submitted means a
+  hash is known, included means the sequencer reports the transaction in a
+  block, and neither proves successful execution, the final charged fee, or
+  that a foreign private recipient has received a payment. Copy hash and, on
+  the verified official testnet zone only, Copy explorer link are available;
+  nothing is opened or fetched by copying.
+- **Gas used / execution receipts:** Field's adapter supports verified
+  execution receipts and actual receipt gas when available for known local
+  transactions. The signed UI displays **Gas used**, **Estimated gas** and
+  **Gas limit** as separate values; do not conflate them, and do not infer
+  Gas used from inclusion alone. The standalone stock Core 0.8.1 interface
+  lacking a remote receipt/used-gas lookup is a stock-Core limitation, not a
+  Field limitation. Final manual Testimonial/gas/UI acceptance is pending
+  where that evidence is not yet recorded.
+- **Unknown outcome:** use Check status on the original request in Activity.
+  Never resend, and never approve an equivalent transfer to replace it;
+  equivalent unresolved transfers block adoption of a duplicate.

@@ -90,6 +90,12 @@ on official Core 0.8.1. A preview is not a transaction.
 
 Receipt semantics shared by native and token transfers: **submitted** means
 the sequencer accepted the transaction hash; **included** means it was seen
-in a block, not that its effect succeeded. For a payment to another wallet's
-private account, neither means the recipient received it: the recipient's
-wallet must receive the pending message, which official Core 0.8.1 cannot do.
+in a block, not that its effect succeeded. Inclusion alone establishes
+neither gas used nor the actual fee; a verified execution receipt through
+Field's adapter, when available, is the evidence, and the signed UI displays
+Gas used separately from Estimated gas and Gas limit. For a payment to another wallet's private account,
+neither means the recipient received it: the recipient must claim it in
+Field's Inbox (see [Private Receive](PRIVATE_RECEIVE.md)); the standalone
+Core 0.8.1 wrapper has no pending-receive call, so Field uses its adapter.
+Token sends themselves remain unfinished and disabled, from both public and
+private accounts.

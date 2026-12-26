@@ -101,7 +101,7 @@ legacy and not used by the official Core 0.8.1 build).
 The Testimonial V2 guest is deployed, immutable, on the official LEZ testnet as program
 `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23` (image
 `31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5`), with a deployer entry in the
-LEZ Program Registry at revision 1 that pins source commit
+LEZ Program Registry at revision 2 that pins source commit
 `55c1042514e3f89b76aebdd8a760368fd24259d3` and the IDL `5900a0d8…71eb` (808 bytes)
 ([deployment receipt](programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)). The
 repository ships the source, the IDL and the receipts; no compiled guest bytes.

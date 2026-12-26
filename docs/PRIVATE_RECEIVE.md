@@ -1,9 +1,15 @@
 # Private Receive
 
+Status: live-accepted in ordinary Basecamp packages on the official testnet
+(2026-12-25, both foreign-private routes), subject to the remaining
+receipt-identity constraint at the end of this document. Disposable DEV MODE
+evidence below is labelled separately and is not live proof.
+
 Field's ordinary Basecamp release candidate uses the same Field-owned wallet
 session and unchanged official LEZ 0.4.1 dependency (3478211) as its Send
 routes. The standalone LEZ Core wrapper PR #101 and experimental LEZ Code
-format are not prerequisites.
+format are not prerequisites; the standalone Core 0.8.1 wrapper simply has no
+pending-receive call, so Field uses its adapter over the pinned LEZ FFI.
 
 ## User flow
 
@@ -41,7 +47,7 @@ format are not prerequisites.
   secret viewing keys, recovery phrases or pending message bytes are exported.
   Apps cannot receive funds or approve claims through the provider SDK.
 
-## Evidence and release gate
+## Disposable-chain evidence (DEV MODE, not live proof)
 
 Source implementation and focused UI/model regression are distinct from
 end-to-end acceptance. On 2026-12-25, a fresh isolated pinned-ABI synthetic
@@ -52,11 +58,10 @@ credit was refused, and duplicate claim was refused before FFI dispatch.
 A subsequent independent private-source send on the same isolated fixture
 credited exactly 800 units (total 1,900), charged 5,161,128 to the public payer
 under the 5,677,241 cap, and refused a duplicate without changing either balance.
-Both ran in RISC0 DEV MODE (proofs skipped), not production proof acceptance. Verify the actual pinned FFI against a disposable
-sequencer with separate sender and recipient wallets and then the ordinary
-Basecamp packages on official testnet. Both foreign-private routes must
-confirm exact recipient credit, correct payer charge and duplicate refusal.
-Do not publish solely on a mock, package build, or sender inclusion.
+Both ran in RISC0 DEV MODE (proofs skipped), not production proof acceptance.
+The ordinary-package official-testnet acceptance recorded below supersedes
+this as live evidence; do not cite the DEV MODE runs as live proof, and do
+not publish solely on a mock, package build, or sender inclusion.
 
 The reproducible synthetic harness is `scripts/e2e/run-private-receipt-pair.py`.
 It takes the repo root, clean pinned LEZ checkout, trusted built FFI library,
@@ -67,7 +72,7 @@ duplicate refusal. The combined fresh runner is provided for repeatability;
 the validation recorded above used a retained verified synthetic fixture
 after the first send. No real chain submission is made by this harness.
 
-## Official testnet acceptance — 2026-12-25
+## Official testnet acceptance — 2026-12-25 (live evidence)
 
 Ordinary Basecamp packages, pinned LEZ 3478211, proof-enabled. Two independent
 wallets shared the recipient's public receive keys. The public-funded foreign

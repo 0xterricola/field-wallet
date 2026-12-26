@@ -1,7 +1,9 @@
 # Field Wallet: Getting Started and Quests
 
-**Release draft: do not distribute yet.** These steps match the LP-0021 landing build: official
-`lez_core` 0.8.1 (`6f12c25`) on LEZ v0.4.1 (`3478211`). The catalog URL, configured signer and feedback destination are known. Do not install
+**Release draft: do not distribute yet.** These steps match the LP-0021 landing build:
+Field's adapter over unchanged official LEZ v0.4.1 (`3478211`, the revision pinned by
+official `lez_core` 0.8.1 `6f12c25`). Field does not depend on a catalog `lez_core`
+module; the adapter owns its own wallet session. The catalog URL, configured signer and feedback destination are known. Do not install
 an unpublished candidate from the catalog: the four final packages, checksums and fresh
 installation must still be verified.
 
@@ -29,8 +31,8 @@ Anything published on chain is public.
 
 ## Quest 2 · Install Field Wallet
 
-1. In the Package Manager, keep the **official Logos catalog** enabled. Field depends on `lez_core`
-   0.8.1 from it.
+1. In the Package Manager, you do not need to install a `lez_core` module for Field:
+   Field's adapter owns its own wallet session and declares no `lez_core` dependency.
 2. Add Field's catalog: [Terricola catalog URL](https://raw.githubusercontent.com/0xterricola/terricola-modules/main/logos-repo.json).
 3. When Basecamp asks, trust **Field Wallet Release** only if its DID matches
    `did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ` (configured release identity; verify against the published catalog). Stop if the signer or the DID differs.
@@ -50,9 +52,11 @@ Anything published on chain is public.
 4. Use **Add public account**. Field labels an account **Ready** only after LEZ Core shows it on
    the verified zone. A new account shows **Unable to verify** until its first credit arrives.
    This is expected, not an error.
-5. Open **Receive**. **Copy address** copies the public address. Field also shows a verified
-   **Initial public key** (**Copy initial public key**). This key is not your address and not a
-   private key. Share it only if the funding instructions ask for it.
+5. Open **Receive**. **Copy account address** copies the public address. Field also shows a
+   verified initial public key (**Copy verified initial public key**) only when it has verified
+   that key for this account and zone. This key is not your address, not a private key and not
+   a recovery key; only some compatible tools can use it for first-time funding. Share it only
+   if the funding instructions ask for it.
 6. Follow [First funding on the official testnet](FIRST_FUNDING.md). There is no verified
    public faucet for this testnet release. The shortest route is a transfer from an already
    funded testnet sender using the official LEZ v0.4.1 CLI and your verified initial public key;
@@ -94,7 +98,10 @@ may refund surplus privately; the final charge can differ and refunds are not gu
 the recipient's wallet must still receive it; Field never shows that as received.
 
 **Activity** shows the selected account's requests; **Show all accounts** lists the whole
-wallet. For a request with a transaction hash, **Copy hash** copies it, and on the official
+wallet. The signed UI displays **Gas used**, **Estimated gas** and **Gas limit** as
+separate values: Estimated gas and Gas limit belong to review, while Gas used comes from
+a verified execution receipt through Field's adapter when available. Inclusion alone does
+not prove execution success or the actual gas; final manual gas/UI acceptance is pending. For a request with a transaction hash, **Copy hash** copies it, and on the official
 testnet **Copy explorer link** copies its explorer address to paste into a browser (Basecamp may
 not open links itself). A hash in a block is not proof the transfer took effect.
 
@@ -109,11 +116,15 @@ private state is current.
 **Save for later** keeps a reviewed request; **Requests** on the dashboard lists saved requests
 and app requests. **Cancel request** closes one durably; it is never sent afterwards.
 
-## Quest 5 · Connect the Testimonial app and review a post
+## Quest 5 · Connect the Testimonial app and publish a post
 
 The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and registered on the
-LEZ testnet. Until the catalog release, install it from files. **Publishing a post is not available
-on official Core 0.8.1.** You can connect, propose and review, but not publish.
+LEZ testnet (registry entry revision 2). Until the catalog release, install it from files.
+Publishing does not use the standalone official Core 0.8.1 generic interface, which drops
+actor authorization; Field reviews the exact call and executes it through its adapter over
+the unchanged official LEZ 0.4.1 ABI. Live publication has passed in guarded acceptance;
+final manual acceptance of the ordinary user packages is still pending, so treat this quest
+as release-candidate instructions, not a published-release claim.
 
 1. Install it from files, in this order, in the Package Manager:
    1. `testimonial.lgx`
@@ -137,17 +148,22 @@ on official Core 0.8.1.** You can connect, propose and review, but not publish.
    The app also hands Field the program's registered IDL so Field can decode the request; the
    app shows whether Field accepted it.
 6. In Field Wallet, open **Requests** and review:
-   - the app;
-   - the account;
+   - the requesting app and the selected account;
    - the exact instruction bytes, and the fields Field decoded from them with the registered IDL
      (submission ID, timestamp, text, username);
-   - the registry check: the program is registered, fresh (it runs the image its entry claims),
-     and its IDL hash matches.
+   - the registry check: the program is registered (revision 2), fresh (it runs the image its
+     entry claims), and its IDL hash matches. Registry freshness and a matching IDL do not by
+     themselves prove a source rebuild or publisher identity; Field labels those separately;
+   - the fee review: estimated fee, the enforceable maximum fee and the maximum total debit
+     beside the approval action. Nothing is signed or sent during fee review.
 
-   Field explains that publishing is not available on official LEZ Core 0.8.1. **Reject** the
-   request, or leave it pending.
-7. In Testimonial, **Refresh status** reads the request's state. If a reply was lost, Testimonial
-   locks **Propose** until a refresh shows what Field holds. It never resends.
+   Approve only if the app, account, text and fee terms are exactly what you intend; otherwise
+   **Reject**. Approval submits once through Field's adapter path. If the outcome is unknown,
+   check the request status in Activity and do not propose or approve it again.
+7. In Testimonial, **Refresh status** reads the request's state. Published is shown only after
+   Field verifies the exact on-chain record for this request; inclusion alone is not proof of
+   publication. If a reply was lost, Testimonial locks **Propose** until a refresh shows what
+   Field holds. It never resends.
 
 To remove the app's access, open the wallet menu, choose **Connected apps**, then
 **Disconnect application** and **Confirm disconnect**.
@@ -163,7 +179,8 @@ Don't post wallet files, screenshots that show secrets, or canned endorsements.
 
 ## Receiving a private payment
 
-See [Private Receive](PRIVATE_RECEIVE.md) for the candidate flow and limitations.
+See [Private Receive](PRIVATE_RECEIVE.md) for the flow, the 2026-12-25 ordinary-package
+official-testnet acceptance evidence and the remaining receipt-identity constraint.
 A private payment is not spendable until claimed and synchronized.
 
 ## Not available on official Core 0.8.1
@@ -173,8 +190,8 @@ Each of these is closed in Field, which says why. Details:
 
 | Feature | Why it is unavailable |
 |---|---|
-| Publishing a Testimonial | Core 0.8.1 drops the signer's authorization on generic public transactions. Needs an official backport of `c4a403de`. |
-| Token initialization and transfers | Needs a live read-only check of the token program's loader, plus the same authorization fix. Token balances and tracking are read-only. |
+| Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package manual acceptance is pending. |
+| Token initialization and transfers | Unfinished and disabled. Needs live verification of the token program deployment and a completed, accepted send path for public and private accounts. Token balances and tracking are read-only. |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
 | Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
 

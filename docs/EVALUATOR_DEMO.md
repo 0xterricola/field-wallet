@@ -69,10 +69,23 @@ Public/Private and My account/Another wallet; the route name appears in the
 title, review and confirm button. Not recorded in this repository: no
 screenshots or videos are claimed.
 
-## What this demo cannot show on official Core 0.8.1
+## What this demo cannot show
 
-- Receiving another wallet's private payment (needs LEZ module PR #101).
-- Testimonial publication and token writes (need actor authorization
-  `c4a403de`).
+- Token sends: unfinished and disabled (public and private). This demo's
+  token coverage is read-only holdings/preview only.
+- Ordinary-package manual acceptance of Testimonial publication and the
+  signed compact review UI: live publication passed in guarded acceptance,
+  but that is historical evidence, not this clean-checkout demo and not a
+  user workflow. The standalone Core 0.8.1 generic interface remains blocked
+  by the actor-authorization defect (`c4a403de`); Field uses its adapter.
+- Private Receive live acceptance: recorded separately from ordinary
+  packages on the official testnet (2026-12-25); this disposable demo does
+  not reproduce it.
 - A first credit to an unadmitted external public account (initial-key send).
-- Execution receipts, used gas, remote history and resumable restore.
+- Final manual acceptance of verified execution receipts, Gas used display
+  and the signed compact UI in ordinary packages (adapter supports verified
+  receipts and actual receipt gas when available; this demo does not record
+  that manual evidence). Full remote history and resumable restore remain
+  unavailable.
+- Catalog publication, licensing clearance and LP-0021 adoption evidence:
+  open gates, not demonstrated here.

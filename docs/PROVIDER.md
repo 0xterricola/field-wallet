@@ -15,8 +15,8 @@ The provider never exposes unrestricted wallet access.
 - Connecting an account never grants permission to sign future transactions.
 - Transactions are proposals until the user explicitly approves them.
 - Signing and submission remain under Field's control.
-- The provider API does not depend on whether an account uses a software
-  signer or a hardware signer such as Keycard.
+- Provider grants are for software-signed accounts in this release.
+  Hardware-signer (Keycard) accounts cannot be chosen for a connection.
 
 ## Initial flow
 
@@ -108,24 +108,19 @@ Field must:
 6. ask the user to approve or reject
 7. only then call LEZ Core
 
-## Draft provider surface
+## Implemented provider surface
 
-Names are provisional until we establish the appropriate Logos module and SDK
-transport.
-
-    connect()
-    disconnect()
-    getConnection()
-    getAccounts()
-    getBalance(account)
-    requestTransaction(request)
-
-Possible wallet-side management operations:
-
-    listConnections()
-    getPermissions(app)
-    revokePermissions(app)
-    listPendingApprovals()
+The implemented surface is the scoped connection and proposal API documented
+under [Connection scopes](#connection-scopes) below and in the
+[C++ SDK](../sdk/cpp/README.md): `provider_request_connection`,
+`provider_get_connection_status`, `provider_get_accounts`,
+`provider_get_balance`, the native-route proposal endpoints,
+`provider_propose_program_call`, `provider_attach_program_idl`,
+`provider_get_my_pending_program_call` and
+`provider_get_transaction_status`. There is no app-side disconnect call: the
+user disconnects an app in Field under **Connected apps**, which durably
+revokes its grants and closes its open proposals. Apps never sign, submit or
+set fees.
 
 ## Transaction request
 
@@ -166,7 +161,7 @@ An app asks for a connection with `provider_request_connection` (SDK:
 | `account.identity.read` | Learn the one public account the user chose (`getAccounts`) |
 | `account.identity.read`, `account.balance.read` | As above, plus read that account's native balance (`getBalance`) |
 | `account.identity.read`, `transaction.propose` | As in the first row, plus propose native transfers from that account for the user to review and send in Field |
-| `account.identity.read`, `public_program.propose` | As in the first row, plus queue app-encoded public program calls for review in Field (review only) |
+| `account.identity.read`, `public_program.propose` | As in the first row, plus queue app-encoded public program calls for review and, after explicit approval, adapter execution in Field |
 | identity plus any combination of the three | Each of the above |
 
 Rules:
@@ -216,8 +211,11 @@ account, zone, recipient and amount. The proposal does nothing by itself.
    requested account). Field calls `approval_adopt_provider_transfer` with the
    exact terms shown, and Field Core refuses any other terms; the proposal is
    linked to one new wallet Send and can never be adopted again.
-2. The Send is reviewed like any Send: the user sets the maximum fee and sees
-   the maximum debit, then approves.
+2. The Send is reviewed like any Send: for a public-funded route the user
+   approves an enforceable maximum fee and sees the maximum debit; for a
+   private-funded route the user approves a reviewed reserve, which is not
+   an enforceable maximum and may be repriced at submission. Then the user
+   approves.
 3. Just before submitting, Field checks again, with no network call, that the
    proposal is still open and unchanged, that the wallet is the same and still
    bound to the proposal's zone, and that the app still holds the transfer
@@ -331,19 +329,28 @@ Third-party applications must never:
 - read unauthorized private balances
 - silently expand their permissions
 
-Field enforces these rules for requests that reach it. In Basecamp, LEZ Core's
-wallet session is shared, and by default another module can call `lez_core`
-directly and avoid Field altogether. Field cannot prevent that by itself; see
-[Basecamp security boundaries](BASECAMP_SECURITY.md) for the hardened access
-policy, the operator and module paths, and the JSON-RPC Bridge rule.
+Field enforces these rules for requests that reach it. Field's adapter owns
+its own private wallet session and declares no `lez_core` dependency; a
+separate `lez_core` module has no reference to Field's wallet handle. That
+does not protect against malicious native code running as the user's OS
+account. See [Basecamp security boundaries](BASECAMP_SECURITY.md) for the
+caller-identity limits, operator/module paths and the JSON-RPC Bridge rule.
 
-## Open questions
+## Status notes
 
-- Exact transport between third-party Basecamp modules and field_wallet
-- Session/application identity representation
-- Persistent permission storage format
-- Transaction instruction decoding strategy
-- Program registry integration
-- ~~Whether public balance reads require approval after initial connection~~:
-  yes. They need the explicitly approved `account.balance.read` scope.
-- Provider SDK language/package format
+- Transport is authenticated Logos module calls from the app's module
+  context; provider calls must not be exposed through a shared bridge
+  identity.
+- Public balance reads need the explicitly approved
+  `account.balance.read` scope; identity alone does not imply it.
+- Program-call review decodes only with the program's registered,
+  hash-checked IDL. Registry freshness, IDL integrity, recorded rebuild
+  evidence and publisher identity are separate checks and are labelled
+  separately; none of them is an execution approval.
+- Reviewed generic public calls execute through Field's adapter over the
+  unchanged official LEZ 0.4.1 ABI, not through the standalone official
+  Core 0.8.1 generic interface, which drops actor authorization. Ordinary
+  user-package manual acceptance of that path, including the signed compact
+  review UI, is pending.
+- Token sends are unfinished and disabled; there is no token-transfer
+  proposal API to document yet.

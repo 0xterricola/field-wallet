@@ -5,7 +5,9 @@ at `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
 First Basecamp release, not yet published. Earlier preview and security
 history is kept in [Release history](RELEASE_HISTORY.md). Testnet only.
 Evidence for the revised native Send path: [December 23 disposable-chain
-run](validation/2026-12-23-native-send-loopback.md), DEV MODE, proofs skipped.
+run](validation/2026-12-23-native-send-loopback.md), DEV MODE, proofs skipped
+(not live proof). Private Receive live evidence and Testimonial guarded
+acceptance evidence are recorded in the canonical status below.
 
 Status key:
 - **Validated**: exercised live against testnet in the native app.
@@ -14,6 +16,52 @@ Status key:
 - **Present**: implemented but not validated on the v0.4 runtime.
 - **Disabled**: deliberately closed.
 - **Unsupported**: not available.
+
+## Canonical status (2026-12-26)
+
+This matrix is the single status record for the release candidate. Other
+documents summarize it; where they differ, this section and the linked
+evidence records govern.
+
+- **Stock Core limitation vs Field adapter.** The standalone official
+  `lez_core` 0.8.1 generic public-transaction interface drops the signer's
+  actor authorization (`c4a403de` is not in 0.8.1), so generic program calls
+  and token writes cannot execute through that interface. Field's reviewed
+  generic public-call path does not use that interface: it uses the
+  Field-owned adapter over the unchanged official LEZ 0.4.1 C ABI
+  (`3478211`), with one owned public signer, an immutable registered
+  program, a fresh registry entry with matching IDL, unsigned simulation,
+  explicit fee review and one journaled submission. See
+  [adapter design](FIELD_LEZ_ADAPTER_DESIGN.md) and
+  [official Core blockers](OFFICIAL_CORE_BLOCKERS.md).
+- **Testimonial.** Publication through that adapter path has passed live on
+  the official testnet in guarded acceptance (successful receipt, exact
+  state readback, app Published status). Guarded acceptance is historical
+  evidence, not a user workflow: ordinary packages need no activation
+  monitor, operator service or special launch flag. Final manual acceptance
+  of the ordinary user packages is still pending, so publication is not yet
+  claimed as release-accepted.
+- **Compact review UI.** The compact approval-review UI is in the signed
+  build (`f121fa8`). Manual acceptance of that UI is pending; it is not
+  claimed complete.
+- **Receipts and gas.** Field's adapter supports verified execution receipts and actual receipt gas when available; the signed UI displays **Gas used**, **Estimated gas** and **Gas limit** as separate values. Final manual acceptance of the Testimonial/gas/UI flow is pending where that evidence is not yet recorded.
+  The standalone stock Core 0.8.1 interface lacking a remote receipt/used-gas
+  lookup does not make receipts or gas used unavailable in Field: known local
+  transactions use read-only sequencer execution receipts through the adapter.
+  Inclusion alone still does not prove execution success or recipient credit;
+  a verified receipt, when available, is the evidence.
+- **Private Receive.** Ordinary Basecamp packages passed official-testnet
+  acceptance on 2026-12-25 for both foreign-private routes (see
+  [Private Receive](PRIVATE_RECEIVE.md)), subject to the remaining
+  receipt-identity constraint recorded there.
+- **Evidence levels.** "Live" means proof-enabled execution on the official
+  testnet or in ordinary Basecamp packages, as stated per row. Disposable
+  loopback runs in RISC0 DEV MODE (proofs skipped), mock SDK tests and
+  package builds are not live proof and are labelled as such.
+- **Still open.** Fungible-token sends (public and private) are unfinished
+  and stay disabled. Catalog publication, LP-0021 adoption evidence and
+  licensing clearance are open release gates. Nothing in this document
+  claims them complete.
 
 ## Wallet lifecycle
 
@@ -65,7 +113,7 @@ Status key:
 | Shielding to an owned private account (public → owned private) | Disposable-chain pass | Wallet-owned, software-signed, sender-paid public fee. The approved maximum is the unsigned reviewed reserve plus a user-selected buffer (10% default); Field sets no fixed fee ceiling or review age for this route. Execution pins the approved gas limit and maximum fee, which LEZ enforces for a publicly paid privacy transaction as for a public one; a gas-limit change or a network fee above the approved maximum sends nothing and needs a fresh review. LEZ Core's account inventory must show a public sender and an owned private recipient at review, before the execution barrier and immediately before submission. Confirmation also needs the core's explicit `shieldingSubmissionEnabled`. Not yet exercised live with this code on official Core. |
 | Owned private → owned private | Disposable-chain pass | Wallet-owned, software-signed, from a private account to another of this wallet's private accounts (LEZ Core `transfer_private_owned`). The sender pays a private fee inside the proof: the review is an unsigned, unproven dry run (LEZ returns its report before signing), with the sender as payer, zero tip and no refund target. The reviewed reserve is shown as a reserve, never as a maximum: LEZ re-prices it at submission and may refund surplus depending on protocol settlement. Field sets no ceiling; it sends nothing if the final dry run returns a different reserve from the one reviewed, if the fee state moved backwards, or if amount + reserve exceeds the private balance. LEZ Core's inventory must show an owned private sender and recipient, and the private state must be synchronized to within 2 blocks of the chain tip, at review, before the execution barrier and immediately before submission. Confirmation needs the core's explicit `privateTransferSubmissionEnabled`. Exercised on a disposable official LEZ v0.4.1 / Core 0.8.1 sequencer on the release-candidate branch; not yet exercised live with this code. |
 | Deshielding (owned private → owned public) | Disposable-chain pass | As above, with LEZ Core `transfer_deshielded` to one of this wallet's own public accounts that is already in the public state of the verified zone (no first credit). Confirmation needs `deshieldingSubmissionEnabled`. Reported live on signed Core 0.8.1 on the release-candidate branch; not yet exercised live with this code. |
-| Private send to another user's private account (public → foreign private, owned private → foreign private) | Disposable-chain pass | Wallet-owned, software-signed (LEZ Core `transfer_shielded` / `transfer_private` with recipient keys). The recipient's public receive keys are required: a nullifier public key (32 bytes) and an ML-KEM-768 viewing public key (1184 bytes, every coefficient checked below 3329); incomplete, zero or malformed keys are refused before anything is prepared, and Field never asks for or shows a viewing secret. The share text is fingerprinted in the review. Fees and safeguards as for the matching owned route (public fee: user-approved maximum; private fee: reviewed reserve); journal v8 records both keys and the identity binds both, so an unknown outcome is never resent. The credit is a pending message: status reports `recipientReceipt: pending_recipient_receive` and `senderCanConfirmCredit: false`, and the interface says the recipient must receive it. A Field recipient cannot yet receive (Core 0.8.1 has no pending-receive call; see `OFFICIAL_CORE_BLOCKERS.md`); the LEZ CLI can. Protocol lifecycle script: `scripts/e2e/foreign-recipient-lifecycle.py`. Confirmation needs `foreignPrivateSendSubmissionEnabled`. |
+| Private send to another user's private account (public → foreign private, owned private → foreign private) | Disposable-chain pass | Wallet-owned, software-signed (LEZ Core `transfer_shielded` / `transfer_private` with recipient keys). The recipient's public receive keys are required: a nullifier public key (32 bytes) and an ML-KEM-768 viewing public key (1184 bytes, every coefficient checked below 3329); incomplete, zero or malformed keys are refused before anything is prepared, and Field never asks for or shows a viewing secret. The share text is fingerprinted in the review. Fees and safeguards as for the matching owned route (public fee: user-approved maximum; private fee: reviewed reserve); journal v8 records both keys and the identity binds both, so an unknown outcome is never resent. The credit is a pending message: status reports `recipientReceipt: pending_recipient_receive` and `senderCanConfirmCredit: false`, and the interface says the recipient must receive it. A Field recipient receives through the wallet-only Inbox claim flow (see [Private Receive](PRIVATE_RECEIVE.md)); the standalone Core 0.8.1 wrapper has no pending-receive call, so Field uses its adapter over the pinned LEZ FFI. Protocol lifecycle script: `scripts/e2e/foreign-recipient-lifecycle.py`. Confirmation needs `foreignPrivateSendSubmissionEnabled`. |
 | Deshielding to another user's public account (owned private → foreign public) | Disposable-chain pass | LEZ Core `transfer_deshielded` to a public account outside the wallet that is already in the public state of the verified zone (admission check; no first credit). Private fee reserve as for owned deshielding. The review states that amount and recipient become public. Confirmation needs `foreignDeshieldingSubmissionEnabled`, separate from owned deshielding. |
 | Provider-origin execution | Not directly allowed | Apps can propose all seven native routes; the user adopts their exact terms into ordinary Send. App-origin signing/submission stays refused. |
 | Cancel pending request | Tested | |
@@ -114,9 +162,11 @@ subsequent restart passed the inspector checks.
 That transaction remains submitted, not confirmed on-chain. Execution
 success, actual charged fee and settlement are not established.
 
-**Still pending:** a live testnet public Send from this code on official
-Core 0.8.1, and signed catalog installation. The shared LEZ session trust
-boundary still applies.
+**Still pending:** final manual acceptance in ordinary user packages
+(including Testimonial/gas/compact UI) and signed catalog installation.
+Historical evidence above used earlier/forked pins and must not be read as
+current adapter evidence; Field's adapter owns its own wallet session and
+does not share a `lez_core` session.
 
 ## Sync after restore
 
@@ -131,9 +181,9 @@ boundary still applies.
 | Activity panel, persistent across restarts | Validated | Conservative labels; inclusion is labelled as the sequencer's report and is never shown as success. |
 | Account-scoped Activity | Tested | Shows the selected account's own requests, outgoing and known incoming local requests; **All accounts** lists the whole wallet. Unknown-outcome and sync warnings stay wallet-wide. No remote incoming history or recipient credit is invented. |
 | Transaction hash and explorer link | Tested | **Copy hash** for a reported 64-hex hash; **Copy explorer link** (`https://explorer.testnet.lez.logos.co/transaction/<hash>`, no 0x) only for the verified official testnet zone; other zones get no link. An unverified possible hash is copied only as such. Nothing is opened, fetched or sent; hidden in Privacy Mode. Inclusion is not proof of applied or final execution. |
-| Manual "Check status" (inclusion poll) | Tested | Upstream reports inclusion only, not execution success. |
+| Manual "Check status" | Tested; final manual gas/UI acceptance pending | Checks the original request without resending. Inclusion alone is not execution success; where a verified execution receipt is available through the adapter, Field uses it as the success/revert and actual-gas evidence, displaying Gas used separately from Estimated gas and Gas limit. |
 | Crash recovery (Executing recovered as indeterminate) | Tested | Indeterminate is never retried. A possible broadcast that cannot be journaled is quarantined in memory and in a durable sidecar applied after restart; if neither can be written, execution halts. |
-| Execution receipts (success or revert) | Unsupported on pinned Core | Remote transaction/receipt lookups are open upstream ([Core #97](https://github.com/logos-blockchain/logos-execution-zone-module/pull/97), [LEZ FFI #1221](https://github.com/logos-blockchain/logos-execution-zone/pull/1221)); neither is in the pinned official release. |
+| Execution receipts (success or revert) and actual receipt gas | Supported via Field adapter when available; final manual gas/UI acceptance pending | Known local transactions support verified read-only sequencer execution receipts through the Field adapter, and the signed UI displays Gas used, Estimated gas and Gas limit separately. This is distinct from the standalone stock Core 0.8.1 interface, whose remote transaction/receipt lookups remain open upstream ([Core #97](https://github.com/logos-blockchain/logos-execution-zone-module/pull/97), [LEZ FFI #1221](https://github.com/logos-blockchain/logos-execution-zone/pull/1221)). Full remote history discovery remains unavailable (next row). |
 | Full on-chain history | Unsupported on pinned Core | Remote chain discovery is open upstream ([Core #98](https://github.com/logos-blockchain/logos-execution-zone-module/pull/98), [LEZ FFI #1223](https://github.com/logos-blockchain/logos-execution-zone/pull/1223)). As of 2026-12-24 these PRs are open; no compatible official release is established. Field displays its recorded activity and hides the network scan controls until the Core explicitly advertises the capability. |
 
 ## Hardware and integrations
@@ -141,15 +191,15 @@ boundary still applies.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Keycard account read and signing | Unsupported | The previous integration needs adaptation to LEZ v0.4 key rotation and the current upstream wallet interfaces, which expose no Keycard entry points; see `KEYCARD_V04_REVIEW.md`. Signing authority is still enforced. |
-| Provider (dApp) permissions and proposals | Present | Wallet- and zone-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Not validated with a live dApp. Direct provider execution remains disabled by the eligibility policy. |
+| Provider (dApp) permissions and proposals | Present; connected-app journeys exercised in isolated Basecamp | Wallet- and zone-scoped grants and proposals, durable revocation, fail-closed on save failure; unit-tested. Dec 24 isolated Basecamp journeys exercised Testimonial connection/permission review and Native Routes proposals (no execution). Not yet validated with an independent third-party app. Direct provider execution remains disabled by the eligibility policy; app transfers run only as adopted wallet Sends, and reviewed generic program calls run only through the Field adapter path below. |
 | Wallet Provider SDK package | Present | Header-only C++ SDK in `sdk/cpp` with documented permissions and worked examples (Testimonial, balance reader, poll vote, Native Routes for all seven proposal routes and private-account consent). Mock-tested through the real client and transport; not yet used by a third-party app. Not published as a separate package. |
-| dApp connection and approval interface | Present | Connection review in **Connected apps**. An app requests identity alone, or with any of balance reads, native transfer proposals and public program proposals. The user approves all requested scopes for one software public account, or rejects. Every grant is bound to the app, wallet, account and verified zone; zone-less grants from older state are revoked durably on open and never authorize access; disconnect or revocation is durable. Unit, backend and QML tested; not validated with a live third-party app. |
+| dApp connection and approval interface | Present; compact review UI in signed build, manual acceptance pending | Connection review in **Connected apps**. An app requests identity alone, or with any of balance reads, native transfer proposals and public program proposals. The user approves all requested scopes for one software public account, or rejects. Every grant is bound to the app, wallet, account and verified zone; zone-less grants from older state are revoked durably on open and never authorize access; disconnect or revocation is durable. Unit, backend and QML tested; isolated Basecamp connection journeys passed Dec 24; not validated with an independent third-party app. The compact review UI in the signed build still needs manual acceptance. |
 | App transfer proposals (every supported native route) | Implemented, not live-validated | Zone-bound proposals for public → public, public → owned private, public → foreign private (receive keys), owned private → owned private, owned private → owned or admitted foreign public, and owned private → foreign private. A private source or an owned private recipient needs the app's separate **private-account approval** (`account.private.access`, approved in Connected apps for one private account, only after a public connection). The user adopts the exact proposal into a wallet Send (**Review in Send**); the wallet's own inventory decides the route; the route's fee review and consent apply; equivalent unresolved transfers block adoption; app authority (including the recipient's private approval) is rechecked before submission; single execution, unknown outcomes never resent. Apps never sign or submit. Mock evidence (unit, SDK, backend, QML); no live app transaction. |
 | App access to private accounts | Implemented, not live-validated | Separate request (`account.private.access` + identity, optionally balance and/or transfer proposals; never program proposals), approved for one private account with an explicit disclosure; a private grant without it authorizes nothing (earlier private grants must be approved again); balances only from synchronized private state; disconnect or a new public connection revokes it. |
-| App program-call proposals | Review only | App-neutral: app-encoded instruction, raw bytes shown, registry freshness and author claims displayed separately; decoded fields only from the program's registered, hash-checked IDL; no app-specific embedded decoder. Generic IDL decoding is available for fresh hash-matched entries; malformed, mismatched, stale or missing IDLs show raw bytes only. Publisher verification is separately unavailable at runtime. Execution unavailable on official Core 0.8.1 (actor authorization not preserved). |
-| Fungible tokens | Read only | Public holdings from verified public state; private holdings only from synchronized private state (`docs/TOKENS.md`). The token Send review shows a human-readable effect preview (asset, raw amount, recipient, program and whether it is verified) and says writes are unavailable. Token writes stay disabled pending a compatible official Core. |
-| Generic program execution | Disabled by capability gate | `kGenericProgramExecutionCapability = false`; the gate refuses on official Core 0.8.1 capabilities (no actor authorization, no unsigned quote) and is tested to stay closed. Actor authorization is never weakened. |
-| Private-payment inbox (receive another wallet's private payment) | Implemented; live acceptance pending | Field-owned official pinned LEZ FFI lists native pending credits, exports validated public receive-key pairs, reviews a public-funded claim, records one durable attempt per zone and message position, and checks positive sequencer evidence and synchronization before reporting applied. No arbitrary program messages, private fee payer, silent claims, secret exports or app receipt API. Upstream Core #101 remains separate. See [Private Receive](PRIVATE_RECEIVE.md). |
+| App program-call proposals | Reviewed execution via Field adapter; ordinary-package manual acceptance pending | App-neutral: app-encoded instruction, raw bytes shown, registry freshness and author claims displayed separately; decoded fields only from the program's registered, hash-checked IDL; no app-specific embedded decoder. Generic IDL decoding is available for fresh hash-matched entries; malformed, mismatched, stale or missing IDLs show raw bytes only. Publisher verification is separately unavailable at runtime. Execution through the standalone official Core 0.8.1 generic interface remains unavailable (actor authorization not preserved); Field's adapter path (one owned public signer, immutable registered program, fresh entry, matching IDL, unsigned simulation, explicit fee maximum, one journaled submission) passed live Testimonial publication in guarded acceptance. Final manual acceptance in ordinary user packages is pending. Mutable/unregistered programs and unsupported actor shapes cannot execute. |
+| Fungible tokens | Read only; sends unfinished and disabled | Public holdings from verified public state; private holdings only from synchronized private state (`docs/TOKENS.md`). The token Send review shows a human-readable effect preview (asset, raw amount, recipient, program and whether it is verified) and says writes are unavailable. Token sends from public and private accounts are unfinished work and stay disabled; they are not release-accepted and must not be described as supported. |
+| Generic program execution | Adapter path only; stock-Core path closed | The stock official Core 0.8.1 generic route stays closed (no actor authorization, signing quote path) and actor authorization is never weakened. Reviewed generic public calls execute only through the Field-owned adapter over the unchanged official LEZ 0.4.1 ABI, under the constraints in the row above. Token writes are not generic calls and stay disabled (see Fungible tokens). |
+| Private-payment inbox (receive another wallet's private payment) | Live-accepted in ordinary packages (2026-12-25), with recorded constraint | Field-owned official pinned LEZ FFI lists native pending credits, exports validated public receive-key pairs, reviews a public-funded claim, records one durable attempt per zone and message position, and checks positive sequencer evidence and synchronization before reporting applied. No arbitrary program messages, private fee payer, silent claims, secret exports or app receipt API. Upstream Core #101 remains separate. Both foreign-private routes applied on the official testnet in ordinary packages and were claimed independently; live duplicate submission was not attempted and the receipt-identity/reorg constraint in [Private Receive](PRIVATE_RECEIVE.md) still applies. |
 | Send design | Implemented | One Send: Public/Private and My account/Another wallet chosen independently; the route (Public send, Shield, Private payment, Deshield, …) is named in the title, review and confirm button and never changes silently; owned recipients come from a filtered picker; Requests opens saved and app requests; durable cancellation. Backend and QML tested; no live screenshots. |
 | Wallet CLI | Present | `field-wallet-cli` (`docs/CLI.md`): inspection and approval-gated sends on every supported native route (unsigned native fee review; public-funded user cap and private-funded read-only reserve with `--accept-max-charge` / `--accept-reserve`; foreign private by `--to-keys`). No receive, token or program transactions. |
 | Basecamp runtime integration and catalog installation | Final acceptance pending | Previous macOS LGX set built and verified; final package build, GUI/SDK acceptance and fresh catalog installation still pending. |
@@ -168,9 +218,13 @@ boundary still applies.
 1. The supported seven software native routes are enabled with explicit
    approval, unsigned review and route capability gates; no blocked feature
    is opened merely by publishing.
-2. Final ordinary packages, Basecamp GUI and SDK review, restore and privacy
-   controls checked in a safe profile.
+2. Final ordinary packages, Basecamp GUI (including manual acceptance of the
+   signed compact review UI) and SDK review, restore and privacy controls
+   checked in a safe profile. Guarded/monitored acceptance runs are
+   historical evidence only and do not substitute for this step.
 3. Zone pin re-verified against the live chain; public-testnet execution not
    inferred from DEV MODE evidence.
 4. Review precise catalog artifacts, notices, signing identity and publisher
-   attestations; publish only via the documented catalog workflow.
+   attestations; publish only via the documented catalog workflow. Catalog
+   publication, licensing clearance and LP-0021 adoption evidence remain
+   open gates until each is separately evidenced.

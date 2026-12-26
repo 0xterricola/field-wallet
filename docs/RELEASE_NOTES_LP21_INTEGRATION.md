@@ -1,7 +1,7 @@
 # Release notes: LP-0021 integration (unreleased)
 
-Field Wallet 0.2.0 is prepared, not yet published. Built on official
-`lez_core` 0.8.1 (`6f12c25`) and LEZ 3478211. The signed integration branch
+Field Wallet 0.2.0 is prepared, not yet published. Built on Field's adapter over unchanged official LEZ 3478211 (pinned by
+official `lez_core` 0.8.1 `6f12c25`); no catalog `lez_core` dependency. The signed integration branch
 still requires final package/GUI acceptance and the catalog release process.
 
 ## New
@@ -24,10 +24,15 @@ still requires final package/GUI acceptance and the catalog release process.
   `--accept-max-charge`, `--accept-reserve`).
 - **Tokens:** transfer effect preview (asset, amount, recipient, program and
   whether it is verified); writes stay off.
-- **Readiness for upstream:** private-payment inbox and receipt state
-  machine for the exact LEZ module PR #101 contract (unavailable on 0.8.1);
-  generic program execution behind a capability gate that stays closed on
-  0.8.1.
+- **Private Receive:** wallet-only Inbox claim through Field's adapter;
+  ordinary packages passed official-testnet acceptance 2026-12-25 for both
+  foreign-private routes (receipt-identity constraint recorded in
+  PRIVATE_RECEIVE.md). PR #101 remains a separate upstream wrapper.
+- **Program calls:** reviewed generic public calls execute through Field's
+  adapter over unchanged official LEZ 0.4.1; the standalone Core 0.8.1
+  generic interface stays closed. Live Testimonial publication passed in
+  guarded acceptance; ordinary-package manual acceptance, including the
+  signed compact review UI, is pending.
 - **CI:** an automatic Linux job runs every native route through Field on a
   disposable standalone sequencer.
 
@@ -40,8 +45,9 @@ still requires final package/GUI acceptance and the catalog release process.
   explorer link for the verified official testnet zone only.
 - **Restore:** new restores scan in 10-block batches against the 10 MiB response limit.
   The pinned LEZ CLI read-only testnet restore succeeded with 10 blocks; Field GUI acceptance remains pending.
-- **Docs:** sending to another wallet's private account works on stock 0.8.1; only receiving and
-  receive-key export wait for #101.
+- **Docs:** sending to and receiving from another wallet's private account
+  work through Field's adapter; only the standalone Core wrapper (#101)
+  lacks the pending-receive call.
 
 ## Unchanged limits
 
@@ -49,9 +55,13 @@ still requires final package/GUI acceptance and the catalog release process.
   use the network quote plus a configurable buffer (10% default); private
   fees remain reserves, not enforceable maximums. Generic program quotes
   remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Receiving private payments, token and Testimonial writes, first credit to
-  an unadmitted external account, execution receipts and resumable restore
-  need upstream Core changes (`docs/OFFICIAL_CORE_BLOCKERS.md`).
+- Token sends are unfinished and disabled. First credit to an unadmitted
+  external account through Field and resumable restore need upstream changes
+  (`docs/OFFICIAL_CORE_BLOCKERS.md`). Verified execution receipts and actual
+  receipt gas are adapter-supported when available, with Gas used, Estimated
+  gas and Gas limit displayed separately in the signed UI; final manual
+  Testimonial/gas/UI acceptance is pending. Catalog
+  publication, licensing clearance and adoption evidence remain open.
 
 ## Correction
 
@@ -69,4 +79,4 @@ The final ordinary Basecamp packages and GUI flow still require acceptance.
 
 ## Post-integration cleanup
 
-Field does not include a Testimonial composer, program identifier, decoder or ELF. Program reviews are generic, read-only and show exact instructions and registry claims; decoded fields come only from a program's registered IDL, hash-checked against its fresh LEZ Program Registry entry. Preview journal v7 is unsupported and must be preserved without rewrite when refused. Testimonial stays a separate app, bound to the Testimonial V2 program deployed and registered on the LEZ testnet (`6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, [receipt](../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)).
+Field does not include a Testimonial composer, program identifier, decoder or ELF. Program reviews are generic and show exact instructions and registry claims; approved supported calls execute through the adapter path above; decoded fields come only from a program's registered IDL, hash-checked against its fresh LEZ Program Registry entry. Preview journal v7 is unsupported and must be preserved without rewrite when refused. Testimonial stays a separate app, bound to the Testimonial V2 program deployed and registered on the LEZ testnet (`6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23`, [receipt](../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)).

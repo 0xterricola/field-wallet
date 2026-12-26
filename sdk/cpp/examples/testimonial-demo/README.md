@@ -12,15 +12,19 @@ the LEZ Program Registry:
 | Program | `6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23` (hex `57543e36…d0ec`) |
 | Zone | `52a0e231…1bcb` (LEZ testnet) |
 | Image | `31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5` |
-| Registry | `6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP`, deployer entry `field_testimonial` 2.0.0, revision 1 |
+| Registry | `6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP`, deployer entry `field_testimonial` 2.0.0, revision 2 |
 | IDL | SPEL v2, 808 bytes, sha256 `5900a0d8…71eb`, CID `zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu` |
 | Source | `programs/testimonial-v2` at `55c1042514e3f89b76aebdd8a760368fd24259d3` |
 
 See [the deployment receipt](../../../../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)
 for the deploy transaction, the registry readback and what is still unverified.
 
-**Publishing is not available on official LEZ Core 0.8.1**: its generic transaction adapter does
-not preserve the signer's actor authorization. Field keeps every Testimonial request review-only.
+**Publishing does not use the standalone official LEZ Core 0.8.1 generic interface**: that
+interface does not preserve the signer's actor authorization (`c4a403de` is not in 0.8.1).
+Field reviews the exact call and, after explicit user approval, executes it through its
+adapter over the unchanged official LEZ 0.4.1 ABI. Live publication through this path passed
+in guarded acceptance; final manual acceptance of the ordinary user packages, including the
+signed compact review UI, is pending.
 
 ## Flow
 
@@ -39,14 +43,22 @@ not preserve the signer's actor authorization. Field keeps every Testimonial req
    not (for example `registry_not_fresh`); a refusal never touches the proposal, and the next
    `refresh_status()` tries again.
 6. In Field, **Requests** shows the app, the account, the exact bytes, the fields decoded with the
-   registered IDL (submission ID, timestamp, text, username), and the registry check. It is review
-   only; the user can reject it.
-7. `refresh_status()` reads the request's state; it never resends. After an app restart, reconnect
+   registered IDL (submission ID, timestamp, text, username), the registry check (revision 2,
+   fresh entry, IDL hash match — separately labelled from any source-rebuild or publisher
+   claim), and the fee estimate with the enforceable maximum and maximum total debit beside
+   approval, with Estimated gas and Gas limit shown separately from any later Gas used.
+   The user approves or rejects; approval submits once through Field's adapter path.
+   A verified execution receipt, when available, provides actual receipt gas (Gas used);
+   final manual Testimonial/gas/UI acceptance is pending.
+7. `refresh_status()` reads the request's state; it never resends. Published is reported only
+   after Field verifies the exact on-chain record for this request; inclusion alone is not
+   proof of publication, and an unknown outcome must not be reproposed. After an app restart, reconnect
    to recover the pending request (`provider_get_my_pending_program_call`); the IDL is attached
    again. A temporary `operation_in_progress` refusal keeps the same request. An unclear proposal
    reply is an unknown outcome: the app never proposes it again.
 
-The app never signs, never sees or sets a fee, and never resends.
+The app never signs and never resends. It does not set the fee: Field's review shows the
+fee terms and the user approves the maximum.
 
 ## Wire format
 
