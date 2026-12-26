@@ -4155,6 +4155,30 @@ private slots:
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
     }
 
+    void walletHistoryDisplaysOnlyValidatedCompletedPrivateReceipts() {
+        auto& st=account_test::state;
+        const QJsonObject receipt{{"position","9007199254740993"},{"receivingAccount",privateId},
+            {"payerId",publicId},{"amountBaseUnits","1000000"},{"status","included"},
+            {"txHash",QString(64,'b')},{"actualFee","5867259"},{"reportedRefund","0"}};
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
+            {"privateReceiptActivity",QJsonArray{receipt}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        const auto shown=QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+        QCOMPARE(shown.size(),1);
+        QCOMPARE(shown[0].toObject().value("kind").toString(),QString("private_receipt"));
+        QCOMPARE(shown[0].toObject().value("outcome").toString(),QString("applied"));
+        QCOMPARE(shown[0].toObject().value("feePayerId").toString(),publicId);
+        QVERIFY(!shown[0].toObject().value("pollable").toBool());
+        auto invalid=receipt;
+        invalid["status"]="submitted";
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
+            {"privateReceiptActivity",QJsonArray{invalid}}});
+        backend.refreshWalletTransactions();
+        QVERIFY(backend.walletTransactionsError().contains("Private receipt"));
+        QCOMPARE(backend.walletTransactionsJson(),QString("[]"));
+    }
+
     void walletHistoryValidatesFeeCheckPhaseAndPayer() {
         auto e = history_test::historyEntry("indeterminate", "", false);
         e["initialFeeCheckUnverified"] = true;

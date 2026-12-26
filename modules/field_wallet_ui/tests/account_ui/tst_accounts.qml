@@ -1703,6 +1703,56 @@ Item {
         }
 
 
+        function test_privateInboxRefreshesWhenAccountBecomesAvailableAndAlignsActions() {
+            var savedRoutes = fakeBackend.releaseRoutesJson
+            var routes = JSON.parse(savedRoutes)
+            routes.foreignPrivateTransfer = true
+            fakeBackend.releaseRoutesJson = JSON.stringify(routes)
+            fakeBackend.accountId = zerosId
+            fakeBackend.accountKind = "private"
+            fakeBackend.accountsJson = JSON.stringify([{accountId:zerosId,accountKind:"private"}])
+            fakeBackend.accountBusy = true
+            fakeBackend.backgroundSyncInFlight = true
+            wait(50)
+            fakeBackend.inboxReads = []
+            fakeBackend.backgroundSyncInFlight = false // account still reloading
+            wait(50)
+            compare(fakeBackend.inboxReads.length, 0)
+            fakeBackend.accountBusy = false
+            tryVerify(function() { return fakeBackend.inboxReads.indexOf(zerosId) >= 0 })
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"pending",amountBaseUnits:"1000000"},
+                {receivingAccount:zerosId,position:"11",status:"pending",amountBaseUnits:"800000"}]})
+            tryVerify(function() { return view.privateInboxPending })
+            var inbox = findChild(view,"privateInboxButton")
+            mouseClick(inbox)
+            var popup = findChild(view,"privateInboxDialog")
+            tryCompare(popup,"opened",true)
+            var entries = findChild(view,"privateInboxEntries")
+            tryCompare(entries,"count",2)
+            var a = findChild(entries.itemAt(0),"privateInboxEntryButton")
+            var b = findChild(entries.itemAt(1),"privateInboxEntryButton")
+            tryVerify(function() { return a.width > 0 && b.width > 0 && a.parent.width > 0 })
+            compare(a.width,b.width)
+            compare(a.mapToItem(popup.contentItem,a.width,0).x,b.mapToItem(popup.contentItem,b.width,0).x)
+            compare(a.x+a.width,a.parent.width)
+            compare(b.x+b.width,b.parent.width)
+            // Applied claims disappear from pending Inbox without deleting
+            // their verified receipt history; remaining payment stays visible.
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"included",amountBaseUnits:"1000000"},
+                {receivingAccount:zerosId,position:"11",status:"pending",amountBaseUnits:"800000"}]})
+            tryCompare(entries,"count",1)
+            verify(view.privateInboxPending)
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"included",amountBaseUnits:"1000000"},
+                {receivingAccount:zerosId,position:"11",status:"included",amountBaseUnits:"800000"}]})
+            tryCompare(entries,"count",0)
+            verify(!view.privateInboxPending)
+            popup.close()
+            fakeBackend.releaseRoutesJson = savedRoutes
+        }
+
         function test_privateInboxScopedReviewClaimAndCheck() {
             var savedRoutes = fakeBackend.releaseRoutesJson
             var routes = JSON.parse(savedRoutes)
@@ -1725,7 +1775,12 @@ Item {
             var popup = findChild(view,"privateInboxDialog")
             tryCompare(popup,"opened",true)
             popup.chooseEntry("9007199254740993")
-            popup.payerId = sevensId
+            compare(popup.payerId, sevensId) // sole public account selected explicitly
+            var payers = findChild(view,"privateReceiptPayers")
+            tryCompare(payers,"count",1)
+            var payer = payers.itemAt(0)
+            tryVerify(function() { return payer.visible && payer.selectedPayer })
+            verify(payer.text.indexOf("✓") === 0)
             var checkFee = findChild(view,"privateReceiptCheckFeeButton")
             tryVerify(function() { return checkFee.visible && checkFee.enabled })
             mouseClick(checkFee)

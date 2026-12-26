@@ -1552,6 +1552,8 @@ Rectangle {
     onForegroundActiveChanged: {
         if (backend && backend.setForegroundActive)
             backend.setForegroundActive(foregroundActive)
+        if (!foregroundActive)
+            Qt.callLater(refreshPrivateInbox)
     }
 
     function refreshWallet() {
@@ -1647,6 +1649,8 @@ Rectangle {
             return "ambiguous"
         if (id === from || (valid.test(payer) && id === payer))
             return "involved"
+        if (entry.kind === "private_receipt")
+            return valid.test(to) && valid.test(payer) ? "unrelated" : "ambiguous"
         var unknownPayer = entry.feePayerScopeUnknown === true || (payer && !valid.test(payer))
         var ownedOrPublic = ["public_native_transfer", "private_to_public_native_transfer",
             "public_to_owned_private_native_transfer", "private_to_owned_private_native_transfer",
@@ -1836,6 +1840,15 @@ Rectangle {
         return String(entry.feePayerId || "").toLowerCase()===selected ? "Fee payer · " : ""
     }
     function activityDetail(entry) {
+        if (entry.kind === "private_receipt") {
+            var receipt = (entry.outcome === "applied" ? "Received " : "Claim reverted · ")
+                + root.formatBaseUnits(entry.amountBaseUnits) + " · "
+                + root.activityAccountLabel(entry.destinationAccountId)
+                + " · Fee payer " + root.activityAccountLabel(entry.feePayerId)
+                + " · Fee " + root.formatBaseUnits(entry.actualFee)
+            if (entry.txHash.length) receipt += " · tx " + entry.txHash.substring(0,10) + "…"
+            return receipt
+        }
         var detail = "#" + entry.requestId + " · "
         if (entry.kind === "public_program_proposal")
             detail += "Program proposal"
@@ -2197,8 +2210,17 @@ Rectangle {
         && Array.isArray(privateInboxSnapshot.messages) ? privateInboxSnapshot.messages.filter(function(entry) {
             return entry.receivingAccount === root.liveAccountId.toLowerCase() && typeof entry.position === "string"
         }) : []
+    // Retain completed entries for an already-open result's details, but
+    // never clutter the actionable Inbox once the claim is verified.
+    readonly property var privateInboxActionable: privateInboxMessages.filter(function(entry) {
+        return entry.status === "pending" || entry.status === "submitted" || entry.status === "indeterminate"
+    })
     readonly property bool privateInboxAvailable: pendingListsAvailable && foreignPrivateTransferReleased
         && liveAccountKind === "private" && !backgroundSyncBusy
+    // AccountBusy clears after the final private sync/balance refresh.
+    // The earlier background-sync signal can fire before that; recheck on
+    // the actual availability edge so the pending dot never needs a click.
+    onPrivateInboxAvailableChanged: if (privateInboxAvailable) Qt.callLater(refreshPrivateInbox)
     readonly property bool privateInboxPending: !privacyMode && foreignPrivateTransferReleased && liveAccountKind === "private"
         && privateInboxMessages.some(function(entry) {
         return entry.status === "pending" || entry.status === "submitted" || entry.status === "indeterminate"
@@ -4289,7 +4311,8 @@ Rectangle {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified)
+                                    text: (modelData.kind === "private_receipt" && modelData.outcome === "applied"
+                                        ? "Received · private claim" : root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified))
                                         + (modelData.outcome === "pending" && modelData.feeReviewed
                                             ? " · fee reviewed" : "")
                                         + (modelData.feeDiscrepancy
@@ -11195,7 +11218,7 @@ Rectangle {
             if (busy || !matching) return
             root.backend.clearPrivateReceiptReview()
             selectedPosition = position
-            payerId = ""
+            payerId = publicPayers.length === 1 ? publicPayers[0].accountId.toLowerCase() : ""
             bufferPercent = "10"
         }
         function backToList() {
@@ -11232,7 +11255,7 @@ Rectangle {
                 text: root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
                     : root.privateInboxSnapshot && (root.privateInboxSnapshot.ok === false || root.privateInboxSnapshot.listingAvailable === false) ? "Inbox could not be checked. Existing receipt records remain available."
                     : !root.privateInboxSnapshot ? "Check for private payments."
-                    : root.privateInboxMessages.length ? "Private payments" : "No pending private payments."
+                    : root.privateInboxActionable.length ? "Private payments" : "No pending private payments."
                 color: root.primary
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
@@ -11249,7 +11272,7 @@ Rectangle {
             ScrollView {
                 id: privateInboxList
                 objectName: "privateInboxList"
-                visible: !privateInboxDialog.selectedPosition.length && root.privateInboxMessages.length > 0
+                visible: !privateInboxDialog.selectedPosition.length && root.privateInboxActionable.length > 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(inboxRows.implicitHeight, 288)
                 clip: true
@@ -11259,7 +11282,8 @@ Rectangle {
                     width: privateInboxList.availableWidth
                     spacing: 8
                     Repeater {
-                        model: root.privateInboxMessages
+                        objectName: "privateInboxEntries"
+                        model: root.privateInboxActionable
                         delegate: Rectangle {
                             required property var modelData
                             Layout.fillWidth: true
@@ -11267,19 +11291,29 @@ Rectangle {
                             color: fieldTheme.inset
                             border.color: root.line
                             radius: 10
-                            RowLayout {
+                            Item {
                                 id: row
                                 anchors.fill: parent
                                 anchors.margins: 9
-                                ColumnLayout {
-                                    Layout.fillWidth: true
+                                implicitHeight: Math.max(labels.implicitHeight, entryAction.implicitHeight)
+                                Column {
+                                    id: labels
+                                    anchors.left: parent.left
+                                    anchors.right: entryAction.left
+                                    anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 4
                                     Text {
+                                        width: parent.width
+                                        elide: Text.ElideRight
                                         text: root.formatBaseUnits(modelData.amountBaseUnits)
                                         color: root.primary
                                         font.weight: Font.DemiBold
                                         font.pixelSize: 14
                                     }
                                     Text {
+                                        width: parent.width
+                                        elide: Text.ElideRight
                                         text: modelData.status === "included" ? "Applied"
                                             : modelData.status === "submitted" ? "Submitted"
                                             : modelData.status === "indeterminate" ? "Outcome unknown" : modelData.status === "reverted" ? "Reverted" : "Awaiting claim"
@@ -11288,7 +11322,11 @@ Rectangle {
                                     }
                                 }
                                 DialogActionButton {
+                                    id: entryAction
                                     objectName: "privateInboxEntryButton"
+                                    width: 90
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.status === "pending" ? "Review" : "Details"
                                     enabled: privateInboxDialog.matching && !privateInboxDialog.busy
                                         && !(root.backend && root.backend.privateInboxBusy)
@@ -11333,19 +11371,30 @@ Rectangle {
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
-                    text: "Choose a public account to pay the network fee. This makes the fee payer visible on the claim transaction; the payment is received privately."
+                    text: privateInboxDialog.publicPayers.length === 1
+                        ? "Fee payer · selected account" : "Fee payer · select a public account"
+                    color: root.primary
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "This account pays the network fee and is publicly visible. The payment is received privately."
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
                 Repeater {
+                    objectName: "privateReceiptPayers"
                     model: privateInboxDialog.publicPayers
                     delegate: DialogActionButton {
                         required property var modelData
                         objectName: "privateReceiptPayerButton"
                         Layout.fillWidth: true
-                        text: root.transactionAccountLabel(modelData.accountId, "public")
-                        visualRole: privateInboxDialog.payerId === modelData.accountId.toLowerCase() ? "primary" : "secondary"
+                        readonly property bool selectedPayer: privateInboxDialog.payerId === modelData.accountId.toLowerCase()
+                        text: (selectedPayer ? "✓  " : "○  ") + root.transactionAccountLabel(modelData.accountId, "public")
+                        visualRole: selectedPayer ? "primary" : "secondary"
                         onClicked: {
                             root.backend.clearPrivateReceiptReview()
                             privateInboxDialog.payerId = modelData.accountId.toLowerCase()
@@ -11476,7 +11525,7 @@ Rectangle {
                 text: {
                     var state = privateInboxDialog.outcome ? privateInboxDialog.outcome.state
                         : privateInboxDialog.selected ? privateInboxDialog.selected.status : ""
-                    if (state === "included") return "Applied · balance updates after sync."
+                    if (state === "included") return "Received · claim verified and balance synced."
                     if (state === "submitted") return "Submitted · waiting for inclusion."
                     if (state === "reverted") return "Reverted · payment not credited."
                     if (state === "pending_review_required" || state === "not_sent") return "Not sent. Return to Inbox and review again."

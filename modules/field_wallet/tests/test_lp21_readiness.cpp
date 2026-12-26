@@ -95,12 +95,28 @@ LOGOS_TEST(private_inbox_uses_canonical_pinned_runtime_endpoint)
     // The actual verifier still accepts only canonical receipt evidence.
     LOGOS_ASSERT_FALSE(receiptEndpointPinned(zone,canonical+"/"));
     const auto context=kModuleSource.find("bool FieldWalletModule::privateReceiptRuntimeReady()");
-    const auto check=kModuleSource.find("std::string FieldWalletModule::wallet_check_private_receipt(");
+    const auto check=kModuleSource.find("std::string FieldWalletModule::reconcilePrivateReceiptRecord(");
     LOGOS_ASSERT_TRUE(context!=std::string::npos&&check!=std::string::npos);
     LOGOS_ASSERT_TRUE(kModuleSource.substr(context,1900).find("field::activityRuntimePin(providerGrantZone(),endpoint).has_value()")!=std::string::npos);
     const auto body=kModuleSource.substr(check,kModuleSource.find("\n}\n",check)-check);
     LOGOS_ASSERT_TRUE(body.find("field::activityRuntimePin(zone,endpoint)")!=std::string::npos);
     LOGOS_ASSERT_TRUE(body.find("{\"endpoint\",std::string(pin->sequencer)}")!=std::string::npos);
+}
+
+LOGOS_TEST(private_inbox_reconciliation_requires_saved_cursor_and_exact_receipt)
+{
+    const auto listing=kModuleSource.find("std::string FieldWalletModule::wallet_list_private_inbox(");
+    const auto helper=kModuleSource.find("std::string FieldWalletModule::reconcilePrivateReceiptRecord(");
+    LOGOS_ASSERT_TRUE(listing!=std::string::npos&&helper!=std::string::npos);
+    const auto list=kModuleSource.substr(listing,kModuleSource.find("\n}\n",listing)-listing);
+    const auto body=kModuleSource.substr(helper,kModuleSource.find("\n}\n",helper)-helper);
+    LOGOS_ASSERT_TRUE(list.find("listing.ok()")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(list.find("reconcilePrivateReceiptRecord(*journal,item,scope,zone,account_id,*pos,false,true)")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("validSequencerReceipt(*receipt,hash,zone)")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("freshness.last_synced_block)<block")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("static_cast<uint64_t>(cursor)<block")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("writePrivateReceiptJournal(scope,journal)")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("receiveNativeCredit(")==std::string::npos);
 }
 
 LOGOS_TEST(private_receipt_accepts_exact_native_credit_only)

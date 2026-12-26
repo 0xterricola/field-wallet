@@ -3297,6 +3297,19 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
     const auto listing=walletRuntime().lez_core.pendingNativeCredits();
     if(scope!=activeWalletScope()||zone!=providerGrantZone())return privateReceiptRefusal("wallet_changed");
     nlohmann::json messages=nlohmann::json::array();
+    // Reconcile at most one outstanding claim when the selected account's
+    // already-saved sync no longer lists its position. This is read-only chain
+    // evidence plus a durable journal update; never initiate another claim.
+    if(listing.ok()) for(auto& item:*journal) {
+        if(item["zone"]!=zone||item["receivingAccount"]!=account_id||
+           (item["status"]!="submitted"&&item["status"]!="indeterminate")||
+           item["txHash"].get<std::string>().empty())continue;
+        const auto pos=field::detail::canonicalPosition(item["position"]);
+        if(!pos||std::any_of(listing.value.begin(),listing.value.end(),
+                [&](const auto& c){return c.position==*pos;}))continue;
+        (void)reconcilePrivateReceiptRecord(*journal,item,scope,zone,account_id,*pos,false,true);
+        break;
+    }
     // Durable attempts remain visible even when a position is no longer listed.
     for(const auto& item:*journal){
         if(item["zone"]!=zone||item["receivingAccount"]!=account_id)continue;
@@ -3491,8 +3504,16 @@ std::string FieldWalletModule::wallet_check_private_receipt(const std::string& a
             {"txHash",(*record)["txHash"]},{"actualFee",(*record)["actualFee"]},
             {"reportedRefund",(*record)["reportedRefund"]}}.dump();
     };
-    const auto hash=(*record)["txHash"].get<std::string>();
-    if(hash.empty()||(*record)["status"]=="included"||(*record)["status"]=="reverted")return result();
+    const auto code=reconcilePrivateReceiptRecord(*journal,*record,scope,zone,account_id,*position,true,false);
+    return result(code);
+}
+
+std::string FieldWalletModule::reconcilePrivateReceiptRecord(field::ReceiptJournal& journal,
+    nlohmann::json& record,const std::string& scope,const std::string& zone,
+    const std::string& account_id,uint64_t position,bool allow_sync,bool position_absent)
+{
+    const auto hash=record["txHash"].get<std::string>();
+    if(hash.empty()||record["status"]=="included"||record["status"]=="reverted")return {};
 #if defined(FIELD_GENERIC_PACKAGED_QUOTE)
     logos::CallError error;
     const auto endpoint=walletRuntime().lez_core.get_sequencer_addr(&error);
@@ -3502,51 +3523,65 @@ std::string FieldWalletModule::wallet_check_private_receipt(const std::string& a
     // canonical endpoint to the helper; the receipt validator stays strict.
     const auto pin=field::activityRuntimePin(zone,endpoint);
     if(!error.ok()||!helper||!pin)
-        return result("receipt_evidence_unavailable");
+        return std::string("receipt_evidence_unavailable");
     const auto receipt=field::generic_approval::runTrustedQuoteHelper(*helper,"",
         {{"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},{"zone",zone},{"hash",hash}},
         field::kReceiptFormat);
     if(!receipt||!field::validSequencerReceipt(*receipt,hash,zone))
-        return result("receipt_evidence_unavailable");
+        return std::string("receipt_evidence_unavailable");
     if(scope!=activeWalletScope()||zone!=providerGrantZone()||
-        !privateReceiptContext(account_id))return result("wallet_changed");
+        !privateReceiptContext(account_id))return std::string("wallet_changed");
     const auto charged=field::detail::parseU128Decimal((*receipt)["charged"].get<std::string>());
     const auto refund=field::detail::parseU128Decimal((*receipt)["refund"].get<std::string>());
-    const auto cap=field::detail::parseU128Decimal((*record)["maxFee"].get<std::string>());
+    const auto cap=field::detail::parseU128Decimal(record["maxFee"].get<std::string>());
     if(!charged||!refund||!cap||*charged>*cap||*refund>*cap-*charged)
-        return result("receipt_fee_unverified");
+        return std::string("receipt_fee_unverified");
     if((*receipt)["success"]==false){
-        (*record)["status"]="reverted";(*record)["code"]="receipt_reverted";
+        record["status"]="reverted";record["code"]="receipt_reverted";
     }else{
         // Positive sequencer receipt alone does not establish a synced
         // spendable private balance. Sync the wallet, durably save the cursor,
         // and ensure the selected position is no longer outstanding.
-        SyncProgress progress;
-        if(!syncWalletToChainTipInBatches(walletRuntime(),120000,&progress))
-            return result("receipt_included_sync_required");
-        logos::CallError save_error;
-        if(walletRuntime().lez_core.save(&save_error)!=kWalletFfiSuccess||!save_error.ok()||
-           !syncSavedWalletStorage(walletRuntime(),scope)||
-           progress.reached<0||static_cast<uint64_t>(progress.reached)<std::stoull((*receipt)["block"].get<std::string>()))
-            return result("receipt_included_sync_required");
-        auto listing=walletRuntime().lez_core.pendingNativeCredits();
-        if(!listing.ok()||std::any_of(listing.value.begin(),listing.value.end(),
-            [&](const auto& c){return c.position==*position;}))return result("receipt_credit_unverified");
-        sync_freshness_.recordSuccess(scope,zone,
-            static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
-        (*record)["status"]="included";(*record)["code"]="";
+        if(!allow_sync) {
+            // The UI has already completed a durable scan. Absence without
+            // the exact applied hash receipt and saved cursor is not proof.
+            const auto freshness=sync_freshness_.read(scope,zone);
+            logos::CallError cursor_error;
+            const auto cursor=walletRuntime().lez_core.get_last_synced_block(&cursor_error);
+            const auto block=std::stoull((*receipt)["block"].get<std::string>());
+            if(!position_absent||!cursor_error.ok()||cursor<0||
+               freshness.last_synced_ms<=0||freshness.last_synced_block<0||
+               static_cast<uint64_t>(freshness.last_synced_block)<block||
+               static_cast<uint64_t>(cursor)<block)
+                return "receipt_included_sync_required";
+        } else {
+            SyncProgress progress;
+            if(!syncWalletToChainTipInBatches(walletRuntime(),120000,&progress))
+                return std::string("receipt_included_sync_required");
+            logos::CallError save_error;
+            if(walletRuntime().lez_core.save(&save_error)!=kWalletFfiSuccess||!save_error.ok()||
+               !syncSavedWalletStorage(walletRuntime(),scope)||
+               progress.reached<0||static_cast<uint64_t>(progress.reached)<std::stoull((*receipt)["block"].get<std::string>()))
+                return std::string("receipt_included_sync_required");
+            auto listing=walletRuntime().lez_core.pendingNativeCredits();
+            if(!listing.ok()||std::any_of(listing.value.begin(),listing.value.end(),
+                [&](const auto& c){return c.position==position;}))return std::string("receipt_credit_unverified");
+            sync_freshness_.recordSuccess(scope,zone,
+                static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+        }
+        record["status"]="included";record["code"]="";
     }
-    (*record)["actualFee"]=(*receipt)["charged"];
-    (*record)["reportedRefund"]=(*receipt)["refund"];
-    if(!field::writePrivateReceiptJournal(scope,*journal)){
-        (*record)["actualFee"]="";(*record)["reportedRefund"]="";
-        (*record)["status"]="indeterminate";
-        return result("receipt_journal_unverified");
+    record["actualFee"]=(*receipt)["charged"];
+    record["reportedRefund"]=(*receipt)["refund"];
+    if(!field::writePrivateReceiptJournal(scope,journal)){
+        record["actualFee"]="";record["reportedRefund"]="";
+        record["status"]="indeterminate";
+        return std::string("receipt_journal_unverified");
     }
-    return result();
+    return {};
 #else
-    return result("receipt_evidence_unavailable");
+    return std::string("receipt_evidence_unavailable");
 #endif
 }
 
@@ -7719,6 +7754,18 @@ std::string FieldWalletModule::wallet_list_transactions()
 
     out["ok"] = true;
     out["requests"] = std::move(requests);
+    // The separate private receipt journal is wallet/zone scoped and never
+    // exposes a recipient's private receipt data through the provider API.
+    nlohmann::json claims=nlohmann::json::array();
+    const auto claim_zone=providerGrantZone();
+    const auto claim_journal=field::readPrivateReceiptJournal(wallet_scope);
+    if(claim_journal&&!claim_zone.empty())for(const auto& r:*claim_journal) {
+        if(r["zone"]!=claim_zone||(r["status"]!="included"&&r["status"]!="reverted"))continue;
+        claims.push_back({{"position",r["position"]},{"receivingAccount",r["receivingAccount"]},
+            {"payerId",r["payerId"]},{"amountBaseUnits",r["amountBaseUnits"]},{"status",r["status"]},
+            {"txHash",r["txHash"]},{"actualFee",r["actualFee"]},{"reportedRefund",r["reportedRefund"]}});
+    }
+    out["privateReceiptActivity"]=std::move(claims);
     // Possible broadcasts recorded in the quarantine sidecar whose request
     // is missing from the journal; shown so they are never silently lost.
     out["unmatchedQuarantine"] = transaction_state_.unmatchedQuarantineCount();

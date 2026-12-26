@@ -472,6 +472,10 @@ private:
     field::ExclusiveLock instance_lock_;
     std::optional<field::PrivateReceiptApproval> private_receipt_approval_;
     bool privateReceiptRuntimeReady();
+    std::string reconcilePrivateReceiptRecord(field::ReceiptJournal& journal,
+        nlohmann::json& record, const std::string& scope, const std::string& zone,
+        const std::string& account_id, uint64_t position, bool allow_sync,
+        bool position_absent);
     bool privateReceiptContext(const std::string& account_id, const std::string& payer_id = "");
     std::optional<field::NativePendingCredit> findPrivateCredit(const std::string& account_id, uint64_t position);
     std::unique_ptr<field::official_lez::RuntimeModules> official_runtime_;

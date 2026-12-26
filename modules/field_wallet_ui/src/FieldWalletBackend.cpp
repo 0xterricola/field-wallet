@@ -4516,6 +4516,44 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
     return out;
 }
 
+// Completed claim records are a separate wallet/zone-scoped journal from
+// send requests. They are never pollable as send IDs.
+std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value)
+{
+    if (value.isUndefined()) return QJsonArray{};
+    if (!value.isArray()) return std::nullopt;
+    QJsonArray out;
+    QSet<QString> positions, hashes;
+    const auto decimal=[](const QJsonValue& v) {
+        if (!v.isString()) return false;
+        const auto x=v.toString();
+        const QString max=QStringLiteral("340282366920938463463374607431768211455");
+        if(x.isEmpty()||x.size()>max.size()||(x.size()>1&&x[0]=='0')) return false;
+        for(const auto c:x) if(c<'0'||c>'9') return false;
+        return x.size()<max.size()||x<=max;
+    };
+    for (const auto& v:value.toArray()) {
+        if(!v.isObject()) return std::nullopt;
+        const auto r=v.toObject();
+        const auto position=r.value("position").toString(), hash=r.value("txHash").toString();
+        const auto recipient=r.value("receivingAccount").toString(), payer=r.value("payerId").toString();
+        const auto status=r.value("status").toString();
+        bool posOk=false; const auto pos=position.toULongLong(&posOk);
+        if(!posOk||QString::number(pos)!=position||positions.contains(position)||hashes.contains(hash)
+           ||!isHex64(hash)||!isHex64(recipient)||!isHex64(payer)||
+           (status!="included"&&status!="reverted")||
+           !decimal(r.value("amountBaseUnits"))||r.value("amountBaseUnits")=="0"||
+           !decimal(r.value("actualFee"))||!decimal(r.value("reportedRefund"))) return std::nullopt;
+        positions.insert(position); hashes.insert(hash);
+        out.append(QJsonObject{{"requestId","receipt:"+position},{"kind","private_receipt"},
+            {"outcome",status=="included"?"applied":"reverted"},{"accountId",recipient.toLower()},
+            {"destinationAccountId",recipient.toLower()},{"feePayerId",payer.toLower()},
+            {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash.toLower()},{"pollable",false},
+            {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}});
+    }
+    return out;
+}
+
 } // namespace
 
 void FieldWalletBackend::inspectWalletHistory(QString attempt)
@@ -4795,9 +4833,12 @@ void FieldWalletBackend::refreshWalletTransactions()
                     return;
                 }
 
-                setWalletTransactionsError(QString());
+                auto shown=*verified;
+                const auto receipts=verifiedPrivateReceiptActivity(result.value("privateReceiptActivity"));
+                if(receipts) for(const auto& entry:*receipts) shown.append(entry);
+                setWalletTransactionsError(receipts ? QString() : QStringLiteral("Private receipt history failed verification."));
                 setWalletTransactionsJson(QString::fromUtf8(
-                    QJsonDocument(*verified).toJson(QJsonDocument::Compact)));
+                    QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             },
             Timeout(30000));
 }
@@ -6025,8 +6066,21 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                 }
                 messages.append(shown);
             }
+            const auto prior=QJsonDocument::fromJson(privateInboxJson().toUtf8()).object();
+            const auto previous=prior.value("messages").toArray();
+            bool newTerminal=false;
+            for(const auto& value:messages) {
+                const auto current=value.toObject();
+                const auto status=current.value("status").toString();
+                if(status!="included"&&status!="reverted")continue;
+                bool already=false;
+                if(prior.value("accountId").toString()==account)for(const auto& old:previous)
+                    already|=old.toObject().value("position")==current.value("position")&&old.toObject().value("status")==current.value("status");
+                newTerminal|=!already;
+            }
             setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",true},
                 {"listingAvailable",raw.value("listingAvailable").toBool(true)},{"messages",messages}}));
+            if(newTerminal) refreshWalletTransactions();
         }, Timeout(30000));
 }
 
@@ -6121,11 +6175,18 @@ void FieldWalletBackend::receiptOperation(QString account, QString position, QSt
         }
         setPrivateReceiptOutcomeJson(compactReceiptJson({{"accountId",account},{"position",position},
             {"state",state},{"code",raw.value("code").toString().left(64)}}));
-        refreshPrivateInbox(account);
         if (state == "included") {
-            refreshAssets();
+            // Check status has already synced and verified the claim. Read
+            // the updated balance directly rather than starting a competing
+            // scan while the Inbox refresh is in flight.
+            QJsonObject balance;
+            if(parseObject(m_logos->field_wallet.wallet_get_balance(account),balance)
+               &&balance.value("ok").toBool()&&scope==storagePath()&&account==accountId().toLower())
+                setBalanceRaw(balance.value("balance").toString());
+            refreshExecutionAvailability();
             refreshWalletTransactions();
         }
+        refreshPrivateInbox(account);
     };
     if (claim)
         m_logos->field_wallet.wallet_claim_private_receiptAsyncResult(account,position,digest,done,Timeout(900000));
