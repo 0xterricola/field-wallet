@@ -719,6 +719,66 @@ Item {
             compare(fakeBackend.connectionActionCount, 0)
         }
 
+        function test_connectionProgramPermissionDescribesReviewedProposal() {
+            var panel = openConnectionTestPanel()
+            var snapshot = JSON.parse(fakeBackend.connectionSnapshotJson)
+            snapshot.requests[0].capabilities = ["public_program.propose"]
+            snapshot.apps[0].grants[0].capabilities = ["public_program.propose"]
+            fakeBackend.connectionSnapshotJson = JSON.stringify(snapshot)
+            var expected = "Propose public program calls for you to review and approve"
+            try {
+                tryVerify(function() {
+                    var label = findChild(panel, "connectionGrantPermission")
+                    return label && label.visible && label.text === expected
+                })
+                compare(panel.capabilityLabel("program.public.propose"), expected)
+                panel.reviewRequest(panel.requests[0])
+                var list = findChild(panel, "connectionRequestedPermissions")
+                tryCompare(list, "count", 1)
+                tryCompare(list.itemAt(0), "text", expected)
+                verify(!findChild(panel, "approveConnectionButton").enabled)
+                compare(fakeBackend.connectionActionCount, 0)
+            } finally {
+                panel.closePanel()
+            }
+        }
+
+        function test_connectionDisconnectDestructiveInteractiveStates() {
+            var panel = openConnectionTestPanel()
+            var normal = Qt.color("#1AF281A0")
+            var pink = Qt.color("#F281A0")
+            function checkInteractions(button) {
+                tryVerify(function() { return button.visible && button.enabled })
+                mouseMove(view, 5, 5, 50)
+                tryVerify(function() { return !button.hoverActive })
+                compare(button.visualRole, "dangerSecondary")
+                compare(button.background.color, normal)
+                compare(button.contentItem.color, pink)
+                var p = button.mapToItem(view, button.width / 2, button.height / 2)
+                mouseMove(view, p.x, p.y, 50)
+                tryVerify(function() { return button.hoverActive && button.background.color !== normal })
+                compare(button.background.color, Qt.color("#66F281A0"))
+                button.forceActiveFocus()
+                tryVerify(function() { return button.activeFocus && button.background.border.width === 2 })
+                mousePress(button, button.width / 2, button.height / 2)
+                verify(button.down)
+                tryCompare(button.background, "color", Qt.color("#172C43"))
+                mouseRelease(button, button.width / 2, button.height / 2)
+            }
+            try {
+                checkInteractions(findChild(panel, "reviewDisconnectButton"))
+                tryCompare(panel, "reviewAction", "disconnect")
+                compare(fakeBackend.connectionActionCount, 0)
+                var cancel = findChild(panel, "cancelDisconnectButton")
+                verify(cancel.contentItem.color !== pink)
+                checkInteractions(findChild(panel, "confirmDisconnectButton"))
+                compare(fakeBackend.connectionActionCount, 1)
+                compare(fakeBackend.lastConnectionArguments[0], "disconnect")
+            } finally {
+                panel.closePanel()
+            }
+        }
+
         function test_connectionDisconnectRequiresConfirmation() {
             var panel = openConnectionTestPanel()
             compare(findChild(panel, "reviewDisconnectButton").text, "Disconnect application")
@@ -1211,6 +1271,10 @@ Item {
             fakeBackend.releaseRoutesJson = '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":false,"tokenInitialization":false,"tokenTransfer":false}'
             verify(!view.tokenInitializationReleased)
             verify(!view.tokenTransferReleased)
+            compare(findChild(view, "tokenTransferReleaseNotice").text,
+                    "Token transfers are not available yet.")
+            compare(findChild(view, "tokenInitializationPreviewNotice").text,
+                    "Token holding initialization is not available yet.")
             fakeBackend.releaseRoutesJson = "not json"
             verify(!view.tokenInitializationReleased && !view.tokenTransferReleased)
             fakeBackend.releaseRoutesJson = saved
@@ -5230,7 +5294,10 @@ Item {
                 {accountId: zerosId, state: "ready", shareText: "1f".repeat(32) + "\n" + "a5".repeat(1184) + "\n"})
             compare(dialog.privateKeysText, "")
             verify(findChild(view, "receivePrivateKeysSection").visible)
-            verify(findChild(view, "receivePrivateKeysExplanation").text.indexOf("not available in this release") >= 0)
+            compare(findChild(view, "receivePrivateInboxNotice").text,
+                    "Private payments Inbox is currently unavailable. Pending payments cannot be spent until you claim them.")
+            compare(findChild(view, "receivePrivateKeysExplanation").text,
+                    "Wait until Inbox is available before sharing your receive keys. Incoming private payments must be claimed before they can be spent.")
             verify(!findChild(view, "receivePrivateKeysCopyButton").visible)
             dialog.close()
         }
@@ -5243,6 +5310,9 @@ Item {
             fakeBackend.releaseRoutesJson = JSON.stringify(routes)
             tryCompare(fakeBackend, "privateKeysRequests", [zerosId])
             verify(findChild(view, "receivePrivateKeysCopyButton").visible)
+            compare(findChild(view, "receivePrivateInboxNotice").text,
+                    "Claim incoming private payments from Inbox before spending them.")
+            verify(findChild(view, "receivePrivateKeysExplanation").text.indexOf("Copy and share both public receive keys together.") === 0)
             dialog.close()
             fakeBackend.releaseRoutesJson = saved
         }

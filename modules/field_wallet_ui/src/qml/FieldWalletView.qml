@@ -2261,8 +2261,6 @@ Rectangle {
             Qt.callLater(receiveDialog.requestPrivateKeys)
     }
 
-    readonly property string releaseRouteOffText:
-        "This feature is not available yet."
     readonly property bool externalFirstCreditAvailable:
         !!(backend && backend.walletExternalFirstCreditAvailable === true)
 
@@ -7943,7 +7941,7 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: !root.tokenTransferReleased && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
-                        text: "Token transfer is o" + root.releaseRouteOffText.substring(1)
+                        text: "Token transfers are not available yet."
                         color: root.secondary
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -8388,7 +8386,7 @@ Rectangle {
                             && (tokenDialog.result.executionSupported !== true
                                 || !root.tokenInitializationReleased)
                         text: !root.tokenInitializationReleased
-                            ? "Token holding initialization is o" + root.releaseRouteOffText.substring(1)
+                            ? "Token holding initialization is not available yet."
                             : "Preview only. Nothing was signed for submission or sent. "
                               + "Submitting holding initialization is not available for this token."
                         color: root.secondary
@@ -12129,7 +12127,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 text: root.foreignPrivateTransferReleased
                     ? "Claim incoming private payments from Inbox before spending them."
-                    : "Private payments inbox is unavailable. Foreign-wallet payments remain pending and cannot be spent until pending-receive support is available."
+                    : "Private payments Inbox is currently unavailable. Pending payments cannot be spent until you claim them."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -12154,9 +12152,8 @@ Rectangle {
                     text: root.foreignPrivateTransferReleased
                         ? "Copy and share both public receive keys together. They cannot spend funds. "
                           + "An account address alone cannot receive a foreign private payment."
-                        : "Receiving from another user's private account is not available in this "
-                          + "release: Field cannot yet receive the pending private credit such a "
-                          + "transfer creates. Move funds between your own accounts instead."
+                        : "Wait until Inbox is available before sharing your receive keys. "
+                          + "Incoming private payments must be claimed before they can be spent."
                     color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -13945,7 +13942,7 @@ Rectangle {
                 return "See one of your PRIVATE accounts (its address, and its balance or transfer proposals only if listed). Approved separately; disconnect revokes it."
             case "program.public.propose":
             case "public_program.propose":
-                return "Propose public program calls (execution unavailable)"
+                return "Propose public program calls for you to review and approve"
             default:
                 return "Unsupported capability"
             }
@@ -14406,6 +14403,7 @@ Rectangle {
                                                 model: grantRow.modelData.capabilities
 
                                                 delegate: ConnectionText {
+                                                    objectName: "connectionGrantPermission"
                                                     required property var modelData
                                                     text: connectedAppsPanel.capabilityLabel(modelData)
                                                     color: root.secondary
@@ -14414,25 +14412,12 @@ Rectangle {
                                         }
                                     }
 
-                                    FieldActionButton {
-                                        id: disconnectAction
+                                    DialogActionButton {
                                         objectName: "reviewDisconnectButton"
                                         text: "Disconnect application"
+                                        visualRole: "dangerSecondary"
+                                        implicitHeight: 32
                                         enabled: !connectedAppsPanel.busy
-                                        background: Rectangle {
-                                            radius: 10
-                                            color: disconnectAction.hovered ? fieldTheme.errorSoft : fieldTheme.errorSoft
-                                            border.width: 1
-                                            border.color: disconnectAction.activeFocus ? fieldTheme.error : fieldTheme.errorBorder
-                                        }
-                                        contentItem: Text {
-                                            text: disconnectAction.text
-                                            color: fieldTheme.error
-                                            opacity: disconnectAction.enabled ? 1 : 0.5
-                                            font.pixelSize: 13
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
                                         onClicked: connectedAppsPanel.reviewDisconnect(applicationRow.modelData)
                                     }
                                 }
@@ -14622,9 +14607,11 @@ Rectangle {
 
                         Item { Layout.fillWidth: true }
 
-                        FieldActionButton {
+                        DialogActionButton {
                             objectName: "confirmDisconnectButton"
                             text: "Confirm disconnect"
+                            visualRole: "dangerSecondary"
+                            implicitHeight: 32
                             enabled: connectedAppsPanel.reviewCurrent
                             onClicked: {
                                 backend.disconnectApp(
