@@ -5002,6 +5002,18 @@ Item {
             verify(!findChild(view, "receivePrivateKeysCopyButton").visible)
             dialog.close()
         }
+        function test_receiveUpdatesWhenInboxCapabilityArrivesAfterOpening() {
+            var saved = fakeBackend.releaseRoutesJson
+            var dialog = openReceive(zerosId, "private")
+            compare(fakeBackend.privateKeysRequests, [])
+            var routes = JSON.parse(saved)
+            routes.foreignPrivateTransfer = true
+            fakeBackend.releaseRoutesJson = JSON.stringify(routes)
+            tryCompare(fakeBackend, "privateKeysRequests", [zerosId])
+            verify(findChild(view, "receivePrivateKeysCopyButton").visible)
+            dialog.close()
+            fakeBackend.releaseRoutesJson = saved
+        }
         function test_receivePrivateKeysCopyOnlyVerifiedKeysWhenReleased() {
             var saved = fakeBackend.releaseRoutesJson
             var routes = JSON.parse(saved)

@@ -3237,7 +3237,7 @@ bool FieldWalletModule::privateReceiptRuntimeReady()
         return false;
     logos::CallError error;
     const auto endpoint=walletRuntime().lez_core.get_sequencer_addr(&error);
-    return error.ok()&&field::receiptEndpointPinned(providerGrantZone(),endpoint);
+    return error.ok()&&field::activityRuntimePin(providerGrantZone(),endpoint).has_value();
 #else
     return false;
 #endif
@@ -3262,7 +3262,7 @@ bool FieldWalletModule::privateReceiptContext(const std::string& account_id,cons
         if(!error.ok()||!field::isLezPublicAccountJson(snapshot))return false;
     }
     const auto endpoint=walletRuntime().lez_core.get_sequencer_addr(&error);
-    return error.ok()&&field::receiptEndpointPinned(providerGrantZone(),endpoint);
+    return error.ok()&&field::activityRuntimePin(providerGrantZone(),endpoint).has_value();
 }
 
 std::optional<field::NativePendingCredit> FieldWalletModule::findPrivateCredit(
@@ -3489,10 +3489,14 @@ std::string FieldWalletModule::wallet_check_private_receipt(const std::string& a
     logos::CallError error;
     const auto endpoint=walletRuntime().lez_core.get_sequencer_addr(&error);
     auto helper=field::generic_approval::packagedFieldHelper("field-read-receipt");
-    if(!error.ok()||!helper||!field::receiptEndpointPinned(zone,endpoint))
+    // The official Rust URL serializer emits a trailing slash on an origin.
+    // Resolve the same reviewed runtime pin used by Activity. Send only its
+    // canonical endpoint to the helper; the receipt validator stays strict.
+    const auto pin=field::activityRuntimePin(zone,endpoint);
+    if(!error.ok()||!helper||!pin)
         return result("receipt_evidence_unavailable");
     const auto receipt=field::generic_approval::runTrustedQuoteHelper(*helper,"",
-        {{"format",field::kReceiptFormat},{"endpoint",endpoint},{"zone",zone},{"hash",hash}},
+        {{"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},{"zone",zone},{"hash",hash}},
         field::kReceiptFormat);
     if(!receipt||!field::validSequencerReceipt(*receipt,hash,zone))
         return result("receipt_evidence_unavailable");

@@ -8,6 +8,8 @@
 #include "generic_execution_gate.h"
 #include "private_inbox.h"
 #include "private_receipt_journal.h"
+#include "activity_sync_policy.h"
+#include "receipt_evidence.h"
 #include <filesystem>
 #include <fstream>
 #include "token_effect_preview.h"
@@ -74,6 +76,31 @@ LOGOS_TEST(inbox_uses_field_owned_pinned_ffi_not_core_wrapper)
     LOGOS_ASSERT_TRUE(kModuleSource.find("lez_core.receive_pending_message(") == std::string::npos);
     LOGOS_ASSERT_TRUE(kModuleSource.find("out[\"privateInbox\"] = field::privateInboxStatus(privateReceiptRuntimeReady());") !=
                       std::string::npos);
+}
+
+LOGOS_TEST(private_inbox_uses_canonical_pinned_runtime_endpoint)
+{
+    const auto& pin=kZonePins[0];
+    const std::string zone(pin.zone_id), canonical(pin.sequencer);
+    for(const auto& runtime:{canonical,canonical+"/"}) {
+        const auto selected=activityRuntimePin(zone,runtime);
+        LOGOS_ASSERT_TRUE(selected.has_value());
+        LOGOS_ASSERT_EQ(std::string(selected->sequencer),canonical);
+        LOGOS_ASSERT_TRUE(receiptEndpointPinned(zone,std::string(selected->sequencer)));
+    }
+    for(const auto& bad:{canonical+"//",canonical+"/other",canonical+"?q=x",
+                        std::string("https://unreviewed.example")})
+        LOGOS_ASSERT_FALSE(activityRuntimePin(zone,bad).has_value());
+    LOGOS_ASSERT_FALSE(activityRuntimePin(std::string(64,'0'),canonical+"/").has_value());
+    // The actual verifier still accepts only canonical receipt evidence.
+    LOGOS_ASSERT_FALSE(receiptEndpointPinned(zone,canonical+"/"));
+    const auto context=kModuleSource.find("bool FieldWalletModule::privateReceiptRuntimeReady()");
+    const auto check=kModuleSource.find("std::string FieldWalletModule::wallet_check_private_receipt(");
+    LOGOS_ASSERT_TRUE(context!=std::string::npos&&check!=std::string::npos);
+    LOGOS_ASSERT_TRUE(kModuleSource.substr(context,1900).find("field::activityRuntimePin(providerGrantZone(),endpoint).has_value()")!=std::string::npos);
+    const auto body=kModuleSource.substr(check,kModuleSource.find("\n}\n",check)-check);
+    LOGOS_ASSERT_TRUE(body.find("field::activityRuntimePin(zone,endpoint)")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(body.find("{\"endpoint\",std::string(pin->sequencer)}")!=std::string::npos);
 }
 
 LOGOS_TEST(private_receipt_accepts_exact_native_credit_only)

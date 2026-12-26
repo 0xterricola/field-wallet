@@ -2187,7 +2187,13 @@ Rectangle {
                 && !backend.privateInboxBusy && (!foregroundActive || privateInboxDialog.visible))
             backend.refreshPrivateInbox(liveAccountId)
     }
-    onForeignPrivateTransferReleasedChanged: Qt.callLater(refreshPrivateInbox)
+    onForeignPrivateTransferReleasedChanged: {
+        Qt.callLater(refreshPrivateInbox)
+        // Receive may already be open while the first verified wallet status
+        // returns. Fetch keys only once capability has become available.
+        if (foreignPrivateTransferReleased && receiveDialog.visible)
+            Qt.callLater(receiveDialog.requestPrivateKeys)
+    }
 
     readonly property string releaseRouteOffText:
         "This feature is not available yet."
@@ -11706,6 +11712,7 @@ Rectangle {
         // Fresh lookup each time: the key is never carried over from an
         // earlier opening or another account.
         onOpened: {
+            root.refreshExecutionAvailability()
             requestInitialKey()
             requestPrivateKeys()
         }
