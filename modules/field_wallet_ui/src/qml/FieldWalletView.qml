@@ -281,10 +281,13 @@ Rectangle {
     property string programVerificationKey: ""
     property int programFeeBuffer: 10
     readonly property bool ownedPrivateTokenApproval: !!activeApproval &&
-        (activeApproval.tokenRoute === "public_to_owned_private_token_v1" || privateSourceTokenApproval)
+        (activeApproval.tokenRoute === "public_to_owned_private_token_v1" || privateSourceTokenApproval || foreignTokenApproval || tokenLinkApproval)
+    readonly property bool foreignTokenApproval: !!activeApproval &&
+        (activeApproval.tokenRoute === "public_to_foreign_private_token_v1" || activeApproval.tokenRoute === "private_to_foreign_private_token_v1")
+    readonly property bool tokenLinkApproval: !!activeApproval && activeApproval.tokenRoute === "private_token_receive_link_v1"
     readonly property bool privateTokenInitialize: !!activeApproval && activeApproval.tokenRoute === "private_token_initialize_v1"
     readonly property bool privateSourceTokenApproval: !!activeApproval &&
-        (privateTokenInitialize || activeApproval.tokenRoute === "private_to_public_token_v1" || activeApproval.tokenRoute === "private_to_owned_private_token_v1")
+        (privateTokenInitialize || activeApproval.tokenRoute === "private_to_public_token_v1" || activeApproval.tokenRoute === "private_to_owned_private_token_v1" || activeApproval.tokenRoute === "private_to_foreign_private_token_v1")
     property string programRiskAcknowledgedDigest: ""
     readonly property var programTokenTrust: {
         if (!activeApproval || !activeApproval.tokenDefinition || !approvalRegistry || !zoneBinding ||
@@ -314,6 +317,20 @@ Rectangle {
         } catch(e) { return null }
     }
     readonly property bool programMutableToken: !!programTokenTrust && programTokenTrust.mutable
+    readonly property bool programRiskRequired: programMutableToken || foreignTokenApproval || tokenLinkApproval
+    readonly property string programApprovalRiskPrefix: foreignTokenApproval ? "async-token-v1/" : tokenLinkApproval ? "token-link-v1/" : programMutableToken ? "mutable-testnet-v1/" : ""
+    function foreignApprovalTermsValid(r) {
+        if (!foreignTokenApproval || !r || r.asyncDeliveryRisk !== true ||
+            r.deliveryMode !== (privateSourceTokenApproval ? "sealed" : "clear") ||
+            !/^[0-9a-f]{64}$/.test(r.tokenReceiveRequestSha256 || "") ||
+            !/^[0-9a-f]{64}$/.test(r.recipientInitializationTx || "") ||
+            !/^[0-9a-f]{64}$/.test(r.recipientInitializationPayer || "")) return false
+        return !!activeApproval && activeApproval.tokenReceiveRequestSha256 === r.tokenReceiveRequestSha256
+            && activeApproval.recipientInitializationTx === r.recipientInitializationTx
+            && activeApproval.recipientInitializationPayer === r.recipientInitializationPayer
+            && activeApproval.deliveryMode === r.deliveryMode
+            && activeApproval.asyncDeliveryRisk === true
+    }
     onGenericProgramFeeChanged: programRiskAcknowledgedDigest = ""
     readonly property var programExecutionContext: {
         if (!approvalVisible || !publicProgramApproval || !backend ||
@@ -324,11 +341,14 @@ Rectangle {
             var r=JSON.parse(backend.approvalProgramVerificationJson || "{}")
             if(r.ok !== true || r.executionAuthorized !== false ||
                 (ownedPrivateTokenApproval ? r.ownedPrivateReviewAvailable !== true ||
-                     (privateTokenInitialize && activeApproval.walletToken !== true) ||
+                     ((privateTokenInitialize || tokenLinkApproval) && activeApproval.walletToken !== true) ||
+                     ((foreignTokenApproval || tokenLinkApproval) && (r.zoneId !== "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" || r.programId !== "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9")) ||
+                     (foreignTokenApproval && !foreignApprovalTermsValid(r)) ||
+                     (tokenLinkApproval && (r.initializationPrivacyLink !== true || activeApproval.initializationPrivacyLink !== true)) ||
                      r.tokenRoute !== activeApproval.tokenRoute ||
                      r.tokenPrivateRecipient !== activeApproval.tokenPrivateRecipient ||
                      !activeApproval.effectPreview ||
-                     activeApproval.effectPreview.instructionHex !== (privateTokenInitialize ? "01" + r.tokenPrivateRecipient : "02" + r.tokenPrivateRecipient + r.tokenAmountLe16) ||
+                     activeApproval.effectPreview.instructionHex !== ((privateTokenInitialize || tokenLinkApproval) ? "01" + activeApproval.tokenDefinition : "02" + r.tokenPrivateRecipient + r.tokenAmountLe16) ||
                      !backend.reviewOwnedPrivateTokenFee || !backend.executeOwnedPrivateToken
                     : !!r.tokenRoute || r.publicationAvailable !== true || !programDecoded) ||
                 r.requestId !== String(activeApproval.requestId) || r.programId !== activeApproval.publicProgramId ||
@@ -351,10 +371,12 @@ Rectangle {
                     programExecutionContext.tokenDefinition !== definition ||
                     f.recipient !== activeApproval.tokenPrivateRecipient ||
                     f.recipient !== programExecutionContext.tokenPrivateRecipient ||
-                    f.recipientKind !== (privateTokenInitialize ? "token_definition" : activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "owned_private") || f.payerKind !== (privateSourceTokenApproval ? "private" : "public") ||
+                    f.recipientKind !== (foreignTokenApproval ? "foreign_private" : tokenLinkApproval ? "owned_private" : privateTokenInitialize ? "token_definition" : activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "owned_private") || f.payerKind !== (privateSourceTokenApproval ? "private" : "public") ||
                     f.payer !== activeApproval.accountId || f.publicFeePayerVisible !== !privateSourceTokenApproval ||
                     !/^[0-9a-f]{64}$/.test(f.recipient) ||
-                    (privateTokenInitialize ? (f.recipient !== definition || f.tokenAmountRaw !== "" ||
+                    (foreignTokenApproval && !foreignApprovalTermsValid(f)) ||
+                    (tokenLinkApproval && f.initializationPrivacyLink !== true) ||
+                    ((privateTokenInitialize || tokenLinkApproval) ? ((!tokenLinkApproval && f.recipient !== definition) || f.tokenAmountRaw !== "" ||
                         programExecutionContext.tokenAmountLe16 !== "") :
                         (!/^[0-9a-f]{32}$/.test(programExecutionContext.tokenAmountLe16) ||
                         root.le16ToDecimal(programExecutionContext.tokenAmountLe16) !== f.tokenAmountRaw ||
@@ -467,7 +489,7 @@ Rectangle {
     function programReadinessText() {
         if (programExecutionAvailable)
             return genericProgramFee
-                ? (privateSourceTokenApproval ? (privateTokenInitialize ? "Confirm initializes an empty holding for this token in your private account. The fee reserve is not a maximum; up to four eligible native credits may be claimed into your account." : "Confirm approves this token transfer, private fee reserve (not a maximum), and up to four eligible native credits to your source account. Amounts may change.") : ownedPrivateTokenApproval ? "Confirm approves this exact token transfer and the maximum public fee." : "Confirm signs this exact call; program-specific effects remain unverified.")
+                ? (tokenLinkApproval ? "Confirm initializes an empty private holding using the selected public fee payer. This creates a public initialization link." : foreignTokenApproval ? "Confirm sends a pending token payment. The recipient must claim it separately." : privateSourceTokenApproval ? (privateTokenInitialize ? "Confirm initializes an empty holding for this token in your private account. The fee reserve is not a maximum; up to four eligible native credits may be claimed into your account." : "Confirm approves this token transfer, private fee reserve (not a maximum), and up to four eligible native credits to your source account. Amounts may change.") : ownedPrivateTokenApproval ? "Confirm approves this exact token transfer and the maximum public fee." : "Confirm signs this exact call; program-specific effects remain unverified.")
                 : "Check the fee before confirming."
         if (!approvalRegistry)
             return "Check the registry and review the fee before confirming."
@@ -1975,8 +1997,15 @@ Rectangle {
             && String(liveAccountId || "").toLowerCase() === String(entry.feePayerId || "").toLowerCase()
             && String(entry.destinationAccountId || "").toLowerCase() !== String(liveAccountId || "").toLowerCase()
     }
+    function receiptAmount(entry) {
+        if (!entry) return "—"
+        if (entry.creditKind === "token")
+            return String(entry.amountBaseUnits || "") + " raw token units"
+        return formatBaseUnits(entry.amountBaseUnits)
+    }
     function privateReceiptActivityLabel(entry) {
         if(entry.outcome !== "applied") return activityLabel(entry.outcome, entry.initialFeeCheckUnverified)
+        if(entry.creditKind === "token") return isReceiptFeePayerView(entry) ? "Fee paid · token claim" : "Tokens received · private claim"
         if(isReceiptFeePayerView(entry)) return entry.creditKind === "fee_refund"
             ? "Fee paid · refund claim" : "Fee paid · private claim"
         return entry.creditKind === "fee_refund" ? "Refund received · private claim" : "Received · private claim"
@@ -1986,11 +2015,11 @@ Rectangle {
             if (entry.outcome === "applied" && isReceiptFeePayerView(entry))
                 return "Paid " + root.formatBaseUnits(entry.actualFee) + " fee · "
                     + (entry.creditKind === "fee_refund" ? "Refund claim " : "Private claim ")
-                    + root.formatBaseUnits(entry.amountBaseUnits) + " → "
+                    + root.receiptAmount(entry) + " → "
                     + root.activityAccountLabel(entry.destinationAccountId)
                     + (entry.txHash.length ? " · tx " + entry.txHash.substring(0,10) + "…" : "")
             var receipt = (entry.outcome === "applied" ? (entry.creditKind === "fee_refund" ? "Refund " : "Received ") : "Claim reverted · ")
-                + root.formatBaseUnits(entry.amountBaseUnits) + " · "
+                + root.receiptAmount(entry) + " · "
                 + root.activityAccountLabel(entry.destinationAccountId)
                 + " · Fee payer " + root.activityAccountLabel(entry.feePayerId)
                 + " · Fee " + root.formatBaseUnits(entry.actualFee)
@@ -7449,6 +7478,17 @@ Rectangle {
         readonly property bool privateSource: !!result && result.accountKind === "private"
         property string ownedPrivateTokenRecipient: ""
         property bool privateTokenDestination: false
+        property bool foreignTokenDestination: false
+        property string tokenLinkPayer: ""
+        readonly property bool foreignTokenAvailable: !!result && result.foreignPrivateTokenReviewAvailable === true &&
+            result.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+            result.programId === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9" &&
+            !!root.backend.prepareForeignPrivateTokenTransfer
+        readonly property bool tokenLinkAvailable: !!result && result.tokenReceiveLinkAvailable === true &&
+            result.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+            result.programId === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9" &&
+            !!root.backend.prepareTokenReceiveLink && !!root.backend.loadTokenReceiveLink
+        readonly property bool tokenRequestSyntax: /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenTransferRecipient.text.trim())
         readonly property string requestStatus: result && result.requestState || ""
         objectName: "tokenDiscoveryDialog"
         modal: true
@@ -7690,6 +7730,8 @@ Rectangle {
             preflightExpanded = false
             tokenScroll.contentY = 0
             privateTokenDestination = false
+            foreignTokenDestination = false
+            tokenLinkPayer = ""
             ownedPrivateTokenRecipient = ""
             tokenTransferRecipient.text = ""
             tokenTransferAmount.text = ""
@@ -7993,6 +8035,68 @@ Rectangle {
                     font.weight: Font.DemiBold
                 }
 
+                ColumnLayout {
+                    objectName: "tokenReceiveLinkControls"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.tokenLinkAvailable && tokenDialog.privateSource && !root.privacyMode
+                    spacing: 8
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Receive this token privately"
+                        font.weight: Font.DemiBold
+                        color: root.primary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "A token receive request links this holding to its initialization transaction and public fee payer. Share it only with the sender you trust. Payments are claimed in Inbox."
+                        color: fieldTheme.warning
+                        wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "not_initialized"
+                            ? root.accounts.filter(function(a) {return a.accountKind === "public" && /^[0-9a-f]{64}$/.test(a.accountId)}) : []
+                        OwnedRecipientButton {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.tokenLinkPayer === modelData.accountId
+                            text: root.transactionAccountLabel(modelData.accountId,"public")
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.tokenLinkPayer = modelData.accountId
+                        }
+                    }
+                    DialogActionButton {
+                        objectName: "prepareTokenReceiveLinkButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "not_initialized"
+                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.tokenLinkPayer.length === 64
+                        text: "Review holding initialization"
+                        onClicked: root.backend.prepareTokenReceiveLink(tokenDialog.tokenLinkPayer)
+                    }
+                    DialogActionButton {
+                        objectName: "loadTokenReceiveLinkButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "initialized" && tokenDialog.result.receiveLinkState !== "ready"
+                        enabled: visible && tokenDialog.contextValid && tokenDialog.result.receiveLinkState !== "loading"
+                        text: tokenDialog.result && tokenDialog.result.receiveLinkState === "loading" ? "Checking…" : "Get token receive request"
+                        onClicked: root.backend.loadTokenReceiveLink()
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.receiveLinkState === "unavailable"
+                        text: "No verified initialization link for this holding. Create a fresh private account to receive this token."
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                    }
+                    DialogActionButton {
+                        objectName: "copyTokenReceiveLinkButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.receiveLinkState === "ready"
+                        enabled: visible && tokenDialog.contextValid && !root.privacyMode &&
+                            /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenDialog.result.receiveRequest || "")
+                        text: "Copy token receive request"
+                        onClicked: root.copyToClipboard(tokenDialog.result.receiveRequest)
+                    }
+                }
                 Button {
                     id: tokenPreflightToggle
                     objectName: "tokenPreflightToggle"
@@ -8057,10 +8161,12 @@ Rectangle {
                         DialogActionButton {
                             Layout.fillWidth: true
                             text: "Public account"
-                            visualRole: !tokenDialog.privateTokenDestination ? "primary" : "secondary"
+                            visualRole: !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination ? "primary" : "secondary"
                             enabled: !tokenDialog.requestStatus
                             onClicked: {
                                 tokenDialog.privateTokenDestination = false
+                                tokenDialog.foreignTokenDestination = false
+                                tokenTransferRecipient.text = ""
                                 tokenDialog.ownedPrivateTokenRecipient = ""
                                 root.backend.clearTokenTransferPreflight()
                             }
@@ -8072,9 +8178,25 @@ Rectangle {
                             enabled: !tokenDialog.requestStatus && !!root.backend.prepareOwnedPrivateTokenTransfer
                             onClicked: {
                                 tokenDialog.privateTokenDestination = true
+                                tokenDialog.foreignTokenDestination = false
                                 tokenTransferRecipient.text = ""
                                 root.backend.clearTokenTransferPreflight()
                             }
+                        }
+                    }
+                    DialogActionButton {
+                        objectName: "foreignPrivateTokenDestinationButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.foreignTokenAvailable
+                        text: "Someone else's private account"
+                        visualRole: tokenDialog.foreignTokenDestination ? "primary" : "secondary"
+                        enabled: !tokenDialog.requestStatus
+                        onClicked: {
+                            tokenDialog.foreignTokenDestination = true
+                            tokenDialog.privateTokenDestination = false
+                            tokenDialog.ownedPrivateTokenRecipient = ""
+                            tokenTransferRecipient.text = ""
+                            root.backend.clearTokenTransferPreflight()
                         }
                     }
                     Repeater {
@@ -8095,7 +8217,7 @@ Rectangle {
                         visible: !tokenDialog.privateTokenDestination
                         objectName: "tokenTransferRecipient"
                         Layout.fillWidth: true
-                        placeholderText: "Recipient account address"
+                        placeholderText: tokenDialog.foreignTokenDestination ? "Paste token receive request" : "Recipient account address"
                         readOnly: tokenDialog.transferPreflight
                             && (tokenDialog.transferPreflight.state === "preparing"
                                 || tokenDialog.transferPreflight.state === "verifying"
@@ -8151,7 +8273,7 @@ Rectangle {
 
                     Button {
                         id: tokenPreflightAction
-                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
+                        visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
                         objectName: "tokenPreflightButton"
                         Layout.fillWidth: true
 
@@ -8191,7 +8313,7 @@ Rectangle {
 
                     Text {
                         objectName: "tokenPreflightStatus"
-                        visible: !tokenDialog.privateTokenDestination
+                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -8233,7 +8355,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        visible: tokenDialog.privateTokenDestination || tokenDialog.privateSource
+                        visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
                         wrapMode: Text.WordWrap
                         color: root.secondary
                         text: tokenDialog.privateSource ? "The recipient needs an initialized token holding. Your private source pays the network fee." : "The recipient must have a synchronized holding of this token. Your public account pays the native network fee and is visible on chain."
@@ -8241,7 +8363,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareOwnedPrivateTokenTransferButton"
                         Layout.fillWidth: true
-                        visible: tokenDialog.privateTokenDestination || tokenDialog.privateSource
+                        visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
                         enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus &&
                             (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 : !!root.accountHexFromBase58(tokenTransferRecipient.text.trim())) &&
                             /^[1-9][0-9]{0,38}$/.test(tokenTransferAmount.text)
@@ -8249,10 +8371,29 @@ Rectangle {
                         onClicked: root.backend.prepareOwnedPrivateTokenTransfer(
                             tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient : root.accountHexFromBase58(tokenTransferRecipient.text.trim()), tokenTransferAmount.text)
                     }
+                    Text {
+                        objectName: "foreignPrivateTokenDisclosure"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.foreignTokenDestination
+                        text: "Use a token receive request from the recipient. " +
+                            (tokenDialog.privateSource ? "The payment message is encrypted." : "The payment message is public.") +
+                            " They must claim it separately; an upgrade or changed holding may strand the tokens."
+                        wrapMode: Text.WordWrap
+                        color: fieldTheme.warning
+                    }
+                    DialogActionButton {
+                        objectName: "prepareForeignPrivateTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.foreignTokenDestination && tokenDialog.foreignTokenAvailable
+                        enabled: tokenDialog.contextValid && !root.privacyMode && !tokenDialog.requestStatus &&
+                            tokenDialog.tokenRequestSyntax && /^[1-9][0-9]{0,38}$/.test(tokenTransferAmount.text)
+                        text: "Review token payment"
+                        onClicked: root.backend.prepareForeignPrivateTokenTransfer(tokenTransferRecipient.text.trim(),tokenTransferAmount.text)
+                    }
                     DialogActionButton {
                         objectName: "prepareTokenTransferButton"
                         Layout.fillWidth: true
-                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.privateSource && tokenDialog.transferPreflight !== null
+                        visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
                         enabled: visible && tokenDialog.contextValid
                             && (root.tokenTransferReleased || tokenDialog.reviewable)
@@ -8503,7 +8644,7 @@ Rectangle {
                         && !tokenDialog.result.initializationState
 
                     text: tokenDialog.matchingPendingInitialization
-                        ? "Resume initialization" : "Initialize holding"
+                        ? "Resume initialization" : tokenDialog.tokenLinkAvailable ? "Initialize for my own transfers" : "Initialize holding"
 
                     onClicked: {
                         var pending = tokenDialog.matchingPendingInitialization
@@ -11621,8 +11762,12 @@ Rectangle {
             return entry.position === selectedPosition
         }) || null
         readonly property bool selectedRefund: !!selected && selected.creditKind === "fee_refund"
+        readonly property bool selectedToken: !!selected && selected.creditKind === "token"
         readonly property bool currentReceiptReview: !busy && !!review && review.ok === true
             && review.payerId === payerId && review.bufferPercent === bufferPercent
+            && (selectedToken ? review.creditKind === "token" && review.tokenDefinition === selected.tokenDefinition
+                && review.tokenProgram === selected.tokenProgram && review.amountBaseUnits === selected.amountBaseUnits
+                && /^[0-9a-f]{64}$/.test(review.publicationCommitment || "") && review.publicationCommitment === selected.publicationCommitment : review.creditKind !== "token")
         readonly property var review: {
             try {
                 var value = root.backend && root.backend.privateReceiptReviewJson
@@ -11693,7 +11838,7 @@ Rectangle {
                 id: inboxHeader
                 Layout.fillWidth: true
                 title: privateInboxDialog.selectedPosition.length
-                    ? (privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
+                    ? (privateInboxDialog.selectedToken ? "Review token claim" : privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
             }
             ScrollView {
                 id: inboxScroll
@@ -11776,7 +11921,7 @@ Rectangle {
                                     Text {
                                         width: parent.width
                                         elide: Text.ElideRight
-                                        text: root.formatBaseUnits(modelData.amountBaseUnits)
+                                        text: root.receiptAmount(modelData)
                                             + (modelData.creditKind === "fee_refund" ? " · Fee refund" : "")
                                         color: root.primary
                                         font.weight: Font.DemiBold
@@ -11815,11 +11960,20 @@ Rectangle {
                 text: {
                     var r = privateInboxDialog.review
                     var entry = privateInboxDialog.selected
-                    return root.formatBaseUnits(r && r.ok ? r.amountBaseUnits : entry ? entry.amountBaseUnits : "")
+                    return root.receiptAmount(r && r.ok ? r : entry)
                 }
                 color: root.primary
                 font.pixelSize: 24
                 font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "tokenReceiptDefinition"
+                Layout.fillWidth: true
+                visible: privateInboxDialog.selectedToken
+                text: visible ? "Token definition · " + privateInboxDialog.selected.tokenDefinition.slice(0,10) + "…" : ""
+                font.pixelSize: 11
+                color: root.secondary
+                wrapMode: Text.Wrap
             }
             BusyIndicator {
                 objectName: "privateReceiptSpinner"
@@ -11864,7 +12018,9 @@ Rectangle {
                     Layout.fillWidth: true
                     text: privateInboxDialog.selectedRefund
                         ? "Refunds may be collected on your next private spend. Claiming now incurs a separate network fee; the public fee payer is visible."
-                        : "This account pays the network fee and is publicly visible. The payment is received privately."
+                        : privateInboxDialog.selectedToken
+                            ? "Claim requires a synchronized holding of this token. The public fee payer is visible; the token balance is private."
+                            : "This account pays the network fee and is publicly visible. The payment is received privately."
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -11889,7 +12045,9 @@ Rectangle {
                     objectName: "privateReceiptReviewError"
                     Layout.fillWidth: true
                     visible: !!privateInboxDialog.review && privateInboxDialog.review.ok === false
-                    text: "Could not review this payment. Check that the public fee payer has enough funds and your private balance is synced."
+                    text: privateInboxDialog.selectedToken
+                        ? "Could not review this token claim. Check that your private account holds this definition, is synced, and the public payer has enough native funds."
+                        : "Could not review this payment. Check that the public fee payer has enough funds and your private balance is synced."
                     color: fieldTheme.error
                     wrapMode: Text.Wrap
                 }
@@ -11958,6 +12116,19 @@ Rectangle {
                     wrapMode: Text.Wrap
                 }
                 Text {
+                    objectName: "tokenReceiptTrustDisclosure"
+                    Layout.fillWidth: true
+                    visible: privateInboxDialog.selectedToken
+                    text: visible && privateInboxDialog.review && privateInboxDialog.review.tokenTrust
+                        ? "Source matched by Field. Claim proof binds the reviewed program image; "
+                          + (privateInboxDialog.review.tokenTrust.mutable ? "the deployer can upgrade the program. " : "")
+                          + "The sender's publication may be public."
+                        : ""
+                    color: fieldTheme.warning
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 11
+                }
+                Text {
                     objectName: "privateReceiptAdvancedTerms"
                     Layout.fillWidth: true
                     visible: receiptGasToggle.checked
@@ -11970,6 +12141,10 @@ Rectangle {
                         + "\nBuffer · " + privateInboxDialog.bufferPercent + "%"
                         + "\nReviewed reserve · " + root.formatBaseUnits(privateInboxDialog.review ? privateInboxDialog.review.reserveAtHead : "")
                         + "\nUnused reserve is refunded."
+                        + (privateInboxDialog.selectedToken && privateInboxDialog.review.tokenTrust ?
+                            "\nToken definition · " + privateInboxDialog.review.tokenDefinition
+                            + "\nProgram · " + privateInboxDialog.review.tokenProgram
+                            + "\nImage · " + privateInboxDialog.review.tokenTrust.image : "")
                     textFormat: Text.PlainText
                     color: root.secondary
                     font.pixelSize: 11
@@ -12004,7 +12179,7 @@ Rectangle {
                 text: {
                     var state = privateInboxDialog.outcome ? privateInboxDialog.outcome.state
                         : privateInboxDialog.selected ? privateInboxDialog.selected.status : ""
-                    if (state === "included") return "Received · claim verified and balance synced."
+                    if (state === "included") return privateInboxDialog.selectedToken ? "Tokens received · claim verified and balance synced." : "Received · claim verified and balance synced."
                     if (state === "submitted") return "Submitted · waiting for inclusion."
                     if (state === "reverted") return "Reverted · payment not credited."
                     if (state === "pending_review_required" || state === "not_sent") return "Not sent. Return to Inbox and review again."
@@ -12087,7 +12262,7 @@ Rectangle {
                     objectName: "privateReceiptClaimButton"
                     Layout.fillWidth: true
                     visualRole: "primary"
-                    text: "Confirm claim"
+                    text: privateInboxDialog.selectedToken ? "Confirm token claim" : "Confirm claim"
                     visible: privateInboxDialog.currentReceiptReview
                     enabled: privateInboxDialog.matching && root.submissionEnabled && !privateInboxDialog.busy
                         && privateInboxDialog.currentReceiptReview
@@ -13525,8 +13700,8 @@ Rectangle {
                                 ? "\nBlocked · The code can change before execution."
                                 : root.genericProgramFee
                                 ? (root.programMutableToken ? "\nCode · Simulation checked the reviewed mutable image" : "\nCode  ·  Simulation checked the immutable program image")
-                                  + (root.privateTokenInitialize
-                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition + "\nInitialize an empty holding for this private account. No tokens transferred or minted.\nAllowance · None"
+                                  + ((root.privateTokenInitialize || root.tokenLinkApproval)
+                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition + "\nInitialize an empty private holding. No tokens transferred or minted.\nAllowance · None" + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient,"private") : "")
                                     : root.ownedPrivateTokenApproval
                                     ? "\nDefinition · " + root.genericProgramFee.tokenDefinition
                                       + "\nSend · " + root.genericProgramFee.tokenAmountRaw + " raw units"
@@ -13542,7 +13717,7 @@ Rectangle {
                                       + "\nAllowance  ·  None"
                                     : "\nScope  ·  Only this signer's record in this program")
                                   + "\nNative spending  ·  Network fees only"
-                                : root.privateTokenInitialize ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee."
+                                : (root.privateTokenInitialize || root.tokenLinkApproval) ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee."
                                 : root.ownedPrivateTokenApproval && root.activeApproval.effectPreview &&
                                     /^[0-9a-f]{98}$/.test(root.activeApproval.effectPreview.instructionHex) &&
                                     root.activeApproval.effectPreview.instructionHex.slice(0,66) === "02" + root.activeApproval.tokenPrivateRecipient
@@ -13562,7 +13737,11 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: fieldTheme.warning
                         font.pixelSize: 12
-                        text: root.privateSourceTokenApproval
+                        text: root.foreignTokenApproval
+                            ? (root.privateSourceTokenApproval ? "Encrypted payment message; recipient claims separately. Fee reserve and native claims may change." : "Public payment message; recipient claims separately. The public fee payer is visible; direct sends do not bind the program image at settlement.") +
+                              " The request links the recipient to a public initialization and fee payer. A changed holding or deployer upgrade may strand the tokens, without automatic refund."
+                            : root.tokenLinkApproval ? "Initialization publicly links this private holding to the public fee payer and transaction. The deployer can upgrade the program."
+                            : root.privateSourceTokenApproval
                             ? "Your selected private account pays the network fee. Eligible native credits may be received into that same account; fees and claims may change."
                               + (root.programMutableToken ? " The deployer can upgrade this program; Field checks the reviewed image before sending." : "")
                             : root.ownedPrivateTokenApproval
@@ -13574,13 +13753,27 @@ Rectangle {
                             : "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
                     }
 
+                    Text {
+                        objectName: "foreignTokenReadinessDetails"
+                        Layout.fillWidth: true
+                        visible: root.foreignTokenApproval && !!root.genericProgramFee && providerApprovalDialogBox.programAdvancedOpen
+                        text: visible ? "Receive request hash · " + root.genericProgramFee.tokenReceiveRequestSha256
+                            + "\nInitialization transaction · " + root.genericProgramFee.recipientInitializationTx
+                            + "\nInitialization public fee payer · " + root.transactionDisplayAddress(root.genericProgramFee.recipientInitializationPayer)
+                            + "\nDelivery · " + (root.genericProgramFee.deliveryMode === "sealed" ? "Encrypted" : "Public")
+                            + "\nInitialization history does not prove the recipient still has an unchanged holding." : ""
+                        color: root.secondary
+                        textFormat: Text.PlainText
+                        font.pixelSize: 11
+                        wrapMode: Text.WrapAnywhere
+                    }
                     DialogActionButton {
                         objectName: "programMutableRiskAcknowledgment"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 34
-                        visible: root.programMutableToken && !!root.genericProgramFee
+                        visible: root.programRiskRequired && !!root.genericProgramFee
                         visualRole: "secondary"
-                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + "I accept the deployer's upgrade risk"
+                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
                         onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
                     }
 
@@ -14284,12 +14477,12 @@ Rectangle {
                             visualRole: "primary"
                             text: "Confirm and send"
                             enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying &&
-                                (!root.programMutableToken || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
+                                (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
                                 if(root.genericProgramFee && root.activeApproval) {
                                     if(root.ownedPrivateTokenApproval)
-                                        root.backend.executeOwnedPrivateToken(String(root.activeApproval.requestId),(root.programMutableToken ? "mutable-testnet-v1/" : "")+root.genericProgramFee.approvalDigest)
-                                    else root.backend.executeApprovalProgram(String(root.activeApproval.requestId),(root.programMutableToken ? "mutable-testnet-v1/" : "")+root.genericProgramFee.approvalDigest)
+                                        root.backend.executeOwnedPrivateToken(String(root.activeApproval.requestId),root.programApprovalRiskPrefix+root.genericProgramFee.approvalDigest)
+                                    else root.backend.executeApprovalProgram(String(root.activeApproval.requestId),root.programApprovalRiskPrefix+root.genericProgramFee.approvalDigest)
                                 }
                             }
                         }

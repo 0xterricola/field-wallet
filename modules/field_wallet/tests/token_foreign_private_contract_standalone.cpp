@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Offline standalone model test, no module, FFI, wallet, or chain access.
+#include "token_attempt_journal.h"
+#include "transaction_request_persistence.h"
+#include "token_foreign_private_scope.h"
+#include <cassert>
+
+int main() {
+    using namespace field;
+    using namespace field::token_review;
+    auto value=[](char c){return std::string(64,c);};
+    ForeignPrivateIntent i;
+    i.route=kForeignPublicSource;
+    i.recipient=value('b'); i.definition=value('c');
+    i.amount_le16="01"+std::string(30,'0');
+    const std::string envelope="field-token-receive:v1:"+std::string(1995,'A');
+    i.request_hash=sha256Hex(envelope);
+    i.init_hash=value('d'); i.init_payer=value('e'); i.init_commitment=value('f');
+    i.verified_head=value('1'); i.history_hash=value('2'); i.definition_state_hash=value('3');
+    i.delivery="clear"; i.accepts_async=true;
+    i.trust={kRegisteredImmutable,value('3'),ownedPrivatePinnedHeaderHash(),
+             std::string(kTokenDeployment.user_elf_sha256)};
+    auto& id=i.root.identity;
+    id.request_id=1; id.session_generation=2; id.wallet_scope_hash=value('4');
+    id.caller_key="wallet:token"; id.zone=kTokenDeployment.zone; id.signer=value('a');
+    id.program=kTokenDeployment.program; id.image=kTokenDeployment.image; id.idl_sha256=kIdlSha256;
+    id.root_state_hash=value('5'); id.nonce="1";
+    auto plan=buildTokenTransferPlan(id.signer,i.recipient,i.definition,id.program,i.amount_le16);
+    assert(plan); id.instruction_hex=loaderBytesHex(plan->message);
+    i.root.height=10; i.root.gas_limit=100; i.root.wire_bytes=200;
+    i.root.estimated_fee="100"; i.root.reserve_at_head="100"; i.root.approved_maximum="150";
+    const auto d=digest(i); const auto json=canonicalTerms(i);
+    assert(d&&json&&isProgramCallId(*d)&&foreignExecutionDigest(std::string(kAsyncTokenPrefix)+*d)==d&&!foreignExecutionDigest(*d));
+    auto parsed=parseForeignPrivateTerms(*json); assert(parsed&&digest(*parsed)==d);
+    auto j=*json; j["recipientBalance"]="10"; assert(!parseForeignPrivateTerms(j));
+    ForeignPrivateFreshQuote e{{id,10,90,200,"100","150",true,true,true,true},
+        envelope,true,true,true,true,false,true,false};
+    assert(!refusal(i,*d,i,e,false,true,true));
+    auto advanced=i;advanced.root.height++;advanced.verified_head=value('6');advanced.history_hash=value('7');
+    auto ae=e;ae.quote.height=advanced.root.height;
+    assert(refusal(i,*d,advanced,ae,false,true,true));
+    ae.reviewed_prefix_verified=true;ae.reviewed_head=i.verified_head;ae.reviewed_history=i.history_hash;ae.reviewed_height=i.root.height;
+    assert(!refusal(i,*d,advanced,ae,false,true,true));
+    auto changed=advanced;changed.definition_state_hash=value('8');assert(refusal(i,*d,changed,ae,false,true,true));
+    ae.reviewed_history=value('9');assert(refusal(i,*d,advanced,ae,false,true,true));
+    auto bound=i;bound.recovery_bound=true;
+    assert(digest(bound)!=d&&refusal(i,*d,bound,e,false,true,true));
+    auto bound_e=e;bound_e.recovery_bound=true;
+    assert(refusal(i,*d,i,bound_e,false,true,true));
+    assert(!refusal(bound,*digest(bound),bound,bound_e,false,true,true));
+    bound_e.recovery_branch_verified=false;assert(refusal(bound,*digest(bound),bound,bound_e,false,true,true));
+    assert(refusal(i,*d,i,e,true,true,true));
+    auto bad=i; bad.history_hash=value('9'); assert(refusal(i,*d,bad,e,false,true,true));
+    bad=i; bad.init_payer=value('9'); assert(refusal(i,*d,bad,e,false,true,true));
+    bad=i; bad.delivery="sealed"; assert(!digest(bad));
+    bad=i; bad.root.identity.caller_key="module|1:x|0:"; assert(digest(bad));
+    assert(refusal(bad,*digest(bad),bad,e,false,true,true));
+    PermissionStore permissions;
+    const std::string key="module|1:x|0:", wallet="/synthetic/wallet";
+    const auto zone=id.zone, private_id=value('6');
+    const auto can=[&](const std::string& source,bool priv){return authorizedForeignPrivateTokenSource(permissions,key,source,wallet,zone,priv);};
+    assert(!can(id.signer,false));
+    assert(permissions.replaceCapabilities(key,id.signer,AccountKind::Public,
+        {Capability::AccountIdentityRead,Capability::PublicProgramPropose},wallet,zone));
+    assert(can(id.signer,false)); assert(!can(id.signer,true));
+    assert(permissions.replaceCapabilities(key,private_id,AccountKind::Private,
+        {Capability::AccountIdentityRead,Capability::TransactionPropose},wallet,zone));
+    assert(!can(private_id,true));
+    assert(permissions.replaceCapabilities(key,private_id,AccountKind::Private,
+        {Capability::AccountIdentityRead,Capability::TransactionPropose,Capability::PrivateAccountAccess},wallet,zone));
+    assert(can(private_id,true));
+    assert(!authorizedForeignPrivateTokenSource(permissions,key,private_id,wallet+"2",zone,true));
+    assert(!authorizedForeignPrivateTokenSource(permissions,key,private_id,wallet,value('9'),true));
+    assert(!authorizedForeignPrivateTokenSource(permissions,"module|1:y|0:",private_id,wallet,zone,true));
+    e.canonical_request_bytes+="!"; assert(refusal(i,*d,i,e,false,true,true));
+    assert(attemptName(i)==attemptNameForIdentity(id));
+    auto p=i; p.route=kForeignPrivateSource; p.delivery="sealed";
+    p.accepts_reserve=true; p.root.reserve_only=true; p.root.approved_maximum="";
+    assert(attemptName(p)==attemptNamePrivateRequest(id));
+    TransactionRequestStore store;
+    TransactionRequest q;
+    q.origin=TransactionOrigin::Wallet;
+    q.kind=TransactionRequestKind::PublicProgramCallReview;
+    q.module_name="Field Wallet"; q.caller_key="wallet:token";
+    q.wallet_storage_path="/synthetic/wallet";
+    q.account_id=id.signer; q.account_kind=AccountKind::Public;
+    q.signing_source=SigningSource::Software; q.program_zone_id=id.zone;
+    q.program_id=id.program; q.program_instruction_hex=id.instruction_hex;
+    q.token_definition=i.definition; q.token_private_recipient=i.recipient; q.token_route=i.route;
+    q.token_receive_request="field-token-receive:v1:"+std::string(1995,'A'); q.token_receive_request_sha256=sha256Hex(q.token_receive_request);
+    auto req=store.createProgramCallReview(q); assert(req&&*req==1);
+    const auto serialized=transactionStoreToJsonString(store);
+    auto restored=transactionStoreFromJsonString(serialized); assert(restored);
+    auto duplicate=serialized; duplicate.insert(1,"\"version\":10,");
+    assert(!transactionStoreFromJsonString(duplicate));
+    assert(restored->find(*req)->token_receive_request==q.token_receive_request);
+    auto doc=nlohmann::json::parse(serialized);
+    doc["requests"][0]["tokenReceiveRequest"]="YWJk";
+    assert(!transactionStoreFromJsonString(doc.dump()));
+    doc=nlohmann::json::parse(serialized); doc["version"]=9;
+    assert(!transactionStoreFromJsonString(doc.dump()));
+    i.root.identity.wallet_scope_hash=sha256Hex(q.wallet_storage_path);
+    i.request_hash=q.token_receive_request_sha256;
+    auto approval=digest(i); assert(approval);
+    assert(!restored->beginForeignPrivateExecution(*req,i,*approval));
+    assert(restored->beginOwnedPrivatePreview(*req));
+    auto interrupted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
+    assert(interrupted&&interrupted->markIndeterminate(*req,kRecoveredAfterRestart));
+    assert(!interrupted->completeOwnedPrivatePreview(*req)&&!interrupted->beginForeignPrivateExecution(*req,i,*approval));
+    assert(restored->completeOwnedPrivatePreview(*req));
+    assert(restored->beginOwnedPrivatePreview(*req));
+    assert(restored->beginForeignPrivateExecution(*req,i,*approval));
+    auto restarted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
+    assert(restarted&&restarted->markIndeterminate(*req,kRecoveredAfterRestart));
+    assert(!restarted->beginForeignPrivateExecution(*req,i,*approval));
+    assert(!restarted->beginProgramExecution(*req,i.root,*approval));
+    p.native_claim_count=5; p.native_claim_amount="1"; assert(!digest(p));
+    // Wallet-only reviewed private holder initialization paid by another
+    // public account. Native cap; no token transfer/mint.
+    token_review::ReceiveLinkIntent link;
+    link.root=i.root; link.holder=q.token_private_recipient; link.definition=q.token_definition;
+    link.holder_default_state_hash=value('7');link.definition_state_hash=value('8');link.verified_head=value('9');
+    link.trust=i.trust;link.accepts_linkage=true;
+    link.root.gas_limit=kPrivateVerifyGas+100;
+    auto init=buildTokenInitializationPlan(link.holder,link.definition,link.root.identity.program);
+    assert(init); link.root.identity.instruction_hex=loaderBytesHex(init->message);
+    auto ld=digest(link);assert(ld&&isProgramCallId(*ld)&&!receiveLinkExecutionDigest(*ld));
+    assert(receiveLinkExecutionDigest(std::string(kTokenLinkPrefix)+*ld)==ld);
+    auto lc=canonicalTerms(link);assert(lc&&parseReceiveLinkTerms(*lc));
+    assert(attemptName(link)==attemptNameForIdentity(link.root.identity));
+    auto invalid=link;invalid.accepts_linkage=false;assert(!digest(invalid));
+    invalid=link;invalid.root.identity.signer=link.holder;assert(!digest(invalid));
+    invalid=link;invalid.root.identity.caller_key=key;assert(!digest(invalid));
+    ReceiveLinkFreshQuote lq{{link.root.identity,10,90,200,"100","150",true,true,true,true},
+        true,true,true,true,true,true};
+    assert(!refusal(link,*ld,link,lq,false,true,true));
+    auto later=link;later.root.height++;later.verified_head=value('6');auto le=lq;le.quote.height=later.root.height;
+    assert(refusal(link,*ld,later,le,false,true,true));
+    le.reviewed_ancestor_verified=true;le.reviewed_head=link.verified_head;le.reviewed_height=link.root.height;
+    assert(!refusal(link,*ld,later,le,false,true,true));
+    le.reviewed_head=value('e');assert(refusal(link,*ld,later,le,false,true,true));
+    lq.fresh_default_holder_verified=false;assert(refusal(link,*ld,link,lq,false,true,true));
+    TransactionRequestStore links;
+    auto l=q;l.token_route=kReceiveLinkRoute;l.token_receive_request.clear();l.token_receive_request_sha256.clear();
+    l.program_instruction_hex=link.root.identity.instruction_hex;
+    auto lid=links.createProgramCallReview(l);assert(lid&&*lid==1);
+    auto lr=transactionStoreFromJsonString(transactionStoreToJsonString(links));assert(lr);
+    assert(!lr->beginReceiveLinkExecution(*lid,link,*ld));
+    assert(lr->beginOwnedPrivatePreview(*lid));
+    auto interrupted_link=transactionStoreFromJsonString(transactionStoreToJsonString(*lr));
+    assert(interrupted_link&&interrupted_link->markIndeterminate(*lid,kRecoveredAfterRestart));
+    assert(!interrupted_link->completeOwnedPrivatePreview(*lid)&&!interrupted_link->beginReceiveLinkExecution(*lid,link,*ld));
+    assert(lr->completeOwnedPrivatePreview(*lid));
+    assert(lr->beginOwnedPrivatePreview(*lid));
+    assert(lr->beginReceiveLinkExecution(*lid,link,*ld));
+    const auto tx=value('a');
+    assert(lr->markSucceeded(*lid,nlohmann::json{{"tx_hash",tx}}.dump()));
+    const nlohmann::json receipt={{"ok",true},{"format",kReceiptFormat},{"status","found"},
+        {"hash",tx},{"zone",id.zone},{"endpoint","https://testnet.lez.logos.co"},{"success",true},
+        {"block","11"},{"gas_exec",std::to_string(kPrivateVerifyGas)},{"gas_stor","200"},{"fee_base","100"},
+        {"tip","0"},{"refund","10"},{"charged","100"}};
+    ReceiveLinkCapture capture{tx,value('b'),value('c'),"123",11,true,true,envelope,true};
+    auto unknown=capture;unknown.verified_exact_private_poststate=false;
+    assert(!lr->recordReceiveLinkCapture(*lid,tx,receipt,unknown));
+    unknown=capture;unknown.canonical_link.clear();assert(!lr->recordReceiveLinkCapture(*lid,tx,receipt,unknown));
+    unknown=capture;unknown.verified_encoded_link_matches_capture=false;assert(!lr->recordReceiveLinkCapture(*lid,tx,receipt,unknown));
+    auto reverted=receipt;reverted["success"]=false;assert(!lr->recordReceiveLinkCapture(*lid,tx,reverted,capture));
+    assert(lr->recordReceiveLinkCapture(*lid,tx,receipt,capture));
+    auto done=transactionStoreFromJsonString(transactionStoreToJsonString(*lr));assert(done&&done->find(*lid)->token_link_metadata);
+    auto stale=nlohmann::json::parse(transactionStoreToJsonString(*done));stale["requests"][0]["tokenLinkMetadata"]["payer"]=value('f');
+    assert(!transactionStoreFromJsonString(stale.dump()));
+    stale=nlohmann::json::parse(transactionStoreToJsonString(*done));stale["requests"][0]["tokenLinkMetadata"]["tokenReceiveLink"]=envelope.substr(0,2017)+"E";
+    assert(!transactionStoreFromJsonString(stale.dump()));
+    stale=nlohmann::json::parse(transactionStoreToJsonString(*done));stale["requests"][0]["tokenLinkMetadata"].erase("tokenReceiveLink");
+    assert(!transactionStoreFromJsonString(stale.dump()));
+    assert(!done->beginReceiveLinkExecution(*lid,link,*ld));
+    const auto senderHash=value('d');
+    auto senderReceipt=receipt;
+    senderReceipt["hash"]=senderHash;senderReceipt["gas_exec"]="90";
+    nlohmann::json senderEvidence{{"route",i.route},{"deliveryMode","clear"},{"transactionKind","privacy_preserving"},
+        {"sourceRootVerified",true},{"imageBound",false},{"deliveryEvidence","public_root_recovery"},
+        {"recipientCreditVerified",false},{"feeModel","public_maximum"},{"reserve","110"},{"gasLimit","100"},{"maxFee","150"}};
+    assert(restored->markSucceeded(*req,nlohmann::json{{"tx_hash",senderHash}}.dump()));
+    assert(!restored->recordForeignPrivateSenderReceipt(*req,senderHash,senderReceipt,nlohmann::json::object()));
+    auto dishonest=senderEvidence;dishonest["recipientCreditVerified"]=true;
+    assert(!restored->recordForeignPrivateSenderReceipt(*req,senderHash,senderReceipt,dishonest));
+    auto incorrect=senderEvidence;incorrect["deliveryEvidence"]="public_root_only";
+    assert(!restored->recordForeignPrivateSenderReceipt(*req,senderHash,senderReceipt,incorrect));
+    auto tooMuch=senderReceipt;tooMuch["fee_base"]="160";tooMuch["charged"]="160";
+    assert(!restored->recordForeignPrivateSenderReceipt(*req,senderHash,tooMuch,senderEvidence));
+    assert(restored->recordForeignPrivateSenderReceipt(*req,senderHash,senderReceipt,senderEvidence));
+    auto senderDone=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));assert(senderDone);
+    auto mutated=nlohmann::json::parse(transactionStoreToJsonString(*senderDone));
+    auto saved=nlohmann::json::parse(mutated["requests"][0]["result"].get<std::string>());
+    saved["field_foreign_sender_v1"]["recipientCreditVerified"]=true;
+    mutated["requests"][0]["result"]=saved.dump();
+    assert(!transactionStoreFromJsonString(mutated.dump()));
+}

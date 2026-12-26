@@ -174,7 +174,34 @@ public:
         const PrivateToken& asset,const std::string& recipient,std::string_view units)
     {return requestPrivateTokenTransfer(asset,recipient,units,true);}
 
+    // Foreign private fungible tokens require a token-specific, initialized
+    // holding receive request. This only queues a proposal in the wallet.
+    // Field verifies its full protocol evidence and obtains user consent.
+    Result<PublicProgramProposal> requestPublicTokenTransferToForeignPrivate(
+        const PublicToken& asset,const std::string& request,std::string_view units)
+    {return requestForeignPrivateToken(asset,request,units,false);}
+    Result<PublicProgramProposal> requestPrivateTokenTransferToForeignPrivate(
+        const PrivateToken& asset,const std::string& request,std::string_view units)
+    {return requestForeignPrivateToken(PublicToken{asset.accountId,asset.zoneId,asset.programId,asset.definitionId},request,units,true);}
+
 private:
+    Result<PublicProgramProposal> requestForeignPrivateToken(const PublicToken& asset,
+        const std::string& request,std::string_view rawUnits,bool privateSource)
+    {
+        const auto amount=encodeTransferAmount(rawUnits);
+        constexpr std::string_view prefix="field-token-receive:v1:";
+        constexpr std::string_view alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        constexpr std::string_view finalAlphabet="AEIMQUYcgkosw048";
+        if(!amount||!validPublicToken(asset)||
+           asset.zoneId!="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"||
+           asset.programId!="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"||request.size()!=2018||
+           !std::string_view(request).starts_with(prefix)||
+           request.find_first_not_of(alphabet,prefix.size())!=std::string::npos||
+           finalAlphabet.find(request.back())==std::string_view::npos)
+            return Error{ErrorKind::InvalidInput,"invalid_token_receive_request"};
+        return queueTokenEnvelope(asset,*amount+"/"+request,
+            privateSource?"token-private-to-foreign-private-v1/":"token-public-to-foreign-private-v1/");
+    }
     Result<PublicProgramProposal> requestPrivateTokenTransfer(const PrivateToken& asset,
         const std::string& recipient,std::string_view rawUnits,bool private_destination)
     {

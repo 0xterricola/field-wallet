@@ -124,6 +124,15 @@ if(DEFINED FIELD_GENERIC_LOCAL_REGISTRY OR DEFINED FIELD_GENERIC_LOCAL_ZONE)
                             FIELD_GENERIC_LOCAL_ZONE="${FIELD_GENERIC_LOCAL_ZONE}")
 endif()
 
+foreach(path FIELD_PINNED_LEZ_INCLUDE FIELD_RUST_SESSION_INCLUDE FIELD_RUST_SESSION_LIBRARY)
+    if(NOT DEFINED ${path} OR NOT IS_ABSOLUTE "${${path}}" OR NOT EXISTS "${${path}}")
+        message(FATAL_ERROR "Missing pinned Field runtime input: ${path}")
+    endif()
+endforeach()
+add_library(field_wallet_session SHARED IMPORTED)
+set_target_properties(field_wallet_session PROPERTIES
+    IMPORTED_LOCATION "${FIELD_RUST_SESSION_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${FIELD_RUST_SESSION_INCLUDE};${FIELD_PINNED_LEZ_INCLUDE}")
 logos_module(
     NAME field_wallet
     SOURCES
@@ -153,5 +162,10 @@ logos_module(
         src/transaction_state.h
         src/local_devnet.h
         src/wallet_discovery.h
-    EXTERNAL_LIBS core_ffi
+    LINK_TARGETS field_wallet_session
 )
+if(APPLE)
+    set_property(TARGET field_wallet_module_plugin APPEND PROPERTY INSTALL_RPATH "@loader_path")
+else()
+    set_property(TARGET field_wallet_module_plugin APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+endif()

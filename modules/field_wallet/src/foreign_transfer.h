@@ -73,6 +73,10 @@ inline std::string foreignRecipientKeysJson(const TransactionRequest& request)
 inline nlohmann::json recipientReceiptJson(const TransactionRequest& request)
 {
     nlohmann::json out = nlohmann::json::object();
+    if(foreignPrivateTokenRequest(request)){
+        return nlohmann::json{{"recipient","foreign_private"},{"receipt","pending_recipient_receive"},
+            {"senderCanConfirmCredit",false},{"recipientActionRequired",true}};
+    }
     switch (request.kind) {
     case TransactionRequestKind::PublicToForeignPrivateNativeTransfer:
     case TransactionRequestKind::PrivateToForeignPrivateNativeTransfer:

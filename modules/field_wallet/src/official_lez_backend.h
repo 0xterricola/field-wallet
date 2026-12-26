@@ -43,6 +43,40 @@ public:
         const std::string& payer,const std::string& params,bool dry_run) {
         return session_.receiveNativeCredit(expected,payer,params,dry_run);
     }
+    Result<std::vector<NativePendingCredit>> pendingPrivateCredits(){return session_.pendingPrivateCredits();}
+    bool tokenReceiptRuntimeAvailable(){return session_.tokenReceiptRuntimeAvailable();}
+    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer){return session_.tokenReceiptContext(credit,payer);}
+    Result<bool> pendingPositionPresent(uint64_t position){return session_.pendingPositionPresent(position);}
+    TransferReply receivePrivateCredit(const NativePendingCredit& credit,const std::string& payer,const std::string& params,bool dry,const nlohmann::json& context={}){
+        return session_.receivePrivateCredit(credit,payer,params,dry,context);
+    }
+    bool foreignTokenRuntimeAvailable(){return session_.foreignTokenRuntimeAvailable();}
+    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition){
+        return session_.verifyForeignTokenReceiveRequest(link,definition);
+    }
+    ForeignPrivateQuoteReply quoteForeignPrivateToken(const ForeignTokenRequest& request,unsigned buffer,
+        const std::function<bool()>& current,const std::function<bool()>& preview){
+        return session_.quoteForeignPrivateToken(request,buffer,current,preview);
+    }
+    ForeignPrivateDispatchReply submitForeignPrivateToken(const token_review::ForeignPrivateIntent& review,const std::string& link,
+        const std::string& approved,const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::ForeignPrivateIntent&,const token_review::ForeignPrivateFreshQuote&)>& consume,bool mutable_ack=false){
+        return session_.submitForeignPrivateToken(review,link,approved,current,preview,consume,mutable_ack);
+    }
+    ReceiveLinkQuoteReply quoteReceiveLink(const ReceiveLinkRequest& request,unsigned buffer,const std::function<bool()>& current,const std::function<bool()>& preview){
+        return session_.quoteReceiveLink(request,buffer,current,preview);
+    }
+    ReceiveLinkDispatchReply submitReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& approved,
+        const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::ReceiveLinkIntent&,const token_review::ReceiveLinkFreshQuote&)>& consume,bool mutable_ack=false){
+        return session_.submitReceiveLink(review,approved,current,preview,consume,mutable_ack);
+    }
+    std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx){
+        return session_.captureReceiveLink(review,tx);
+    }
+    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& link){
+        return session_.getReceiveLink(holder,definition,link);
+    }
     bool hasWalletLock() { return session_.isOpen(); }
     std::string version(logos::CallError* err=nullptr,int=0) {
         clear(err); return "LEZ 0.4.1 (official Core 0.8.1 ABI)";

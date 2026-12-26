@@ -64,9 +64,16 @@ Item {
         function executeApprovalProgram(requestId, digest) {}
         property int privateTokenReviewCalls: 0
         property int privateTokenExecuteCalls: 0
+        property string privateTokenExecuteDigest: ""
         function reviewOwnedPrivateTokenFee(requestId, buffer) { privateTokenReviewCalls++ }
-        function executeOwnedPrivateToken(requestId, digest) { privateTokenExecuteCalls++ }
+        function executeOwnedPrivateToken(requestId, digest) { privateTokenExecuteCalls++;privateTokenExecuteDigest=digest }
         function prepareOwnedPrivateTokenTransfer(recipient, units) {}
+        property var foreignTokenProposal: []
+        property string linkPayer: ""
+        property int tokenLinkLoads: 0
+        function prepareForeignPrivateTokenTransfer(request, units) { foreignTokenProposal=[request,units] }
+        function prepareTokenReceiveLink(payer) { linkPayer=payer }
+        function loadTokenReceiveLink() { tokenLinkLoads++ }
         function verifyApprovalProgramSource(requestId, programId, zoneId) {
             programVerificationCalls++
             programVerificationArguments = [requestId, programId, zoneId]
@@ -1901,6 +1908,45 @@ Item {
             fakeBackend.releaseRoutesJson = savedRoutes
         }
 
+        function test_privateTokenInboxRequiresExactTokenReview() {
+            var savedRoutes=fakeBackend.releaseRoutesJson
+            var routes=JSON.parse(savedRoutes);routes.foreignPrivateTransfer=true
+            fakeBackend.releaseRoutesJson=JSON.stringify(routes)
+            fakeBackend.walletExecutionAvailable=true
+            fakeBackend.accountId=zerosId;fakeBackend.accountKind="private"
+            fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private",name:"Private"},
+                {accountId:sevensId,accountKind:"public",name:"Public"}])
+            var def="aa".repeat(32), program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var credit={receivingAccount:zerosId,position:"57",status:"pending",amountBaseUnits:"5",
+                creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:"ac".repeat(32)}
+            fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+            var inbox=findChild(view,"privateInboxButton")
+            tryVerify(function(){return inbox.visible && inbox.enabled})
+            mouseClick(inbox)
+            var popup=findChild(view,"privateInboxDialog")
+            tryCompare(popup,"opened",true)
+            popup.chooseEntry("57")
+            compare(view.receiptAmount(credit),"5 raw token units")
+            var review={ok:true,accountId:zerosId,position:"57",payerId:sevensId,bufferPercent:"10",
+                feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"5",approvalDigest:"test",
+                creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:credit.publicationCommitment,
+                tokenTrust:{mutable:true,image:"ff".repeat(32)}}
+            fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            var confirm=findChild(view,"privateReceiptClaimButton")
+            tryCompare(confirm,"visible",true)
+            compare(confirm.text,"Confirm token claim")
+            verify(findChild(view,"tokenReceiptTrustDisclosure").text.indexOf("binds the reviewed program image")>=0)
+            review.tokenDefinition="bb".repeat(32);fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            tryCompare(confirm,"visible",false)
+            review.tokenDefinition=def;review.amountBaseUnits="6";fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            tryCompare(confirm,"visible",false)
+            review.amountBaseUnits="5";review.publicationCommitment="bc".repeat(32)
+            fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            tryCompare(confirm,"visible",false)
+            popup.close()
+            fakeBackend.releaseRoutesJson=savedRoutes
+        }
+
         function test_privateInboxScopedReviewClaimAndCheck() {
             var savedRoutes = fakeBackend.releaseRoutesJson
             var routes = JSON.parse(savedRoutes)
@@ -3224,7 +3270,10 @@ Item {
                 {tag:"public_to_owned_private",route:"public_to_owned_private_token_v1",sourceKind:"public",recipientKind:"owned_private"},
                 {tag:"private_to_public",route:"private_to_public_token_v1",sourceKind:"private",recipientKind:"public"},
                 {tag:"private_to_owned_private",route:"private_to_owned_private_token_v1",sourceKind:"private",recipientKind:"owned_private"},
-                {tag:"private_initialize",route:"private_token_initialize_v1",sourceKind:"private",recipientKind:"token_definition"}
+                {tag:"private_initialize",route:"private_token_initialize_v1",sourceKind:"private",recipientKind:"token_definition"},
+                {tag:"external_public",route:"public_to_foreign_private_token_v1",sourceKind:"public",recipientKind:"foreign_private"},
+                {tag:"external_private",route:"private_to_foreign_private_token_v1",sourceKind:"private",recipientKind:"foreign_private"},
+                {tag:"receive_link",route:"private_token_receive_link_v1",sourceKind:"public",recipientKind:"owned_private"}
             ]
         }
         function test_ownedPrivateTokenReviewUsesDedicatedConfirmation(data) {
@@ -3238,16 +3287,21 @@ Item {
                 sourceCommit:"1a549ea9ef0044ca08f8b4926b85b28bdaf93010",headerSha256:"904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce",
                 registrySnapshotSha256:"aa".repeat(32),registryStatus:"not_registered"}
             var recipient="33".repeat(32),definition="44".repeat(32),units="05"+"00".repeat(15)
-            var route=data.route, initializing=data.route==="private_token_initialize_v1"
-            if(initializing){recipient=definition;units="";fakeBackend.accountId=source;fakeBackend.accountKind="private"}
+            var route=data.route, link=route==="private_token_receive_link_v1", foreign=data.recipientKind==="foreign_private", initializing=route==="private_token_initialize_v1"||link
+            if(initializing){if(!link)recipient=definition;units="";fakeBackend.accountId=source;fakeBackend.accountKind=data.sourceKind}
             var bytes=initializing?"01"+definition:"02"+recipient+units
             fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
             fakeBackend.privateTokenReviewCalls=0
             fakeBackend.privateTokenExecuteCalls=0
-            fakeBackend.approvalTransactionsJson=JSON.stringify([{
+            var request={
                 requestId:"51",type:"public_program_proposal",accountKind:data.sourceKind,accountId:source,
                 publicProgramId:program,tokenRoute:route,tokenDefinition:definition,tokenPrivateRecipient:recipient,
-                instructionBytes:initializing?33:49,effectPreview:{kind:"raw_instruction",instructionHex:bytes,instructionBytes:initializing?33:49},walletToken:initializing,moduleName:initializing?"Field Wallet":"app_a",moduleInstance:initializing?"":"instance"}])
+                instructionBytes:initializing?33:49,effectPreview:{kind:"raw_instruction",instructionHex:bytes,instructionBytes:initializing?33:49},walletToken:initializing,moduleName:initializing?"Field Wallet":"app_a",moduleInstance:initializing?"":"instance"}
+            var terms=foreign?{asyncDeliveryRisk:true,deliveryMode:data.sourceKind==="private"?"sealed":"clear",
+                tokenReceiveRequestSha256:"ae".repeat(32),recipientInitializationTx:"be".repeat(32),recipientInitializationPayer:"ce".repeat(32)}:
+                link?{initializationPrivacyLink:true}:{}
+            Object.assign(request,terms)
+            fakeBackend.approvalTransactionsJson=JSON.stringify([request])
             try {
                 var pending=findChild(view,initializing?"draftsButton":"pendingProviderApprovalButton")
                 tryVerify(function(){return pending.visible && pending.enabled})
@@ -3258,6 +3312,7 @@ Item {
                     tokenRoute:route,tokenPrivateRecipient:recipient,tokenDefinition:definition,tokenAmountLe16:units,
                     ownedPrivateReviewAvailable:true,publicationAvailable:false,executionAuthorized:false,
                     tokenTrust:trust,registry:{status:"not_registered",claimVerified:false,loaderImmutable:false,liveImage:trust.image,claim:null}}
+                Object.assign(r,terms)
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 var check=findChild(view,"genericProgramCheckFeeButton"),confirm=findChild(view,"genericProgramConfirmButton")
                 tryCompare(check,"enabled",true)
@@ -3269,6 +3324,7 @@ Item {
                     signer:source,payer:source,payerKind:data.sourceKind,publicFeePayerVisible:data.sourceKind==="public",
                     tokenDefinition:definition,tokenAmountRaw:initializing?"":"5",recipient:recipient,recipientKind:data.recipientKind,
                     program:program,zone:zone,image:r.registry.liveImage,idlSha256:trust.idlSha256,tokenTrust:trust}
+                Object.assign(r.feeReview,terms)
                 if(data.sourceKind==="private") {
                     delete r.feeReview.maxCharge
                     delete r.feeReview.nextReserve
@@ -3290,7 +3346,7 @@ Item {
                     verify(feeText.indexOf("Maximum debit")<0)
                     verify(findChild(view,"programRiskWarning").text.indexOf("deployer")>=0)
                 }
-                for(var key of ["recipient","payer","tokenDefinition","tokenAmountRaw","effectScope","publicFeePayerVisible"]){
+                for(var key of ["recipient","payer","tokenDefinition","tokenAmountRaw","effectScope","publicFeePayerVisible"].concat(Object.keys(terms))){
                     var altered=JSON.parse(JSON.stringify(r))
                     altered.feeReview[key]="ff"
                     fakeBackend.approvalProgramVerificationJson=JSON.stringify(altered)
@@ -3302,6 +3358,7 @@ Item {
                 tryCompare(confirm,"enabled",true)
                 confirm.clicked()
                 compare(fakeBackend.privateTokenExecuteCalls,1)
+                compare(fakeBackend.privateTokenExecuteDigest,(foreign?"async-token-v1/":link?"token-link-v1/":"mutable-testnet-v1/")+r.feeReview.approvalDigest)
             } finally {
                 fakeBackend.approvalTransactionsJson="[]"
                 fakeBackend.clearApprovalProgramVerification()
@@ -6017,6 +6074,45 @@ Item {
             }
         }
 
+        function test_foreignTokenTransferUsesTokenSpecificRequest() {
+            tryVerify(function(){return view.accountControlsEnabled && view.liveAccountKind==="public"})
+            var dialog=findChild(view,"tokenDiscoveryDialog"),definition="de".repeat(32)
+            view.openTokenAsset(definition,true)
+            try {
+                tryCompare(dialog,"opened",true)
+                var token={state:"ready",accountId:view.liveAccountId.toLowerCase(),accountKind:"public",
+                    definitionId:definition,programId:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
+                    zoneId:"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+                    name:"Test token",totalSupplyRaw:"90",holdingStatus:"initialized",balanceRaw:"75",
+                    programVerified:true,tokenReviewAvailable:true,previewSupported:false,executionSupported:false}
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                var route=findChild(dialog,"foreignPrivateTokenDestinationButton")
+                tryCompare(route,"visible",false)
+                token.foreignPrivateTokenReviewAvailable=true
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(route,"visible",true)
+                route.clicked()
+                var recipient=findChild(dialog,"tokenTransferRecipient")
+                var amount=findChild(dialog,"tokenTransferAmount")
+                var prepare=findChild(dialog,"prepareForeignPrivateTokenTransferButton")
+                tryCompare(prepare,"visible",true)
+                verify(!prepare.enabled)
+                amount.text="5"
+                recipient.text="aa".repeat(32)
+                verify(!prepare.enabled)
+                var request="field-token-receive:v1:"+"A".repeat(1995)
+                recipient.text=request+"="
+                verify(!prepare.enabled)
+                recipient.text=request
+                tryCompare(prepare,"enabled",true)
+                verify(findChild(dialog,"foreignPrivateTokenDisclosure").text.indexOf("public")>=0)
+                prepare.clicked()
+                compare(fakeBackend.foreignTokenProposal,[request,"5"])
+                verify(!findChild(dialog,"prepareOwnedPrivateTokenTransferButton").visible)
+                token.requestState="queued";fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(prepare,"enabled",false)
+            } finally {dialog.close();tryCompare(dialog,"opened",false)}
+        }
         function test_tokenTransferRequiresPreflightAndFeeReview() {
             tryVerify(function() {
                 return view.accountControlsEnabled

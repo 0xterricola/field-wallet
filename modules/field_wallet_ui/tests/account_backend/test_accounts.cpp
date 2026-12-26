@@ -3322,6 +3322,75 @@ private slots:
         }
     }
 
+    void foreignTokenProposalRequiresExactRuntimeCapabilityAndCanonicalRequest() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        readyReply(publicId,testnet);
+        FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();
+        const QString definition(64,'2'),request="field-token-receive:v1:"+QString(1995,'A');
+        auto reply=tokenReply(publicId,definition,"initialized","75",true,testnet);
+        reply.insert("programId",program);reply.insert("programEvidence","published_mutable_artifact");
+        reply.insert("tokenReviewAvailable",true);
+        auto& st=account_test::state;
+        auto discover=[&](){st.tokenReplies[definition]=account_test::encode(reply);
+            backend.discoverToken(publicId,definition);drainTokens();};
+        discover();
+        backend.prepareForeignPrivateTokenTransfer(request,"5");
+        QCOMPARE(st.foreignTokenPrepares,0);
+        reply.insert("foreignPrivateTokenReviewAvailable",true);
+        discover();
+        QCOMPARE(tokenView(backend).value("foreignPrivateTokenReviewAvailable"),QJsonValue(true));
+        backend.prepareForeignPrivateTokenTransfer(request+"=","5");
+        backend.prepareForeignPrivateTokenTransfer(request,"0");
+        backend.prepareForeignPrivateTokenTransfer(request.left(request.size()-1)+"B","5");
+        QCOMPARE(st.foreignTokenPrepares,0);
+        backend.prepareForeignPrivateTokenTransfer(request,"5");
+        QCOMPARE(st.foreignTokenPrepares,1);
+        QCOMPARE(st.lastForeignToken,QStringList({publicId,testnet,program,definition,request,"05"+QString(30,'0')}));
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
+        backend.prepareForeignPrivateTokenTransfer(request,"5");
+        QCOMPARE(st.foreignTokenPrepares,1);
+        reply.insert("programId",QString(64,'7'));discover();
+        QVERIFY(!tokenView(backend).contains("foreignPrivateTokenReviewAvailable"));
+    }
+    void tokenLinkReadAndPrepareStayWalletAccountScoped() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        readyReply(publicId,testnet);
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();backend.selectAccount(privateId);account_test::finishAllReadiness();
+        const QString definition(64,'2'),request="field-token-receive:v1:"+QString(1995,'A');
+        auto reply=privateTokenReply(privateId,definition,"not_initialized");
+        reply.insert("zoneId",testnet);reply.insert("programId",program);
+        reply.insert("programEvidence","published_mutable_artifact");reply.insert("tokenReviewAvailable",true);
+        reply.insert("tokenReceiveLinkAvailable",true);
+        auto discover=[&](){st.tokenReplies[definition]=account_test::encode(reply);backend.discoverToken(privateId,definition);drainTokens();};
+        discover();
+        backend.prepareTokenReceiveLink(privateId);
+        QCOMPARE(st.tokenLinkPrepares,0);
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,1);
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,1);
+        reply.insert("holdingStatus","initialized");reply.insert("balanceRaw","0");
+        discover();
+        QJsonObject link{{"ok",true},{"accountId",privateId},{"zoneId",testnet},{"programId",program},
+            {"definitionId",definition},{"receiveRequest",request}};
+        st.linkReply=account_test::encode(link);
+        backend.loadTokenReceiveLink();
+        QCOMPARE(st.tokenLinkReads,1);
+        st.pendingTokenLink();
+        QCOMPARE(tokenView(backend).value("receiveRequest"),QJsonValue(request));
+        link.insert("definitionId",QString(64,'3'));st.linkReply=account_test::encode(link);
+        backend.loadTokenReceiveLink();
+        st.pendingTokenLink();
+        QVERIFY(!tokenView(backend).contains("receiveRequest"));
+        st.linkReply=account_test::encode(link);
+        backend.loadTokenReceiveLink();backend.clearTokenDiscovery();
+        st.pendingTokenLink();
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+    }
     void tokenBalancesDistinguishVerifiedZeroFromUninitializedAndUnavailable() {
         FieldWalletBackend backend;
         backend.refreshWallet();

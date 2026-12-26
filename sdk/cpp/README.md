@@ -44,7 +44,7 @@ Field.
 | `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app in the verified zone. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
 | `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
-| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. After the user's explicit approval in Field, a supported call executes through Field's adapter over the unchanged official LEZ 0.4.1 ABI (see Execution boundary); the standalone Core 0.8.1 generic interface is not used. |
+| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. After the user's explicit approval in Field, a supported call executes through Field's adapter over the unchanged official LEZ 0.4.1 WalletCore APIs (see Execution boundary); the standalone Core 0.8.1 generic interface is not used. |
 | `attachProgramIdl` | `provider_attach_program_idl` | Attaches the program's registered IDL (its exact canonical bytes, up to 120 KiB) to this app's pending program-call review. Field reads the program's registry entry and keeps the bytes only when the entry is fresh and their SHA-256 and size equal its IDL reference (`registry_not_fresh`, `program_idl_mismatch` otherwise). Idempotent; never an approval. The review then shows the decoded fields beside the exact bytes. |
 | `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
@@ -145,7 +145,7 @@ still holds its grants for the accounts involved in the same wallet and zone
 executing, submitted with an unknown outcome or quarantined blocks adoption.
 
 Program calls execute only after explicit user approval in Field, and only
-through Field's adapter over the unchanged official LEZ 0.4.1 ABI. The stock
+through Field's adapter over the unchanged official LEZ 0.4.1 WalletCore APIs. The stock
 official Core 0.8.1 generic interface does not preserve the explicit actor
 authorization these programs need (`c4a403de` is not in 0.8.1), so Field does
 not use it for this path and does not change its Core or LEZ dependency pins.
@@ -162,3 +162,30 @@ on-chain effect. Field's adapter supports verified execution receipts and
 actual receipt gas when available, and the signed UI displays Gas used,
 Estimated gas and Gas limit separately; final manual Testimonial/gas/UI
 acceptance is pending. The examples' status text preserves this distinction.
+
+### External private fungible-token proposals (runtime-dependent)
+
+The typed `requestPublicTokenTransferToForeignPrivate` and
+`requestPrivateTokenTransferToForeignPrivate` methods queue exactly one
+proposal for Field's wallet-owned review. They require the exact canonical
+fungible-token program on official LEZ Testnet and a token-specific
+`field-token-receive:v1:` receive request (2018 ASCII characters), not a
+regular private address or generic private receive keys. The SDK checks
+envelope syntax and exact raw integer amount; the wallet verifies the full
+request, scope, source permission, recipient initialization evidence, and
+current program. Neither method signs, submits, or claims a payment.
+No permission to sign, access foreign holdings, or claim Inbox receipts
+is granted. The private-source proposal requires a separately authorized
+private source. The public-source proposal requires the authorized public
+program source. Permission is scoped by wallet, application, zone and source; each
+proposal binds its exact program and definition. Runtime availability must be determined by Field;
+a successful SDK API build, or queued request, is not evidence of execution.
+
+The receive request links the recipient's private holding to its historical
+initialization transaction and public fee payer. It does not attest current
+private state. Public-source delivery publishes a clear message, whereas
+private-source delivery is encrypted. The recipient must separately review
+and claim with a public native-fee payer in Field. If a holding changes or
+the program is upgraded, funds may remain unclaimable without an automatic
+refund. The wallet presents these risks and binds acceptance to the specific
+review before submission. Do not retry an unknown proposal outcome.

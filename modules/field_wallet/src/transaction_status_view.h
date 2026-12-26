@@ -62,11 +62,11 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
     if(request.kind==TransactionRequestKind::PublicProgramCallReview) {
         summary["moduleName"]=request.module_name;
         summary["programId"]=request.program_id;
-        if (ownedPrivateTokenRequest(request)) {
+        if (typedPrivateDeliveryRequest(request)) {
             summary["tokenRoute"]=request.token_route;
             summary["tokenDefinition"]=request.token_definition;
             summary["tokenActor"]=request.token_private_recipient;
-            summary["tokenAction"]=token_review::privateInitializeRoute(request.token_route)?"token_initialize":"token_transfer";
+            summary["tokenAction"]=(token_review::privateInitializeRoute(request.token_route)||receiveLinkTokenRequest(request))?"token_initialize":"token_transfer";
             summary["tokenAmountLe16"]=request.program_instruction_hex.substr(66);
         } else if (request.token_approval) {
             const auto& token=*request.token_approval;

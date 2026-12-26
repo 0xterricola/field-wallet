@@ -35,11 +35,16 @@
 #include <array>
 #include "fee_integer.h"
 #include "native_fee_buffer.h"
+#include "token_trust.h"
 
 namespace field {
 
 inline constexpr bool kPrivateInboxAvailable = true;    // Field-owned pinned LEZ 0.4.1 ABI
 inline constexpr const char* kPrivateInboxBlocker = "";
+// Exact token claims are available only through the new Field-owned single
+// Rust runtime's authenticated PendingMessage and strict typed execution.
+// The session reports readiness at runtime; the legacy position-only FFI
+// must never be used for a typed token credit.
 
 struct PendingMessage {
     std::uint64_t position = 0;
@@ -135,6 +140,13 @@ inline const char* nativeCreditKind(std::string_view sender)
 struct NativePendingCredit {
     std::uint64_t position = 0;
     std::string recipient, sender, amount;
+    // Exact owned PendingMessage evidence (not secrets). Published_to may be
+    // a blinded address; recipient is the canonical owned account. The
+    // owner-only nullifier hash is never returned to UI/SDK.
+    std::string publication_commitment, published_to, receipt_nullifier_hash;
+    // Empty for native credit. Exact canonical token Internal::IncreaseBalance otherwise.
+    std::string program, definition, message_hash;
+    bool token() const { return !program.empty(); }
     bool operator==(const NativePendingCredit&) const = default;
 };
 
@@ -150,6 +162,45 @@ inline std::optional<std::string> nativeCreditAmount(
     for (unsigned i=0;i<16;++i)
         amount |= detail::u128(bytes[i+1]) << (8*i);
     return amount ? std::optional(nativeFeeDecimal(amount)) : std::nullopt;
+}
+
+// The only additional typed inbox payload: authoritative same-program
+// IncreaseBalance, never a generic caller-specified execution.
+inline std::optional<NativePendingCredit> parsePrivateCredit(uint64_t position,
+    const std::string& recipient,const std::string& sender,const std::string& from_program,
+    const std::string& to_program,const uint8_t* bytes,size_t length,
+    const std::string& publication_commitment={},const std::string& published_to={},
+    const std::string& receipt_nullifier_hash={})
+{
+    if(!detail::inboxHex(recipient,64)||!detail::inboxHex(sender,64))return std::nullopt;
+    const bool exact=detail::inboxHex(publication_commitment,64)&&detail::inboxHex(published_to,64)&&
+        detail::inboxHex(receipt_nullifier_hash,64);
+    // Legacy callers can still parse native-only payloads; malformed partial
+    // exact metadata is not accepted for any credit.
+    if(!exact&&(!publication_commitment.empty()||!published_to.empty()||!receipt_nullifier_hash.empty()))return std::nullopt;
+    if(auto amount=nativeCreditAmount(from_program,to_program,bytes,length))
+        return NativePendingCredit{position,recipient,sender,*amount,publication_commitment,published_to,receipt_nullifier_hash};
+    if(!exact||from_program!=kTokenDeployment.program||to_program!=kTokenDeployment.program||
+        !bytes||length!=49||bytes[0]!=0)return std::nullopt;
+    const auto definition=loaderBytesHex(std::span<const uint8_t>(bytes+1,32));
+    detail::u128 amount=0;
+    for(unsigned i=0;i<16;++i)amount|=detail::u128(bytes[33+i])<<(8*i);
+    if(!amount||definition==std::string(64,'0'))return std::nullopt;
+    return NativePendingCredit{position,recipient,sender,nativeFeeDecimal(amount),
+        publication_commitment,published_to,receipt_nullifier_hash,to_program,definition,programArtifactSha256(std::span<const uint8_t>(bytes,length))};
+}
+
+inline std::optional<std::string> tokenReceiptExpectedBalance(const NativePendingCredit& credit,
+    const std::vector<uint8_t>& state)
+{
+    if(!credit.token()||credit.program!=kTokenDeployment.program||state.size()!=49||
+        state[0]!=1||loaderBytesHex(std::span<const uint8_t>(state.data()+1,32))!=credit.definition)
+        return std::nullopt;
+    detail::u128 prior=0;
+    for(unsigned i=0;i<16;++i)prior|=detail::u128(state[33+i])<<(8*i);
+    const auto amount=detail::parseU128Decimal(credit.amount);
+    if(!amount||!*amount||prior>~detail::u128(0)-*amount)return std::nullopt;
+    return nativeFeeDecimal(prior+*amount);
 }
 
 // The reviewed receipt of one pending message.

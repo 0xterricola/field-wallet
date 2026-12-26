@@ -483,13 +483,30 @@ int main()
             "typed private to owned private proposal");
         check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"0"),ErrorKind::InvalidInput)&&
             wallet.calls==calls+5,"invalid private source proposal not sent");
+        const std::string receiveRequest="field-token-receive:v1:"+std::string(1995,'A');
+        const PublicToken official{t.accountId,"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb","d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",t.definitionId};
+        const PrivateToken officialPrivate{official.accountId,official.zoneId,official.programId,official.definitionId};
+        const auto beforeForeign=wallet.calls;
+        check(hasError(client.requestPublicTokenTransferToForeignPrivate(t,receiveRequest,"75"),ErrorKind::InvalidInput) &&
+            wallet.calls==beforeForeign,"wrong zone/program no dispatch");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransferToForeignPrivate(official,receiveRequest,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-public-to-foreign-private-v1/"+t.definitionId+"/4b"+std::string(30,'0')+"/"+receiveRequest,
+            "foreign token public source proposal only");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-private-to-foreign-private-v1/"+t.definitionId+"/4b"+std::string(30,'0')+"/"+receiveRequest,
+            "foreign token private source proposal only");
+        auto badRequest=receiveRequest;badRequest.back()='B';
+        check(hasError(client.requestPublicTokenTransferToForeignPrivate(official,badRequest,"75"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest+"/","75"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest,"0"),ErrorKind::InvalidInput) &&
+            wallet.calls==beforeForeign+2,"invalid syntax rejected without proposal");
         wallet.response="{}";
         check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"7"),ErrorKind::UnknownOutcome)&&
-            wallet.calls==calls+6,"no private source retry on malformed response");
+            wallet.calls==calls+8,"no private source retry on malformed response");
         check(hasError(client.requestPublicTokenTransfer(t,to,"7"),ErrorKind::UnknownOutcome) &&
-            wallet.calls==calls+7,"no token retry on malformed response");
+            wallet.calls==calls+9,"no token retry on malformed response");
         check(hasError(client.requestPublicTokenTransferToOwnedPrivate(t,to,"7"),ErrorKind::UnknownOutcome) &&
-            wallet.calls==calls+8,"no private-destination token retry on malformed response");
+            wallet.calls==calls+10,"no private-destination token retry on malformed response");
         nlohmann::json reply={{"ok",true},{"accountId",t.accountId},{"zoneId",t.zoneId},
             {"programId",t.programId},{"definitionId",t.definitionId},{"balance","0"}};
         wallet.response=reply.dump();

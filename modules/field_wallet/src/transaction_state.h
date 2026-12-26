@@ -4,6 +4,7 @@
 #include "transaction_request_repository.h"
 #include "transfer_identity.h"
 #include "token_attempt_journal.h"
+#include "token_foreign_private_scope.h"
 
 #include <nlohmann/json.hpp>
 
@@ -34,11 +35,16 @@ public:
 
     // One open (non-rejected) review per app, wallet and program: the app
     // waits for the user's decision before proposing another call to it.
-    ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request)
+    ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request,
+        const PermissionStore* permissions=nullptr)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!writable())
             return {std::nullopt, "request_failed"};
+        if(foreignPrivateTokenRequest(request)&&request.origin==TransactionOrigin::Provider&&
+           (!permissions||!authorizedForeignPrivateTokenSource(*permissions,request.caller_key,request.account_id,
+             request.wallet_storage_path,request.program_zone_id,request.token_route==token_review::kForeignPrivateSource)))
+            return {std::nullopt,"permission_denied"};
         for (const auto& existing : store_.all())
             if (existing.kind == TransactionRequestKind::PublicProgramCallReview &&
                 existing.wallet_storage_path == request.wallet_storage_path &&
@@ -658,6 +664,53 @@ public:
         });
     }
 
+    // Reserve the existing nonce/request journal before persisting Executing.
+    // A failed persistence leaves a consumed marker and forbids retry.
+    bool beginForeignPrivateExecution(uint64_t id,const token_review::ForeignPrivateIntent& review,
+        const std::string& command,const token_review::ForeignPrivateIntent& fresh,
+        const token_review::ForeignPrivateFreshQuote& evidence,bool deployment,bool mutable_ack,
+        const PermissionStore* permissions=nullptr) {
+        const auto raw=token_review::foreignExecutionDigest(command);if(!raw)return false;
+        const auto& digest=*raw;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            auto q=store.find(id);
+            if(!q)return false;
+            if(q->origin==TransactionOrigin::Provider&&
+               (!permissions||!authorizedForeignPrivateTokenSource(*permissions,q->caller_key,q->account_id,
+                  q->wallet_storage_path,q->program_zone_id,token_review::foreignPrivateSource(review))))return false;
+            if(!store.beginForeignPrivateExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+
+    bool beginReceiveLinkExecution(uint64_t id,const token_review::ReceiveLinkIntent& review,
+        const std::string& command,const token_review::ReceiveLinkIntent& fresh,
+        const token_review::ReceiveLinkFreshQuote& evidence,bool deployment,bool mutable_ack) {
+        const auto raw=token_review::receiveLinkExecutionDigest(command);if(!raw)return false;
+        const auto& digest=*raw;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            auto q=store.find(id);
+            if(!q||!store.beginReceiveLinkExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+    bool recordForeignPrivateSenderReceipt(uint64_t id,const std::string& expected_hash,
+        const nlohmann::json& receipt,const nlohmann::json& evidence) {
+        return persistMutation([&](TransactionRequestStore& store){
+            return store.recordForeignPrivateSenderReceipt(id,expected_hash,receipt,evidence);
+        });
+    }
+    bool recordReceiveLinkCapture(uint64_t id,const std::string& expected_hash,
+        const nlohmann::json& receipt,const token_review::ReceiveLinkCapture& capture) {
+        return persistMutation([&](TransactionRequestStore& store){
+            return store.recordReceiveLinkCapture(id,expected_hash,receipt,capture);
+        });
+    }
+
     bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
                                const std::string& digest,
                                const std::optional<token_review::Intent>& token = std::nullopt)
@@ -810,10 +863,12 @@ public:
     bool recoverTokenHash(const TransactionRequest& request, const std::string& scope)
     {
         if (scope.empty() || request.wallet_storage_path != scope ||
-            request.result != kRecoveredAfterRestart || (!request.token_approval&&!request.private_token_approval) ||
+            request.result != kRecoveredAfterRestart || (!request.token_approval&&!request.private_token_approval&&!request.foreign_token_approval&&!request.token_link_approval) ||
             request.status != TransactionRequestStatus::Indeterminate) return false;
         const auto dir=std::filesystem::path(scope).parent_path();
-        const auto hash=request.private_token_approval?
+        const auto hash=request.token_link_approval?
+            token_review::recoveredHash(dir,*request.token_link_approval):request.foreign_token_approval?
+            token_review::recoveredHash(dir,*request.foreign_token_approval):request.private_token_approval?
             token_review::recoveredHash(dir,*request.private_token_approval):
             token_review::recoveredHash(dir,*request.token_approval);
         if (!hash) return false;

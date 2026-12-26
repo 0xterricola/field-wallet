@@ -122,7 +122,7 @@ The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and r
 LEZ testnet (registry entry revision 2). Until the catalog release, install it from files.
 Publishing does not use the standalone official Core 0.8.1 generic interface, which drops
 actor authorization; Field reviews the exact call and executes it through its adapter over
-the unchanged official LEZ 0.4.1 ABI. Live publication has passed in guarded acceptance;
+the unchanged official LEZ 0.4.1 WalletCore APIs. Live publication has passed in guarded acceptance;
 final manual acceptance of the ordinary user packages is still pending, so treat this quest
 as release-candidate instructions, not a published-release claim.
 
@@ -191,7 +191,7 @@ Each of these is closed in Field, which says why. Details:
 | Feature | Why it is unavailable |
 |---|---|
 | Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package manual acceptance is pending. |
-| External private fungible-token delivery | Not qualified. Four public/owned-private token routes and initialization are implemented; final ordinary-package live acceptance is pending. See [Tokens](TOKENS.md). |
+| Foreign-private fungible token delivery outside the exact canonical testnet program | This scoped candidate requires token-specific receive requests and explicit initialization-link and mutable async risk disclosures. See [Tokens](TOKENS.md). |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
 | Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
 

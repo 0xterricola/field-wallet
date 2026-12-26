@@ -25,10 +25,9 @@
         src = ./.;
         configFile = ./metadata.json;
         flakeInputs = inputs;
-        # Official Core 0.8.1 locks this exact LEZ dependency; use its official core C ABI.
-        externalLibInputs = {
-          core_ffi = { input = inputs.lez_core.inputs.logos-execution-zone; packages.default = "core"; };
-        };
+        # The C++ compatibility layer uses only the pinned public POD header.
+        # Field's single Rust-owned session links unchanged LEZ crates; no second
+        # stock wallet handle or libcore_ffi runtime is shipped.
         postInstall = notices.installInto "$out/lib/notices";
       };
 
@@ -91,7 +90,23 @@
 
       quoteEngine = system: import ./quote/pinned-engine.nix {
         official = inputs.lez_core.inputs.logos-execution-zone; inherit system;
+        withSession = true;
       };
+      pinnedHeader = "-DFIELD_PINNED_LEZ_INCLUDE=${inputs.lez_core.inputs.logos-execution-zone}/lez/core_ffi";
+      sessionLibraryName = system: if builtins.match ".*-darwin" system != null then
+        "libfield_wallet_session.dylib" else "libfield_wallet_session.so";
+      withFieldSession = system: drv:
+        (drv.overrideAttrs (old: {
+          cmakeFlags = (old.cmakeFlags or []) ++ [
+            pinnedHeader
+            "-DFIELD_RUST_SESSION_INCLUDE=${quoteEngine system}/include"
+            "-DFIELD_RUST_SESSION_LIBRARY=${quoteEngine system}/lib/${sessionLibraryName system}"
+          ];
+          postInstall = (old.postInstall or "") + ''
+            cp ${quoteEngine system}/lib/${sessionLibraryName system} "$out/lib/${sessionLibraryName system}"
+            chmod 0755 "$out/lib/${sessionLibraryName system}"
+          '';
+        })) // { lgxAssets = drv.lgxAssets or {}; };
       withPackagedQuote = system: drv:
         (drv.overrideAttrs (old: {
           cmakeFlags = (old.cmakeFlags or []) ++ [ "-DFIELD_GENERIC_PACKAGED_QUOTE=ON" ];
@@ -132,12 +147,14 @@
     module // {
       packages = builtins.mapAttrs (system: pkgs:
         let
-          ordinaryLib = withPackagedQuote system pkgs.lib;
-          ordinaryPortable = withPackagedQuote system (pkgs.lib-portable or pkgs.lib);
-          testnetLib = withTestnetSubmission (pkgs.lib-portable or pkgs.lib);
-          devnetLib = withLocalDevnet (pkgs.lib-portable or pkgs.lib);
-          devnetAllRoutesLib = withLocalDevnetAllRoutes true (pkgs.lib-portable or pkgs.lib);
-          packagedDevnetLib = withPackagedQuote system (withLocalDevnetAllRoutes false (pkgs.lib-portable or pkgs.lib));
+          sessionLib = withFieldSession system pkgs.lib;
+          sessionPortable = withFieldSession system (pkgs.lib-portable or pkgs.lib);
+          ordinaryLib = withPackagedQuote system sessionLib;
+          ordinaryPortable = withPackagedQuote system sessionPortable;
+          testnetLib = withTestnetSubmission sessionPortable;
+          devnetLib = withLocalDevnet sessionPortable;
+          devnetAllRoutesLib = withLocalDevnetAllRoutes true sessionPortable;
+          packagedDevnetLib = withPackagedQuote system (withLocalDevnetAllRoutes false sessionPortable);
           acceptanceLib = withPackagedQuote system ((testnetLib.overrideAttrs (old: {
             cmakeFlags = (old.cmakeFlags or []) ++ [ "-DFIELD_WALLET_ADAPTER_TESTNET_ACCEPTANCE=ON" ];
           })) // { lgxAssets = testnetLib.lgxAssets or {}; });
@@ -169,7 +186,9 @@
         assert inputs.lez_core.inputs.logos-execution-zone.rev == "347821138182b9daf09b5a8472ef003d959f51b2";
         assert !(carriesDevnet ordinaryLib) && !(carriesFlag ordinaryLib);
         assert !(carriesDevnet ordinaryPortable) && !(carriesFlag ordinaryPortable);
-        pkgs // {
+        pkgs // (if pkgs ? unit-tests then {
+          unit-tests = pkgs.unit-tests.overrideAttrs (old: { cmakeFlags = (old.cmakeFlags or []) ++ [ pinnedHeader ]; });
+        } else {}) // {
           # Ordinary variants only; no fixture or external activation flags.
           default = combinedWithQuote system pkgs.include ordinaryLib;
           lib = ordinaryLib;

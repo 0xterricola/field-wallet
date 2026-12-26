@@ -1,3 +1,4 @@
+#include "token_foreign_private_proposal.h"
 #include "native_fee_buffer.h"
 #include <limits>
 #include <cstdio>
@@ -95,7 +96,7 @@ void FieldWalletModule::invalidateConnectionSession()
     ++generic_review_generation_;
     active_program_review_.reset();
     active_token_review_.reset();
-    active_private_token_review_.reset();
+    active_private_token_review_.reset();active_foreign_token_review_.reset();active_receive_link_review_.reset();
     private_receipt_approval_.reset();
     access_requests_ = field::AccessRequestStore{};
 }
@@ -3301,12 +3302,13 @@ bool FieldWalletModule::privateReceiptContext(const std::string& account_id,cons
 std::optional<field::NativePendingCredit> FieldWalletModule::findPrivateCredit(
     const std::string& account_id,uint64_t position)
 {
-    const auto pending=walletRuntime().lez_core.pendingNativeCredits();
+    const auto pending=walletRuntime().lez_core.pendingPrivateCredits();
     if(!pending.ok())return std::nullopt;
     const auto found=std::find_if(pending.value.begin(),pending.value.end(),[&](const auto& q){
         return q.position==position&&q.recipient==account_id;
     });
-    return found==pending.value.end()?std::nullopt:std::optional(*found);
+    return found==pending.value.end()||(found->token()&&!walletRuntime().lez_core.tokenReceiptRuntimeAvailable())
+        ?std::nullopt:std::optional(*found);
 }
 
 std::string FieldWalletModule::wallet_list_private_inbox(const std::string& account_id)
@@ -3319,7 +3321,7 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
     const auto scope=activeWalletScope(),zone=providerGrantZone();
     auto journal=field::readPrivateReceiptJournal(scope);
     if(!journal)return privateReceiptRefusal("receipt_journal_unverified");
-    const auto listing=walletRuntime().lez_core.pendingNativeCredits();
+    const auto listing=walletRuntime().lez_core.pendingPrivateCredits();
     if(scope!=activeWalletScope()||zone!=providerGrantZone())return privateReceiptRefusal("wallet_changed");
     nlohmann::json messages=nlohmann::json::array();
     // Reconcile at most one outstanding claim when the selected account's
@@ -3341,14 +3343,22 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
         auto shown=item;
         shown.erase("zone");
         shown.erase("executionReceipt"); // Full evidence belongs to scoped Activity only.
-        shown["creditKind"]=field::nativeCreditKind(item["fromAccount"].get<std::string>());
+        if(item.contains("tokenTerms")){
+            shown["creditKind"]="token";shown["tokenDefinition"]=item["tokenTerms"]["definition"];
+            shown["tokenProgram"]=item["tokenTerms"]["program"];
+            shown["publicationCommitment"]=item["tokenTerms"]["publicationCommitment"];
+            shown.erase("tokenTerms");shown.erase("gasLimit");
+        }else shown["creditKind"]=field::nativeCreditKind(item["fromAccount"].get<std::string>());
         messages.push_back(std::move(shown));
     }
     if(listing.ok())for(const auto& credit:listing.value) {
-        if(credit.recipient!=account_id||field::receiptRecord(*journal,zone,credit.position)!=journal->end())continue;
+        if(credit.recipient!=account_id||field::receiptAttemptExists(*journal,zone,credit)||
+            (credit.token()&&!walletRuntime().lez_core.tokenReceiptRuntimeAvailable()))continue;
         messages.push_back({{"position",std::to_string(credit.position)},{"receivingAccount",account_id},
             {"fromAccount",credit.sender},{"amountBaseUnits",credit.amount},{"status","pending"},
-            {"creditKind",field::nativeCreditKind(credit.sender)}});
+            {"creditKind",credit.token()?"token":field::nativeCreditKind(credit.sender)}});
+        if(credit.token()){messages.back()["tokenDefinition"]=credit.definition;messages.back()["tokenProgram"]=credit.program;
+            messages.back()["publicationCommitment"]=credit.publication_commitment;}
     }
     return nlohmann::json{{"ok",true},{"accountId",account_id},
         {"messages",std::move(messages)},{"listingAvailable",listing.ok()},
@@ -3379,12 +3389,20 @@ std::string FieldWalletModule::wallet_review_private_receipt(const std::string& 
         return privateReceiptRefusal("receipt_attempt_already_recorded");
     const auto credit=findPrivateCredit(account_id,*position);
     if(!credit)return privateReceiptRefusal("pending_credit_changed");
+    if(field::receiptAttemptExists(*journal,zone,*credit))return privateReceiptRefusal("receipt_attempt_already_recorded");
+    nlohmann::json token_context;
+    if(credit->token()){
+        auto context=walletRuntime().lez_core.tokenReceiptContext(*credit,payer_id);
+        if(!context||!field::exactTokenReceiptContext(*context,scope,zone,*credit,payer_id))
+            return privateReceiptRefusal("token_receipt_context_unverified");
+        token_context=std::move(*context);
+    }
     // Durable before any receipt FFI invocation, including the verified unsigned
     // quote. A malformed or interrupted result never enables a subsequent claim.
-    journal->push_back(field::receiptBarrier(zone,*credit,payer_id,"0"));
+    journal->push_back(field::receiptBarrier(zone,*credit,payer_id,"0",token_context));
     if(!field::writePrivateReceiptJournal(scope,*journal))return privateReceiptRefusal("receipt_journal_unverified");
     auto params=nlohmann::json{{"tip","0"},{"payer",payer_id},{"payer_is_public",true}};
-    auto quote=walletRuntime().lez_core.receiveNativeCredit(*credit,payer_id,params.dump(),true);
+    auto quote=walletRuntime().lez_core.receivePrivateCredit(*credit,payer_id,params.dump(),true,token_context);
     const auto classified=field::classifyPreviewOutcome(quote.session_usable,quote.payload);
     if(quote.attempted&&classified.outcome==field::RefreshOutcome::Indeterminate) {
         // Preserve a returned valid hash for Check, never log private inputs.
@@ -3408,12 +3426,28 @@ std::string FieldWalletModule::wallet_review_private_receipt(const std::string& 
     if(scope!=activeWalletScope()||zone!=providerGrantZone())return privateReceiptRefusal("wallet_changed");
     std::string token;
     if(!field::durable_detail::randomHex(token,32))return privateReceiptRefusal("receipt_review_unavailable");
-    private_receipt_approval_=field::PrivateReceiptApproval{scope,zone,payer_id,token,*credit,*reviewed};
-    return nlohmann::json{{"ok",true},{"accountId",account_id},{"position",position_decimal},
+    if(credit->token()){
+        // Bind exact reviewed authenticated message, token state, payer,
+        // published/body recipient, nullifier hash and complete fee terms.
+        token=field::sha256Hex("Field/token-receipt/v2:"+nlohmann::json{
+            {"nonce",token},{"terms",token_context},{"fee",reviewed->fee.max_fee},
+            {"gas",reviewed->fee.gas_limit},{"feeAtHead",reviewed->report.fee_at_head},
+            {"reserveAtHead",reviewed->report.reserve_at_head},{"buffer",buffer_percent},
+            {"feeStateHeight",reviewed->report.fee_state_height}}.dump());
+    }
+    private_receipt_approval_=field::PrivateReceiptApproval{scope,zone,payer_id,token,*credit,*reviewed,token_context};
+    auto presented=nlohmann::json{{"ok",true},{"accountId",account_id},{"position",position_decimal},
         {"payerId",payer_id},{"amountBaseUnits",credit->amount},{"feeAtHead",reviewed->report.fee_at_head},
         {"reserveAtHead",reviewed->report.reserve_at_head},{"maxFee",reviewed->fee.max_fee},
         {"estimatedGas",field::estimatedGas(reviewed->report.cycles,reviewed->report.wire_bytes,true)},
-        {"gasLimit",reviewed->fee.gas_limit},{"bufferPercent",buffer_percent},{"approvalDigest",token}}.dump();
+        {"gasLimit",reviewed->fee.gas_limit},{"bufferPercent",buffer_percent},{"approvalDigest",token}};
+    if(credit->token()){
+        presented["creditKind"]="token";presented["tokenDefinition"]=credit->definition;
+        presented["tokenProgram"]=credit->program;
+        presented["publicationCommitment"]=credit->publication_commitment;
+        presented["tokenTrust"]=token_context["trust"];
+    }
+    return presented.dump();
 }
 
 std::string FieldWalletModule::wallet_cancel_private_receipt_review(const std::string& account_id,
@@ -3460,11 +3494,17 @@ std::string FieldWalletModule::wallet_claim_private_receipt(const std::string& a
     const auto credit=findPrivateCredit(account_id,*position);
     if(!credit||*credit!=review->credit)return result("pending_review_required","pending_credit_changed");
     auto journal=field::readPrivateReceiptJournal(scope);
-    if(!journal||field::receiptRecord(*journal,zone,*position)!=journal->end())
+    if(!journal||field::receiptAttemptExists(*journal,zone,*credit))
         return result("indeterminate","receipt_attempt_already_recorded");
+    if(credit->token()){
+        const auto context=walletRuntime().lez_core.tokenReceiptContext(*credit,review->payer);
+        if(!context||*context!=review->token_context||
+            !field::exactTokenReceiptContext(*context,scope,zone,*credit,review->payer))
+            return result("pending_review_required","token_receipt_context_changed");
+    }
     const auto params=field::pinnedFeeParamsJson(review->fees,field::TransferRoute::PrivacyPreserving);
     if(params.empty())return result("pending_review_required","invalid_receipt_fee_terms");
-    journal->push_back(field::receiptBarrier(zone,*credit,review->payer,review->fees.fee.max_fee));
+    journal->push_back(field::receiptBarrier(zone,*credit,review->payer,review->fees.fee.max_fee,review->token_context,review->fees.fee.gas_limit));
     if(!field::writePrivateReceiptJournal(scope,*journal))return result("indeterminate","receipt_journal_unverified");
     auto abortUnsent=[&](const std::string& code){
         journal->erase(journal->end()-1);
@@ -3474,7 +3514,7 @@ std::string FieldWalletModule::wallet_claim_private_receipt(const std::string& a
     };
     // Fresh unsigned simulation under the original approved maximum. No
     // fee increase or payer substitution; a single token never approves twice.
-    const auto quote=walletRuntime().lez_core.receiveNativeCredit(*credit,review->payer,params,true);
+    const auto quote=walletRuntime().lez_core.receivePrivateCredit(*credit,review->payer,params,true,review->token_context);
     const auto fresh=field::classifyRefreshOutcome(quote.session_usable,quote.payload,review->fees);
     if(quote.attempted&&fresh.outcome==field::RefreshOutcome::Indeterminate){
         const auto outcome=field::classifyExecutionOutcome(true,quote.payload);
@@ -3494,8 +3534,12 @@ std::string FieldWalletModule::wallet_claim_private_receipt(const std::string& a
     if(scope!=activeWalletScope()||zone!=providerGrantZone()||!privateReceiptContext(account_id,review->payer)||
         !privateStateSynced())return abortUnsent("private_receipt_context_unverified");
     if(auto refused=gate())return abortUnsent(refused);
+    if(credit->token()){
+        const auto context=walletRuntime().lez_core.tokenReceiptContext(*credit,review->payer);
+        if(!context||*context!=review->token_context)return abortUnsent("token_receipt_context_changed");
+    }
     // The preceding durable barrier covers the one proven/signed submission.
-    const auto sent=walletRuntime().lez_core.receiveNativeCredit(*credit,review->payer,params,false);
+    const auto sent=walletRuntime().lez_core.receivePrivateCredit(*credit,review->payer,params,false,review->token_context);
     if(!sent.attempted)return abortUnsent("receipt_not_dispatched");
     const auto outcome=field::classifyExecutionOutcome(true,sent.payload);
     auto& record=journal->back();
@@ -3553,10 +3597,13 @@ std::string FieldWalletModule::reconcilePrivateReceiptRecord(field::ReceiptJourn
     const auto pin=field::activityRuntimePin(zone,endpoint);
     if(!error.ok()||!helper||!pin)
         return std::string("receipt_evidence_unavailable");
-    const auto receipt=field::generic_approval::runTrustedQuoteHelper(*helper,"",
-        {{"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},{"zone",zone},{"hash",hash}},
-        field::kReceiptFormat);
-    if(!receipt||!field::validSequencerReceipt(*receipt,hash,zone))
+    auto receipt_input=nlohmann::json{{"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},{"zone",zone},{"hash",hash}};
+    const bool typed=record.contains("tokenTerms");
+    if(typed)receipt_input["tokenReceipt"]={{"payer",record["payerId"]},{"maxFee",record["maxFee"]},{"gasLimit",record["gasLimit"]},
+        {"receiptNullifierSha256",record["tokenTerms"]["receiptNullifierSha256"]}};
+    const auto receipt=field::generic_approval::runTrustedQuoteHelper(*helper,"",receipt_input,field::kReceiptFormat);
+    if(!receipt||!(typed?field::validTokenReceiptEvidence(*receipt,record,hash,zone):
+        field::validSequencerReceipt(*receipt,hash,zone)))
         return std::string("receipt_evidence_unavailable");
     if(scope!=activeWalletScope()||zone!=providerGrantZone()||
         !privateReceiptContext(account_id))return std::string("wallet_changed");
@@ -3592,12 +3639,25 @@ std::string FieldWalletModule::reconcilePrivateReceiptRecord(field::ReceiptJourn
                !syncSavedWalletStorage(walletRuntime(),scope)||
                progress.reached<0||static_cast<uint64_t>(progress.reached)<std::stoull((*receipt)["block"].get<std::string>()))
                 return std::string("receipt_included_sync_required");
-            auto listing=walletRuntime().lez_core.pendingNativeCredits();
+            auto listing=walletRuntime().lez_core.pendingPrivateCredits();
             if(!listing.ok()||std::any_of(listing.value.begin(),listing.value.end(),
                 [&](const auto& c){return c.position==position;}))return std::string("receipt_credit_unverified");
             sync_freshness_.recordSuccess(scope,zone,
                 static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+        }
+        if(typed){
+            const auto present=walletRuntime().lez_core.pendingPositionPresent(position);
+            const auto& terms=record["tokenTerms"];
+            logos::CallError holding_error;
+            const auto raw=walletRuntime().lez_core.get_account_private(account_id,&holding_error);
+            const auto holding=field::inspectTokenHolding(raw,terms["definition"].get<std::string>(),
+                terms["program"].get<std::string>());
+            const auto account_state=nlohmann::json::parse(raw,nullptr,false);
+            if(!present.ok()||present.value||!holding_error.ok()||!account_state.is_object()||
+               !account_state.contains("nonce")||account_state["nonce"]==terms["recipientNonce"]||
+               holding.status!="initialized"||!holding.balance_raw||*holding.balance_raw!=terms["balanceAfter"].get<std::string>())
+                return "receipt_token_credit_unverified";
         }
         record["status"]="included";record["code"]="";
     }
@@ -4480,6 +4540,12 @@ std::string FieldWalletModule::provider_propose_program_call(
     // verified zone, and the grant must be bound to that same zone.
     if (scope.empty() || !field::isProgramCallId(zone) || expected_zone != zone)
         return connectionRefusal("program_zone_mismatch");
+    if(field::token_review::foreignTokenProposalPrefix(payload)){
+        const auto parsed=field::token_review::parseForeignTokenProposal(payload);
+        if(!parsed)return connectionRefusal("invalid_token_call");
+        return prepareForeignToken(account_id,zone,program_id,parsed->definition,parsed->receive_request,
+            parsed->amount_le16,&caller,parsed->route);
+    }
     const bool private_source=payload.starts_with("token-private-to-public-v1/")||payload.starts_with("token-private-to-owned-private-v1/");
     const bool private_dest=payload.starts_with("token-private-to-owned-private-v1/");
     const auto grant = [&]() {
@@ -4679,7 +4745,7 @@ std::string FieldWalletModule::provider_attach_program_idl(
         request->program_zone_id != zone ||
         !ownedPrivateProviderDestinationAllowed(caller,*request,scope,zone)||
         !field::authorizedGrant(caller, provider_state_.permissions(),
-            request->account_id, field::token_review::privateSourceRoute(request->token_route)?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose, scope, zone))
+            request->account_id, request->account_kind==field::AccountKind::Private?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose, scope, zone))
         return idlRefusal("request_not_found");
     std::string bytes;
     bytes.reserve(idl_hex.size() / 2);
@@ -4695,7 +4761,7 @@ std::string FieldWalletModule::provider_attach_program_idl(
     if(!ownedPrivateProviderDestinationAllowed(caller,*request,scope,zone)||
        activeWalletScope()!=scope||providerGrantZone()!=zone||
        !field::authorizedGrant(caller,provider_state_.permissions(),request->account_id,
-            field::token_review::privateSourceRoute(request->token_route)?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,scope,zone))return idlRefusal("request_not_found");
+            request->account_kind==field::AccountKind::Private?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,scope,zone))return idlRefusal("request_not_found");
     if (!storeProgramIdl(lookup.entry->idl, bytes))
         return idlRefusal("program_idl_store_failed");
     return diagnosticDump("attach_program_idl", nlohmann::json{{"ok", true}, {"requestId", request_id},
@@ -4724,8 +4790,13 @@ std::string FieldWalletModule::approval_verify_program_source(
     std::optional<field::token_review::TokenAttestation> token_attestation;
     const auto ref = field::token_review::referenceIdlRef();
     std::optional<std::string> idl;
-    const auto current = [&](){return field::ownedPrivateTokenRequest(*request)
+    const bool async=field::foreignPrivateTokenRequest(*request), link=field::receiveLinkTokenRequest(*request);
+    const auto current = [&](){return async||link?asyncTokenContext(*request,false):field::ownedPrivateTokenRequest(*request)
         ? ownedPrivateTokenApprovalContext(*request,false) : programApprovalContext(*request);};
+    const auto foreign_evidence=async&&current()?walletRuntime().lez_core.verifyForeignTokenReceiveRequest(
+        request->token_receive_request,request->token_definition):std::optional<nlohmann::json>{};
+    const bool foreign_verified=foreign_evidence&&foreign_evidence->value("recipient",std::string{})==request->token_private_recipient&&
+        foreign_evidence->value("requestHash",std::string{})==request->token_receive_request_sha256;
     if (!request->token_definition.empty() && current()) {
         const auto read = [&](std::string_view id)->std::optional<std::string>{
             if (!current()) return std::nullopt;
@@ -4750,7 +4821,7 @@ std::string FieldWalletModule::approval_verify_program_source(
         walletRuntime(), wallet_open_, current_config_path_, current_storage_path_, verified_zone_id_),
         wallet_open_ && !zone_bound_pending_reopen_ && !sync_incomplete_ && provider_state_.ready());
     const std::string blocker = session ? session :
-        field::ownedPrivateTokenRequest(*request) ? "owned_private_token_dedicated_review_required" :
+        field::typedPrivateDeliveryRequest(*request) ? "owned_private_token_dedicated_review_required" :
         !programApprovalContext(*request) ? "account_or_grant_unavailable" :
         (!request->token_definition.empty() && !token_attestation) ? "token_deployment_unverified" :
         (!lookup.live_image.empty() && !lookup.immutable && !field_idl) ? "program_mutable" :
@@ -4759,10 +4830,10 @@ std::string FieldWalletModule::approval_verify_program_source(
         decoded != "decoded" ? decoded : "";
     // Legacy availability means eligible for unsigned fee review only.
     const bool available = blocker.empty();
-    const bool private_available = !session && field::ownedPrivateTokenRequest(*request) &&
-        ownedPrivateTokenApprovalContext(*request,false) &&
-        token_attestation.has_value();
-    return nlohmann::json{{"ok", true}, {"requestId", request_id},
+    const bool private_available = !session && field::typedPrivateDeliveryRequest(*request) &&
+        current() && (!async||foreign_verified)&&token_attestation.has_value()&&
+        (!(async||link)||walletRuntime().lez_core.foreignTokenRuntimeAvailable());
+    nlohmann::json out{{"ok", true}, {"requestId", request_id},
         {"accountId", request->account_id},
         {"zoneId", request->program_zone_id},
         {"programId", request->program_id},
@@ -4779,7 +4850,16 @@ std::string FieldWalletModule::approval_verify_program_source(
         {"publicationAvailable", available},
         {"publicationBlocker", blocker},
         {"feeEstimate", nullptr},
-        {"feeEstimateUnavailable", available?"check_fee_required":blocker}}.dump();
+        {"feeEstimateUnavailable", available?"check_fee_required":blocker}};
+    if(async&&foreign_verified){
+        out["asyncDeliveryRisk"]=true;
+        out["deliveryMode"]=request->account_kind==field::AccountKind::Private?"sealed":"clear";
+        out["tokenReceiveRequestSha256"]=request->token_receive_request_sha256;
+        out["recipientInitializationTx"]=foreign_evidence->value("initTx",std::string{});
+        out["recipientInitializationPayer"]=foreign_evidence->value("initPayer",std::string{});
+    }
+    if(link)out["initializationPrivacyLink"]=true;
+    return out.dump();
 }
 
 // This separate entry point never calls the signing public dry run in Core.
@@ -4848,10 +4928,143 @@ std::string FieldWalletModule::wallet_prepare_owned_private_token_call(
     return nlohmann::json{{"ok",true},{"requestId",*created.id}}.dump();
 }
 
+std::string FieldWalletModule::prepareForeignToken(const std::string& account,const std::string& zone,
+    const std::string& program,const std::string& definition,const std::string& link,const std::string& amount,
+    const logos::LogosCaller* caller,std::string_view route)
+{
+    const auto scope=activeWalletScope();
+    if(scope.empty()||!wallet_open_||sync_incomplete_||zone_bound_pending_reopen_||!provider_state_.ready()||
+       !transaction_state_.ready()||!account_persistence_.read().verified||zone!=providerGrantZone()||
+       zone!=field::kTokenDeployment.zone||program!=field::kTokenDeployment.program||
+       !field::token_review::foreignTokenReceiveRequestSyntax(link)||!field::isProgramCallId(definition)||
+       account==keycard_account_id_)return connectionRefusal("token_context_unverified");
+    const auto pub=resolveSigningSource(walletRuntime(),account,field::AccountKind::Public,keycard_account_id_);
+    const auto priv=resolveSigningSource(walletRuntime(),account,field::AccountKind::Private,keycard_account_id_);
+    const bool private_source=priv&&*priv==field::SigningSource::Software&&!pub;
+    if(!private_source&&(!pub||*pub!=field::SigningSource::Software||priv))return connectionRefusal("software_signer_required");
+    const auto actual_route=private_source?field::token_review::kForeignPrivateSource:field::token_review::kForeignPublicSource;
+    if(!route.empty()&&route!=actual_route)return connectionRefusal("permission_denied");
+    field::TransactionRequest q;
+    q.origin=caller?field::TransactionOrigin::Provider:field::TransactionOrigin::Wallet;
+    q.caller_key="wallet:token";q.module_name="Field Wallet";
+    if(caller){
+        const auto key=field::callerKey(*caller);
+        if(!key||!field::authorizedForeignPrivateTokenSource(provider_state_.permissions(),*key,account,scope,zone,private_source))
+            return connectionRefusal("permission_denied");
+        q.caller_key=*key;q.module_name=caller->name;q.module_instance=caller->instance;
+    }
+    auto evidence=walletRuntime().lez_core.verifyForeignTokenReceiveRequest(link,definition);
+    if(!evidence)return connectionRefusal("recipient_unverified");
+    const auto recipient=evidence->value("recipient",std::string{});
+    if(!field::isProgramCallId(recipient)||evidence->value("requestHash",std::string{})!=field::sha256Hex(link)||
+       resolveSigningSource(walletRuntime(),recipient,field::AccountKind::Private,keycard_account_id_)||
+       resolveSigningSource(walletRuntime(),recipient,field::AccountKind::Public,keycard_account_id_))
+        return connectionRefusal("recipient_unverified");
+    q.kind=field::TransactionRequestKind::PublicProgramCallReview;q.wallet_storage_path=scope;
+    q.account_id=account;q.account_kind=private_source?field::AccountKind::Private:field::AccountKind::Public;
+    q.signing_source=field::SigningSource::Software;q.program_zone_id=zone;q.program_id=program;
+    q.token_definition=definition;q.token_private_recipient=recipient;q.token_route=actual_route;
+    q.token_receive_request=link;q.token_receive_request_sha256=field::sha256Hex(link);
+    q.program_instruction_hex="02"+recipient+amount;
+    if(!field::foreignPrivateTokenRequest(q)||!field::token_review::tokenTrustFromLookup(zone,program,programRegistryLookup(q))||
+       scope!=activeWalletScope()||zone!=providerGrantZone())return connectionRefusal("token_context_unverified");
+    const auto created=transaction_state_.createProgramCallReview(q,caller?&provider_state_.permissions():nullptr);
+    return created.id?nlohmann::json{{"ok",true},{"requestId",*created.id}}.dump():
+        connectionRefusal(created.code?created.code:"request_failed");
+}
+
+std::string FieldWalletModule::wallet_prepare_foreign_private_token_call(const std::string& account,
+    const std::string& zone,const std::string& program,const std::string& definition,const std::string& link,
+    const std::string& amount)
+{
+    if(auto r=refuseIfNotOperational("wallet_prepare_foreign_private_token_call"))return *r;
+    if(!field::isTrustedApprovalCaller(logos::currentCaller()))return connectionRefusal("approval_not_authorized");
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if(!exclusive.acquired())return operationInProgressRefusal("wallet_prepare_foreign_private_token_call");
+    return prepareForeignToken(account,zone,program,definition,link,amount,nullptr,{});
+}
+
+std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::string& holder,const std::string& zone,
+    const std::string& program,const std::string& definition,const std::string& payer)
+{
+    if(auto r=refuseIfNotOperational("wallet_prepare_token_receive_link"))return *r;
+    if(!field::isTrustedApprovalCaller(logos::currentCaller()))return connectionRefusal("approval_not_authorized");
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if(!exclusive.acquired())return operationInProgressRefusal("wallet_prepare_token_receive_link");
+    const auto scope=activeWalletScope();
+    if(scope.empty()||!wallet_open_||sync_incomplete_||!privateStateSynced()||zone_bound_pending_reopen_||
+       !provider_state_.ready()||!transaction_state_.ready()||!account_persistence_.read().verified||
+       zone!=providerGrantZone()||payer==keycard_account_id_)return connectionRefusal("token_context_unverified");
+    const auto p=resolveSigningSource(walletRuntime(),payer,field::AccountKind::Public,keycard_account_id_);
+    const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
+    if(!p||!h||*p!=field::SigningSource::Software||*h!=field::SigningSource::Software)
+        return connectionRefusal("software_signer_required");
+    field::TransactionRequest q;
+    q.origin=field::TransactionOrigin::Wallet;q.kind=field::TransactionRequestKind::PublicProgramCallReview;
+    q.caller_key="wallet:token";q.module_name="Field Wallet";q.wallet_storage_path=scope;
+    q.account_id=payer;q.account_kind=field::AccountKind::Public;q.signing_source=*p;
+    q.program_zone_id=zone;q.program_id=program;q.token_definition=definition;q.token_route=field::token_review::kReceiveLinkRoute;
+    q.token_private_recipient=holder;q.program_instruction_hex="01"+definition;
+    if(!field::receiveLinkTokenRequest(q)||!field::token_review::tokenTrustFromLookup(zone,program,programRegistryLookup(q))||
+       scope!=activeWalletScope()||zone!=providerGrantZone())return connectionRefusal("token_context_unverified");
+    const auto created=transaction_state_.createProgramCallReview(q);
+    return created.id?nlohmann::json{{"ok",true},{"requestId",*created.id}}.dump():
+        connectionRefusal(created.code?created.code:"request_failed");
+}
+
+std::string FieldWalletModule::wallet_get_token_receive_link(const std::string& holder,const std::string& zone,
+    const std::string& program,const std::string& definition)
+{
+    if(auto r=refuseIfNotOperational("wallet_get_token_receive_link"))return *r;
+    if(!field::isTrustedApprovalCaller(logos::currentCaller()))return connectionRefusal("approval_not_authorized");
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if(!exclusive.acquired())return operationInProgressRefusal("wallet_get_token_receive_link");
+    const auto scope=activeWalletScope();
+    if(scope.empty()||!wallet_open_||sync_incomplete_||!privateStateSynced()||zone_bound_pending_reopen_||
+       zone!=providerGrantZone()||program!=field::kTokenDeployment.program||!account_persistence_.read().verified)
+        return connectionRefusal("token_context_unverified");
+    const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
+    if(!h||*h!=field::SigningSource::Software)return connectionRefusal("permission_denied");
+    for(const auto& q:transaction_state_.all()){
+        if(!field::receiveLinkTokenRequest(q)||q.wallet_storage_path!=scope||q.program_zone_id!=zone||
+           q.program_id!=program||q.token_private_recipient!=holder||q.token_definition!=definition||!q.token_link_metadata)continue;
+        auto link=walletRuntime().lez_core.getReceiveLink(holder,definition,q.token_link_metadata->value("tokenReceiveLink",std::string{}));
+        if(link&&scope==activeWalletScope()&&zone==providerGrantZone()&&
+           field::sha256Hex(*link)==q.token_link_metadata->value("tokenReceiveLinkSha256",std::string{}))
+            return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
+                {"definitionId",definition},{"receiveRequest",*link}}.dump();
+    }
+    return connectionRefusal("token_receive_link_unavailable");
+}
+
+bool FieldWalletModule::asyncTokenContext(const field::TransactionRequest& q,bool allow_preview)
+{
+    if(!(field::foreignPrivateTokenRequest(q)||field::receiveLinkTokenRequest(q))||!wallet_open_||sync_incomplete_||
+       zone_bound_pending_reopen_||!provider_state_.ready()||q.wallet_storage_path!=activeWalletScope()||
+       q.program_zone_id!=providerGrantZone()||q.account_id==keycard_account_id_||!account_persistence_.read().verified)return false;
+    if(q.origin==field::TransactionOrigin::Provider&&
+       !field::authorizedForeignPrivateTokenSource(provider_state_.permissions(),q.caller_key,q.account_id,
+          q.wallet_storage_path,q.program_zone_id,q.account_kind==field::AccountKind::Private))return false;
+    auto now=transaction_state_.find(q.id);
+    return now&&(now->status==field::TransactionRequestStatus::Pending||
+        (allow_preview&&now->status==field::TransactionRequestStatus::Executing&&now->private_token_preview))&&
+        now->caller_key==q.caller_key&&now->wallet_storage_path==q.wallet_storage_path&&now->account_id==q.account_id&&
+        now->program_zone_id==q.program_zone_id&&now->program_id==q.program_id&&now->token_route==q.token_route&&
+        now->token_definition==q.token_definition&&now->token_private_recipient==q.token_private_recipient&&
+        now->program_instruction_hex==q.program_instruction_hex&&now->token_receive_request==q.token_receive_request&&
+        now->token_receive_request_sha256==q.token_receive_request_sha256;
+}
+
 bool FieldWalletModule::ownedPrivateProviderDestinationAllowed(const logos::LogosCaller& caller,
     const field::TransactionRequest& q,const std::string& scope,const std::string& zone) const
 {
     if(q.token_route.empty())return true;
+    if(field::foreignPrivateTokenRequest(q)){
+        auto key=field::callerKey(caller);
+        return key&&*key==q.caller_key&&q.wallet_storage_path==scope&&q.program_zone_id==zone&&
+            field::authorizedForeignPrivateTokenSource(provider_state_.permissions(),*key,q.account_id,scope,zone,
+                q.account_kind==field::AccountKind::Private);
+    }
     if(!field::ownedPrivateTokenRequest(q)||q.origin!=field::TransactionOrigin::Provider||
        q.wallet_storage_path!=scope||q.program_zone_id!=zone)return false;
     return field::authorizedOwnedPrivateTokenProposal(caller,provider_state_.permissions(),
@@ -4904,10 +5117,75 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
     if(!field::isTrustedApprovalCaller(logos::currentCaller()))return connectionRefusal("approval_not_authorized");
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("approval_review_owned_private_token_call");
-    active_program_review_.reset();active_token_review_.reset();active_private_token_review_.reset();
+    active_program_review_.reset();active_token_review_.reset();active_private_token_review_.reset();active_foreign_token_review_.reset();active_receive_link_review_.reset();
     const auto review_generation=++generic_review_generation_;
     const auto generation=connection_requests_.generation();
     const auto q=transaction_state_.find(request_id);
+    if(q&&(field::foreignPrivateTokenRequest(*q)||field::receiveLinkTokenRequest(*q))){
+        if(buffer_percent>1000||!asyncTokenContext(*q,false)||!walletRuntime().lez_core.foreignTokenRuntimeAvailable())
+            return connectionRefusal("token_context_unverified");
+        if(auto code=publicAdapterBlocker(testnetSubmissionEnvironment(walletRuntime(),wallet_open_,
+            current_config_path_,current_storage_path_,verified_zone_id_),true))return connectionRefusal(code);
+        auto current=[&](){return review_generation==generic_review_generation_.load()&&
+            generation==connection_requests_.generation()&&asyncTokenContext(*q,true);};
+        const auto trust=field::token_review::tokenTrustFromLookup(q->program_zone_id,q->program_id,programRegistryLookup(*q));
+        if(!trust||!current())return connectionRefusal("token_deployment_unverified");
+        const bool mutable_risk=trust->category==field::token_review::kMutableTestnet;
+        const auto preview=[&](){return current()&&transaction_state_.beginOwnedPrivatePreview(request_id);};
+        auto response=[&](const auto& i,const auto& fresh,const std::string& next,bool private_source,
+            const std::string& route,const std::string& recipient,const std::string& definition,const std::string& amount,
+            const std::string& digest) {
+            nlohmann::json out{{"ok",true},{"requestId",request_id},{"approvalDigest",digest},{"effectScope",route},
+                {"tokenDefinition",definition},{"tokenAmountRaw",amount},{"recipient",recipient},
+                {"recipientKind",route==field::token_review::kReceiveLinkRoute?"owned_private":"foreign_private"},
+                {"signer",i.root.identity.signer},{"payer",i.root.identity.signer},{"payerKind",private_source?"private":"public"},
+                {"publicFeePayerVisible",!private_source},{"program",i.root.identity.program},{"zone",i.root.identity.zone},
+                {"image",i.root.identity.image},{"idlSha256",i.root.identity.idl_sha256},
+                {"tokenTrust",field::token_review::tokenTrustJson(i.trust,i.root.identity.zone,i.root.identity.program)},
+                {"feeEstimate",i.root.estimated_fee},{"minimumReserve",i.root.reserve_at_head},
+                {"maxCharge",i.root.approved_maximum},{"nextReserve",next},
+                {"estimatedGas",field::estimatedGas(std::to_string(fresh.quote.cycles),
+                    std::to_string(i.root.wire_bytes),true)},{"gasLimit",std::to_string(i.root.gas_limit)},{"unsigned",true}};
+            return out;
+        };
+        if(field::foreignPrivateTokenRequest(*q)){
+            const bool priv=q->account_kind==field::AccountKind::Private;
+            const field::official_lez::ForeignTokenRequest request{request_id,generation,field::sha256Hex(q->wallet_storage_path),
+                q->program_zone_id,q->account_id,q->token_private_recipient,q->token_definition,q->program_instruction_hex.substr(66),
+                q->caller_key,q->token_route,q->token_receive_request,true,mutable_risk,priv};
+            auto reply=walletRuntime().lez_core.quoteForeignPrivateToken(request,static_cast<unsigned>(buffer_percent),current,preview);
+            if(!reply.operation.attempted)return connectionRefusal("token_quote_unavailable");
+            if(!finishOwnedPrivatePreview(request_id,reply.operation))return connectionRefusal("token_fee_check_unverified");
+            if(!reply.review||!current())return connectionRefusal("token_quote_unavailable");
+            auto d=field::token_review::digest(*reply.review);
+            auto expected=*q;expected.foreign_token_approval=reply.review;
+            if(!d||!field::programApprovalMatches(expected,reply.review->root,*d))return connectionRefusal("token_quote_invalid");
+            active_foreign_token_review_=reply.review;active_program_review_generation_=review_generation;
+            const auto& i=*reply.review;
+            auto out=response(i,reply.fresh,reply.next_reserve,priv,i.route,i.recipient,i.definition,
+                field::detail::le16HexToDecimal(i.amount_le16),*d);
+            out["asyncDeliveryRisk"]=true;out["deliveryMode"]=i.delivery;out["tokenReceiveRequestSha256"]=i.request_hash;
+            out["recipientInitializationTx"]=i.init_hash;out["recipientInitializationPayer"]=i.init_payer;
+            if(priv){out.erase("maxCharge");out.erase("gasLimit");out.erase("nextReserve");
+                out["feeReserve"]=i.root.reserve_at_head;out["reserveIsMaximum"]=false;
+                out["nativeClaimCount"]=i.native_claim_count;out["nativeClaimAmount"]=i.native_claim_amount;
+                out["nativeClaimLimit"]=4;out["nativeClaimsMayChange"]=true;}
+            return out.dump();
+        }
+        const field::official_lez::ReceiveLinkRequest request{request_id,generation,field::sha256Hex(q->wallet_storage_path),
+            q->program_zone_id,q->token_private_recipient,q->token_definition,q->account_id,true,mutable_risk};
+        auto reply=walletRuntime().lez_core.quoteReceiveLink(request,static_cast<unsigned>(buffer_percent),current,preview);
+        if(!reply.operation.attempted)return connectionRefusal("token_quote_unavailable");
+        if(!finishOwnedPrivatePreview(request_id,reply.operation))return connectionRefusal("token_fee_check_unverified");
+        if(!reply.review||!current())return connectionRefusal("token_quote_unavailable");
+        auto d=field::token_review::digest(*reply.review);
+        auto expected=*q;expected.token_link_approval=reply.review;
+        if(!d||!field::programApprovalMatches(expected,reply.review->root,*d))return connectionRefusal("token_quote_invalid");
+        active_receive_link_review_=reply.review;active_program_review_generation_=review_generation;
+        const auto& i=*reply.review;
+        auto out=response(i,reply.fresh,reply.next_reserve,false,field::token_review::kReceiveLinkRoute,i.holder,i.definition,"",*d);
+        out["initializationPrivacyLink"]=true;return out.dump();
+    }
     if(buffer_percent>1000||!q||!ownedPrivateTokenApprovalContext(*q,false))
         return connectionRefusal("token_context_unverified");
     if(auto code=publicAdapterBlocker(testnetSubmissionEnvironment(walletRuntime(),wallet_open_,
@@ -4956,6 +5234,68 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
     if(!field::isTrustedApprovalCaller(logos::currentCaller()))return connectionRefusal("approval_not_authorized");
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("approval_execute_owned_private_token_call");
+    const auto async_q=transaction_state_.find(request_id);
+    if(async_q&&(field::foreignPrivateTokenRequest(*async_q)||field::receiveLinkTokenRequest(*async_q))){
+        auto foreign=std::exchange(active_foreign_token_review_,std::nullopt);
+        auto link=std::exchange(active_receive_link_review_,std::nullopt);
+        const auto gen=active_program_review_generation_;
+        const auto session=connection_requests_.generation();
+        if(gen!=generic_review_generation_.load()||!asyncTokenContext(*async_q,false)||
+           !walletRuntime().lez_core.foreignTokenRuntimeAvailable())return connectionRefusal("token_approval_mismatch");
+        if(auto refused=field::configuredSubmissionRefusal(field::kTransactionSubmissionEnabled,
+            testnetSubmissionEnvironment(walletRuntime(),wallet_open_,current_config_path_,current_storage_path_,verified_zone_id_)))
+            return connectionRefusal(refused);
+        const auto current=[&](){return gen==generic_review_generation_.load()&&session==connection_requests_.generation()&&
+            asyncTokenContext(*async_q,true);};
+        const auto preview=[&](){return current()&&transaction_state_.beginOwnedPrivatePreview(request_id);};
+        auto finish=[&](const auto& result){
+            if(!result.submission.attempted){
+                const auto now=transaction_state_.find(request_id);
+                if(now&&now->status==field::TransactionRequestStatus::Executing){
+                    if(now->private_token_preview){
+                        if(!finishOwnedPrivatePreview(request_id,result.recheck.operation))return connectionRefusal("token_fee_check_unverified");
+                    }else{
+                        if(!transaction_state_.markIndeterminate(request_id,"token_attempt_barrier_failed"))
+                            transaction_state_.quarantine(request_id,"token_attempt_barrier_failed");
+                        return connectionRefusal("token_attempt_barrier_failed");
+                    }
+                }
+                return connectionRefusal("token_review_again");
+            }
+            const auto classification=field::classifyExecutionOutcome(result.submission.error==FfiOperationError_Success,
+                result.submission.payload);
+            const bool accepted=result.submission.session_usable&&classification.outcome==field::ExecutionOutcome::Accepted;
+            const bool recorded=accepted?transaction_state_.markSucceeded(request_id,result.submission.payload):
+                transaction_state_.markIndeterminate(request_id,result.submission.payload);
+            if(!recorded)transaction_state_.quarantine(request_id,result.submission.payload);
+            return nlohmann::json{{"ok",accepted&&recorded},{"requestId",request_id},
+                {"status",accepted&&recorded?"submitted":"indeterminate"},{"txHash",classification.tx_hash},
+                {"code",recorded?(accepted?"submitted":"execution_indeterminate"):"persistence_failed"}}.dump();
+        };
+        if(field::foreignPrivateTokenRequest(*async_q)){
+            auto digest=field::token_review::foreignExecutionDigest(command);
+            if(!foreign||!digest||foreign->root.identity.request_id!=request_id||
+               foreign->root.identity.session_generation!=session)return connectionRefusal("token_approval_mismatch");
+            auto expected=*async_q;expected.foreign_token_approval=foreign;
+            if(!field::programApprovalMatches(expected,foreign->root,*digest))return connectionRefusal("token_approval_mismatch");
+            const bool ack=foreign->accepts_mutable;
+            auto result=walletRuntime().lez_core.submitForeignPrivateToken(*foreign,async_q->token_receive_request,*digest,current,preview,
+                [&](const auto& fresh,const auto& evidence){return current()&&transaction_state_.beginForeignPrivateExecution(
+                    request_id,*foreign,command,fresh,evidence,true,ack,
+                    async_q->origin==field::TransactionOrigin::Provider?&provider_state_.permissions():nullptr);},ack);
+            return finish(result);
+        }
+        auto digest=field::token_review::receiveLinkExecutionDigest(command);
+        if(!link||!digest||link->root.identity.request_id!=request_id||
+           link->root.identity.session_generation!=session)return connectionRefusal("token_approval_mismatch");
+        auto expected=*async_q;expected.token_link_approval=link;
+        if(!field::programApprovalMatches(expected,link->root,*digest))return connectionRefusal("token_approval_mismatch");
+        const bool ack=link->accepts_mutable;
+        auto result=walletRuntime().lez_core.submitReceiveLink(*link,*digest,current,preview,
+            [&](const auto& fresh,const auto& evidence){return current()&&transaction_state_.beginReceiveLinkExecution(
+                request_id,*link,command,fresh,evidence,true,ack);},ack);
+        return finish(result);
+    }
     auto review=std::exchange(active_private_token_review_,std::nullopt);
     const auto review_generation=active_program_review_generation_;
     const auto q=transaction_state_.find(request_id);
@@ -5149,7 +5489,7 @@ std::string FieldWalletModule::approval_review_program_call(uint64_t request_id,
     if(!exclusive.acquired())return operationInProgressRefusal("approval_review_program_call");
     active_program_review_.reset();
     active_token_review_.reset();
-    active_private_token_review_.reset();
+    active_private_token_review_.reset();active_foreign_token_review_.reset();active_receive_link_review_.reset();
     auto review_generation=++generic_review_generation_;
     if(buffer_percent>1000)return connectionRefusal("generic_buffer_invalid");
     const auto q=transaction_state_.find(request_id);
@@ -6176,7 +6516,7 @@ std::string FieldWalletModule::provider_get_transaction_status(
             generation==connection_requests_.generation()&&
             ownedPrivateProviderDestinationAllowed(caller,*request,scope,zone)&&
             field::authorizedGrant(caller,provider_state_.permissions(),request->account_id,
-                field::token_review::privateSourceRoute(request->token_route)?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,scope,zone).has_value();};
+                request->account_kind==field::AccountKind::Private?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,scope,zone).has_value();};
         if(!current())return connectionRefusal("request_not_found");
         auto q=transaction_state_.find(request_id);
         if(!q)return connectionRefusal("request_not_found");
@@ -6195,7 +6535,7 @@ std::string FieldWalletModule::provider_get_transaction_status(
                 field::isCanonicalTxHash(doc["tx_hash"].get<std::string>()))out["txHash"]=doc["tx_hash"];
             // A private-destination proposal reports status/hash only.
             // Never return private recipient state or a generic readback.
-            if(field::ownedPrivateTokenRequest(*q))return out.dump();
+            if(field::typedPrivateDeliveryRequest(*q))return out.dump();
             logos::CallError error;
             auto raw=walletRuntime().lez_core.get_account_public(q->account_id,&error);
             auto actor=field::selectPublicActorStateBounded(error.ok(),raw,q->program_id,262144,131072);
@@ -6302,7 +6642,7 @@ std::string FieldWalletModule::provider_get_my_pending_program_call(
             request.program_zone_id != zone || request.program_id != program_id ||
             !ownedPrivateProviderDestinationAllowed(caller,request,scope,zone)||
             !field::authorizedGrant(caller, provider_state_.permissions(),
-                request.account_id, field::token_review::privateSourceRoute(request.token_route)?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,
+                request.account_id, request.account_kind==field::AccountKind::Private?field::Capability::TransactionPropose:field::Capability::PublicProgramPropose,
                 scope, zone))
             continue;
         newest = std::max(newest, request.id);
@@ -6458,7 +6798,7 @@ std::string FieldWalletModule::approval_list_transaction_requests()
             requests.push_back({{"requestId", request.id}, {"type", type},
                 {"moduleName", request.module_name},
                 {"moduleInstance", request.module_instance},
-                {"accountId", request.account_id}, {"accountKind", field::token_review::privateSourceRoute(request.token_route)?"private":"public"},
+                {"accountId", request.account_id}, {"accountKind", request.account_kind==field::AccountKind::Private?"private":"public"},
                 {"zoneId", request.program_zone_id},
                 {"programId", request.program_id},
                 {"publicProgramId", request.program_id},
@@ -6470,9 +6810,19 @@ std::string FieldWalletModule::approval_list_transaction_requests()
                 {"effectPreview", field::programEffectPreview(request.program_zone_id,
                     request.program_id, request.program_instruction_hex)},
                 {"publicationAvailable", false},
-                {"publicationBlocker", field::ownedPrivateTokenRequest(request) ?
+                {"publicationBlocker", field::typedPrivateDeliveryRequest(request) ?
                     "owned_private_token_dedicated_review_required" :
                     publicAdapterBuilt ? "proposal_review_required" : "adapter_unavailable"}});
+            auto& row=requests.back();
+            if(field::foreignPrivateTokenRequest(request)){
+                auto meta=field::token_review::foreignTokenClaimedMetadata(request.token_receive_request);
+                if(!meta){requests.erase(requests.end()-1);continue;}
+                row["asyncDeliveryRisk"]=true;
+                row["deliveryMode"]=request.account_kind==field::AccountKind::Private?"sealed":"clear";
+                row["tokenReceiveRequestSha256"]=request.token_receive_request_sha256;
+                row["recipientInitializationTx"]=meta->init_tx;row["recipientInitializationPayer"]=meta->init_payer;
+            }
+            if(field::receiveLinkTokenRequest(request))row["initializationPrivacyLink"]=true;
             continue;
         }
 
@@ -8201,6 +8551,10 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         {"programId", program_id},
         {"programVerified", program_verified},
         {"tokenReviewAvailable", program_verified && (registered || reviewed_mutable) && (!private_holder || holding.status=="initialized" || holding.status=="not_initialized")},
+        {"foreignPrivateTokenReviewAvailable",walletRuntime().lez_core.foreignTokenRuntimeAvailable()&&program_verified&&
+            (registered||reviewed_mutable)&&holding.status=="initialized"&&same_context()},
+        {"tokenReceiveLinkAvailable",walletRuntime().lez_core.foreignTokenRuntimeAvailable()&&program_verified&&
+            (registered||reviewed_mutable)&&private_holder&&(holding.status=="initialized"||holding.status=="not_initialized")&&same_context()},
         {"programEvidence", !program_verified ? "unverified" :
             registered && !published ? "registered_immutable_artifact" :
             published ? (published_immutable ? "published_immutable_artifact" :
@@ -8422,7 +8776,7 @@ std::string FieldWalletModule::wallet_list_transactions()
     for (auto request : transaction_state_.all()) {
         if (!field::isWalletActivityRequestForStorage(request, wallet_scope, providerGrantZone()))
             continue;
-        if ((request.token_approval||request.private_token_approval) && request.result == field::kRecoveredAfterRestart) {
+        if ((request.token_approval||request.private_token_approval||request.foreign_token_approval||request.token_link_approval) && request.result == field::kRecoveredAfterRestart) {
             field::ExclusiveOperation exclusive(transaction_state_);
             if (exclusive.acquired() && wallet_scope==activeWalletScope() &&
                 !transaction_state_.isQuarantined(request.id) &&
@@ -8471,8 +8825,16 @@ std::string FieldWalletModule::wallet_list_transactions()
             {"payerId",r["payerId"]},{"amountBaseUnits",r["amountBaseUnits"]},{"status",r["status"]},
             {"txHash",r["txHash"]},{"actualFee",r["actualFee"]},{"reportedRefund",r["reportedRefund"]},
             {"creditKind",field::nativeCreditKind(r["fromAccount"].get<std::string>())}});
-        if (r.contains("executionReceipt"))
-            claims.back()["executionReceipt"]=r.at("executionReceipt");
+        if(r.contains("tokenTerms")){
+            claims.back()["creditKind"]="token";
+            claims.back()["tokenDefinition"]=r["tokenTerms"]["definition"];
+            claims.back()["tokenProgram"]=r["tokenTerms"]["program"];
+        }
+        if (r.contains("executionReceipt")) {
+            auto evidence=r.at("executionReceipt");
+            evidence.erase("tokenReceipt"); // owner-internal exact nullifier binding stays in journal
+            claims.back()["executionReceipt"]=std::move(evidence);
+        }
     }
     out["privateReceiptActivity"]=std::move(claims);
     // Possible broadcasts recorded in the quarantine sidecar whose request
@@ -8527,9 +8889,31 @@ std::string FieldWalletModule::wallet_poll_transaction(
         const auto helper=field::generic_approval::packagedFieldHelper("field-read-receipt");
         if(endpoint_error.ok()&&pin&&helper&&wallet_open_&&walletRuntime().lez_core.hasWalletLock()&&
            !sync_incomplete_&&activeWalletScope()==wallet_scope&&!zone_bound_pending_reopen_) {
-            const auto reply=field::generic_approval::runTrustedQuoteHelper(*helper,"",{
-                {"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},
-                {"zone",zone},{"hash",*hash}},field::kReceiptFormat);
+            nlohmann::json receipt_input{{"format",field::kReceiptFormat},{"endpoint",std::string(pin->sequencer)},
+                {"zone",zone},{"hash",*hash}};
+            bool sender_query_valid=true;
+            if(request->foreign_token_approval){
+                const auto& i=*request->foreign_token_approval;
+                const bool priv=field::token_review::foreignPrivateSource(i);
+                std::string reserve=i.root.reserve_at_head;
+                if(priv){
+                    const auto d=nlohmann::json::parse(request->result,nullptr,false);
+                    const auto f=d.is_object()&&d.contains("fee")?field::detail::parseDeclaredFee(d["fee"]):std::nullopt;
+                    const auto payer=field::detail::base58AccountId(i.root.identity.signer);
+                    sender_query_valid=f&&payer&&f->kind==field::FeeKind::Private&&f->payer==*payer&&f->tip=="0"&&f->refund_to.empty();
+                    if(sender_query_valid)reserve=f->reserve;
+                }
+                auto terms=nlohmann::json{{"route",i.route},{"source",i.root.identity.signer},{"program",i.root.identity.program},
+                    {"definition",i.definition},{"recipient",i.recipient},{"amountLe16",i.amount_le16},
+                    {"recoveryBound",i.recovery_bound},{"deliveryMode",i.delivery},{"reserve",reserve}};
+                if(!priv){terms["gasLimit"]=std::to_string(i.root.gas_limit);terms["maxFee"]=i.root.approved_maximum;}
+                receipt_input["foreignTokenSender"]=std::move(terms);
+            }
+            auto reply=sender_query_valid?field::generic_approval::runTrustedQuoteHelper(*helper,"",receipt_input,field::kReceiptFormat):std::optional<nlohmann::json>{};
+            nlohmann::json sender_evidence;
+            if(reply&&request->foreign_token_approval&&reply->contains("foreignTokenSender")){
+                sender_evidence=reply->at("foreignTokenSender");reply->erase("foreignTokenSender");
+            }
             logos::CallError final_error;
             const auto final_endpoint=walletRuntime().lez_core.get_sequencer_addr(&final_error);
             const auto current=transaction_state_.find(request_id);
@@ -8538,7 +8922,16 @@ std::string FieldWalletModule::wallet_poll_transaction(
                activeWalletScope()==wallet_scope&&providerGrantZone()==zone&&final_error.ok()&&
                final_endpoint==endpoint&&wallet_open_&&walletRuntime().lez_core.hasWalletLock()&&
                !sync_incomplete_&&!zone_bound_pending_reopen_&&
-               transaction_state_.recordSequencerReceipt(request_id,*hash,*reply)) {
+               ([&](){
+                 if(current->token_link_approval){
+                    if((*reply)["success"]!=true||!privateStateSynced())return false;
+                    auto capture=walletRuntime().lez_core.captureReceiveLink(*current->token_link_approval,*hash);
+                    return capture&&privateStateSynced()&&wallet_scope==activeWalletScope()&&zone==providerGrantZone()&&
+                        transaction_state_.recordReceiveLinkCapture(request_id,*hash,*reply,capture->capture);
+                 }
+                 if(current->foreign_token_approval)return transaction_state_.recordForeignPrivateSenderReceipt(request_id,*hash,*reply,sender_evidence);
+                 return transaction_state_.recordSequencerReceipt(request_id,*hash,*reply);
+               })()) {
                 out["ok"]=true;out["status"]="included";
                 out["receiptOutcome"]=(*reply)["success"]==true?"applied":"reverted";
                 return diagnosticDump("poll_transaction",out);

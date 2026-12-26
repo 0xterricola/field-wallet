@@ -1,8 +1,8 @@
 # Fungible tokens
 
 Field tracks public and synchronized private fungible-token holdings, and
-uses typed, wallet-reviewed operations over the unchanged official LEZ 0.4.1
-ABI (`3478211`). These are distinct from native TestToken payments.
+uses typed, wallet-reviewed operations in a single Field-owned Rust session
+using unchanged official LEZ 0.4.1 WalletCore (`3478211`). These are distinct from native TestToken payments.
 
 ## Using tokens
 
@@ -11,11 +11,12 @@ ABI (`3478211`). These are distinct from native TestToken payments.
    in the verified zone. Tracked tokens are scoped to wallet, account and zone.
 2. When no holding exists, initialize it through explicit wallet review.
    Initialization creates an empty holding, not a mint or a transfer.
-3. For initialized holdings, select Send and choose a public recipient or
-   another owned private account. The candidate implements public-to-public,
-   public-to-owned-private, private-to-public and private-to-owned-private
-   routes. The destination must be an initialized holding for the same token.
-   Foreign-private fungible-token delivery is not qualified.
+3. For initialized holdings, select Send and choose a public or private
+   recipient. The six typed execution paths cover seven user journeys:
+   public→public, public→owned-private, private→owned-private, private→owned-public,
+   private→foreign-public, public→foreign-private and private→foreign-private.
+   Public and owned-private destinations require an initialized matching holding;
+   an external private destination needs the token-specific receive request below.
 4. Review the exact asset, raw units, destination, fee payer and program
    evidence before approving. Native TestToken pays network fees, not the
    fungible token. Public fees have an approved maximum; private fees use a
@@ -27,6 +28,43 @@ ABI (`3478211`). These are distinct from native TestToken payments.
 Private holdings require synchronized state checked before and after the read.
 An initialized, verified zero is different from a missing or unverifiable
 holding. A failed or stale read must not become a displayed zero.
+
+## Receiving fungible tokens in another private wallet
+
+For the exact canonical testnet token deployment, a regular private account
+can prepare a token-specific receive request by initializing a fresh empty
+holding for the selected token with an explicitly reviewed owned public
+native fee payer. Initialization writes an empty holding, not a mint.
+After exact successful receipt and synchronized state verification, Field can
+store and share the versioned request through normal Receive. Existing holdings
+without captured initialization evidence need a new eligible private holding
+rather than fabricating metadata from a current balance.
+
+The request contains public receive keys and historical initialization
+evidence, not secret keys or the current balance. Sharing it links the
+recipient account to its initialization commitment, transaction and public
+fee payer. Share only with the intended payer; it is not an anonymous invoice.
+The sender verifies the zone/program/image/definition, exact key-derived
+account, committed zero-token initialization, receipt, coherent block history
+and current header before review and dispatch. A historical commitment proves
+initialization, not that its note is currently unspent. The program's
+unchanged holding-definition invariant and verified history are the basis
+for this narrow readiness check.
+
+Public-source delivery is clear; private-source delivery is sealed and binds
+the disclosed program image during sender settlement. Both are asynchronous:
+the sender may debit before the recipient claims. The mutable deployer could
+change code after sending but before claiming, stranding tokens without an
+automatic refund. The user acknowledges this risk explicitly for this exact
+testnet deployment. There is no generic mutable or mainnet exception.
+
+The receiving wallet reviews and claims an exact authenticated pending
+publication in Inbox using an owned public native fee payer and a fresh cap.
+The exact Rust PendingMessage object and its commitment are bound to the
+proof; mutable or replaced positions cannot silently substitute another
+program or receipt. A second claim is refused; an uncertain status must
+be checked, never resent. Sender receipt success is distinct from a verified
+recipient credit. Final ordinary-package proof-enabled acceptance is pending.
 
 ## Testnet program trust and upgrade risk
 
@@ -68,9 +106,10 @@ successful execution. A verified receipt establishes the execution outcome
 and actual fee/gas where available; read back token balances to verify exact
 debits and credits. Unknown outcomes are never resent automatically.
 
-All four route implementations have automated and disposable-chain evidence;
-DEV MODE skips proofs and is not official-testnet release acceptance. The
-private initialization path has automated Session/state coverage. Final
+The four earlier typed paths and both external-private sender/independent
+recipient loops have disposable-chain evidence. DEV MODE skips proofs and is
+not official-testnet release acceptance. The token-specific request and exact
+receipt model have focused adversarial tests. Final
 ordinary-package proof-enabled acceptance for initialization and transfers,
 including exact fees and balances, is still required. The standalone Core
 0.8.1 generic authorization limitation remains upstream; Field's adapter

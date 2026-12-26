@@ -208,6 +208,10 @@ struct State {
     // Token discovery: replies by definition id, held until delivered.
     std::map<QString, QString> tokenReplies;
     int tokenDiscoveryCalls = 0;
+    int foreignTokenPrepares=0,tokenLinkPrepares=0,tokenLinkReads=0;
+    QStringList lastForeignToken;
+    QString linkReply;
+    std::function<void()> pendingTokenLink;
     std::vector<std::function<void()>> pendingTokenDiscovery;
 };
 inline State state;
@@ -566,6 +570,29 @@ struct TestFieldWallet {
     {
         ++account_test::state.privateTokenPrepares;
         cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":89})"), {}});
+    }
+    template<class Callback>
+    void wallet_prepare_foreign_private_token_callAsyncResult(const QString& account,const QString& zone,
+        const QString& program,const QString& definition,const QString& request,const QString& amount,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.foreignTokenPrepares;st.lastForeignToken={account,zone,program,definition,request,amount};
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":90})"), {}});
+    }
+    template<class Callback>
+    void wallet_prepare_token_receive_linkAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,const QString&,Callback cb,Timeout)
+    {
+        ++account_test::state.tokenLinkPrepares;
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":91})"), {}});
+    }
+    template<class Callback>
+    void wallet_get_token_receive_linkAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,Callback cb,Timeout)
+    {
+        ++account_test::state.tokenLinkReads;
+        const auto reply=account_test::state.linkReply;
+        account_test::state.pendingTokenLink=[cb,reply]() mutable {cb(logos::AsyncResult<QString>{reply,{}});};
     }
     template<class Callback>
     void approval_review_owned_private_token_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout)

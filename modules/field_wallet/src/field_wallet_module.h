@@ -168,6 +168,12 @@ public:
     std::string wallet_prepare_owned_private_token_call(const std::string& account_id,
         const std::string& expected_zone,const std::string& program_id,
         const std::string& definition,const std::string& recipient,const std::string& amount_le16_hex);
+    std::string wallet_prepare_foreign_private_token_call(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition,const std::string& receive_request,const std::string& amount_le16_hex);
+    std::string wallet_prepare_token_receive_link(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition,const std::string& payer);
+    std::string wallet_get_token_receive_link(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition);
     std::string approval_review_owned_private_token_call(uint64_t request_id,uint64_t buffer_percent);
     std::string approval_execute_owned_private_token_call(uint64_t request_id,const std::string& digest);
 
@@ -420,6 +426,11 @@ private:
     std::optional<field::generic_approval::Review> active_program_review_;
     std::optional<field::token_review::Intent> active_token_review_;
     std::optional<field::token_review::OwnedPrivateIntent> active_private_token_review_;
+    std::optional<field::token_review::ForeignPrivateIntent> active_foreign_token_review_;
+    std::optional<field::token_review::ReceiveLinkIntent> active_receive_link_review_;
+    bool asyncTokenContext(const field::TransactionRequest&,bool);
+    std::string prepareForeignToken(const std::string&,const std::string&,const std::string&,
+        const std::string&,const std::string&,const std::string&,const logos::LogosCaller*,std::string_view);
     bool ownedPrivateTokenApprovalContext(const field::TransactionRequest& q,bool allow_preview) const;
     bool ownedPrivateProviderDestinationAllowed(const logos::LogosCaller& caller,
         const field::TransactionRequest& q,const std::string& scope,const std::string& zone) const;

@@ -648,7 +648,7 @@ namespace marshalling {
     std::string ownedPrivateTokenResultToJson(const FfiTransactionResult* result,
                                              FfiOperationError operation,
                                              bool expected_dry_run,
-                                             const FfiBytes32& expected_payer, bool private_source, size_t private_slots) {
+                                             const FfiBytes32& expected_payer, bool private_source, size_t private_slots, bool sanitized_count) {
         // Never serialize or dereference secrets_data. The pinned ABI may
         // return a nonnull empty boxed-slice pointer even when secrets_size
         // is zero. Pinned wallet account_manager.rs::shared_secrets returns
@@ -671,7 +671,7 @@ namespace marshalling {
         if (operation!=FfiOperationError_Success || !result || !result->success ||
             result->is_dry_run!=expected_dry_run ||
             (expected_dry_run ? result->secrets_size!=0 :
-                (result->secrets_size!=private_slots||!result->secrets_data)) ||
+                (result->secrets_size!=private_slots||(!sanitized_count&&!result->secrets_data))) ||
             (expected_dry_run ? result->tx_hash!=nullptr : hash.empty()) ||
             result->fee.kind!=(private_source?FfiFeeKind_Private:FfiFeeKind_Public))
             return obj.dump();
@@ -763,44 +763,6 @@ namespace marshalling {
             obj[JsonKeys::ViewingPublicKey] = "";
         }
         return obj.dump();
-    }
-
-    bool jsonToFfiPrivateAccountKeys(const std::string& json, FfiPrivateAccountKeys* output_keys) {
-        if (!output_keys)
-            return false;
-
-        nlohmann::json doc = nlohmann::json::parse(json, nullptr, false);
-        if (doc.is_discarded() || !doc.is_object())
-            return false;
-
-        // Nullifier public key is mandatory: a missing/wrong-typed value must not fall back to zero.
-        const auto npkIt = doc.find(JsonKeys::NullifierPublicKey);
-        if (npkIt == doc.end() || !npkIt->is_string())
-            return false;
-
-        FfiBytes32 nullifierPublicKey{};
-        if (!hexToBytes32(npkIt->get<std::string>(), &nullifierPublicKey))
-            return false;
-
-        // Viewing public key is optional: absent means empty (nullptr, 0).
-        std::vector<uint8_t> viewingPublicKey;
-        const auto vpkIt = doc.find(JsonKeys::ViewingPublicKey);
-        if (vpkIt != doc.end()) {
-            if (!vpkIt->is_string())
-                return false;
-            if (!hexToBytes(vpkIt->get<std::string>(), viewingPublicKey))
-                return false;
-        }
-
-        const uint8_t* vpkData = viewingPublicKey.empty() ? nullptr : viewingPublicKey.data();
-
-        const FfiOperationError err = wallet_ffi_make_private_account_keys_from_raw(
-            nullifierPublicKey,
-            vpkData,
-            viewingPublicKey.size(),
-            output_keys);
-
-        return err == FfiOperationError_Success;
     }
 
     // Parses a JSON array of 32-byte hex strings into a contiguous byte buffer of siblings.

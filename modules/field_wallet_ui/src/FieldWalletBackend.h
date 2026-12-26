@@ -141,6 +141,9 @@ public slots:
     void resumePendingTokenInitialization(qulonglong requestId) override;
     void prepareTokenTransfer() override;
     void prepareOwnedPrivateTokenTransfer(QString recipient, QString units) override;
+    void prepareForeignPrivateTokenTransfer(QString receiveRequest, QString units) override;
+    void prepareTokenReceiveLink(QString payerId) override;
+    void loadTokenReceiveLink() override;
     void reviewTokenTransferWithTip(QString tipBaseUnits) override;
     void executeTokenTransfer(QString attemptId) override;
     void cancelPendingTokenTransfer(qulonglong requestId) override;

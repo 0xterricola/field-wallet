@@ -43,7 +43,7 @@ any redistribution of it rests on the upstream terms named in its section.
 
    The release checks refuse a package without them (`scripts/release/release-notices.nix`,
    `scripts/release/check-notices.sh`). Still open:
-   - all four darwin-arm64 runtime archives at `f121fa8` were checked on 2026-12-26: archive SHA-256 sums match, all three notice/license members are present and byte-identical across the four packages; the packaged notice still predates the signed documentation correction `c0ddadd` and must be refreshed by the next build;
+   - all four darwin-arm64 runtime archives at `f121fa8` were checked on 2026-12-26: archive SHA-256 sums match, all three notice/license members are present and byte-identical across the four packages; the later signed `371d561` archives were checked with the refreshed notices from `3c09b0c`; the final package inventory still needs review;
    - the initial full inventory predates the merge; the four current runtime package members, notice files, library byte hashes and shipped image hashes were rechecked as recorded in §4 and §6b. A full final-source/platform dependency and rights review is still required;
    - other platforms are not built;
    - the CLI's full Nix runtime closure (including Qt) is not enumerated, and Qt's obligations
@@ -210,7 +210,7 @@ is:
 
 Nothing was rebuilt for this inventory.
 
-**Follow-up package-member audit, 2026-12-26:** the four current darwin-arm64 LGX archives at runtime source `f121fa8` in the standard package directory match their SHA256SUMS. Each contains byte-identical `LICENSE-MIT` (SHA-256 `2df2739e4706a07347e05f879ac8301abae603fc0c9b2dfe66418c6fcc3d7e9e`), `LICENSE-APACHE` (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), and `THIRD_PARTY_NOTICES.md` (`dca29afabc5939537f18b7c3b8ec81e5b88279afa50379f38a75e9df022613b9`). The packaged notice predates `c0ddadd` (registry revision-2 correction) and this image-inventory refresh; rebuild all four from the final signed source before publication. The earlier full dependency inventory remains provisional; this follow-up did not establish redistribution rights or a Linux inventory.
+**Historical package-member audit, 2026-12-26:** the four darwin-arm64 LGX archives at runtime source `f121fa8` in the standard package directory match their SHA256SUMS. Each contains byte-identical `LICENSE-MIT` (SHA-256 `2df2739e4706a07347e05f879ac8301abae603fc0c9b2dfe66418c6fcc3d7e9e`), `LICENSE-APACHE` (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), and `THIRD_PARTY_NOTICES.md` (`dca29afabc5939537f18b7c3b8ec81e5b88279afa50379f38a75e9df022613b9`). Those earlier notices predated `c0ddadd`. The later signed `371d561` four-package set passed SHA-256 verification and carried the refreshed notice SHA-256 `b013923920a1255bd13a3dbca62e99af0175cf5fc52e207042482c464f3e950b`. Rebuild and re-inventory all four from the final signed source before publication. The earlier full dependency inventory remains provisional; this follow-up did not establish redistribution rights or a Linux inventory.
 
 **Bundled third-party libraries.** Every package (`field_wallet`, `field_wallet_ui`,
 `testimonial`, `testimonial_ui`, `native_routes_probe`, `native_routes_probe_ui`) carries the same
@@ -258,10 +258,7 @@ inside any package, and their licensing is the host's to carry:
 - the macOS frameworks IOKit, DiskArbitration and UniformTypeIdentifiers.
 
 The former separate `lez_core` 0.8.1 module (logos-execution-zone-module `6f12c25`, MIT and
-Apache-2.0 files verified, §1) is not a dependency of the Field-owned adapter. The current ordinary Field Core runtime package (`f121fa8`) includes `libcore_ffi` from the unchanged official LEZ `3478211` (MIT §1),
-Boost.System, OpenSSL 3 libraries and Field's source-built `field-unsigned-quote` executable
-using that pinned LEZ workspace. These are now shipped payloads rather than merely external
-host components. This acceptance-artifact inventory is not the final dependency-license audit:
+Apache-2.0 files verified, §1) is not a dependency of the Field-owned adapter. The signed `371d561` ordinary Field Core runtime package included `libcore_ffi` from unchanged official LEZ `3478211` (MIT §1), Boost.System, OpenSSL 3, and source-built `field-unsigned-quote` / `field-read-receipt` executables. The next unified runtime candidate replaces that wallet runtime with Field’s own `field-wallet-session` Rust cdylib built against the same unmodified pinned LEZ Workspace crates. Its C++ compatibility layer uses the pinned official C header POD declarations, not a competing stock Core wallet handle. The Nix overlay adds only Field workspace members and corresponding lock entries; source provenance remains pinned. The candidate’s exact shipped dynamic-library and Rust transitive closure must be verified after the final package build, rather than inferred from the previous set. This acceptance-artifact inventory is not the final dependency-license audit:
 before distribution, refresh the macOS and Linux exact dynamic-library and Rust transitive
 closure inventories, include the corresponding license/copyright notices, and resolve any
 redistribution clearance gaps. Publication remains subject to these redistribution and final acceptance gates; the presence of notices is not clearance.

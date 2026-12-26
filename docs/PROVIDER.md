@@ -348,8 +348,8 @@ caller-identity limits, operator/module paths and the JSON-RPC Bridge rule.
   evidence and publisher identity are separate checks and are labelled
   separately; none of them is an execution approval.
 - Reviewed generic public calls execute through Field's adapter over the
-  unchanged official LEZ 0.4.1 ABI, not through the standalone official
+  unchanged official LEZ 0.4.1 WalletCore APIs, not through the standalone official
   Core 0.8.1 generic interface, which drops actor authorization. Ordinary
   user-package manual acceptance of that path, including the signed compact
   review UI, is pending.
-- Typed token proposals support public initialization and four transfer routes from public or private sources to public or owned-private holdings; private initialization is wallet-only. Field requires exact reviewed terms, destination access where applicable, and the separate [token trust policy](TOKENS.md). Final live acceptance is pending.
+- Typed token proposals support public initialization and all seven user journeys from public or private sources to public, owned-private and token-specific external private holdings; private/link initialization and Inbox claims are wallet-only. Field requires exact reviewed terms, destination access where applicable, and the separate [token trust policy](TOKENS.md). Final live acceptance is pending.

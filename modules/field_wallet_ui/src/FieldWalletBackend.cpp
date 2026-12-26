@@ -4622,6 +4622,27 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
 
 // Completed claim records are a separate wallet/zone-scoped journal from
 // send requests. They are never pollable as send IDs.
+bool validReceiptTokenIdentity(const QJsonObject& r)
+{
+    return r.value("tokenProgram")==QJsonValue("d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9") &&
+        isHex64(r.value("tokenDefinition").toString()) && r.value("tokenDefinition")!=QJsonValue(QString(64,'0'));
+}
+bool validReceiptTokenTrust(const QJsonObject& r)
+{
+    if(!validReceiptTokenIdentity(r)||!isHex64(r.value("publicationCommitment").toString()))return false;
+    const auto t=r.value("tokenTrust").toObject();
+    QJsonObject registry{{"claimVerified",false},{"liveImage",t.value("image")},{"status",t.value("registryStatus")}};
+    if(t.value("mutable")==QJsonValue(true)) {
+        registry.insert("loaderImmutable",false);registry.insert("claim",QJsonValue(QJsonValue::Null));
+    }else{
+        registry.insert("loaderImmutable",true);
+        registry.insert("claim",QJsonObject{{"idl",QJsonObject{{"sha256",t.value("idlSha256")},{"size",t.value("idlSize")}}}});
+    }
+    // The trusted Core reply supplies the actual observation; the locally
+    // constructed object only validates consistency, never claims registry provenance.
+    return canonicalTokenTrust(t,registry,QStringLiteral("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"),
+        r.value("tokenProgram").toString());
+}
 std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value)
 {
     if (value.isUndefined()) return QJsonArray{};
@@ -4643,7 +4664,7 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
         const auto recipient=r.value("receivingAccount").toString(), payer=r.value("payerId").toString();
         const auto status=r.value("status").toString();
         const auto kind=r.value("creditKind").toString("payment");
-        if(kind!="payment"&&kind!="fee_refund")return std::nullopt;
+        if(kind!="payment"&&kind!="fee_refund"&&(kind!="token"||!validReceiptTokenIdentity(r)))return std::nullopt;
         bool posOk=false; const auto pos=position.toULongLong(&posOk);
         if(!posOk||QString::number(pos)!=position||positions.contains(position)||hashes.contains(hash)
            ||!isHex64(hash)||!isHex64(recipient)||!isHex64(payer)||
@@ -4657,6 +4678,10 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
             {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash.toLower()},{"pollable",false},
             {"creditKind",kind},
             {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}};
+        if(kind=="token"){
+            shown.insert("tokenDefinition",r.value("tokenDefinition"));
+            shown.insert("tokenProgram",r.value("tokenProgram"));
+        }
         appendGasUsed(shown,r.value("executionReceipt").toObject());
         out.append(shown);
     }
@@ -5551,6 +5576,16 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
             shown.insert("decimals", 18);
         }
     }
+    // Gate only on an affirmative, verified runtime capability in the exact official zone.
+    if (shown.value("tokenReviewAvailable")==true &&
+        shown.value("zoneId")=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+        shown.value("programId")=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9") {
+        if (holding=="initialized" && r.value("foreignPrivateTokenReviewAvailable")==true)
+            shown.insert("foreignPrivateTokenReviewAvailable",true);
+        if (accountKind=="private" && (holding=="initialized" || holding=="not_initialized") &&
+            r.value("tokenReceiveLinkAvailable")==true)
+            shown.insert("tokenReceiveLinkAvailable",true);
+    }
     if (holding == QStringLiteral("initialized") && r.value("programVerified").toBool())
         shown.insert(QStringLiteral("balanceRaw"), r.value(QStringLiteral("balanceRaw")));
     shown.insert(QStringLiteral("previewSupported"), false);
@@ -6189,12 +6224,13 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                 }
                 positions.insert(position);
                 const auto kind=entry.value("creditKind").toString("payment");
-                if(kind!="payment"&&kind!="fee_refund"){
+                if(kind!="payment"&&kind!="fee_refund"&&(kind!="token"||!validReceiptTokenIdentity(entry)||!isHex64(entry.value("publicationCommitment").toString()))){
                     setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
                     return;
                 }
                 QJsonObject shown{{"position",position},{"status",status},
                     {"amountBaseUnits",amount},{"receivingAccount",account},{"creditKind",kind}};
+                if(kind=="token"){shown.insert("tokenDefinition",entry.value("tokenDefinition"));shown.insert("tokenProgram",entry.value("tokenProgram"));shown.insert("publicationCommitment",entry.value("publicationCommitment"));}
                 const auto hash = entry.value("txHash").toString();
                 if (QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch())
                     shown["txHash"] = hash;
@@ -6206,7 +6242,7 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
             }
             const auto prior=QJsonDocument::fromJson(privateInboxJson().toUtf8()).object();
             const auto previous=prior.value("messages").toArray();
-            bool newTerminal=false;
+            bool newTerminal=false,newTokenTerminal=false;
             for(const auto& value:messages) {
                 const auto current=value.toObject();
                 const auto status=current.value("status").toString();
@@ -6215,10 +6251,12 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                 if(prior.value("accountId").toString()==account)for(const auto& old:previous)
                     already|=old.toObject().value("position")==current.value("position")&&old.toObject().value("status")==current.value("status");
                 newTerminal|=!already;
+                newTokenTerminal|=!already&&status=="included"&&current.value("creditKind")==QJsonValue("token");
             }
             setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",true},
                 {"listingAvailable",raw.value("listingAvailable").toBool(true)},{"messages",messages}}));
             if(newTerminal) refreshWalletTransactions();
+            if(newTokenTerminal) refreshTrackedAssets();
         }, Timeout(30000));
 }
 
@@ -6239,12 +6277,17 @@ void FieldWalletBackend::reviewPrivateReceipt(QString account, QString position,
         owned |= a.value("accountId").toString().toLower() == payer && a.value("accountKind").toString() == "public";
     }
     if (!owned) return;
+    QJsonObject selected;
+    for(const auto& row:QJsonDocument::fromJson(privateInboxJson().toUtf8()).object().value("messages").toArray())
+        if(row.toObject().value("position")==QJsonValue(position))selected=row.toObject();
+    const bool token=selected.value("creditKind")==QJsonValue("token");
+    if(token&&!validReceiptTokenIdentity(selected))return;
     clearPrivateReceiptReview();
     const auto generation = ++m_privateReceiptGeneration;
     const auto scope = storagePath();
     setPrivateReceiptBusy(true);
     m_logos->field_wallet.wallet_review_private_receiptAsyncResult(account,position,payer,buffer,
-        [this,account,position,payer,buffer,generation,scope](logos::AsyncResult<QString> outcome) {
+        [this,account,position,payer,buffer,generation,scope,token,selected](logos::AsyncResult<QString> outcome) {
             setPrivateReceiptBusy(false);
             QJsonObject raw;
             const bool parsed = outcome.ok() && parseObject(outcome.value,raw);
@@ -6262,16 +6305,22 @@ void FieldWalletBackend::reviewPrivateReceipt(QString account, QString position,
                 raw.value("accountId").toString() != account || raw.value("position").toString() != position ||
                 raw.value("payerId").toString() != payer || raw.value("bufferPercent").toString() != buffer || !receiptDecimalValid(raw.value("feeAtHead").toString()) ||
                 !receiptDecimalValid(raw.value("reserveAtHead").toString()) || !receiptDecimalValid(raw.value("maxFee").toString()) ||
-                !receiptDecimalValid(raw.value("amountBaseUnits").toString()) || raw.value("approvalDigest").toString().isEmpty()) {
+                !receiptDecimalValid(raw.value("amountBaseUnits").toString()) || raw.value("approvalDigest").toString().isEmpty() ||
+                token!=(raw.value("creditKind")==QJsonValue("token")) ||
+                (token&&(!validReceiptTokenTrust(raw)||raw.value("tokenDefinition")!=selected.value("tokenDefinition")||
+                    raw.value("tokenProgram")!=selected.value("tokenProgram")||raw.value("publicationCommitment")!=selected.value("publicationCommitment")||raw.value("amountBaseUnits")!=selected.value("amountBaseUnits")))) {
                 setPrivateReceiptReviewJson(compactReceiptJson({{"ok",false},{"accountId",account},{"position",position},
                     {"code",raw.value("code").toString().left(64)}}));
                 return;
             }
-            setPrivateReceiptReviewJson(compactReceiptJson({{"ok",true},{"accountId",account},{"position",position},{"payerId",payer},
+            QJsonObject shown{{"ok",true},{"accountId",account},{"position",position},{"payerId",payer},
                 {"estimatedGas",gasEstimate(raw)},
                 {"gasLimit",isCanonicalDecimal(raw.value("gasLimit"),20) ? raw.value("gasLimit") : QJsonValue()},
                 {"feeAtHead",raw.value("feeAtHead")},{"reserveAtHead",raw.value("reserveAtHead")},{"maxFee",raw.value("maxFee")},
-                {"amountBaseUnits",raw.value("amountBaseUnits")},{"bufferPercent",buffer},{"approvalDigest",raw.value("approvalDigest")}}));
+                {"amountBaseUnits",raw.value("amountBaseUnits")},{"bufferPercent",buffer},{"approvalDigest",raw.value("approvalDigest")}};
+            if(token){shown.insert("creditKind","token");shown.insert("tokenDefinition",raw.value("tokenDefinition"));
+                shown.insert("tokenProgram",raw.value("tokenProgram"));shown.insert("tokenTrust",raw.value("tokenTrust"));shown.insert("publicationCommitment",raw.value("publicationCommitment"));}
+            setPrivateReceiptReviewJson(compactReceiptJson(shown));
         }, Timeout(120000));
 }
 
@@ -6282,6 +6331,20 @@ void FieldWalletBackend::claimPrivateReceipt(QString account, QString position, 
         review.value("accountId").toString() != account || review.value("position").toString() != position ||
         review.value("approvalDigest").toString() != digest || digest.isEmpty())
         return;
+    if(review.value("creditKind")=="token"){
+        bool match=false;
+        for(const auto& row:QJsonDocument::fromJson(privateInboxJson().toUtf8()).object().value("messages").toArray()){
+            const auto selected=row.toObject();
+            match|=selected.value("receivingAccount")==account&&selected.value("status")=="pending"&&
+                selected.value("position")==position&&selected.value("creditKind")=="token"&&
+                selected.value("tokenProgram")==review.value("tokenProgram")&&
+                selected.value("tokenDefinition")==review.value("tokenDefinition")&&
+                selected.value("amountBaseUnits")==review.value("amountBaseUnits")&&
+                isHex64(review.value("publicationCommitment").toString())&&
+                selected.value("publicationCommitment")==review.value("publicationCommitment");
+        }
+        if(!match)return;
+    }
     receiptOperation(account,position,digest,true);
 }
 
@@ -7343,6 +7406,145 @@ void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QSt
         token.value("definitionId").toString(),recipient,*amount,callback,Timeout(60000));
 }
 
+namespace {
+bool foreignTokenRoute(const QString& route)
+{return route=="public_to_foreign_private_token_v1"||route=="private_to_foreign_private_token_v1";}
+bool privateTokenSource(const QString& route)
+{return route=="private_token_initialize_v1"||route=="private_to_public_token_v1"||
+    route=="private_to_owned_private_token_v1"||route=="private_to_foreign_private_token_v1";}
+bool tokenLinkRoute(const QString& route){return route=="private_token_receive_link_v1";}
+bool reviewedPrivateTokenRoute(const QString& route)
+{return privateTokenSource(route)||foreignTokenRoute(route)||tokenLinkRoute(route)||route=="public_to_owned_private_token_v1";}
+bool foreignTokenTerms(const QJsonObject& r,const QString& route)
+{
+    return foreignTokenRoute(route)&&r.value("asyncDeliveryRisk")==true&&
+        r.value("deliveryMode")==(privateTokenSource(route)?"sealed":"clear")&&
+        isHex64(r.value("tokenReceiveRequestSha256").toString())&&
+        isHex64(r.value("recipientInitializationTx").toString())&&
+        isHex64(r.value("recipientInitializationPayer").toString());
+}
+bool tokenReceiveRequestSyntax(const QString& text)
+{
+    // The wallet runtime validates the full fixed-size canonical payload,
+    // checksum, keys, scope, historical evidence and recipient readiness.
+    static const QRegularExpression syntax("^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$");
+    return syntax.match(text).hasMatch();
+}
+template<class Core, class Callback>
+bool queueForeignToken(Core& core, QJsonObject token, QString request, QString amount, Callback callback)
+{
+    const auto account=token.value("accountId").toString(),zone=token.value("zoneId").toString(),
+        program=token.value("programId").toString(),definition=token.value("definitionId").toString();
+    if constexpr(requires{core.wallet_prepare_foreign_private_token_callAsyncResult(account,zone,program,definition,request,amount,callback,Timeout(60000));}){
+        core.wallet_prepare_foreign_private_token_callAsyncResult(account,zone,program,definition,request,amount,callback,Timeout(60000));return true;
+    }return false;
+}
+template<class Core,class Callback>
+bool queueTokenLink(Core& core,QJsonObject token,QString payer,Callback callback)
+{
+    const auto account=token.value("accountId").toString(),zone=token.value("zoneId").toString(),
+        program=token.value("programId").toString(),definition=token.value("definitionId").toString();
+    if constexpr(requires{core.wallet_prepare_token_receive_linkAsyncResult(account,zone,program,definition,payer,callback,Timeout(60000));}){
+        core.wallet_prepare_token_receive_linkAsyncResult(account,zone,program,definition,payer,callback,Timeout(60000));return true;
+    }return false;
+}
+template<class Core,class Callback>
+bool getTokenLink(Core& core,QJsonObject token,Callback callback)
+{
+    const auto account=token.value("accountId").toString(),zone=token.value("zoneId").toString(),
+        program=token.value("programId").toString(),definition=token.value("definitionId").toString();
+    if constexpr(requires{core.wallet_get_token_receive_linkAsyncResult(account,zone,program,definition,callback,Timeout(60000));}){
+        core.wallet_get_token_receive_linkAsyncResult(account,zone,program,definition,callback,Timeout(60000));return true;
+    }return false;
+}
+}
+void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveRequest,QString units)
+{
+    QJsonObject token;
+    const auto amount=field_wallet_ui::decimalToLe16Hex(units);
+    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+       !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||token.contains("requestState")||
+       token.value("foreignPrivateTokenReviewAvailable")!=true||token.value("holdingStatus")!="initialized"||
+       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       token.value("accountKind")!=accountKind()||!tokenReceiveRequestSyntax(receiveRequest)||
+       !amount||!isCanonicalU128(units)||units=="0")return;
+    token.insert("requestState","saving");
+    const auto snapshot=compactJson(token), wallet=storagePath();
+    const auto generation=m_requestContextGeneration;
+    setTokenDiscoveryJson(snapshot);
+    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+        if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
+        QJsonObject result;
+        const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
+        const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
+        if(snapshot==tokenDiscoveryJson()){
+            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            setTokenDiscoveryJson(compactJson(token));
+        }
+        refreshApprovals();
+    };
+    if(!queueForeignToken(m_logos->field_wallet,token,receiveRequest,*amount,done)){
+        token.insert("requestState","refused");setTokenDiscoveryJson(compactJson(token));
+    }
+}
+void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
+{
+    QJsonObject token;
+    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+       !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||token.contains("requestState")||
+       token.value("tokenReceiveLinkAvailable")!=true||token.value("holdingStatus")!="not_initialized"||
+       token.value("accountKind")!="private"||accountKind()!="private"||
+       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       !isHex64(payer)||ownedAccountKind(accountsJson(),payer)!="public")return;
+    token.insert("requestState","saving");
+    const auto snapshot=compactJson(token), wallet=storagePath();
+    const auto generation=m_requestContextGeneration;
+    setTokenDiscoveryJson(snapshot);
+    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+        if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
+        QJsonObject result;
+        const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
+        const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
+        if(snapshot==tokenDiscoveryJson()){
+            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            setTokenDiscoveryJson(compactJson(token));
+        }
+        refreshApprovals();
+    };
+    if(!queueTokenLink(m_logos->field_wallet,token,payer,done)){
+        token.insert("requestState","refused");setTokenDiscoveryJson(compactJson(token));
+    }
+}
+void FieldWalletBackend::loadTokenReceiveLink()
+{
+    QJsonObject token;
+    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+       !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||
+       token.value("tokenReceiveLinkAvailable")!=true||token.value("holdingStatus")!="initialized"||
+       token.value("accountKind")!="private"||accountKind()!="private"||
+       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       token.value("receiveLinkState")=="loading")return;
+    token.remove("receiveRequest");
+    token.insert("receiveLinkState","loading");
+    const auto snapshot=compactJson(token), wallet=storagePath();
+    const auto generation=m_tokenDiscoveryGeneration;
+    setTokenDiscoveryJson(snapshot);
+    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+        if(wallet!=storagePath()||generation!=m_tokenDiscoveryGeneration||snapshot!=tokenDiscoveryJson()||
+           accountId().toLower()!=token.value("accountId")||m_readinessZone!=token.value("zoneId"))return;
+        QJsonObject result;
+        bool valid=reply.ok()&&parseObject(reply.value,result)&&result.value("ok")==true;
+        for(auto key:{"accountId","zoneId","programId","definitionId"})valid&=result.value(key)==token.value(key);
+        valid&=tokenReceiveRequestSyntax(result.value("receiveRequest").toString());
+        token.insert("receiveLinkState",valid?"ready":"unavailable");
+        if(valid)token.insert("receiveRequest",result.value("receiveRequest"));
+        setTokenDiscoveryJson(compactJson(token));
+    };
+    if(!getTokenLink(m_logos->field_wallet,token,done)){
+        token.insert("receiveLinkState","unavailable");setTokenDiscoveryJson(compactJson(token));
+    }
+}
+
 void FieldWalletBackend::reviewTokenTransferWithTip(QString) {}
 void FieldWalletBackend::executeTokenTransfer(QString) {}
 void FieldWalletBackend::cancelPendingTokenTransfer(qulonglong) {}
@@ -7450,25 +7652,34 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 const auto verifiedRegistry = shown.value(QStringLiteral("registry")).toObject();
                 const auto route=result.value("tokenRoute").toString();
                 if (!route.isEmpty()) shown.insert("tokenRoute",route);
-                const bool initialize=route=="private_token_initialize_v1";
-                const bool sourcePrivate=initialize||route=="private_to_public_token_v1"||route=="private_to_owned_private_token_v1";
-                const bool destPrivate=route!="private_to_public_token_v1"&&!initialize;
-                if(route=="public_to_owned_private_token_v1"||sourcePrivate){
+                const bool link=tokenLinkRoute(route);
+                const bool foreign=foreignTokenRoute(route);
+                const bool initialize=route=="private_token_initialize_v1"||link;
+                const bool sourcePrivate=privateTokenSource(route);
+                const bool destPrivate=route!="private_to_public_token_v1"&&(!initialize||link);
+                const bool canonicalTestnet=zoneId=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"&&
+                    programId=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+                if(reviewedPrivateTokenRoute(route)){
                     const auto recipient=result.value("tokenPrivateRecipient").toString();
                     const auto units=result.value("tokenAmountLe16").toString();
                     if(result.value("ownedPrivateReviewAvailable")==true &&
                        trusted &&
                        isHex64(verifiedRegistry.value("liveImage").toString()) &&
                        isHex64(shown.value("accountId").toString()) && isHex64(shown.value("tokenDefinition").toString()) &&
-                       isHex64(recipient) && (destPrivate?ownedAccountKind(accountsJson(),recipient)=="private":ownedAccountKind(accountsJson(),recipient)!="private") &&
+                       isHex64(recipient) && (foreign ? (canonicalTestnet&&foreignTokenTerms(result,route)&&ownedAccountKind(accountsJson(),recipient).isEmpty())
+                            : destPrivate?ownedAccountKind(accountsJson(),recipient)=="private":ownedAccountKind(accountsJson(),recipient)!="private") &&
+                       (!link || (canonicalTestnet&&result.value("initializationPrivacyLink")==true)) &&
                        ownedAccountKind(accountsJson(),shown.value("accountId").toString())==(sourcePrivate?"private":"public") &&
-                       (initialize?(units.isEmpty()&&recipient==shown.value("tokenDefinition").toString()&&
-                           shown.value("effectPreview").toObject().value("instructionHex")=="01"+recipient):
+                       (initialize?(units.isEmpty()&&(link||recipient==shown.value("tokenDefinition").toString())&&
+                           shown.value("effectPreview").toObject().value("instructionHex")=="01"+shown.value("tokenDefinition").toString()):
                            (units.size()==32 && isHex64(units+units) && units!=QString(32,'0') &&
                             shown.value("effectPreview").toObject().value("instructionHex")=="02"+recipient+units))){
                         shown.insert("ownedPrivateReviewAvailable",true);
                         shown.insert("tokenPrivateRecipient",recipient);
                         shown.insert("tokenAmountLe16",units);
+                        if(foreign)for(auto key:{"asyncDeliveryRisk","deliveryMode","tokenReceiveRequestSha256","recipientInitializationTx","recipientInitializationPayer"})
+                            shown.insert(key,result.value(key));
+                        if(link)shown.insert("initializationPrivacyLink",true);
                     }
                 }
 
@@ -7549,7 +7760,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
     auto id=approvalRequestId(requestText);QJsonObject shown;
     if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
        shown.value(QStringLiteral("requestId")).toString()!=requestText||
-       (privateRoute ? (shown.value("tokenRoute")!="public_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_to_public_token_v1"&&shown.value("tokenRoute")!="private_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_token_initialize_v1") ||
+       (privateRoute ? !reviewedPrivateTokenRoute(shown.value("tokenRoute").toString()) ||
                       shown.value("ownedPrivateReviewAvailable")!=true
                     : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true))return;
     forgetApprovalProgramFee();auto generation=m_programVerificationGeneration;auto wallet=storagePath();
@@ -7575,15 +7786,24 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
             const auto bytes = r.value("instructionHex").toString();
             const auto amount = field_wallet_ui::decimalToLe16Hex(raw);
             const auto privateRecipient=shown.value("tokenPrivateRecipient").toString();
-            const bool initialize=shown.value("tokenRoute")=="private_token_initialize_v1";
-            const bool sourcePrivate=initialize||shown.value("tokenRoute")=="private_to_public_token_v1"||shown.value("tokenRoute")=="private_to_owned_private_token_v1";
-            const bool destPrivate=shown.value("tokenRoute")!="private_to_public_token_v1"&&!initialize;
-            const bool privateMatches=privateRoute && r.value("effectScope")==shown.value("tokenRoute") &&
+            const auto route=shown.value("tokenRoute").toString();
+            const bool foreign=foreignTokenRoute(route),link=tokenLinkRoute(route);
+            const bool initialize=route=="private_token_initialize_v1"||link;
+            const bool sourcePrivate=privateTokenSource(route);
+            const bool destPrivate=route!="private_to_public_token_v1"&&(!initialize||link);
+            bool extraTerms=true;
+            if(foreign) {
+                extraTerms=foreignTokenTerms(r,route);
+                for(auto key:{"asyncDeliveryRisk","deliveryMode","tokenReceiveRequestSha256","recipientInitializationTx","recipientInitializationPayer"})
+                    extraTerms&=r.value(key)==shown.value(key);
+            }
+            if(link)extraTerms=r.value("initializationPrivacyLink")==true&&shown.value("initializationPrivacyLink")==true;
+            const bool privateMatches=privateRoute && extraTerms && r.value("effectScope")==shown.value("tokenRoute") &&
                 r.value("tokenDefinition")==shown.value("tokenDefinition") &&
                 isHex64(privateRecipient) && r.value("recipient")==privateRecipient &&
-                r.value("recipientKind")==QJsonValue(initialize?"token_definition":destPrivate?"owned_private":"public") && r.value("payerKind")==QJsonValue(sourcePrivate?"private":"public") &&
+                r.value("recipientKind")==QJsonValue(foreign?"foreign_private":link?"owned_private":initialize?"token_definition":destPrivate?"owned_private":"public") && r.value("payerKind")==QJsonValue(sourcePrivate?"private":"public") &&
                 r.value("publicFeePayerVisible")==QJsonValue(!sourcePrivate) && r.value("payer")==shown.value("accountId") &&
-                (initialize?(raw.isEmpty()&&privateRecipient==definition&&shown.value("tokenAmountLe16").toString().isEmpty()):
+                (initialize?(raw.isEmpty()&&(link||privateRecipient==definition)&&shown.value("tokenAmountLe16").toString().isEmpty()):
                     (amount && *amount==shown.value("tokenAmountLe16").toString() && isCanonicalU128(raw) && raw!="0"));
             const bool scopeMatches = privateRoute ? privateMatches : definition.isEmpty()
                 ? r.value("effectScope") == QJsonValue("single_public_actor_v1")
@@ -7639,14 +7859,18 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
     auto id=approvalRequestId(requestText);QJsonObject shown;
     if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
        shown.value("requestId").toString()!=requestText||
-       (privateRoute ? (shown.value("tokenRoute")!="public_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_to_public_token_v1"&&shown.value("tokenRoute")!="private_to_owned_private_token_v1"&&shown.value("tokenRoute")!="private_token_initialize_v1") ||
+       (privateRoute ? !reviewedPrivateTokenRoute(shown.value("tokenRoute").toString()) ||
             shown.value("ownedPrivateReviewAvailable")!=true ||
             shown.value("feeReview").toObject().value("effectScope")!=shown.value("tokenRoute")
         : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true)||
        !shown.value("feeReview").isObject())return;
     const auto approved=shown.value("feeReview").toObject().value("approvalDigest").toString();
     const bool risk=shown.value("tokenTrust").toObject().value("category")==QJsonValue("canonical_testnet_mutable_public_v1");
-    if(!isHex64(approved)||digest!=(risk?QStringLiteral("mutable-testnet-v1/")+approved:approved))return;
+    const auto route=shown.value("tokenRoute").toString();
+    const QString prefix=foreignTokenRoute(route)?QStringLiteral("async-token-v1/"):
+        tokenLinkRoute(route)?QStringLiteral("token-link-v1/"):
+        risk?QStringLiteral("mutable-testnet-v1/"):QString();
+    if(!isHex64(approved)||digest!=prefix+approved)return;
     // One click consumes the displayed quote, even on a lost reply.
     forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
     auto wallet=storagePath();

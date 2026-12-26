@@ -19,13 +19,14 @@ const std::string registry(kLezProgramRegistryTestnet.program);
 const auto success=FfiOperationError_Success;
 using Bytes=std::vector<uint8_t>;
 std::map<std::string,std::vector<std::pair<std::string,Bytes>>> accounts;
-WalletHandle mock;
+struct MockSession {};
+MockSession mock;
 bool dry=false,wrong_inventory=false,stale_sync=false,mutate_after_quote=false,consumed=false;
 bool bad_result=false,bad_submission=false,bad_hash=false, mutable_program=false;
 bool private_source=false,private_dest=true,initialize=false;uint64_t claim_count=4,claim_amount=15238140;
 uint8_t source_nonce=1;
 unsigned previews=0,submits=0;
-FfiFeeParams params{};
+FieldOptions params{};
 FfiFeeState state{10,2,3,2,3,3,4,10000000,1000000};
 std::string hash(64,'d');
 Bytes decode(const std::string& hex) {
@@ -35,104 +36,95 @@ FfiBytes32 id(const std::string& s){FfiBytes32 x{};assert(hexToBytes32(s,&x));re
 void wide(uint8_t* p,uint64_t n){std::fill_n(p,16,0);for(unsigned i=0;i<8;i++)p[i]=uint8_t(n>>(8*i));}
 Bytes holding(unsigned n){auto b=decode("01"+definition);b.resize(49);wide(b.data()+33,n);return b;}
 Bytes def(){Bytes b{0,1,0,0,0,'A'};b.resize(22);wide(b.data()+6,1000);b.push_back(0);return b;}
-FfiOperationError account(const std::string& who,FfiAccount* out) {
+FieldSessionStatus account(const std::string& who,FieldAccountSnapshot* out) {
     auto it=accounts.find(who);
-    if(it==accounts.end())return FfiOperationError_AccountNotFound;
-    auto* a=new FfiActorState[it->second.size()]{};
+    if(it==accounts.end())return FIELD_SESSION_ACCOUNT_NOT_FOUND;
+    auto* a=new FieldActorState[it->second.size()]{};
     for(size_t i=0;i<it->second.size();i++){
-        const auto& actor=it->second[i];
-        a[i].program=id(actor.first);a[i].data=actor.second.data();a[i].data_len=actor.second.size();
+        const auto& actor=it->second[i];auto program=id(actor.first);
+        std::memcpy(a[i].program,program.data,32);a[i].data=const_cast<uint8_t*>(actor.second.data());a[i].len=actor.second.size();
     }
     *out={a,it->second.size(),{}};
-    if(who==sender)out->nonce.data[0]=source_nonce;
-    return success;
+    if(who==sender)out->nonce[0]=source_nonce;
+    return FIELD_SESSION_SUCCESS;
 }
+FieldFeeState feeState(){return {state.height,state.base_fee_exec,state.base_fee_stor,state.next_base_fee_exec_floor,
+    state.next_base_fee_exec_ceiling,state.next_base_fee_stor_floor,state.next_base_fee_stor_ceiling,state.max_gas_exec,state.max_gas_stor};}
 }
 extern "C" {
-FfiOperationError wallet_ffi_open(const char*,const char*,const SequencerServiceFFI*,const char*,WalletHandle** out){*out=&mock;return success;}
-void wallet_ffi_destroy(WalletHandle* h){assert(h==&mock);}
-char* wallet_ffi_get_sequencer_addr(WalletHandle*){return strdup("https://testnet.lez.logos.co");}
-void primitives_ffi_free_cstring(char* p){free(p);}
-FfiOperationError wallet_ffi_list_accounts(WalletHandle*,FfiAccountList* out){
-    static FfiAccountListEntry entries[2];
-    entries[0]={id(sender),!private_source};entries[1]={id(receiver),wrong_inventory||!private_dest};
-    *out={entries,2};return success;
+FieldSessionStatus field_session_open(const char*,const char*,const char*,FieldSession** out){*out=reinterpret_cast<FieldSession*>(&mock);return FIELD_SESSION_SUCCESS;}
+void field_session_destroy(FieldSession* h){assert(h==reinterpret_cast<FieldSession*>(&mock));}
+FieldSessionStatus field_session_open_state(const FieldSession*,bool* is_open,bool* usable){*is_open=*usable=true;return FIELD_SESSION_SUCCESS;}
+FieldSessionStatus field_session_sequencer(const FieldSession*,char** out){*out=strdup("https://testnet.lez.logos.co");return FIELD_SESSION_SUCCESS;}
+void field_session_free_string(char* p){free(p);}
+FieldSessionStatus field_session_accounts(const FieldSession*,FieldAccountList* out){
+    static FieldAccountEntry entries[2];
+    std::memcpy(entries[0].id,id(sender).data,32);entries[0].is_public=!private_source;
+    std::memcpy(entries[1].id,id(receiver).data,32);entries[1].is_public=wrong_inventory||!private_dest;
+    *out={entries,2};return FIELD_SESSION_SUCCESS;
 }
-void wallet_ffi_free_account_list(FfiAccountList*){}
-FfiOperationError wallet_ffi_get_public_account_initial_key(WalletHandle*,const FfiBytes32* a,FfiSigningKeyState* out){
-    assert(bytes32ToHex(*a)==sender);*out={};out->key_type=FfiKeyType_Schnorr;return success;
+void field_session_free_accounts(FieldAccountList*){}
+FieldSessionStatus field_session_initial_key(const FieldSession*,const uint8_t(*a)[32],uint8_t(*out)[33]){
+    assert(bytesToHex(*a,32)==sender);std::fill_n(*out,33,0);return FIELD_SESSION_SUCCESS;
 }
-FfiOperationError wallet_ffi_get_account_public(WalletHandle*,const FfiBytes32* a,FfiAccount* out){
-    assert((!private_dest||bytes32ToHex(*a)!=receiver)&&(!private_source||bytes32ToHex(*a)!=sender));return account(bytes32ToHex(*a),out);
+FieldSessionStatus field_session_account(const FieldSession*,const uint8_t(*a)[32],bool pub,FieldAccountSnapshot* out){
+    const auto who=bytesToHex(*a,32);
+    if(pub)assert((!private_dest||who!=receiver)&&(!private_source||who!=sender));
+    else assert((private_dest&&who==receiver)||(private_source&&who==sender));
+    return account(who,out);
 }
-FfiOperationError wallet_ffi_get_account_private(WalletHandle*,const FfiBytes32* a,FfiAccount* out){
-    assert((private_dest&&bytes32ToHex(*a)==receiver)||(private_source&&bytes32ToHex(*a)==sender));return account(bytes32ToHex(*a),out);
+void field_session_free_account(FieldAccountSnapshot* a){delete[] a->actors;*a={};}
+FieldSessionStatus field_session_balance(const FieldSession*,const uint8_t(*a)[32],bool pub,uint8_t(*out)[16]){
+    assert(pub!=private_source&&bytesToHex(*a,32)==sender);wide(*out,private_source?186279820:6000000);return FIELD_SESSION_SUCCESS;
 }
-void wallet_ffi_free_account_data(FfiAccount* a){delete[] a->actor_states;*a={};}
-FfiOperationError wallet_ffi_get_balance(WalletHandle*,const FfiBytes32* a,bool pub,uint8_t(*out)[16]){
-    assert(pub!=private_source&&bytes32ToHex(*a)==sender);wide(*out,private_source?186279820:6000000);return success;
-}
-FfiOperationError wallet_ffi_get_fee_state(WalletHandle*,FfiFeeState* out){*out=state;return success;}
-FfiOperationError wallet_ffi_get_current_block_height(WalletHandle*,uint64_t* out){*out=state.height;return success;}
-FfiOperationError wallet_ffi_get_last_synced_block(WalletHandle*,uint64_t* out){*out=state.height-stale_sync;return success;}
-FfiOperationError wallet_ffi_resolve_public_account(FfiBytes32 a,bool sign,FfiAccountIdentity* out){
-    assert(!private_source&&sign&&bytes32ToHex(a)==sender);*out={};out->kind=FfiAccountIdentityKind_Public;out->account_id=a;return success;
-}
-void wallet_ffi_free_account_identity(FfiAccountIdentity*){}
-FfiOperationError wallet_ffi_set_fee_params(WalletHandle*,const FfiFeeParams* p){params=p?*p:FfiFeeParams{};return success;}
-FfiOperationError wallet_ffi_set_dry_run(WalletHandle*,bool v){dry=v;return success;}
-FfiOperationError wallet_ffi_set_allow_revert(WalletHandle*,bool v){assert(!v);return success;}
-void wallet_ffi_free_transaction_result(FfiTransactionResult*){}
-FfiOperationError wallet_ffi_send_generic_private_transaction(WalletHandle*,const FfiAccountMention* m,
-    uintptr_t n,uintptr_t root,const uint8_t* message,uintptr_t len,const FfiProgramCatalog* cat,FfiTransactionResult* r){
+FieldSessionStatus field_session_fee_state(const FieldSession*,FieldFeeState* out){*out=feeState();return FIELD_SESSION_SUCCESS;}
+FieldSessionStatus field_session_height(const FieldSession*,bool synced,uint64_t* out){*out=state.height-(synced&&stale_sync);return FIELD_SESSION_SUCCESS;}
+FieldSessionStatus field_session_generic_private(const FieldSession*,const FieldMention* m,
+    size_t n,size_t root,const uint8_t* message,size_t len,const FieldDisclosedProgram* cat,const FieldOptions* opts,FieldSendResult* r){
+    params=*opts;dry=opts->dry_run;assert(!opts->allow_revert);
     assert(n==(private_source?2:3)&&root==0&&len==(initialize?33:49)&&message[0]==(initialize?1:2));
     assert(bytesToHex(message+1,32)==(initialize?definition:receiver));
     if(!initialize)assert(message[33]==1);
-    assert(bytes32ToHex(m[0].identity.account_id)==sender&&m[0].identity.kind==(private_source?FfiAccountIdentityKind_PrivateOwned:FfiAccountIdentityKind_Public)&&m[0].authorizes);
-    assert(bytes32ToHex(m[1].identity.account_id)==(initialize?definition:receiver)&&m[1].identity.kind==(private_dest?FfiAccountIdentityKind_PrivateOwned:FfiAccountIdentityKind_PublicNoSign)&&!m[1].authorizes);
-    if(!private_source)assert(bytes32ToHex(m[2].identity.account_id)==sender&&!m[2].authorizes&&bytes32ToHex(m[2].program_account_id)==std::string(64,'0'));
-    assert(bytes32ToHex(m[0].program_account_id)==program&&bytes32ToHex(m[1].program_account_id)==program);
-    assert(cat->programs_size==1&&cat->programs[0].program_header.immutable==!mutable_program&&
-        bytes32ToHex(cat->programs[0].account_id)==program&&
-        bytes32ToHex(cat->programs[0].program_header.image_id)==kTokenDeployment.image);
-    assert(programArtifactSha256(std::span(cat->programs[0].program.elf_data,cat->programs[0].program.elf_size))==
+    assert(bytesToHex(m[0].account,32)==sender&&m[0].kind==(private_source?2u:0u)&&m[0].authorizes);
+    assert(bytesToHex(m[1].account,32)==(initialize?definition:receiver)&&m[1].kind==(private_dest?2u:1u)&&!m[1].authorizes);
+    if(!private_source)assert(bytesToHex(m[2].account,32)==sender&&!m[2].authorizes&&bytesToHex(m[2].program,32)==std::string(64,'0'));
+    assert(bytesToHex(m[0].program,32)==program&&bytesToHex(m[1].program,32)==program);
+    assert(bytesToHex(cat->account,32)==program&&bytesToHex(cat->image,32)==kTokenDeployment.image);
+    assert(programArtifactSha256(std::span(cat->bytes,cat->len))==
            "8daaac667a75fb92b0914d61d417a5fd93448d97e2918fd785e13d4acac2313b");
-    assert(params.has_payer&&params.payer_is_public!=private_source&&bytes32ToHex(params.payer)==sender&&params.tip==0);
+    assert(params.has_payer&&params.payer_is_public!=private_source&&bytesToHex(params.payer,32)==sender&&params.tip==0);
     if(params.has_max_fee)assert(params.has_gas_limit&&params.gas_limit==17484);
     if(private_source){
         assert(!params.has_max_fee&&!params.has_gas_limit);
-        *r={};r->success=true;r->is_dry_run=dry;r->fee.kind=FfiFeeKind_Private;
-        r->fee.private_fee.payer=id(sender);wide(r->fee.private_fee.reserve.data,8597979);
+        *r={};r->success=true;r->is_dry_run=dry;r->fee.kind=2;
+        std::memcpy(r->fee.payer,id(sender).data,32);wide(r->fee.reserve,8597979);
         if(dry){
-            ++previews;assert(!consumed);r->dry_run.fee_state=state;r->dry_run.cycles=13996;r->dry_run.wire_bytes=237623;
-            wide(r->dry_run.fee_at_head.data,5291064);wide(r->dry_run.headroom_reserve.data,8597979);
-            r->dry_run.claims=claim_count;wide(r->dry_run.swept.data,claim_amount);
-        } else {
-            ++submits;assert(consumed);r->tx_hash=hash.data();
-            r->secrets_size=1+private_dest;r->secrets_data=reinterpret_cast<const FfiBytes32*>(1);
+            ++previews;assert(!consumed);r->dry_run.state=feeState();r->dry_run.cycles=13996;r->dry_run.wire_bytes=237623;
+            wide(r->dry_run.fee_at_head,5291064);wide(r->dry_run.headroom_reserve,8597979);
+            r->dry_run.claims=claim_count;wide(r->dry_run.swept,claim_amount);
+        }else{
+            ++submits;assert(consumed);r->has_hash=true;std::memcpy(r->hash,id(hash).data,32);
+            r->secret_count=1+private_dest;
         }
-        return success;
+        return FIELD_SESSION_SUCCESS;
     }
-    *r={};r->success=true;r->is_dry_run=dry;r->fee.kind=FfiFeeKind_Public;
-    r->fee.public_fee.payer=id(sender);r->fee.public_fee.gas_limit=427248;
-    if(params.has_max_fee)r->fee.public_fee.max_fee=params.max_fee;
-    else wide(r->fee.public_fee.max_fee.data,2000000);
+    *r={};r->success=true;r->is_dry_run=dry;r->fee.kind=1;
+    std::memcpy(r->fee.payer,id(sender).data,32);r->fee.gas_limit=427248;
+    if(params.has_max_fee)std::memcpy(r->fee.max_fee,params.max_fee,16);
+    else wide(r->fee.max_fee,2000000);
     if(dry){
-        previews++;
-        assert(!consumed);
-        r->dry_run.fee_state=state;r->dry_run.cycles=14000;r->dry_run.wire_bytes=235823;
-        wide(r->dry_run.fee_at_head.data,1554997);wide(r->dry_run.reserve_at_head.data,1561965);
+        previews++;assert(!consumed);
+        r->dry_run.state=feeState();r->dry_run.cycles=14000;r->dry_run.wire_bytes=235823;
+        wide(r->dry_run.fee_at_head,1554997);wide(r->dry_run.reserve_at_head,1561965);
         if(mutate_after_quote)accounts[receiver][0].second=holding(1);
-        if(bad_result){r->tx_hash=hash.data();r->secrets_size=1;}
+        if(bad_result){r->has_hash=true;std::memcpy(r->hash,id(hash).data,32);r->secret_count=1;}
     }else{
         assert(consumed&&params.has_max_fee);
-        ++submits;r->tx_hash=hash.data();
-        // Expected opaque shared secret for the single private state.
-        // Invalid pointer deliberately detects accidental dereference.
-        r->secrets_size=bad_submission?2:1;r->secrets_data=reinterpret_cast<const FfiBytes32*>(1);
-        if(bad_hash){static char invalid[]="not-a-transaction-hash";r->tx_hash=invalid;}
+        ++submits;r->has_hash=true;std::memcpy(r->hash,id(hash).data,32);
+        r->secret_count=bad_submission?2:1;
+        if(bad_hash)std::fill_n(r->hash,32,0);
     }
-    return success;
+    return FIELD_SESSION_SUCCESS;
 }
 }
 

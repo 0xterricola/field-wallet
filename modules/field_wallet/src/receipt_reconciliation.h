@@ -21,6 +21,10 @@ inline std::optional<nlohmann::json> recordedSequencerReceipt(const TransactionR
        !token_review::ownedPrivateReceiptWithinReview(*q.private_token_approval,*h,d["field_receipt_v1"])||
        !token_review::privateSourceReceiptMatchesDispatch(*q.private_token_approval,d,d["field_receipt_v1"])))
         return std::nullopt;
+    if(foreignPrivateTokenRequest(q)&&(!q.foreign_token_approval||!d.contains("field_foreign_sender_v1")||
+       !foreignSenderReceiptMatches(*q.foreign_token_approval,*h,d,d["field_receipt_v1"],d["field_foreign_sender_v1"])))
+        return std::nullopt;
+    if(receiveLinkTokenRequest(q)&&(!q.token_link_approval||!q.token_link_metadata))return std::nullopt;
     return d["field_receipt_v1"];
 }
 }

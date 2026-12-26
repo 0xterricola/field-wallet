@@ -125,11 +125,10 @@ namespace marshalling {
                                              FfiOperationError operation,
                                              bool expected_dry_run,
                                              const FfiBytes32& expected_payer,
-                                             bool private_source=false, size_t private_slots=1);
+                                             bool private_source=false, size_t private_slots=1, bool sanitized_count=false);
     nlohmann::json ffiAccountToJson(const FfiAccount& account);
     nlohmann::json ffiAccountListEntryToJson(const FfiAccountListEntry& entry);
     std::string ffiPrivateAccountKeysToJson(const FfiPrivateAccountKeys& keys);
-    bool jsonToFfiPrivateAccountKeys(const std::string& json, FfiPrivateAccountKeys* output_keys);
     // Parses a JSON array of 32-byte hex strings into a contiguous byte buffer of siblings.
     // Returns true on success, with out_len set to the number of siblings and out_bytes sized to out_len*32.
     bool jsonArrayHexToSiblings32(const std::string& json_array_str, std::vector<uint8_t>& out_bytes, uintptr_t& out_len);

@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.14)
 project(FieldWalletTests LANGUAGES CXX)
 
 include(LogosTest)
+if(DEFINED FIELD_PINNED_LEZ_INCLUDE)
+    include_directories("${FIELD_PINNED_LEZ_INCLUDE}" "${CMAKE_CURRENT_SOURCE_DIR}/../rust_session")
+endif()
 
 # The module source, embedded for test_entry_point_guards.cpp: every public
 # wallet/provider/approval entry point must refuse when the process may not
@@ -12,6 +15,10 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_module_source.inc
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/official_lez_session.h FW_SESSION_SOURCE)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_session_source.inc
      "R\"FWSESSION(${FW_SESSION_SOURCE})FWSESSION\"")
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../rust_session/src/session.rs FW_RUST_SESSION_SOURCE)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_rust_session_source.inc
+     "R\"FWRUST(${FW_RUST_SESSION_SOURCE})FWRUST\"")
+
 
 logos_test(
     NAME field_wallet_tests

@@ -45,8 +45,15 @@ LOGOS_TEST(every_entry_point_refuses_when_the_process_may_not_operate)
     for (const auto& entry : entries) {
         const std::string expected =
             "if (auto refused = refuseIfNotOperational(\"" + entry.name + "\"))";
+        // Accept the equally strict compact spelling used by new typed token
+        // endpoints, including its immediate refusal return. Both must begin
+        // the function body; no arbitrary search past another operation.
+        const std::string compact =
+            "if(auto r=refuseIfNotOperational(\"" + entry.name + "\"))return *r;";
         if (entry.body_start.find(expected) != 0 &&
-            entry.body_start.find("    " + expected) != 0) {
+            entry.body_start.find("    " + expected) != 0 &&
+            entry.body_start.find(compact) != 0 &&
+            entry.body_start.find("    " + compact) != 0) {
             std::fprintf(stderr, "entry point without the operational guard: %s\n",
                          entry.name.c_str());
             LOGOS_ASSERT_TRUE(false);
@@ -898,16 +905,28 @@ LOGOS_TEST(official_adapter_acquires_both_claims_before_open_and_releases_after_
     const auto preflight=body.find("safeFiles(config, storage)");
     const auto claim=body.find("claimLocked(storage)");
     const auto recheck=body.find("safeFiles(config,storage)");
-    const auto open=body.find("wallet_ffi_open(");
+    const auto open=body.find("field_session_open(");
     LOGOS_ASSERT_TRUE(preflight<claim && claim<recheck && recheck<open && open!=std::string::npos);
     const auto claimBody=source.substr(end,source.find("void releaseLocked()",end)-end);
-    LOGOS_ASSERT_TRUE(claimBody.find("process_owner_.compare_exchange_strong(")<
-                      claimBody.find("wallet_lock_.acquire("));
+    LOGOS_ASSERT_TRUE(claimBody.find("process_owner_.compare_exchange_strong(")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(claimBody.find("wallet_lock_.acquire(")==std::string::npos);
     const auto release=source.substr(source.find("void releaseLocked()",end));
-    LOGOS_ASSERT_TRUE(release.find("wallet_ffi_destroy(handle_)")<
-                      release.find("wallet_lock_.release()"));
-    LOGOS_ASSERT_TRUE(release.find("wallet_lock_.release()")<
+    LOGOS_ASSERT_TRUE(release.find("field_session_destroy(handle_)")<
                       release.find("process_owner_.store(false)"));
+    LOGOS_ASSERT_TRUE(source.find("wallet_ffi_open(")==std::string::npos);
+    LOGOS_ASSERT_TRUE(source.find("wallet_ffi_create_new(")==std::string::npos);
+    const std::string rust =
+#include "fw_rust_session_source.inc"
+        ;
+    const auto openRust=rust.find("pub(crate) fn open(");
+    const auto rustBody=rust.substr(openRust,rust.find("pub(crate) fn create(",openRust)-openRust);
+    LOGOS_ASSERT_TRUE(rustBody.find("check_paths(&config,&storage,false)")<
+                      rustBody.find("VaultLease::acquire(&dir)"));
+    LOGOS_ASSERT_TRUE(rustBody.find("VaultLease::acquire(&dir)")<
+                      rustBody.find("WalletCore::<SequencerClient>::new_update_chain"));
+    LOGOS_ASSERT_TRUE(rust.find("file.try_lock()")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(rust.find("struct FieldSession")!=std::string::npos);
+
 }
 
 LOGOS_TEST(generic_approval_is_separate_from_provider_proposal_and_readback)

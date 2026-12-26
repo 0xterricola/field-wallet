@@ -10,7 +10,8 @@
 // wallet/zone/signer nonce (even with a different request, token or digest)
 // is impossible while this journal exists. A half-written marker, failed
 // flush or crash deliberately consumes the attempt. No retry or deletion API.
-#include "token_owned_private_intent.h"
+#include "token_foreign_private_intent.h"
+#include "token_receive_link_intent.h"
 #include <concepts>
 #include "durable_file.h"
 
@@ -21,7 +22,8 @@ inline constexpr auto kAttemptDir = "field-token-attempts";
 // Both routes intentionally share the existing V1 filename namespace.
 // A public source nonce is an admission resource, not a route identifier.
 template<class T>
-concept TokenAttemptIntent = std::same_as<T, Intent> || std::same_as<T, OwnedPrivateIntent>;
+concept TokenAttemptIntent = std::same_as<T, Intent> || std::same_as<T, OwnedPrivateIntent> ||
+    std::same_as<T, ForeignPrivateIntent> || std::same_as<T, ReceiveLinkIntent>;
 
 inline std::optional<std::string> attemptNameForIdentity(const generic_approval::Identity& r)
 {
@@ -50,6 +52,8 @@ inline std::optional<std::string> attemptName(const T& i)
     if(!canonicalTerms(i))return std::nullopt;
     if constexpr(std::same_as<T,OwnedPrivateIntent>)
         if(privateSourceRoute(i.route))return attemptNamePrivateRequest(i.root.identity);
+    if constexpr(std::same_as<T,ForeignPrivateIntent>)
+        if(foreignPrivateSource(i))return attemptNamePrivateRequest(i.root.identity);
     return attemptNameForIdentity(i.root.identity);
 }
 
@@ -195,6 +199,16 @@ try {
     if (!flushFd(wallet.get())) return false;
     // Deliberately leave any created marker even on failure. A missing
     // hash is an unknown submission, not proof of no submission.
+    if constexpr(std::same_as<T,ReceiveLinkIntent>) {
+        // A holder initialization is also single-attempt across public payers.
+        // Reserve holder first; a crash/failure before the payer record is
+        // deliberately indeterminate, not permission to initialize again.
+        const auto& id=review.root.identity;
+        const auto holder_key=nlohmann::json{{"wallet",id.wallet_scope_hash},{"zone",id.zone},{"holder",review.holder}};
+        std::string domain="Field/token-receive-link-holder/v1";domain.push_back('\0');
+        const auto holder_name=sha256Hex(domain+holder_key.dump())+".json";
+        if(!createTokenRecord(dir,holder_name,*record))return false;
+    }
     return createTokenRecord(dir,*name,*record);
 } catch(const std::exception&) { return false; }
 

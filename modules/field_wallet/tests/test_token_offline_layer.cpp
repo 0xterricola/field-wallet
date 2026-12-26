@@ -473,14 +473,17 @@ LOGOS_TEST(owned_private_token_session_dispatch_requires_dedicated_trusted_appro
     LOGOS_ASSERT_TRUE(invoke.find("mentions[1].identity.kind=private_dest?FfiAccountIdentityKind_PrivateOwned:FfiAccountIdentityKind_PublicNoSign")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("if(private_source){mentions[0].identity.kind=FfiAccountIdentityKind_PrivateOwned")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("if(!private_source)mentions[2].identity=mentions[0].identity")!=std::string::npos);
-    LOGOS_ASSERT_TRUE(invoke.find("mentions,private_source?2:3,0")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(invoke.find("rust::mentions(mentions,private_source?2:3,actor_rows)")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("mentions[1].authorizes=false")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("mentions[2].authorizes=false")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("params.payer_is_public=!private_source")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("if(private_source){\n            if(!maximum.empty())return ownedPrivateFailure")!=std::string::npos);
-    LOGOS_ASSERT_TRUE(invoke.find("dep.program_header={image,segment,i.trust.category==token_review::kRegisteredImmutable}")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(invoke.find("std::memcpy(disclosed.image,image.data,32)")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(invoke.find("disclosed.bytes=prepared.catalog_binary.data()")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(session.find("sameOwnedPrivateObservation")!=std::string::npos);
     LOGOS_ASSERT_TRUE(invoke.find("params.gas_limit=gas-kPrivateVerifyGas")!=std::string::npos);
-    LOGOS_ASSERT_TRUE(invoke.find("!barrier||!barrier()")<invoke.find("wallet_ffi_send_generic_private_transaction"));
+    LOGOS_ASSERT_TRUE(invoke.find("field_session_generic_private")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(invoke.find("!barrier||!barrier()")<invoke.find("field_session_generic_private"));
     LOGOS_ASSERT_TRUE(invoke.find("ownedPrivateTokenResultToJson")!=std::string::npos);
     LOGOS_ASSERT_TRUE(session.find("consume_approval()&&\n                token_review::recordAttempt")!=std::string::npos);
 }

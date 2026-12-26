@@ -45,7 +45,7 @@ that interface (see [capabilities](docs/RELEASE_CAPABILITIES.md)). It is built t
 
 When the release is published, Field is installed from its Basecamp catalog.
 Field does not depend on a catalog `lez_core` module: its adapter owns its own
-wallet session over the unchanged official LEZ 0.4.1 ABI. The steps are in
+single Rust wallet session over unchanged official LEZ 0.4.1 WalletCore APIs. The steps are in
 [Getting started](docs/GETTING_STARTED.md): add the catalog, check the release signer, install
 **Field Wallet**, then create or restore a wallet. The guide lists the configured catalog address and
 signer; verify them against the final publication before installing.
@@ -90,7 +90,7 @@ actor-authorized program calls (`c4a403de` is not in 0.8.1). Field keeps that
 route closed and uses its own adapter over unchanged official LEZ 0.4.1 for
 reviewed generic public calls. Open items, kept explicit
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- ordinary-package token initialization and four-route transfer acceptance; external private token delivery is not qualified;
+- ordinary-package token initialization, token-specific receive request, all seven transfer journeys and exact Inbox claim acceptance;
 - Testimonial V2 publication: live publication passed through the adapter in
   guarded acceptance; final manual acceptance of the ordinary user packages,
   including the signed compact review UI, is pending

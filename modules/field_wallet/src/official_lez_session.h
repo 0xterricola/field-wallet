@@ -18,6 +18,10 @@
 #include "private_inbox.h"
 #include <core_ffi.h>
 #include "official_compat/lez_core_ffi_marshalling.h"
+#include "owned_rust_ffi_bridge.h"
+#include "token_foreign_private_intent.h"
+#include "token_receive_link_intent.h"
+#include <token_receive_abi.h>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -87,6 +91,28 @@ struct OwnedPrivateDispatchReply {
     TransferReply submission;
 };
 
+struct ForeignTokenRequest {
+    uint64_t request_id=0,session_generation=0;
+    std::string scope_hash,zone,source,recipient,definition,amount_le16,caller_key,route,link;
+    bool accepts_async=false,accepts_mutable=false,accepts_reserve=false;
+};
+struct ForeignPrivateQuoteReply {
+    TransferReply operation;std::optional<token_review::ForeignPrivateIntent> review;
+    token_review::ForeignPrivateFreshQuote fresh;std::string next_reserve;
+};
+struct ForeignPrivateDispatchReply {ForeignPrivateQuoteReply recheck;TransferReply submission;};
+struct ReceiveLinkRequest {
+    uint64_t request_id=0,session_generation=0;
+    std::string scope_hash,zone,holder,definition,payer;
+    bool accepts_linkage=false,accepts_mutable=false;
+};
+struct ReceiveLinkQuoteReply {
+    TransferReply operation;std::optional<token_review::ReceiveLinkIntent> review;
+    token_review::ReceiveLinkFreshQuote fresh;std::string next_reserve;
+};
+struct ReceiveLinkDispatchReply {ReceiveLinkQuoteReply recheck;TransferReply submission;};
+struct ReceiveLinkCaptureReply {std::string link;token_review::ReceiveLinkCapture capture;};
+
 class Session final {
 public:
     Session() = default;
@@ -116,11 +142,10 @@ public:
         }
         // Null sequencer means the official RPC-based wallet client. Field
         // must independently bind the reviewed zone and approved endpoint.
-        WalletHandle* opened = nullptr;
-        const auto code = wallet_ffi_open(config.c_str(), storage.c_str(),
-                                          nullptr, password.c_str(), &opened);
+        FieldSession* opened = nullptr;
+        const auto code = rust::status(field_session_open(config.c_str(), storage.c_str(),password.c_str(), &opened));
         if (code != FfiOperationError_Success || !opened) {
-            if (opened) wallet_ffi_destroy(opened);
+            if (opened) field_session_destroy(opened);
             releaseLocked();
             return code == FfiOperationError_Success
                 ? FfiOperationError_InternalError : code;
@@ -145,19 +170,20 @@ public:
             releaseLocked();
             return {FfiOperationError_InvalidArgument,{}};
         }
-        auto created=wallet_ffi_create_new(config.c_str(),storage.c_str(),password.c_str(),nullptr);
-        struct Free {char* p;~Free(){if(p)primitives_ffi_free_cstring(p);}} free{created.mnemonic};
-        if (!created.wallet||!created.mnemonic) {
-            if(created.wallet)wallet_ffi_destroy(created.wallet);
+        FieldSession* created=nullptr;char* mnemonic=nullptr;
+        auto created_code=rust::status(field_session_create(config.c_str(),storage.c_str(),password.c_str(),for_restore,&created,&mnemonic));
+        struct Free {char* p;~Free(){if(p)field_session_free_mnemonic(p);}} free{mnemonic};
+        if (created_code!=FfiOperationError_Success||!created||!mnemonic) {
+            if(created)field_session_destroy(created);
             releaseLocked();
             // No deletion or retry: an upstream failure may leave a partial vault.
-            return {FfiOperationError_StorageError,{}};
+            return {created_code==FfiOperationError_Success?FfiOperationError_StorageError:created_code,{}};
         }
-        handle_=created.wallet;
+        handle_=created;
         bindScopeLocked(config,storage);
         poisoned_=false;
         restore_allowed_=for_restore;
-        std::string phrase(created.mnemonic);
+        std::string phrase(mnemonic);
         return {FfiOperationError_Success,std::move(phrase)};
     }
 
@@ -167,19 +193,19 @@ public:
             return FfiOperationError_InvalidArgument;
         // Single use. A failed restore is not a reusable signing session.
         restore_allowed_=false;
-        auto code=wallet_ffi_restore_data(handle_,mnemonic.c_str(),depth);
+        auto code=rust::status(field_session_restore_new(handle_,mnemonic.c_str(),depth));
         if(code!=FfiOperationError_Success)poisoned_=true;
         return code;
     }
 
     bool isOpen() {
         std::lock_guard guard(mutex_);
-        return handle_ && claimed_ && wallet_lock_.held();
+        return leaseOpenLocked();
     }
 
     FfiOperationError save() {
         std::lock_guard guard(mutex_);
-        return handle_ ? wallet_ffi_save(handle_) : FfiOperationError_WalletNotInitialized;
+        return handle_ ? rust::status(field_session_save(handle_)) : FfiOperationError_WalletNotInitialized;
     }
 
     // Field must check that no attempt or sync is unresolved before allowing
@@ -187,7 +213,7 @@ public:
     FfiOperationError close() {
         std::lock_guard guard(mutex_);
         if (!handle_) return FfiOperationError_WalletNotInitialized;
-        const auto code = wallet_ffi_save(handle_);
+        const auto code = rust::status(field_session_close(handle_));
         if (code != FfiOperationError_Success) return code;
         releaseLocked();
         return FfiOperationError_Success;
@@ -197,9 +223,9 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
         FfiAccountList list{};
-        const auto code = wallet_ffi_list_accounts(handle_, &list);
+        const auto code = rust::listAccounts(handle_, &list);
         if (code != FfiOperationError_Success) return {code, {}};
-        struct Free { FfiAccountList* ptr; ~Free(){ wallet_ffi_free_account_list(ptr); } } free{&list};
+        struct Free { FfiAccountList* ptr; ~Free(){ rust::freeAccounts(ptr); } } free{&list};
         if (list.count && !list.entries) return {FfiOperationError_InternalError, {}};
         std::vector<AccountEntry> entries;
         entries.reserve(list.count);
@@ -211,10 +237,9 @@ public:
 
     Result<FfiBytes32> createAccount(bool is_public) {
         std::lock_guard guard(mutex_);
-        if (!handle_||poisoned_||restore_allowed_) return {FfiOperationError_WalletNotInitialized, {}};
+        if (!handle_||poisoned_||restore_allowed_||!leaseUsableLocked()) return {FfiOperationError_WalletNotInitialized, {}};
         FfiBytes32 id{};
-        auto code = is_public ? wallet_ffi_create_account_public(handle_, &id)
-                              : wallet_ffi_create_account_private(handle_, &id);
+        auto code = rust::createAccount(handle_,is_public,&id);
         return {code, id};
     }
 
@@ -222,7 +247,7 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
         FfiU128 value{};
-        const auto code = wallet_ffi_get_balance(handle_, &id, is_public, &value.data);
+        const auto code = rust::balance(handle_, &id, is_public, &value.data);
         return {code, value};
     }
 
@@ -230,10 +255,10 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
         FfiAccount account{};
-        const auto code = is_public ? wallet_ffi_get_account_public(handle_, &id, &account)
-                                    : wallet_ffi_get_account_private(handle_, &id, &account);
+        const auto code = is_public ? rust::publicAccount(handle_, &id, &account)
+                                    : rust::privateAccount(handle_, &id, &account);
         if (code != FfiOperationError_Success) return {code, {}};
-        struct Free { FfiAccount* ptr; ~Free(){ wallet_ffi_free_account_data(ptr); } } free{&account};
+        struct Free { FfiAccount* ptr; ~Free(){ rust::freeAccount(ptr); } } free{&account};
         if (account.actor_states_len && !account.actor_states)
             return {FfiOperationError_InternalError, {}};
         PublicAccountSnapshot result;
@@ -253,21 +278,21 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
         FfiFeeState value{};
-        return {wallet_ffi_get_fee_state(handle_,&value),value};
+        return {rust::feeState(handle_,&value),value};
     }
 
     Result<std::uint64_t> height(bool synced) {
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, 0};
         std::uint64_t value=0;
-        auto code = synced ? wallet_ffi_get_last_synced_block(handle_, &value)
-                           : wallet_ffi_get_current_block_height(handle_, &value);
+        auto code = synced ? rust::synced(handle_, &value)
+                           : rust::tip(handle_, &value);
         return {code,value};
     }
 
     FfiOperationError syncTo(std::uint64_t height) {
         std::lock_guard guard(mutex_);
-        return handle_ ? wallet_ffi_sync_to_block(handle_,height)
+        return handle_ ? rust::status(field_session_sync(handle_,height))
                        : FfiOperationError_WalletNotInitialized;
     }
 
@@ -275,7 +300,7 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
         FfiSigningKeyState value{};
-        const auto code=wallet_ffi_get_public_account_initial_key(handle_,&id,&value);
+        const auto code=rust::initialKey(handle_,&id,&value);
         return {code,value};
     }
 
@@ -286,17 +311,11 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_ || poisoned_ || restore_allowed_)
             return {FfiOperationError_WalletNotInitialized, {}};
-        FfiPrivateAccountKeys keys{};
-        const auto code=wallet_ffi_get_private_account_keys(handle_, &id, &keys);
-        if (code!=FfiOperationError_Success) return {code, {}};
-        struct Free { FfiPrivateAccountKeys* ptr; ~Free(){ primitives_ffi_free_private_account_keys(ptr); } } free{&keys};
-        const auto& viewing=keys.viewing_public_key;
-        if (!viewing.entries || viewing.len!=field::kViewingPublicKeyHexLength/2 ||
-            viewing.capacity<viewing.len)
-            return {FfiOperationError_InternalError, {}};
+        FieldPrivateReceiveKeys keys{};
+        const auto code=rust::status(field_session_private_keys(handle_,&id.data,&keys));
+        if (code!=FfiOperationError_Success)return {code,{}};
         const auto parsed=field::makePrivateRecipientKeys(
-            marshalling::bytes32ToHex(keys.nullifier_public_key),
-            marshalling::bytesToHex(viewing.entries, viewing.len));
+            marshalling::bytesToHex(keys.npk,32),marshalling::bytesToHex(keys.vpk,1184));
         if (!parsed) return {FfiOperationError_InvalidKeyValue, {}};
         return {code, *parsed};
     }
@@ -304,9 +323,9 @@ public:
     Result<std::string> sequencer() {
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
-        char* address=wallet_ffi_get_sequencer_addr(handle_);
+        char* address=rust::sequencer(handle_);
         if (!address) return {FfiOperationError_ConfigError,{}};
-        struct Free { char* p; ~Free(){primitives_ffi_free_cstring(p);} } free{address};
+        struct Free { char* p; ~Free(){field_session_free_string(p);} } free{address};
         return {FfiOperationError_Success,std::string(address)};
     }
 
@@ -314,7 +333,7 @@ public:
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized,false};
         bool included=false;
-        const auto code=wallet_ffi_poll_transaction_status(handle_,hash,&included);
+        const auto code=rust::poll(handle_,hash,&included);
         return {code,included};
     }
 
@@ -328,16 +347,45 @@ public:
     // recipient WITHOUT authorization. No auto-sweep for an authorized private
     // actor or private fee payer. In the public-funded send_proven path the
     // dry-run return precedes both proving and WitnessSet::sign.
+    Result<std::vector<NativePendingCredit>> pendingPrivateCredits() {
+        std::lock_guard guard(mutex_);return pendingNativeCreditsLocked(tokenReceiptRuntimeAvailableLocked());
+    }
+    bool tokenReceiptRuntimeAvailable() {
+        std::lock_guard guard(mutex_);return tokenReceiptRuntimeAvailableLocked();
+    }
+    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer) {
+        std::lock_guard guard(mutex_);
+        if(!tokenReceiptRuntimeAvailableLocked())return std::nullopt;
+        auto obs=observeTokenReceiptLocked(credit,payer);
+        return obs?std::optional(obs->terms):std::nullopt;
+    }
+    Result<bool> pendingPositionPresent(uint64_t position) {
+        std::lock_guard guard(mutex_);
+        if(!leaseUsableLocked())return {FfiOperationError_WalletNotInitialized,false};
+        FieldPendingList list{};auto e=rust::status(field_session_pending(handle_,&list));
+        struct Free{FieldPendingList* p;~Free(){field_session_free_pending(p);}} free{&list};
+        if(e!=FfiOperationError_Success)return {e,false};
+        if((list.count&&!list.entries)||list.count>100000)return {FfiOperationError_InternalError,false};
+        std::set<uint64_t> positions;bool found=false;
+        for(size_t i=0;i<list.count;++i){if(!positions.insert(list.entries[i].position).second)return {FfiOperationError_InternalError,false};found|=list.entries[i].position==position;}
+        return {e,found};
+    }
     TransferReply receiveNativeCredit(const NativePendingCredit& expected,
         const std::string& payer_hex,const std::string& fee_json,bool dry_run) {
+        return receivePrivateCredit(expected,payer_hex,fee_json,dry_run,{});
+    }
+    TransferReply receivePrivateCredit(const NativePendingCredit& expected,
+        const std::string& payer_hex,const std::string& fee_json,bool dry_run,const nlohmann::json& token_context={}) {
         std::lock_guard guard(mutex_);
         using namespace marshalling;
         auto failed=[&](FfiOperationError e,const std::string& why){
             return TransferReply{e,transferResultToJson(nullptr,why),false,handle_&&!poisoned_};
         };
-        if(!handle_||poisoned_||restore_allowed_)
+        if(!handle_||poisoned_||restore_allowed_||!leaseUsableLocked())
             return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
-        const auto pending=pendingNativeCreditsLocked();
+        if(expected.token()&&!tokenReceiptRuntimeAvailableLocked())
+            return failed(FfiOperationError_NotSupported,"token_receipt_message_binding_unavailable");
+        const auto pending=pendingNativeCreditsLocked(expected.token());
         if(!pending.ok())return failed(pending.error,"pending_list_unavailable");
         if(std::count(pending.value.begin(),pending.value.end(),expected)!=1)
             return failed(FfiOperationError_InvalidArgument,"pending_credit_changed");
@@ -350,30 +398,61 @@ public:
            !params.payer_is_public||std::memcmp(params.payer.data,payer.data,32)!=0||
            (!dry_run&&(!params.has_gas_limit||!params.has_max_fee)))
             return failed(FfiOperationError_InvalidArgument,"invalid_receipt_fee_terms");
-        FfiAccountMention mention{};
-        const auto resolved=wallet_ffi_resolve_public_account(payer,true,&mention.identity);
-        if(resolved!=FfiOperationError_Success)return failed(resolved,"payer_identity_unavailable");
-        struct FreeIdentity {FfiAccountIdentity* p;~FreeIdentity(){wallet_ffi_free_account_identity(p);}} free_identity{&mention.identity};
-        mention.authorizes=true;
-        // Zero-initialized program_account_id is the pinned native actor.
-        struct Reset {
-            Session* session;bool done=false;
-            void restore(){if(!done){done=true;session->resetOptionsLocked();}}
-            ~Reset(){restore();}
-        } reset{this};
-        auto a=wallet_ffi_set_fee_params(handle_,&params);
-        auto b=wallet_ffi_set_allow_revert(handle_,false);
-        auto c=wallet_ffi_set_dry_run(handle_,dry_run);
-        if(a||b||c){reset.restore();return failed(FfiOperationError_InternalError,"receipt_option_failed");}
-        FfiTransferResult result{};
-        struct Free {FfiTransferResult* p;~Free(){wallet_ffi_free_transfer_result(p);}} free{&result};
-        const auto e=wallet_ffi_receive_pending_message_with(handle_,expected.position,
-            &mention,1,nullptr,nullptr,nullptr,&result);
-        const auto reply=e==FfiOperationError_Success
-            ? transferResultToJson(&result,{})
-            : transferResultToJson(nullptr,"native receipt: wallet FFI error "+std::to_string(e));
-        reset.restore();
-        return {e,reply,true,!poisoned_};
+        std::optional<TokenReceiptObservation> observed;
+        std::vector<uint8_t> packed;
+        if(expected.token()){
+            observed=observeTokenReceiptLocked(expected,payer_hex);
+            if(!observed||observed->terms!=token_context)
+                return failed(FfiOperationError_InvalidArgument,"token_receipt_context_changed");
+            OwnedPrivateObservation tmp;tmp.elf=observed->elf;
+            auto catalog=ownedPrivateCatalogLocked(tmp);
+            if(!catalog)return failed(FfiOperationError_InvalidArgument,"token_receipt_catalog_unavailable");
+            packed=std::move(*catalog);
+        }
+        FieldExactReceiptRequest request{};
+        request.position=expected.position;request.dry_run=dry_run;
+        FfiBytes32 commitment{},sender{},recipient{},published{},nullifier_hash{};
+        const auto amount=detail::parseU128Decimal(expected.amount);
+        if(!amount||!*amount||!hexToBytes32(expected.publication_commitment,&commitment)||!hexToBytes32(expected.receipt_nullifier_hash,&nullifier_hash)||
+           !hexToBytes32(expected.sender,&sender)||!hexToBytes32(expected.recipient,&recipient)||
+           !hexToBytes32(expected.published_to,&published)||params.has_gas_limit!=params.has_max_fee)
+            return failed(FfiOperationError_InvalidArgument,"pending_credit_changed");
+        std::memcpy(request.commitment,commitment.data,32);std::memcpy(request.receipt_nullifier_hash,nullifier_hash.data,32);
+        std::memcpy(request.from_account,sender.data,32);std::memcpy(request.to_account,published.data,32);
+        std::memcpy(request.recipient,recipient.data,32);std::memcpy(request.payer,payer.data,32);
+        std::vector<uint8_t> bytes(expected.token()?49:17,0);
+        if(expected.token()){
+            FfiBytes32 program{},definition{},image{};
+            if(!hexToBytes32(expected.program,&program)||!hexToBytes32(expected.definition,&definition)||
+               !hexToBytes32(std::string(kTokenDeployment.image),&image))
+                return failed(FfiOperationError_InvalidArgument,"token_receipt_context_changed");
+            std::memcpy(request.from_program,program.data,32);std::memcpy(request.to_program,program.data,32);
+            std::memcpy(request.definition,definition.data,32);std::memcpy(request.image,image.data,32);
+            std::memcpy(bytes.data()+1,definition.data,32);
+            request.packed_program=packed.data();request.packed_program_len=packed.size();
+            for(unsigned n=0;n<16;++n)bytes[33+n]=request.amount[n]=uint8_t(*amount>>(8*n));
+            if(programArtifactSha256(bytes)!=expected.message_hash)
+                return failed(FfiOperationError_InvalidArgument,"token_receipt_message_changed");
+        }else{
+            bytes[0]=1;for(unsigned n=0;n<16;++n)bytes[n+1]=request.amount[n]=uint8_t(*amount>>(8*n));
+        }
+        request.message=bytes.data();request.message_len=bytes.size();
+        if(params.has_gas_limit){
+            if(params.gas_limit>UINT64_MAX-field::kPrivateVerifyGas)
+                return failed(FfiOperationError_InvalidArgument,"invalid_receipt_fee_terms");
+            request.gas=params.gas_limit+field::kPrivateVerifyGas;
+            std::memcpy(request.max_fee,params.max_fee.data,16);
+        }
+        if(observed){FfiFeeState latest{};if(rust::feeState(handle_,&latest)!=FfiOperationError_Success||
+            feeStateToJson(latest)!=feeStateToJson(observed->fee_state)||!ownedPrivateSyncLocked(latest))
+            return failed(FfiOperationError_InvalidArgument,"token_receipt_head_changed");}
+        FieldSendResult raw{};
+        const auto transport=field_session_receive_exact(handle_,&request,&raw);
+        const auto code=rust::stockCode(transport,raw);
+        rust::SendView view(raw);
+        if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
+        return {code,rust::transferJson(view,code,"native receipt: wallet FFI error "),true,!poisoned_};
+
     }
 
     // Internal transport primitive. Future Field integration must obtain
@@ -387,7 +466,7 @@ public:
         auto failed = [&](FfiOperationError e,std::string why,bool attempted=false) {
             return TransferReply{e,transferResultToJson(nullptr,why),attempted,handle_&&!poisoned_};
         };
-        if (!handle_||poisoned_||restore_allowed_) return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
+        if (!handle_||poisoned_||restore_allowed_||!leaseUsableLocked()) return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
         if (dry_run && route==NativeRoute::Public)
             return failed(FfiOperationError_NotSupported,"public_signing_dry_run_forbidden");
         FfiBytes32 from{},to{};
@@ -395,14 +474,20 @@ public:
         if (!hexToBytes32(from_hex,&from)||!hexToU128(amount_hex,&amount))
             return failed(FfiOperationError_InvalidArgument,"invalid native transfer arguments");
         const bool foreign=route==NativeRoute::ShieldForeign||route==NativeRoute::PrivateForeign;
-        FfiPrivateAccountKeys keys{};
-        struct Keys {FfiPrivateAccountKeys* p;bool active=false;~Keys(){if(active)primitives_ffi_free_private_account_keys(p);}} key_guard{&keys};
+        FieldNativeRequest request{};
+        std::memcpy(request.from,from.data,32);std::memcpy(request.amount,amount,16);
+        request.source_public=route==NativeRoute::Public||route==NativeRoute::ShieldOwned||route==NativeRoute::ShieldForeign;
         if (foreign) {
-            if (!jsonToFfiPrivateAccountKeys(destination,&keys))
+            auto keys=field::parsePrivateRecipientKeys(destination);
+            FfiBytes32 npk{};std::vector<uint8_t> vpk;
+            if(!keys||!hexToBytes32(keys->npk_hex,&npk)||!hexToBytes(keys->vpk_hex,vpk,1184)||vpk.size()!=1184)
                 return failed(FfiOperationError_InvalidArgument,"invalid foreign recipient keys");
-            key_guard.active=true;
+            request.recipient_kind=2;std::memcpy(request.npk,npk.data,32);std::memcpy(request.vpk,vpk.data(),1184);
         } else if (!hexToBytes32(destination,&to)) {
             return failed(FfiOperationError_InvalidArgument,"invalid recipient");
+        } else {
+            request.recipient_kind=(route==NativeRoute::ShieldOwned||route==NativeRoute::PrivateOwned)?1:0;
+            std::memcpy(request.to,to.data,32);
         }
         FfiFeeParams params{};bool allow_revert=false;std::string parse_error;
         if (!fee_json.empty() && !jsonToFeeParams(fee_json,&params,&allow_revert,&parse_error))
@@ -432,36 +517,14 @@ public:
         if (!dry_run && (route==NativeRoute::Public||route==NativeRoute::ShieldOwned||route==NativeRoute::ShieldForeign)
             && (!params.has_gas_limit||!params.has_max_fee))
             return failed(FfiOperationError_InvalidArgument,"approved public fee terms required");
-        struct Reset {
-            Session* session; bool done=false;
-            bool restore(){if(done)return !session->poisoned_;done=true;return session->resetOptionsLocked();}
-            ~Reset(){if(!done)restore();}
-        } reset{this};
-        const auto set_fee=wallet_ffi_set_fee_params(handle_,fee_json.empty()?nullptr:&params);
-        const auto set_revert=wallet_ffi_set_allow_revert(handle_,false);
-        const auto set_dry=wallet_ffi_set_dry_run(handle_,dry_run);
-        for (auto code:{set_fee,set_revert,set_dry}) {
-            if (code!=FfiOperationError_Success) {
-                reset.restore();
-                return failed(code,"native wallet option setup failed");
-            }
-        }
-        FfiTransferResult result{};
-        struct FreeResult {FfiTransferResult* p;~FreeResult(){wallet_ffi_free_transfer_result(p);}} free{&result};
-        FfiOperationError e=FfiOperationError_InternalError;
-        switch(route) {
-            case NativeRoute::Public: e=wallet_ffi_transfer_public(handle_,&from,&to,&amount,&result);break;
-            case NativeRoute::ShieldOwned: e=wallet_ffi_transfer_shielded_owned(handle_,&from,&to,&amount,nullptr,&result);break;
-            case NativeRoute::ShieldForeign: e=wallet_ffi_transfer_shielded(handle_,&from,&keys,&amount,nullptr,&result);break;
-            case NativeRoute::PrivateOwned: e=wallet_ffi_transfer_private_owned(handle_,&from,&to,&amount,&result);break;
-            case NativeRoute::PrivateForeign: e=wallet_ffi_transfer_private(handle_,&from,&keys,&amount,&result);break;
-            case NativeRoute::Deshield: e=wallet_ffi_transfer_deshielded(handle_,&from,&to,&amount,&result);break;
-        }
-        // Preserve FFI result/transaction evidence even if option cleanup fails.
-        const auto reply=e==FfiOperationError_Success ? transferResultToJson(&result,{})
-                   : transferResultToJson(nullptr,"native transfer: wallet FFI error "+std::to_string(e));
-        reset.restore();
-        return {e,reply,true,!poisoned_};
+        FieldSendResult raw{};
+        const auto opts=rust::options(params,dry_run);
+        const auto transport=field_session_native_send(handle_,&request,&opts,&raw);
+        const auto e=rust::stockCode(transport,raw);
+        rust::SendView view(raw);
+        if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
+        return {e,rust::transferJson(view,e,"native transfer: wallet FFI error "),true,!poisoned_};
+
     }
 
     // Internal typed token candidate. No module/SDK route calls it.
@@ -509,7 +572,7 @@ public:
         const auto expected=token_review::digest(reviewed);
         const auto request=token_review::requestForReview(reviewed);
         if(!expected||*expected!=approved_digest||!request||!current||!current()||
-           !consume_approval||!wallet_lock_.held()||
+           !consume_approval||!leaseOpenLocked()||
            (reviewed.trust.category==token_review::kMutableTestnet&&!risk_acknowledged)) {
             out.submission=ownedPrivateFailure("token_approval_mismatch");return out;
         }
@@ -553,6 +616,22 @@ public:
         return out;
     }
 
+    bool foreignTokenRuntimeAvailable() {
+        std::lock_guard guard(mutex_);return leaseUsableLocked()&&generic_approval::packagedQuoteHelper().has_value();
+    }
+    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition);
+    ForeignPrivateQuoteReply quoteForeignPrivateToken(const ForeignTokenRequest& request,unsigned buffer,
+        const std::function<bool()>& current,const std::function<bool()>& preview);
+    ForeignPrivateDispatchReply submitForeignPrivateToken(const token_review::ForeignPrivateIntent& review,const std::string& link,
+        const std::string& approved,const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::ForeignPrivateIntent&,const token_review::ForeignPrivateFreshQuote&)>& consume,bool mutable_ack=false);
+    ReceiveLinkQuoteReply quoteReceiveLink(const ReceiveLinkRequest& request,unsigned buffer,
+        const std::function<bool()>& current,const std::function<bool()>& preview);
+    ReceiveLinkDispatchReply submitReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& approved,
+        const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::ReceiveLinkIntent&,const token_review::ReceiveLinkFreshQuote&)>& consume,bool mutable_ack=false);
+    std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx_hash);
+    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& storedLink);
     TransferReply submitGeneric(const generic_approval::Review& review,
         const std::string& approved_digest,const generic_approval::FreshQuote& fresh,
         bool approval_consumed,bool pending,const std::function<bool()>& begin_attempt) {
@@ -560,6 +639,16 @@ public:
     }
 
 private:
+    struct TokenCommonObservation {token_review::TokenTrust trust;std::vector<uint8_t> packed;};
+    struct ForeignPrepared {ForeignPrivateQuoteReply reply;FieldTokenReceiveEvidence evidence{};std::vector<uint8_t> packed;std::string balance;FfiFeeState state{};};
+    struct LinkPrepared {ReceiveLinkQuoteReply reply;std::vector<uint8_t> packed;std::string balance;FfiFeeState state{};};
+    std::optional<TokenCommonObservation> tokenCommonLocked(const std::function<bool()>& current,bool need_packed);
+    std::optional<FieldTokenReceiveVerify> receiveVerifyLocked(const std::string& link,const std::string& definition,const token_review::TokenTrust& trust);
+    std::optional<FieldTokenReceiveEvidence> verifyLinkLocked(const std::string& link,const std::string& definition,const token_review::TokenTrust& trust,const token_review::ForeignPrivateIntent* anchor=nullptr);
+    ForeignPrepared foreignQuoteLocked(const ForeignTokenRequest&,unsigned,const token_review::ForeignPrivateIntent*,const std::function<bool()>&,const std::function<bool()>&);
+    TransferReply foreignInvokeLocked(const ForeignPrepared&,const ForeignTokenRequest&,bool,uint64_t,const std::string&,const std::function<bool()>&);
+    LinkPrepared linkQuoteLocked(const ReceiveLinkRequest&,unsigned,const token_review::ReceiveLinkIntent*,const std::function<bool()>&,const std::function<bool()>&);
+    TransferReply linkInvokeLocked(const LinkPrepared&,const ReceiveLinkRequest&,bool,uint64_t,const std::string&,const std::function<bool()>&);
     struct OwnedPrivateObservation {
         token_review::OwnedPrivateIntent intent;
         std::string balance;
@@ -583,9 +672,9 @@ private:
         using namespace marshalling;
         FfiBytes32 id{};FfiAccount a{};
         if(!hexToBytes32(std::string(address),&id)||
-           wallet_ffi_get_account_public(handle_,&id,&a)!=FfiOperationError_Success)
+           rust::publicAccount(handle_,&id,&a)!=FfiOperationError_Success)
             return std::nullopt;
-        struct Free {FfiAccount* p;~Free(){wallet_ffi_free_account_data(p);}} free{&a};
+        struct Free {FfiAccount* p;~Free(){rust::freeAccount(p);}} free{&a};
         if((a.actor_states_len&&!a.actor_states)||a.actor_states_len>256)return std::nullopt;
         size_t size=0;
         for(size_t n=0;n<a.actor_states_len;++n){
@@ -603,10 +692,10 @@ private:
     std::optional<OwnedPrivateActor> ownedPrivateActorLocked(
         const FfiBytes32& account,const FfiBytes32& program,bool is_public,bool allow_absent=false) {
         FfiAccount a{};
-        const auto code=is_public?wallet_ffi_get_account_public(handle_,&account,&a):
-            wallet_ffi_get_account_private(handle_,&account,&a);
+        const auto code=is_public?rust::publicAccount(handle_,&account,&a):
+            rust::privateAccount(handle_,&account,&a);
         if(code!=FfiOperationError_Success)return std::nullopt;
-        struct Free {FfiAccount* p;~Free(){wallet_ffi_free_account_data(p);}} free{&a};
+        struct Free {FfiAccount* p;~Free(){rust::freeAccount(p);}} free{&a};
         if((a.actor_states_len&&!a.actor_states)||a.actor_states_len>256)return std::nullopt;
         OwnedPrivateActor out{marshalling::u128LeToDecimal(a.nonce.data),{}};
         bool found=false;
@@ -624,23 +713,92 @@ private:
         // Recipient state must reflect the same settled head as fee data.
         // No automatic syncing or inferred freshness in this review path.
         return fee.height&&
-            wallet_ffi_get_current_block_height(handle_,&tip)==FfiOperationError_Success&&
-            wallet_ffi_get_last_synced_block(handle_,&synced)==FfiOperationError_Success&&
+            rust::tip(handle_,&tip)==FfiOperationError_Success&&
+            rust::synced(handle_,&synced)==FfiOperationError_Success&&
             tip==fee.height&&synced==tip;
+    }
+
+    bool tokenReceiptRuntimeAvailableLocked()const {
+        return leaseUsableLocked()&&generic_approval::packagedFieldHelper("field-read-receipt").has_value();
+    }
+    struct TokenReceiptObservation {
+        nlohmann::json terms;
+        std::vector<uint8_t> elf;
+        FfiFeeState fee_state{};
+    };
+    std::optional<TokenReceiptObservation> observeTokenReceiptLocked(
+        const NativePendingCredit& credit,const std::string& payer_hex) {
+        using namespace marshalling;
+        if(!handle_||poisoned_||restore_allowed_||!leaseUsableLocked()||!credit.token()||
+            zone_!=kTokenDeployment.zone||credit.program!=kTokenDeployment.program||
+            !isProgramCallId(credit.message_hash)||!isProgramCallId(credit.publication_commitment)||!isProgramCallId(credit.published_to)||!isProgramCallId(credit.receipt_nullifier_hash)||scope_hash_.empty())return std::nullopt;
+        char* ep=rust::sequencer(handle_);
+        if(!ep)return std::nullopt;
+        struct EndpointFree{char* p;~EndpointFree(){field_session_free_string(p);}} free_ep{ep};
+        const std::string endpoint(ep);
+        if(!receiptEndpointPinned(zone_,endpoint.ends_with('/')?endpoint.substr(0,endpoint.size()-1):endpoint))return std::nullopt;
+        const auto listing=pendingNativeCreditsLocked(true);
+        if(!listing.ok()||std::count(listing.value.begin(),listing.value.end(),credit)!=1)return std::nullopt;
+        FfiBytes32 recipient{},payer{},program{},definition{},zero{};
+        if(!hexToBytes32(credit.recipient,&recipient)||!hexToBytes32(payer_hex,&payer)||
+            !hexToBytes32(credit.program,&program)||!hexToBytes32(credit.definition,&definition))return std::nullopt;
+        FfiFeeState before{};
+        if(rust::feeState(handle_,&before)!=FfiOperationError_Success||!ownedPrivateSyncLocked(before))return std::nullopt;
+        FfiAccountList accounts{};
+        if(rust::listAccounts(handle_,&accounts)!=FfiOperationError_Success)return std::nullopt;
+        struct FreeList{FfiAccountList* p;~FreeList(){rust::freeAccounts(p);}} free_list{&accounts};
+        if((accounts.count&&!accounts.entries)||accounts.count>100000)return std::nullopt;
+        size_t recipient_count=0,payer_count=0;bool correct=true;
+        for(size_t i=0;i<accounts.count;++i){const auto& a=accounts.entries[i];
+            if(!std::memcmp(a.account_id.data,recipient.data,32)){++recipient_count;correct&=!a.is_public;}
+            if(!std::memcmp(a.account_id.data,payer.data,32)){++payer_count;correct&=a.is_public;}
+            if(!a.is_public&&!std::memcmp(a.account_id.data,definition.data,32))correct=false;}
+        FfiSigningKeyState key{};
+        if(!correct||recipient_count!=1||payer_count!=1||
+           rust::initialKey(handle_,&payer,&key)!=FfiOperationError_Success||
+           key.key_type!=FfiKeyType_Schnorr)return std::nullopt;
+        const auto read=[&](std::string_view address){return ownedPrivatePublicReadLocked(address);};
+        const auto current=[&](){return handle_&&!poisoned_&&!restore_allowed_&&leaseUsableLocked();};
+        const auto attestation=token_review::verifyCanonicalTokenTrust(zone_,credit.program,read,current);
+        if(!attestation||!tokenDeploymentHeaderImmutable(attestation->lookup.target_header_hex).has_value())return std::nullopt;
+        std::vector<uint8_t> elf;
+        if(!hexToBytes(attestation->elf_hex,elf,static_cast<int>(kTokenDeployment.user_elf_size))||
+            programArtifactSha256(elf)!=kTokenDeployment.user_elf_sha256)return std::nullopt;
+        const auto holder=ownedPrivateActorLocked(recipient,program,false);
+        const auto payer_state=ownedPrivateActorLocked(payer,zero,true,true);
+        const auto def=ownedPrivateActorLocked(definition,program,true);
+        if(!holder||!payer_state||!def||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return std::nullopt;
+        const auto expected=tokenReceiptExpectedBalance(credit,holder->data);
+        const auto holding=decodeTokenHolding(holder->data,TokenHoldingLayout::ActorV04);
+        if(!expected||!holding)return std::nullopt;
+        FfiU128 native{};FfiFeeState after{};
+        if(rust::balance(handle_,&payer,true,&native.data)!=FfiOperationError_Success||
+           rust::feeState(handle_,&after)!=FfiOperationError_Success||
+           feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after)||!current())return std::nullopt;
+        return TokenReceiptObservation{{
+            {"scopeHash",scope_hash_},{"zone",zone_},{"position",std::to_string(credit.position)},
+            {"recipient",credit.recipient},{"sender",credit.sender},{"program",credit.program},
+            {"definition",credit.definition},{"amount",credit.amount},{"messageHash",credit.message_hash},
+            {"publicationCommitment",credit.publication_commitment},{"publishedTo",credit.published_to},{"receiptNullifierSha256",credit.receipt_nullifier_hash},
+            {"recipientNonce",holder->nonce},{"recipientState",programArtifactSha256(holder->data)},
+            {"definitionState",programArtifactSha256(def->data)},{"balanceBefore",tokenQuantityDecimal(holding->quantity_le)},
+            {"balanceAfter",*expected},{"payer",payer_hex},{"payerNonce",payer_state->nonce},
+            {"payerBalance",u128LeToDecimal(native.data)},{"trust",token_review::tokenTrustJson(attestation->trust,zone_,credit.program)}},
+            std::move(elf),after};
     }
 
     std::optional<OwnedPrivateObservation> observeOwnedPrivateLocked(
         const token_review::OwnedPrivateRequest& request,const std::function<bool()>& current) {
         using namespace marshalling;
         using namespace token_review;
-        if(!handle_||poisoned_||restore_allowed_||!wallet_lock_.held()||!current||!current()||
+        if(!handle_||poisoned_||restore_allowed_||!leaseOpenLocked()||!current||!current()||
            request.scope_hash!=scope_hash_||request.zone!=zone_||zone_!=kTokenDeployment.zone||
            !request.request_id||!request.session_generation||
            !validOwnedPrivateCallerKey(request.caller_key)||!privateTokenRoute(request.route))return std::nullopt;
         const bool private_source=privateSourceRoute(request.route), private_dest=tokenRecipientPrivate(request.route);
-        char* endpoint=wallet_ffi_get_sequencer_addr(handle_);
+        char* endpoint=rust::sequencer(handle_);
         if(!endpoint)return std::nullopt;
-        struct EndpointFree {char* p;~EndpointFree(){primitives_ffi_free_cstring(p);}} endpoint_free{endpoint};
+        struct EndpointFree {char* p;~EndpointFree(){field_session_free_string(p);}} endpoint_free{endpoint};
         const std::string address(endpoint);
         const std::string normalized=address.ends_with('/')?address.substr(0,address.size()-1):address;
         if(!receiptEndpointPinned(zone_,normalized))return std::nullopt;
@@ -654,11 +812,11 @@ private:
            !hexToBytes32(std::string(kTokenDeployment.program),&program)||
            !hexToBytes32(request.definition,&definition))return std::nullopt;
         FfiFeeState before{};
-        if(wallet_ffi_get_fee_state(handle_,&before)!=FfiOperationError_Success||
+        if(rust::feeState(handle_,&before)!=FfiOperationError_Success||
            !ownedPrivateSyncLocked(before))return std::nullopt;
         FfiAccountList list{};
-        if(wallet_ffi_list_accounts(handle_,&list)!=FfiOperationError_Success)return std::nullopt;
-        struct Free {FfiAccountList* p;~Free(){wallet_ffi_free_account_list(p);}} free{&list};
+        if(rust::listAccounts(handle_,&list)!=FfiOperationError_Success)return std::nullopt;
+        struct Free {FfiAccountList* p;~Free(){rust::freeAccounts(p);}} free{&list};
         if((list.count&&!list.entries)||list.count>100000)return std::nullopt;
         size_t source_count=0,dest_count=0;bool source_public=false,dest_private=false;
         bool definition_private=false;
@@ -676,7 +834,7 @@ private:
         FfiSigningKeyState key{};
         if(source_count!=1||source_public==private_source||
            (private_dest?(dest_count!=1||!dest_private):(dest_private||dest_count>1))||definition_private||
-           (!private_source&&(wallet_ffi_get_public_account_initial_key(handle_,&sender,&key)!=FfiOperationError_Success||
+           (!private_source&&(rust::initialKey(handle_,&sender,&key)!=FfiOperationError_Success||
            key.key_type!=FfiKeyType_Schnorr)))return std::nullopt;
 
         // The pinned registry, header and segment chain are read from this
@@ -701,8 +859,8 @@ private:
             return std::nullopt;
         FfiU128 balance{};
         FfiFeeState after{};
-        if(wallet_ffi_get_balance(handle_,&sender,!private_source,&balance.data)!=FfiOperationError_Success||
-           wallet_ffi_get_fee_state(handle_,&after)!=FfiOperationError_Success||
+        if(rust::balance(handle_,&sender,!private_source,&balance.data)!=FfiOperationError_Success||
+           rust::feeState(handle_,&after)!=FfiOperationError_Success||
            feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after)||!current())
             return std::nullopt;
         OwnedPrivateObservation out;
@@ -765,9 +923,9 @@ private:
         FfiAccountMention mentions[3]{};
         if(private_source){mentions[0].identity.kind=FfiAccountIdentityKind_PrivateOwned;
             mentions[0].identity.account_id=sender;}
-        else if(wallet_ffi_resolve_public_account(sender,true,&mentions[0].identity)!=FfiOperationError_Success)
+        else if(rust::identity(sender,true,&mentions[0].identity)!=FfiOperationError_Success)
             return ownedPrivateFailure("token_payer_identity_unavailable");
-        struct IdentityFree {FfiAccountIdentity* p;~IdentityFree(){if(p)wallet_ffi_free_account_identity(p);}} identity_free{private_source?nullptr:&mentions[0].identity};
+        struct IdentityFree {FfiAccountIdentity* p;~IdentityFree(){if(p)rust::freeIdentity(p);}} identity_free{private_source?nullptr:&mentions[0].identity};
         if(!private_source&&mentions[0].identity.kind!=FfiAccountIdentityKind_Public)
             return ownedPrivateFailure("token_software_signer_required");
         mentions[0].program_account_id=program;mentions[0].authorizes=true;
@@ -776,11 +934,6 @@ private:
         mentions[1].authorizes=false;
         if(!private_source)mentions[2].identity=mentions[0].identity; // borrowed, freed exactly once
         mentions[2].authorizes=false; // zero native program, read-only payer balance
-        FfiDependency dep{};
-        dep.account_id=program;dep.kind=FfiProgramKind_ProgramDisclosed;
-        dep.program={prepared.catalog_binary.data(),prepared.catalog_binary.size()};
-        dep.program_header={image,segment,i.trust.category==token_review::kRegisteredImmutable};
-        FfiProgramCatalog catalog{&dep,1};
         FfiFeeParams params{};params.has_payer=true;params.payer=sender;params.payer_is_public=!private_source;
         if(private_source){
             if(!maximum.empty())return ownedPrivateFailure("token_fee_model_invalid");
@@ -792,31 +945,30 @@ private:
             params.has_max_fee=true;
             for(unsigned n=0;n<16;++n)params.max_fee.data[n]=uint8_t(*cap>>(8*n));
         } else if(!dry_run||gas) return ownedPrivateFailure("token_approval_required");
-        struct Reset {Session* p;bool done=false;
-            void restore(){if(!done){done=true;p->resetOptionsLocked();}}
-            ~Reset(){restore();}} reset{this};
-        if(wallet_ffi_set_fee_params(handle_,&params)!=FfiOperationError_Success||
-           wallet_ffi_set_allow_revert(handle_,false)!=FfiOperationError_Success||
-           wallet_ffi_set_dry_run(handle_,dry_run)!=FfiOperationError_Success){
-            reset.restore();return ownedPrivateFailure("token_fee_option_failed");
-        }
+        const auto opts=rust::options(params,dry_run);
+        std::vector<FieldMention> actor_rows;
+        if(!rust::mentions(mentions,private_source?2:3,actor_rows))
+            return ownedPrivateFailure("token_actor_shape_invalid");
+        FieldDisclosedProgram disclosed{};
+        std::memcpy(disclosed.account,program.data,32);std::memcpy(disclosed.image,image.data,32);
+        disclosed.bytes=prepared.catalog_binary.data();disclosed.len=prepared.catalog_binary.size();
         FfiFeeState latest{};
-        if(wallet_ffi_get_fee_state(handle_,&latest)!=FfiOperationError_Success||
+        if(rust::feeState(handle_,&latest)!=FfiOperationError_Success||
            marshalling::feeStateToJson(latest)!=marshalling::feeStateToJson(prepared.observed.fee_state)||
            !ownedPrivateSyncLocked(latest)){
-            reset.restore();return ownedPrivateFailure("token_quote_head_changed");
+            return ownedPrivateFailure("token_quote_head_changed");
         }
-        if(!barrier||!barrier()){reset.restore();return ownedPrivateFailure("token_attempt_not_durable");}
-        FfiTransactionResult result{};
-        struct Free {FfiTransactionResult* p;~Free(){wallet_ffi_free_transaction_result(p);}} free{&result};
-        // Publicly funded private simulation is the pinned unsigned branch;
-        // the only non-dry invocation is after the approval and nonce barrier.
-        const auto code=wallet_ffi_send_generic_private_transaction(handle_,mentions,private_source?2:3,0,
-            plan->message.data(),plan->message.size(),&catalog,&result);
-        const auto payload=ownedPrivateTokenResultToJson(&result,code,dry_run,sender,private_source,
-            size_t(private_source)+size_t(private_dest));
-        reset.restore();
+        if(!barrier||!barrier())return ownedPrivateFailure("token_attempt_not_durable");
+        FieldSendResult raw{};
+        const auto transport=field_session_generic_private(handle_,actor_rows.data(),actor_rows.size(),0,
+            plan->message.data(),plan->message.size(),&disclosed,&opts,&raw);
+        const auto code=rust::stockCode(transport,raw);
+        rust::SendView view(raw);
+        const auto payload=ownedPrivateTokenResultToJson(&view.generic,code,dry_run,sender,private_source,
+            size_t(private_source)+size_t(private_dest),true);
+        if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
         return {code,payload,true,!poisoned_};
+
     }
 
     OwnedPrivatePrepared ownedPrivateQuoteLocked(const token_review::OwnedPrivateRequest& request,
@@ -893,14 +1045,14 @@ private:
         auto fail=[&](FfiOperationError code,std::string why) {
             return TransferReply{code,genericTransactionResultToJson(nullptr,why),false,handle_&&!poisoned_};
         };
-        if (!handle_||poisoned_||restore_allowed_)return fail(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
+        if (!handle_||poisoned_||restore_allowed_||!leaseUsableLocked())return fail(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
         if (auto why=generic_approval::refusal(review,approved_digest,fresh,approval_consumed,pending))
             return fail(FfiOperationError_InvalidArgument,why);
         const auto& id=review.identity;
         if(scope_hash_!=id.wallet_scope_hash||zone_!=id.zone)
             return fail(FfiOperationError_InvalidArgument,"generic_wallet_or_zone_changed");
         if(token && (!token_wallet_dir || *token_wallet_dir!=storage_dir_ ||
-                    !wallet_lock_.held() || !token_review::canonicalTerms(*token)))
+                    !leaseOpenLocked() || !token_review::canonicalTerms(*token)))
             return fail(FfiOperationError_InvalidArgument,"token_wallet_context_unverified");
         FfiBytes32 sender{},program{},counterparty{},token_definition{};
         if(!hexToBytes32(id.signer,&sender)||!hexToBytes32(id.program,&program))
@@ -912,7 +1064,7 @@ private:
         if (!std::memcmp(&program,&loader,32)||!std::memcmp(&program,&upgrader,32))
             return fail(FfiOperationError_NotSupported,"generic_system_program_forbidden");
         FfiAccountList list{};
-        const auto list_code=wallet_ffi_list_accounts(handle_,&list);
+        const auto list_code=rust::listAccounts(handle_,&list);
         if(list_code!=FfiOperationError_Success)return fail(list_code,"generic_inventory_unavailable");
         bool owned=false,counterparty_private=false;
         for(std::uintptr_t i=0;list.entries&&i<list.count;++i) {
@@ -920,17 +1072,17 @@ private:
             if(token) counterparty_private|=!list.entries[i].is_public&&
                 (!std::memcmp(&list.entries[i].account_id,&counterparty,32)||!std::memcmp(&list.entries[i].account_id,&token_definition,32));
         }
-        wallet_ffi_free_account_list(&list);
+        rust::freeAccounts(&list);
         if(!owned)return fail(FfiOperationError_KeyNotFound,"generic_signer_not_owned");
         if(counterparty_private)return fail(FfiOperationError_InvalidArgument,"token_counterparty_not_public");
         FfiSigningKeyState key{};
-        if(wallet_ffi_get_public_account_initial_key(handle_,&sender,&key)!=FfiOperationError_Success||key.key_type!=FfiKeyType_Schnorr)
+        if(rust::initialKey(handle_,&sender,&key)!=FfiOperationError_Success||key.key_type!=FfiKeyType_Schnorr)
             return fail(FfiOperationError_NotSupported,"generic_signer_key_type");
         FfiFeeState before{};
-        if(wallet_ffi_get_fee_state(handle_,&before)!=FfiOperationError_Success||before.height!=fresh.height)
+        if(rust::feeState(handle_,&before)!=FfiOperationError_Success||before.height!=fresh.height)
             return fail(FfiOperationError_NetworkError,"generic_quote_head_changed");
         FfiAccount owner_state{};
-        auto code=wallet_ffi_get_account_public(handle_,&sender,&owner_state);
+        auto code=rust::publicAccount(handle_,&sender,&owner_state);
         if(code!=FfiOperationError_Success)return fail(code,"generic_signer_state_unavailable");
         bool nonce_matches=u128LeToDecimal(owner_state.nonce.data)==id.nonce;
         std::string root_hash=field::sha256Hex(std::string_view{});
@@ -945,12 +1097,12 @@ private:
                 if(token)root_bytes.assign(a.data,a.data+a.data_len);
             }
         }
-        wallet_ffi_free_account_data(&owner_state);
+        rust::freeAccount(&owner_state);
         if(!nonce_matches||!root_ok||root_hash!=id.root_state_hash)
             return fail(FfiOperationError_InvalidArgument,"generic_actor_state_changed");
         if(token) {
             FfiAccount other{};
-            code=wallet_ffi_get_account_public(handle_,&counterparty,&other);
+            code=rust::publicAccount(handle_,&counterparty,&other);
             if(code!=FfiOperationError_Success)return fail(code,"token_counterparty_unavailable");
             bool found=false, valid=true;
             std::vector<std::uint8_t> other_bytes;
@@ -959,7 +1111,7 @@ private:
                 if(found||!a.data||!a.data_len||a.data_len>128*1024){valid=false;break;}
                 found=true;other_bytes.assign(a.data,a.data+a.data_len);
             }
-            wallet_ffi_free_account_data(&other);
+            rust::freeAccount(&other);
             if(!found||!valid||field::sha256Hex(std::string_view(
                 reinterpret_cast<const char*>(other_bytes.data()),other_bytes.size()))!=token->counterparty_state_hash)
                 return fail(FfiOperationError_InvalidArgument,"token_counterparty_state_changed");
@@ -978,7 +1130,7 @@ private:
                 return fail(FfiOperationError_InvalidArgument,"token_initialization_state_changed");
         }
         FfiAccount header_state{};
-        code=wallet_ffi_get_account_public(handle_,&program,&header_state);
+        code=rust::publicAccount(handle_,&program,&header_state);
         if(code!=FfiOperationError_Success)return fail(code,"generic_header_unavailable");
         bool header_ok=false,header_seen=false,duplicate=false;
         for(std::uintptr_t i=0;header_state.actor_states&&i<header_state.actor_states_len;++i){
@@ -990,7 +1142,7 @@ private:
                     field::sha256Hex(std::string_view(reinterpret_cast<const char*>(a.data),a.data_len))==token->header_sha256);
             }
         }
-        wallet_ffi_free_account_data(&header_state);
+        rust::freeAccount(&header_state);
         if(!header_ok||duplicate)return fail(FfiOperationError_InvalidBytecode,"generic_image_or_immutability_changed");
         if(token) {
             // Fresh, bounded read-only observation under the session mutex.
@@ -999,8 +1151,8 @@ private:
                 FfiBytes32 account_id{};
                 if(!hexToBytes32(std::string(address),&account_id)) return std::nullopt;
                 FfiAccount state{};
-                if(wallet_ffi_get_account_public(handle_,&account_id,&state)!=FfiOperationError_Success) return std::nullopt;
-                struct Free { FfiAccount* p; ~Free(){wallet_ffi_free_account_data(p);} } free{&state};
+                if(rust::publicAccount(handle_,&account_id,&state)!=FfiOperationError_Success) return std::nullopt;
+                struct Free { FfiAccount* p; ~Free(){rust::freeAccount(p);} } free{&state};
                 if(state.actor_states_len>128||(state.actor_states_len&&!state.actor_states)) return std::nullopt;
                 std::size_t total=0;
                 for(std::uintptr_t i=0;i<state.actor_states_len;++i){
@@ -1022,14 +1174,14 @@ private:
                 return fail(FfiOperationError_InvalidArgument,"token_definition_state_changed");
         }
         FfiU128 balance{};
-        code=wallet_ffi_get_balance(handle_,&sender,true,&balance.data);
+        code=rust::balance(handle_,&sender,true,&balance.data);
         if(code!=FfiOperationError_Success)return fail(code,"generic_balance_unavailable");
         auto cap=field::detail::parseU128Decimal(review.approved_maximum);
         auto amount=field::detail::parseU128Decimal(u128LeToDecimal(balance.data));
         if(!cap||!amount||*amount<*cap||u128LeToDecimal(balance.data)!=fresh.balance)
             return fail(FfiOperationError_InsufficientFunds,"generic_balance_changed");
         FfiFeeState after{};
-        if(wallet_ffi_get_fee_state(handle_,&after)!=FfiOperationError_Success||
+        if(rust::feeState(handle_,&after)!=FfiOperationError_Success||
            after.height!=before.height||after.base_fee_exec!=before.base_fee_exec||
            after.base_fee_stor!=before.base_fee_stor||
            review.gas_limit>after.max_gas_exec||review.wire_bytes>after.max_gas_stor)
@@ -1047,9 +1199,9 @@ private:
         }
         FfiAccountMention mentions[2]{};
         auto& mention=mentions[0];
-        code=wallet_ffi_resolve_public_account(sender,true,&mention.identity);
+        code=rust::identity(sender,true,&mention.identity);
         if(code!=FfiOperationError_Success)return fail(code,"generic_signer_identity_unavailable");
-        struct FreeIdentity{FfiAccountIdentity* p;~FreeIdentity(){wallet_ffi_free_account_identity(p);}} free_identity{&mention.identity};
+        struct FreeIdentity{FfiAccountIdentity* p;~FreeIdentity(){rust::freeIdentity(p);}} free_identity{&mention.identity};
         mention.program_account_id=program;
         mention.authorizes=true; // The ONLY authorized actor; native fee payer authority is not a mention.
         if(token){
@@ -1061,20 +1213,14 @@ private:
         FfiFeeParams params{};
         params.has_gas_limit=true;params.gas_limit=review.gas_limit;
         params.has_max_fee=true;for(unsigned i=0;i<16;++i)params.max_fee.data[i]=static_cast<std::uint8_t>(*cap>>(8*i));
-        struct Reset {
-            Session* session; bool done=false;
-            void restore(){if(!done){done=true;session->resetOptionsLocked();}}
-            ~Reset(){restore();}
-        } reset{this};
-        auto a=wallet_ffi_set_fee_params(handle_,&params);
-        auto b=wallet_ffi_set_allow_revert(handle_,false);
-        auto c=wallet_ffi_set_dry_run(handle_,false);
-        if(a||b||c){reset.restore();return fail(FfiOperationError_InternalError,"generic_fee_option_failed");}
-        if(!begin_attempt||!begin_attempt()){reset.restore();return fail(FfiOperationError_StorageError,"generic_attempt_not_durable");}
-        FfiTransactionResult result{};
-        struct FreeResult{FfiTransactionResult* p;~FreeResult(){wallet_ffi_free_transaction_result(p);}} free_result{&result};
-        // Explicit fee and gas, no signing dry run, one FFI invocation.
-        code=wallet_ffi_send_generic_public_transaction(handle_,mentions,token?2:1,0,bytes.data(),bytes.size(),&sender,&result);
+        const auto opts=rust::options(params,false);
+        std::vector<FieldMention> actor_rows;
+        if(!rust::mentions(mentions,token?2:1,actor_rows))
+            return fail(FfiOperationError_InvalidArgument,"generic_actor_shape_invalid");
+        if(!begin_attempt||!begin_attempt())return fail(FfiOperationError_StorageError,"generic_attempt_not_durable");
+        FieldSendResult raw{};
+        const auto transport=field_session_generic_public(handle_,actor_rows.data(),actor_rows.size(),0,bytes.data(),bytes.size(),&sender.data,&opts,&raw);
+        code=rust::stockCode(transport,raw);rust::SendView view(raw);const auto& result=view.generic;
         // Never expose secrets. Preserve a returned hash even on an incomplete response.
         std::string payload;
         bool token_result_unverified=false;
@@ -1092,20 +1238,20 @@ private:
                 {"tx_hash",result.tx_hash?result.tx_hash:""},{"is_dry_run",result.is_dry_run}};
             payload=partial.dump();
         } else payload=genericTransactionResultToJson(&result,{});
-        reset.restore();
+        if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
         return {token_result_unverified&&code==FfiOperationError_Success?
             FfiOperationError_InternalError:code,payload,true,!poisoned_};
     }
 
 private:
-    Result<std::vector<NativePendingCredit>> pendingNativeCreditsLocked() {
+    Result<std::vector<NativePendingCredit>> pendingNativeCreditsLocked(bool typed=false) {
         using namespace marshalling;
-        if(!handle_||poisoned_||restore_allowed_)
+        if(!handle_||poisoned_||restore_allowed_||!leaseUsableLocked())
             return {FfiOperationError_WalletNotInitialized,{}};
-        FfiPendingMessageList list{};
-        const auto code=wallet_ffi_list_pending_messages(handle_,&list);
+        FieldPendingList list{};
+        const auto code=rust::status(field_session_pending(handle_,&list));
         if(code!=FfiOperationError_Success)return {code,{}};
-        struct Free{FfiPendingMessageList* p;~Free(){wallet_ffi_free_pending_message_list(p);}} free{&list};
+        struct Free{FieldPendingList* p;~Free(){field_session_free_pending(p);}} free{&list};
         if((list.count&&!list.entries)||list.count>100000)
             return {FfiOperationError_InternalError,{}};
         std::vector<NativePendingCredit> result;
@@ -1114,13 +1260,13 @@ private:
             const auto& item=list.entries[i];
             if(!positions.insert(item.position).second)
                 return {FfiOperationError_InternalError,{}};
-            const auto amount=nativeCreditAmount(bytes32ToHex(item.from_program),
-                bytes32ToHex(item.to_program),item.message,item.message_len);
-            if(!amount)continue;
-            result.push_back({item.position,bytes32ToHex(item.receiving_account),
-                bytes32ToHex(item.from_account),*amount});
+            auto credit=parsePrivateCredit(item.position,bytesToHex(item.recipient,32),bytesToHex(item.from_account,32),
+                bytesToHex(item.from_program,32),bytesToHex(item.to_program,32),item.message,item.message_len,
+                bytesToHex(item.commitment,32),bytesToHex(item.to_account,32),bytesToHex(item.receipt_nullifier_hash,32));
+            if(credit&&(!credit->token()||typed))result.push_back(std::move(*credit));
         }
         return {FfiOperationError_Success,std::move(result)};
+
     }
 
     void bindScopeLocked(const std::filesystem::path& config,const std::filesystem::path& storage){
@@ -1134,13 +1280,13 @@ private:
             if(field::isProgramCallId(zone))zone_=zone;
         }
     }
-    bool resetOptionsLocked() {
-        const auto d=wallet_ffi_set_dry_run(handle_,false);
-        const auto r=wallet_ffi_set_allow_revert(handle_,false);
-        const auto f=wallet_ffi_set_fee_params(handle_,nullptr);
-        const bool ok=d==FfiOperationError_Success&&r==FfiOperationError_Success&&f==FfiOperationError_Success;
-        if (!ok) poisoned_=true;
-        return ok;
+    bool leaseOpenLocked() const {
+        bool open=false,usable=false;
+        return handle_&&claimed_&&field_session_open_state(handle_,&open,&usable)==FIELD_SESSION_SUCCESS&&open;
+    }
+    bool leaseUsableLocked() const {
+        bool open=false,usable=false;
+        return handle_&&claimed_&&field_session_open_state(handle_,&open,&usable)==FIELD_SESSION_SUCCESS&&open&&usable;
     }
     // The adapter currently accepts an existing owner-only, canonical folder
     // containing normal wallet files. Migration and new-wallet creation are
@@ -1174,33 +1320,35 @@ private:
         if (!process_owner_.compare_exchange_strong(expected,true))
             return FfiOperationError_InternalError;
         claimed_=true;
-        if (!wallet_lock_.acquire(storage.parent_path()/field::kWalletLockFile)) {
-            releaseLocked();
-            return FfiOperationError_StorageError;
-        }
+        // Rust owns the sole canonical vault flock across the entire handle.
+        (void)storage;
         return FfiOperationError_Success;
     }
 
     void releaseLocked() {
         if (handle_) {
-            wallet_ffi_destroy(handle_);
+            field_session_destroy(handle_);
             handle_=nullptr;
         }
         restore_allowed_=false;
         poisoned_=false;
         scope_hash_.clear();zone_.clear();storage_dir_.clear();
-        wallet_lock_.release();
         if (claimed_) { claimed_=false; process_owner_.store(false); }
     }
 
     inline static std::atomic<bool> process_owner_{false};
     std::mutex mutex_;
-    field::ExclusiveLock wallet_lock_;
-    WalletHandle* handle_=nullptr;
+    FieldSession* handle_=nullptr;
     bool claimed_=false;
     bool poisoned_=false;
     bool restore_allowed_=false;
     std::string scope_hash_,zone_;
     std::filesystem::path storage_dir_;
 };
+#include "official_lez_token_receive_session_impl.h"
 } // namespace field::official_lez
+
+namespace field::token_review {
+using ForeignTokenRequest=field::official_lez::ForeignTokenRequest;
+using ReceiveLinkRequest=field::official_lez::ReceiveLinkRequest;
+}
