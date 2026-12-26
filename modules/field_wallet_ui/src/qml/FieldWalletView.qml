@@ -2201,6 +2201,33 @@ Rectangle {
                 + " " + asset.symbol + " (" + raw + " raw units)"
     }
 
+    // Presentation only; string arithmetic retains the exact amount for
+    // Advanced and reviews. Never convert a token quantity to a JS Number.
+    function compactHoldingAmount(asset) {
+        if (!asset || !isDecimalString(asset.balanceRaw))
+            return "Balance unavailable"
+        var raw = stripLeadingZeros(asset.balanceRaw)
+        if ((asset.programEvidence !== "published_mutable_artifact"
+                && asset.programEvidence !== "published_immutable_artifact") || asset.decimals !== 18
+                || (asset.symbol !== "TKNA" && asset.symbol !== "TKNB"))
+            return groupDigits(raw) + " raw units"
+        var digits = raw.padStart(19, "0")
+        var whole = digits.slice(0, -18)
+        var fraction = digits.slice(-18).replace(/0+$/, "")
+        if (fraction.length <= 6)
+            return groupDigits(whole) + (fraction ? "." + fraction : "") + " " + asset.symbol
+        if (whole === "0" && /^0{6}/.test(fraction))
+            return "< 0.000001 " + asset.symbol
+        // Round at six displayed decimal places by exact integer strings;
+        // mark the abbreviated display explicitly as approximate.
+        var displayed = whole + fraction.slice(0, 6)
+        if (fraction[6] >= "5") displayed = addDecimal(displayed, "1")
+        displayed = stripLeadingZeros(displayed).padStart(7, "0")
+        var shownFraction = displayed.slice(-6).replace(/0+$/, "")
+        return "≈ " + groupDigits(displayed.slice(0, -6))
+            + (shownFraction ? "." + shownFraction : "") + " " + asset.symbol
+    }
+
     // Base units -> "1,234.5" (grouped whole part, fraction trimmed), exact.
     function formatTokenPlain(value) {
         if (!isDecimalString(value))
@@ -4038,6 +4065,8 @@ Rectangle {
                             enabled: visible
                             onClicked: {
                                 tokenDialog.accountId = root.liveAccountId
+                                tokenDialog.pendingDefinition = ""
+                                tokenDialog.pendingSend = false
                                 tokenDialog.open()
                             }
                         }
@@ -7474,6 +7503,8 @@ Rectangle {
         id: tokenDialog
         property string pendingDefinition: ""
         property bool pendingSend: false
+        property bool sendMode: false
+        property bool tokenDetailsExpanded: false
         readonly property bool reviewable: !!result && result.tokenReviewAvailable === true
         readonly property bool privateSource: !!result && result.accountKind === "private"
         property string ownedPrivateTokenRecipient: ""
@@ -7676,10 +7707,8 @@ Rectangle {
                 close()
         }
 
-        property bool preflightExpanded: false
-
         readonly property bool canCheckTokenTransfer:
-            contextValid
+            sendMode && contextValid
             && result !== null
             && result.state === "ready"
             && result.programVerified === true
@@ -7699,7 +7728,6 @@ Rectangle {
 
         onCanCheckTokenTransferChanged: {
             if (!canCheckTokenTransfer) {
-                preflightExpanded = false
                 if (opened && root.backend)
                     root.backend.clearTokenTransferPreflight()
             }
@@ -7727,7 +7755,9 @@ Rectangle {
             cancellationRequested = false
             root.backend.clearTokenDiscovery()
             root.backend.refreshPendingWalletTransactions()
-            preflightExpanded = false
+            sendMode = pendingSend
+            pendingSend = false
+            tokenDetailsExpanded = false
             tokenScroll.contentY = 0
             privateTokenDestination = false
             foreignTokenDestination = false
@@ -7740,7 +7770,6 @@ Rectangle {
             if (pendingDefinition) {
                 tokenDefinitionInput.text = pendingDefinition
                 pendingDefinition = ""
-                preflightExpanded = pendingSend
                 root.backend.discoverToken(accountId, tokenDefinitionInput.text)
             } else tokenDefinitionInput.forceActiveFocus()
         }
@@ -7749,6 +7778,8 @@ Rectangle {
             if (root.backend)
                 root.backend.clearTokenDiscovery()
             tokenDefinitionInput.text = ""
+            sendMode = false
+            tokenDetailsExpanded = false
         }
 
         contentItem: Item {
@@ -7765,8 +7796,8 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: "Add token"
-            subtitle: "Inspect a token by its definition address, then track or use it."
+            title: tokenDialog.sendMode ? "Send token" : "Add token"
+            subtitle: tokenDialog.sendMode ? "Choose the recipient and amount." : "Inspect a token and track it in Assets."
           }
 
           Text {
@@ -7798,10 +7829,11 @@ Rectangle {
                     - (tokenScroll.contentHeight > tokenScroll.height
                         ? 12 : 0))
                 height: implicitHeight
-                spacing: 14
+                spacing: 9
 
                 Text {
                     Layout.fillWidth: true
+                    visible: !tokenDialog.sendMode
                     text: "Token definition address"
                     color: root.secondary
                     font.pixelSize: 13
@@ -7811,6 +7843,7 @@ Rectangle {
                     id: tokenDefinitionInput
                     objectName: "tokenDefinitionInput"
                     Layout.fillWidth: true
+                    visible: !tokenDialog.sendMode
                     placeholderText: "Base58 or 64-character hex address"
                     maximumLength: 128
                     readOnly: !!tokenDialog.executionAttempt
@@ -7838,6 +7871,7 @@ Rectangle {
                 Button {
                     id: discoverTokenAction
                     objectName: "discoverTokenButton"
+                    visible: !tokenDialog.sendMode
 
                     background: Rectangle {
                         radius: 10
@@ -7881,11 +7915,7 @@ Rectangle {
                     text: tokenDialog.requestStatus === "queued" ? "Saved. Open Drafts to review the network fee before signing."
                         : tokenDialog.requestStatus === "saving" ? "Saving request…"
                         : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
-                        : tokenDialog.requestStatus === "refused" ? "Request refused. Check the holding and program again."
-                        : tokenDialog.contextValid && tokenDialog.result && tokenDialog.result.accountKind === "public"
-                          && tokenDialog.result.programVerified && tokenDialog.result.holdingStatus === "initialized"
-                        ? "Receive at " + root.base58FromAccountHex(tokenDialog.accountId) +
-                          "\nDefinition  " + tokenDialog.result.definitionId : ""
+                        : tokenDialog.requestStatus === "refused" ? "Request refused. Check the holding and program again." : ""
                 }
 
                 Text {
@@ -7894,25 +7924,15 @@ Rectangle {
                     visible: text.length > 0
                     text: tokenDialog.result && tokenDialog.result.state === "ready"
                         ? (tokenDialog.result.holdingSource === "private_state_synced"
-                            ? "Private holding, read from this wallet's private state after a verified sync. Not visible to apps."
+                            ? "Private holding · Verified sync · Not visible to apps"
                             : tokenDialog.result.holdingSource === "public_state"
-                            ? "Public holding, read from the public state." : "")
+                            ? "Public holding" : "")
                         : tokenDialog.result && tokenDialog.result.code === "private_sync_stale"
                         ? "This wallet's private state is not synchronized. Sync, then inspect again."
                         : ""
                     color: root.secondary
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
-                }
-
-                Text {
-                    objectName: "tokenDetailsTitle"
-                    Layout.fillWidth: true
-                    visible: tokenDialog.result !== null
-                    text: "Token details"
-                    color: root.secondary
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
                 }
 
                 ColumnLayout {
@@ -7928,23 +7948,15 @@ Rectangle {
                         text: tokenDialog.result
                             ? String(tokenDialog.result.name || "").replace(
                                 /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-                                "\ufffd") : ""
-                        maximumLineCount: 3
+                                "\ufffd") + ((tokenDialog.result.symbol === "TKNA" || tokenDialog.result.symbol === "TKNB")
+                                    && tokenDialog.result.programVerified === true && tokenDialog.result.decimals === 18
+                                    ? " (" + tokenDialog.result.symbol + ")" : "") : ""
+                        maximumLineCount: 2
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         color: root.primary
                         font.pixelSize: 20
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Total supply (raw units): "
-                            + (tokenDialog.result
-                               ? tokenDialog.result.totalSupplyRaw || "" : "")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        color: root.secondary
                     }
 
                     Text {
@@ -7962,7 +7974,7 @@ Rectangle {
                                 return "Balance unavailable for an unverified program"
                             switch (r.holdingStatus) {
                             case "initialized":
-                                return "Balance · " + root.holdingAmount(r)
+                                return "Balance · " + root.compactHoldingAmount(r)
                             case "not_initialized":
                                 return "Token holding not initialized"
                             case "conflicting_token":
@@ -7973,15 +7985,7 @@ Rectangle {
                         }
                     }
 
-                    Text {
-                        text: !tokenDialog.result
-                            || tokenDialog.result.mintable === null
-                            ? "Mint authority not verified"
-                            : tokenDialog.result.mintable
-                                ? "Mint authority present"
-                                : "No mint authority"
-                        color: root.secondary
-                    }
+
                 }
 
                 Text {
@@ -8014,33 +8018,46 @@ Rectangle {
                         : "Unverified program · Inspection only"
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
-                    color: root.secondary
+                    color: tokenDialog.result && tokenDialog.result.programVerified === true
+                        && tokenDialog.result.programEvidence !== "published_mutable_artifact" ? root.secondary : fieldTheme.warning
                     font.pixelSize: 12
                 }
 
-                Rectangle {
+                DialogActionButton {
+                    objectName: "tokenDetailsAdvancedButton"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    visible: tokenActionsTitle.visible
-                    color: root.line
+                    visible: !!tokenDialog.result && tokenDialog.result.state === "ready"
+                    visualRole: "secondary"
+                    text: tokenDialog.tokenDetailsExpanded ? "Hide advanced details" : "Advanced details"
+                    onClicked: tokenDialog.tokenDetailsExpanded = !tokenDialog.tokenDetailsExpanded
                 }
 
                 Text {
-                    id: tokenActionsTitle
-                    objectName: "tokenActionsTitle"
+                    objectName: "tokenDetailsAdvanced"
                     Layout.fillWidth: true
-                    visible: tokenDialog.result !== null
-                        && tokenDialog.result.state === "ready"
-                    text: "Actions"
+                    visible: tokenDialog.tokenDetailsExpanded && !!tokenDialog.result && tokenDialog.result.state === "ready"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
                     color: root.secondary
                     font.pixelSize: 12
-                    font.weight: Font.DemiBold
+                    text: {
+                        var r = tokenDialog.result
+                        if (!r) return ""
+                        return (r.holdingStatus === "initialized" && r.programVerified === true
+                            ? "Exact balance · " + root.holdingAmount(r) + "\n" : "")
+                            + "Account · " + root.base58FromAccountHex(tokenDialog.accountId) + "\n"
+                            + "Definition · " + r.definitionId + "\n"
+                            + "Program · " + r.programId + "\n"
+                            + "Total supply (raw units) · " + (r.totalSupplyRaw || "Not available") + "\n"
+                            + (r.mintable === null || r.mintable === undefined ? "Mint authority not verified"
+                                : r.mintable ? "Mint authority present" : "No mint authority")
+                    }
                 }
 
                 ColumnLayout {
                     objectName: "tokenReceiveLinkControls"
                     Layout.fillWidth: true
-                    visible: tokenDialog.tokenLinkAvailable && tokenDialog.privateSource && !root.privacyMode
+                    visible: !tokenDialog.sendMode && tokenDialog.tokenLinkAvailable && tokenDialog.privateSource && !root.privacyMode
                     spacing: 8
                     Text {
                         Layout.fillWidth: true
@@ -8099,42 +8116,9 @@ Rectangle {
                         onClicked: root.copyToClipboard(tokenDialog.result.receiveRequest)
                     }
                 }
-                Button {
-                    id: tokenPreflightToggle
-                    objectName: "tokenPreflightToggle"
-                    Layout.fillWidth: true
-                    visible: tokenDialog.canCheckTokenTransfer
-                    enabled: !root.backend.sendExecuteBusy
-                        && !tokenDialog.transferExecutionAttempt
-
-                    text: tokenDialog.preflightExpanded
-                        ? "Hide transfer check" : "Check token transfer"
-
-                    onClicked: {
-                        tokenDialog.preflightExpanded =
-                            !tokenDialog.preflightExpanded
-
-                        root.backend.clearTokenTransferPreflight()
-                    }
-
-                    background: Rectangle {
-                        radius: 10
-                        color: fieldTheme.inset
-                        border.color: root.line
-                    }
-
-                    contentItem: Text {
-                        text: tokenPreflightToggle.text
-                        color: root.primary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: tokenDialog.canCheckTokenTransfer
-                        && tokenDialog.preflightExpanded
                     spacing: 8
 
                     Text {
@@ -8284,7 +8268,6 @@ Rectangle {
                             ? "Checking..." : "Check transfer"
 
                         enabled: tokenDialog.canCheckTokenTransfer
-                            && tokenDialog.preflightExpanded
                             && !tokenTransferRecipient.readOnly
                             && !tokenTransferAmount.readOnly
                             && tokenTransferRecipient.text.trim().length > 0
@@ -8629,12 +8612,21 @@ Rectangle {
                     }
                 }
 
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.sendMode && !!tokenDialog.result && tokenDialog.result.state === "ready"
+                        && !tokenDialog.canCheckTokenTransfer
+                    text: "This holding cannot send tokens yet. Check it in Assets."
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                }
+
                 Button {
                     id: initializeTokenAction
                     objectName: "initializeTokenButton"
                     Layout.fillWidth: true
 
-                    visible: (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
+                    visible: !tokenDialog.sendMode && (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                         && tokenDialog.result.holdingStatus === "not_initialized"
 
@@ -9082,7 +9074,7 @@ Rectangle {
                 objectName: "trackDiscoveredTokenButton"
                 visualRole: "primary"
                 text: "Track in Assets"
-                visible: tokenDialog.result !== null
+                visible: !tokenDialog.sendMode && tokenDialog.result !== null
                     && tokenDialog.result.state === "ready"
                 enabled: visible
                     && tokenDialog.contextValid

@@ -1367,7 +1367,7 @@ Item {
                     accountKind: "private", holdingSource: "private_state_synced",
                     previewSupported: false, executionSupported: false})
                 tryCompare(label, "visible", true)
-                verify(label.text.indexOf("private state after a verified sync") >= 0)
+                verify(label.text.indexOf("Verified sync") >= 0)
                 verify(label.text.indexOf("Not visible to apps") >= 0)
                 var uninitialized=JSON.parse(fakeBackend.tokenDiscoveryJson)
                 uninitialized.holdingStatus="not_initialized"
@@ -6072,6 +6072,52 @@ Item {
             verify(!guidance.visible)
         }
 
+        function test_addTokenShowsCompactHoldingAndAdvancedExactDetailsWithoutSend() {
+            tryVerify(function(){return view.accountControlsEnabled && view.liveAccountKind==="public"})
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var add=findChild(findChild(view,"assetsPanel"),"inspectTokenButton")
+            revealInWallet(add);mouseClick(add)
+            try {
+                tryCompare(dialog,"opened",true)
+                var token={state:"ready",accountId:view.liveAccountId.toLowerCase(),accountKind:"public",
+                    definitionId:"ee".repeat(32),programId:"bb".repeat(32),zoneId:"ab".repeat(32),name:"Token A",
+                    symbol:"TKNA",decimals:18,totalSupplyRaw:"10000000000000000000000",
+                    holdingStatus:"initialized",balanceRaw:"9999999999999999999999",mintable:true,
+                    programVerified:true,programEvidence:"published_mutable_artifact",tokenReviewAvailable:true,
+                    holdingSource:"public_state",previewSupported:false,executionSupported:false}
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"discoveredTokenName"),"text","Token A (TKNA)")
+                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · ≈ 10,000 TKNA")
+                verify(findChild(dialog,"tokenProgramTrustStatus").visible)
+                verify(findChild(dialog,"tokenProgramTrustStatus").text.indexOf("Mutable · Not registered by deployer")>=0)
+                var advanced=findChild(dialog,"tokenDetailsAdvanced")
+                var toggle=findChild(dialog,"tokenDetailsAdvancedButton")
+                verify(!advanced.visible)
+                verify(findChild(dialog,"tokenPreflightToggle") === null)
+                verify(!findChild(dialog,"tokenTransferRecipient").visible)
+                verify(!findChild(dialog,"tokenPreflightButton").visible)
+                verify(findChild(dialog,"trackDiscoveredTokenButton").enabled)
+                var scroll=findChild(dialog,"tokenDialogScroll")
+                tryVerify(function(){return scroll.contentHeight<=scroll.height+1})
+                toggle.clicked()
+                tryCompare(advanced,"visible",true)
+                verify(advanced.text.indexOf("9,999.999999999999999999 TKNA (9999999999999999999999 raw units)")>=0)
+                verify(advanced.text.indexOf(token.definitionId)>=0)
+                verify(advanced.text.indexOf(token.totalSupplyRaw)>=0)
+                verify(advanced.text.indexOf("Mint authority present")>=0)
+                token.balanceRaw="1"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · < 0.000001 TKNA")
+                verify(advanced.text.indexOf("0.000000000000000001 TKNA (1 raw units)")>=0)
+                toggle.clicked()
+                tryCompare(advanced,"visible",false)
+                token.holdingStatus="not_initialized";delete token.balanceRaw
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Token holding not initialized")
+                verify(findChild(dialog,"initializeTokenButton").enabled)
+            } finally {dialog.close();tryCompare(dialog,"opened",false)}
+        }
+
         function test_registeredTokenQueuesHoldingOnceWithoutSigning() {
             tryVerify(function() { return view.accountControlsEnabled && view.liveAccountKind === "public" })
             var dialog = findChild(view,"tokenDiscoveryDialog")
@@ -6148,11 +6194,9 @@ Item {
             var dialog = findChild(view, "tokenDiscoveryDialog")
             verify(dialog !== null)
 
-            dialog.accountId = view.liveAccountId
-
             fakeBackend.tokenPreflightCalls = 0
             fakeBackend.tokenTrackCalls = 0
-            dialog.open()
+            view.openTokenAsset("ee".repeat(32), true)
 
             try {
                 tryCompare(dialog, "opened", true)
@@ -6163,13 +6207,13 @@ Item {
                 verify(scroll !== null)
                 verify(track !== null)
 
-                var toggle = findChild(dialog, "tokenPreflightToggle")
                 var recipient = findChild(dialog, "tokenTransferRecipient")
                 var amount = findChild(dialog, "tokenTransferAmount")
                 var action = findChild(dialog, "tokenPreflightButton")
                 var status = findChild(dialog, "tokenPreflightStatus")
 
-                verify(toggle !== null)
+                verify(findChild(dialog, "tokenPreflightToggle") === null)
+                verify(dialog.sendMode)
                 verify(recipient !== null)
                 verify(amount !== null)
                 verify(action !== null)
@@ -6192,28 +6236,23 @@ Item {
 
                 // Unverified deployments cannot expose preflight.
                 fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
-                tryCompare(toggle, "visible", false)
+                tryCompare(action, "visible", false)
                 tryCompare(findChild(dialog, "tokenHoldingStatus"), "text",
                            "Balance unavailable for an unverified program")
 
                 token.programVerified = true
                 fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
 
-                tryCompare(toggle, "visible", true)
-
-                // Wait until the newly visible controls have been laid out.
+                tryCompare(action, "visible", true)
+                // Normal Send opens the composer directly and has no Add-token
+                // track action; the Close footer stays outside the scroll.
+                verify(!track.visible)
+                var close=findChild(dialog,"closeTokenButton")
                 tryVerify(function() {
-                    // Actions scroll with the details; Track in Assets sits in
-                    // the dialog's fixed footer, below the scroll area.
-                    return toggle.height > 0
-                        && track.height > 0
+                    return action.height > 0 && close.height > 0
                         && scroll.mapToItem(dialog.contentItem, 0, scroll.height).y
-                            <= track.mapToItem(dialog.contentItem, 0, 0).y + 1
+                            <= close.mapToItem(dialog.contentItem, 0, 0).y + 1
                 })
-
-                mouseClick(toggle)
-
-                tryCompare(dialog, "preflightExpanded", true)
                 compare(fakeBackend.tokenTrackCalls, 0)
 
                 tryCompare(action, "visible", true)
@@ -6358,7 +6397,7 @@ Item {
                 token.programVerified = false
                 fakeBackend.tokenDiscoveryJson = JSON.stringify(token)
 
-                tryCompare(toggle, "visible", false)
+                tryCompare(action, "visible", false)
                 tryCompare(action, "visible", false)
 
                 compare(fakeBackend.tokenPreflightCalls, 1)
