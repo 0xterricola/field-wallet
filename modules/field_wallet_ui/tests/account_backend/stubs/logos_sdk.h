@@ -109,6 +109,7 @@ struct State {
     QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString programSourceReply;
+    QString programQuoteReply;
     int foreignPrivatePrepares = 0;
     QString lastForeignKeys;
     bool foreignSenderPrivate = false;
@@ -1053,6 +1054,12 @@ struct TestFieldWallet {
     {
         ++account_test::state.connectionRejections;
         cb(logos::AsyncResult<QString>{account_test::encode({{"ok", true}}), {}});
+    }
+
+    template<class Callback>
+    void approval_review_program_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{account_test::state.programQuoteReply, {}});
     }
 
     template<class Callback>

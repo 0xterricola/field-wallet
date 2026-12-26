@@ -54,7 +54,6 @@
 #include "foreign_transfer.h"
 #include "token_effect_preview.h"
 #include "private_inbox.h"
-#include "generic_execution_gate.h"
 
 #include <logos_caller.h>
 #include <nlohmann/json.hpp>
@@ -117,6 +116,27 @@ std::string FieldWalletModule::activeWalletScope() const
 
 
 namespace {
+// Field's single-public-actor adapter is independent of Core's generic API.
+#if defined(FIELD_GENERIC_PACKAGED_QUOTE) || (defined(FIELD_GENERIC_QUOTE_HELPER_PATH) && defined(FIELD_GENERIC_R0VM_PATH))
+constexpr bool publicAdapterBuilt = true;
+#else
+constexpr bool publicAdapterBuilt = false;
+#endif
+
+const char* publicAdapterBlocker(const field::TestnetSubmissionEnvironment& environment,
+                                 bool sessionReady)
+{
+    if (!publicAdapterBuilt) return "adapter_unavailable";
+#if defined(FIELD_GENERIC_PACKAGED_QUOTE)
+    if (!field::generic_approval::packagedQuoteHelper()) return "quote_helper_unavailable";
+#elif defined(FIELD_GENERIC_QUOTE_HELPER_PATH) && defined(FIELD_GENERIC_R0VM_PATH)
+    if (::access(FIELD_GENERIC_QUOTE_HELPER_PATH, X_OK) || ::access(FIELD_GENERIC_R0VM_PATH, X_OK))
+        return "quote_helper_unavailable";
+#endif
+    if (!sessionReady) return "session_not_ready";
+    return field::configuredSubmissionRefusal(field::kTransactionSubmissionEnabled, environment);
+}
+
 
 std::optional<std::vector<field::OwnedAccount>>
 loadOwnedAccounts(
@@ -1319,11 +1339,11 @@ std::string FieldWalletModule::wallet_status()
 
     // Read-only mirror of the execution gates so the UI can explain why
     // confirmation is unavailable. Execution re-checks every gate itself.
+    const auto submissionEnvironment = testnetSubmissionEnvironment(
+        walletRuntime(), wallet_open_, current_config_path_, current_storage_path_, verified_zone_id_);
     {
         const field::ExecutionAvailability availability =
-            field::productionExecutionAvailability(testnetSubmissionEnvironment(
-                walletRuntime(), wallet_open_, current_config_path_, current_storage_path_,
-                verified_zone_id_));
+            field::productionExecutionAvailability(submissionEnvironment);
         out["execution"] = {
             {"testnetBuild", field::kTransactionSubmissionEnabled},
             {"submissionEnabled", availability.submission_enabled},
@@ -1369,10 +1389,11 @@ std::string FieldWalletModule::wallet_status()
         out["explorerTransactionPrefix"] = nullptr;
     // Field-owned pinned LEZ native receipt capability (private_inbox.h).
     out["privateInbox"] = field::privateInboxStatus(privateReceiptRuntimeReady());
+    const auto blocker = publicAdapterBlocker(submissionEnvironment,
+        wallet_open_ && !zone_bound_pending_reopen_ && !sync_incomplete_ && provider_state_.ready() && transaction_state_.ready());
     out["genericProgramExecution"] = {
-        {"available", field::kGenericProgramExecutionCapability &&
-                      field::officialCore081Capabilities().preserves_actor_authorization},
-        {"blocker", field::kGenericExecutionBlocker}};
+        {"adapterSupported", publicAdapterBuilt}, {"sessionReady", !blocker},
+        {"available", false}, {"blocker", blocker ? blocker : "proposal_review_required"}};
 #if defined(FIELD_WALLET_LOCAL_DEVNET_BUILD)
     out["buildMode"] = field::kDevnetBuildMarker;
 #endif
@@ -4562,27 +4583,29 @@ std::string FieldWalletModule::approval_verify_program_source(
     std::optional<std::string> idl;
     if (std::string_view(lookup.status) == "fresh" && lookup.entry)
         idl = storedProgramIdl(lookup.entry->idl);
-    bool available=false;
-#if defined(FIELD_GENERIC_PACKAGED_QUOTE) || (defined(FIELD_GENERIC_QUOTE_HELPER_PATH) && defined(FIELD_GENERIC_R0VM_PATH))
-    // Registry and current app/account consent are prerequisites, not approval.
-    available=programApprovalContext(*request)&&
-        field::programIdlPreview(lookup,idl,request->program_instruction_hex).value("decodeStatus",std::string{})=="decoded"&&
-        !field::configuredSubmissionRefusal(field::kTransactionSubmissionEnabled,
-          testnetSubmissionEnvironment(walletRuntime(),wallet_open_,current_config_path_,current_storage_path_,verified_zone_id_));
-#endif
+    const auto preview = field::programIdlPreview(lookup, idl, request->program_instruction_hex);
+    const auto decoded = preview.value("decodeStatus", std::string{});
+    const auto session = publicAdapterBlocker(testnetSubmissionEnvironment(
+        walletRuntime(), wallet_open_, current_config_path_, current_storage_path_, verified_zone_id_),
+        wallet_open_ && !zone_bound_pending_reopen_ && !sync_incomplete_ && provider_state_.ready());
+    const std::string blocker = session ? session :
+        !programApprovalContext(*request) ? "account_or_grant_unavailable" :
+        !lookup.live_image.empty() && !lookup.immutable ? "program_mutable" :
+        decoded != "decoded" ? decoded : "";
+    // Legacy availability means eligible for unsigned fee review only.
+    const bool available = blocker.empty();
     return nlohmann::json{{"ok", true}, {"requestId", request_id},
         {"accountId", request->account_id},
         {"zoneId", request->program_zone_id},
         {"programId", request->program_id},
         {"artifactStatus", "registry_only"}, {"registry", std::move(registry)},
         {"sourceRebuild", {{"status", "none"}, {"localRebuild", false}}},
-        {"effectPreview", field::programIdlPreview(lookup, idl,
-            request->program_instruction_hex)},
+        {"effectPreview", preview},
         {"executionAuthorized", false},
         {"publicationAvailable", available},
-        {"publicationBlocker", available?"":field::kGenericExecutionBlocker},
+        {"publicationBlocker", blocker},
         {"feeEstimate", nullptr},
-        {"feeEstimateUnavailable", available?"check_fee_required":"generic_execution_unavailable"}}.dump();
+        {"feeEstimateUnavailable", available?"check_fee_required":blocker}}.dump();
 }
 
 // This separate entry point never calls the signing public dry run in Core.
@@ -4630,7 +4653,7 @@ std::optional<FieldWalletModule::GenericQuoteSnapshot> FieldWalletModule::generi
     auto before=nlohmann::json::parse(raw_before,nullptr,false);
     if(!before.is_object())return std::nullopt;
     const auto lookup=programRegistryLookup(request);
-    if(std::string_view(lookup.status)!="fresh"||!lookup.entry||!current())return std::nullopt;
+    if(std::string_view(lookup.status)!="fresh"||!lookup.entry||!lookup.immutable||!current())return std::nullopt;
     auto idl=storedProgramIdl(lookup.entry->idl);
     if(programIdlPreview(lookup,idl,request.program_instruction_hex).value("decodeStatus",std::string{})!="decoded")return std::nullopt;
     const auto elf=readImmutableGenericUserElf(request.program_id,lookup.live_image,read,current);
@@ -4727,7 +4750,11 @@ std::string FieldWalletModule::approval_review_program_call(uint64_t request_id,
     if(!digest)return connectionRefusal("generic_quote_invalid");
     active_program_review_=snapshot->suggested;
     active_program_review_generation_=review_generation;
+    const auto& identity = snapshot->suggested.identity;
     return nlohmann::json{{"ok",true},{"requestId",request_id},{"approvalDigest",*digest},
+        {"effectScope","single_public_actor_v1"},{"signer",identity.signer},{"program",identity.program},
+        {"zone",identity.zone},{"image",identity.image},{"idlSha256",identity.idl_sha256},
+        {"instructionHex",identity.instruction_hex},
         {"feeEstimate",snapshot->suggested.estimated_fee},{"minimumReserve",snapshot->suggested.reserve_at_head},
         {"maxCharge",snapshot->suggested.approved_maximum},{"nextReserve",snapshot->next_reserve},
         {"estimatedGas",field::estimatedGas(std::to_string(snapshot->fresh.cycles),
@@ -5987,7 +6014,7 @@ std::string FieldWalletModule::approval_list_transaction_requests()
                 {"effectPreview", field::programEffectPreview(request.program_zone_id,
                     request.program_id, request.program_instruction_hex)},
                 {"publicationAvailable", false},
-                {"publicationBlocker", field::kGenericExecutionBlocker}});
+                {"publicationBlocker", publicAdapterBuilt ? "proposal_review_required" : "adapter_unavailable"}});
             continue;
         }
 

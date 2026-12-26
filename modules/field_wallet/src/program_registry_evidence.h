@@ -47,6 +47,7 @@ struct ProgramRegistryLookup {
     const char* reason = "";
     std::optional<RegistryEntry> entry; // only for fresh and stale
     std::string live_image;             // target header image, when read
+    bool immutable = false;             // meaningful only with live_image
 };
 
 namespace registry_detail {
@@ -138,6 +139,7 @@ ProgramRegistryLookup lookupProgramRegistry(
 
         ProgramRegistryLookup out;
         out.live_image = header->image_id;
+        out.immutable = header->immutable;
         if (!entry_state.data_hex || entry_state.data_hex->empty()) {
             out.status = "not_registered";
             return out;
@@ -167,6 +169,7 @@ inline nlohmann::json programRegistryJson(
         {"registryImage", std::string(pin.image)},
         {"liveImage", lookup.live_image.empty() ? nlohmann::json(nullptr)
                                                 : nlohmann::json(lookup.live_image)},
+        {"loaderImmutable", lookup.live_image.empty() ? nlohmann::json(nullptr) : nlohmann::json(lookup.immutable)},
         {"claimVerified", false}, {"claim", nullptr}};
     if (const auto& e = lookup.entry) {
         nlohmann::json features = nlohmann::json::array();

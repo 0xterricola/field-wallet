@@ -644,11 +644,17 @@ LOGOS_TEST(wallet_status_mirrors_the_execution_gates_without_opening_them)
         "std::string FieldWalletModule::wallet_status(");
     LOGOS_ASSERT_FALSE(status.empty());
     const std::size_t caller = status.find("field::isTrustedApprovalCaller(caller)");
-    const std::size_t mirror = status.find("field::productionExecutionAvailability(testnetSubmissionEnvironment(");
+    const std::size_t snapshot = status.find("const auto submissionEnvironment = testnetSubmissionEnvironment(");
+    const std::size_t mirror = status.find("field::productionExecutionAvailability(submissionEnvironment)");
+    const std::size_t adapter = status.find("publicAdapterBlocker(submissionEnvironment,");
     LOGOS_ASSERT_TRUE(caller != std::string::npos);
+    LOGOS_ASSERT_TRUE(snapshot != std::string::npos);
     LOGOS_ASSERT_TRUE(mirror != std::string::npos);
-    // Published only to the trusted UI caller.
-    LOGOS_ASSERT_TRUE(caller < mirror);
+    LOGOS_ASSERT_TRUE(adapter != std::string::npos);
+    // One read-only environment mirrored only to the trusted UI caller.
+    LOGOS_ASSERT_TRUE(caller < snapshot && snapshot < mirror && mirror < adapter);
+    LOGOS_ASSERT_EQ(countOf(status, "testnetSubmissionEnvironment("), std::size_t(1));
+    LOGOS_ASSERT_TRUE(status.find("{\"available\", false}", adapter) != std::string::npos);
     // Read-only: status never reaches an execution or transfer path.
     LOGOS_ASSERT_EQ(countOf(status, "approval_execute_transaction_impl("), std::size_t(0));
     LOGOS_ASSERT_EQ(countOf(status, "runEligibleTransfer("), std::size_t(0));

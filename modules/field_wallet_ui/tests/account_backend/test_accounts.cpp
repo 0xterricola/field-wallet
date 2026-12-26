@@ -547,12 +547,13 @@ private slots:
         // it, and a malformed preview is dropped, never guessed.
         const QString other(64, '7');
         const QString idlSha(64, 'e');
-        const QJsonObject freshRegistry{{"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
+        const QJsonObject freshRegistry{{"loaderImmutable", true}, {"liveImage", QString(64, 'a')}, {"status", "fresh"}, {"reason", ""}, {"claimVerified", false},
             {"claim", QJsonObject{{"name", "example"}, {"idl", QJsonObject{{"cidHex", "01"},
                 {"sha256", idlSha}, {"size", 808}}}}}};
         const auto withPreview = [&](QJsonObject p, QJsonObject r) {
             QJsonObject reply{{"ok", true}, {"requestId", 9},
                 {"programId", other}, {"zoneId", QString(64, 'c')},
+                {"accountId", QString(64, 'b')}, {"publicationAvailable", true},
                 {"artifactStatus", "registry_only"}, {"executionAuthorized", false},
                 {"effectPreview", p}};
             if (!r.isEmpty()) reply.insert("registry", r);
@@ -601,6 +602,33 @@ private slots:
         QCOMPARE(preview.value("idlSha256").toString(), idlSha);
         QCOMPARE(preview.value("decoded").toObject().value("message").toString(), QString("publish"));
         QCOMPARE(preview.value("decoded").toObject().value("fields").toArray(), rows);
+        const QJsonObject quote{{"ok",true},{"unsigned",true},{"requestId",9},
+            {"approvalDigest",QString(64,'d')},{"feeEstimate","1"},{"minimumReserve","2"},
+            {"maxCharge","3"},{"nextReserve","3"},{"gasLimit","1"},
+            {"effectScope","single_public_actor_v1"},{"program",other},{"signer",QString(64,'b')},
+            {"zone",QString(64,'c')},{"image",QString(64,'a')},{"idlSha256",idlSha},{"instructionHex","0122"}};
+        auto review = [&](QJsonObject response) {
+            withPreview(verified, freshRegistry);
+            st.programQuoteReply = account_test::encode(response);
+            backend.reviewApprovalProgramFee("9",10);
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        };
+        QVERIFY(review(quote).contains("feeReview"));
+        for (const auto immutable : {QJsonValue(false), QJsonValue(QJsonValue::Null)}) {
+            auto blocked = freshRegistry;
+            blocked.insert("loaderImmutable", immutable);
+            const auto shownBlocked = withPreview(verified, blocked);
+            QCOMPARE(shownBlocked.value("publicationAvailable"), QJsonValue(false));
+            st.programQuoteReply = account_test::encode(quote);
+            backend.reviewApprovalProgramFee("9", 10);
+            QVERIFY(!QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8())
+                .object().contains("feeReview"));
+        }
+        for (const auto key : {"image","idlSha256","signer","program","zone","instructionHex","effectScope"}) {
+            auto changed = quote;
+            changed.insert(key, QString(64,'f'));
+            QVERIFY(!review(changed).contains("feeReview"));
+        }
         // Unbound or inconsistent decodes are reduced to raw bytes.
         const auto refused = [&](QJsonObject p, QJsonObject r) {
             const auto shownPreview = withPreview(p, r).value("effectPreview").toObject();

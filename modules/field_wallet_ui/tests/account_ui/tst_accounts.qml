@@ -60,8 +60,8 @@ Item {
 
         property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true}'
 
-        function reviewApprovalProgramFee(request, buffer) {}
-        function executeApprovalProgram(request, digest) {}
+        function reviewApprovalProgramFee(requestId, buffer) {}
+        function executeApprovalProgram(requestId, digest) {}
         function verifyApprovalProgramSource(requestId, programId, zoneId) {
             programVerificationCalls++
             programVerificationArguments = [requestId, programId, zoneId]
@@ -2976,7 +2976,7 @@ Item {
                 var fields=findChild(view,"programDecodedFieldsText")
                 tryCompare(fields,"visible",true)
                 compare(fields.textFormat,Text.PlainText)
-                compare(fields.text,"publish (tag 2)\ntext (string) [escaped]: a\\u{202e}b\nusername (option<string>): none")
+                compare(fields.text,"Declared inputs · publish (tag 2)\ntext (string) [escaped]: a\\u{202e}b\nusername (option<string>): none")
                 compare(raw.text,"Instruction  2 bytes · decoded below\n0a0b")
                 compare(findChild(view,"programDecodeStatusText").text,"Decoded with the registered IDL (SHA-256 verified)")
                 verify(findChild(view,"programDecodedNote").text.indexOf("does not authorize") >= 0)
@@ -2986,9 +2986,14 @@ Item {
                 compare(findChild(gas,"gas_execution").text,"Not available")
                 var quoted=JSON.parse(JSON.stringify(verified))
                 quoted.publicationAvailable=true
+                quoted.accountId = "11".repeat(32)
+                quoted.registry.loaderImmutable = true
+                quoted.registry.liveImage = "cc".repeat(32)
                 quoted.feeReview={requestId:"51",unsigned:true,bufferPercent:10,approvalDigest:"aa".repeat(32),
                     feeEstimate:"100",minimumReserve:"110",maxCharge:"121",nextReserve:"111",gasLimit:"999",
-                    estimatedGas:{execution:"72",storage:"94"}}
+                    estimatedGas:{execution:"72",storage:"94"},
+                    effectScope:"single_public_actor_v1",signer:quoted.accountId,program:program,zone:zone,
+                    image:quoted.registry.liveImage,idlSha256:"aa".repeat(32),instructionHex:"0a0b"}
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(quoted)
                 tryCompare(findChild(gas,"gas_execution"),"text","72")
                 delete quoted.feeReview.estimatedGas
@@ -2999,6 +3004,54 @@ Item {
                 quoted.feeReview.requestId="52"
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(quoted)
                 tryCompare(findChild(gas,"gas_execution"),"text","Not available")
+                var summary = findChild(view, "programEffectSummary")
+                verify(summary.text.indexOf("has not verified a rebuild") >= 0)
+                var risk = findChild(view, "programRiskWarning")
+                verify(risk.visible && risk.text.indexOf("unlimited spending rights") >= 0)
+                var reviewed = JSON.parse(JSON.stringify(verified))
+                reviewed.publicationAvailable = true
+                reviewed.accountId = "11".repeat(32)
+                reviewed.registry.loaderImmutable = true
+                reviewed.registry.liveImage = "cc".repeat(32)
+                reviewed.sourceRebuild = {status:"recorded_match", localRebuild:true}
+                reviewed.effectPreview.decoded.message = "safe_unlimited_approval"
+                reviewed.feeReview = {requestId:"51",unsigned:true,bufferPercent:10,approvalDigest:"dd".repeat(32),
+                    feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",
+                    effectScope:"single_public_actor_v1",signer:reviewed.accountId,program:program,zone:zone,
+                    image:reviewed.registry.liveImage,idlSha256:"aa".repeat(32),instructionHex:"0a0b"}
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(reviewed)
+                var confirm = findChild(view,"genericProgramConfirmButton")
+                tryCompare(confirm,"enabled",true)
+                verify(summary.text.indexOf("immutable program image") >= 0)
+                verify(summary.text.indexOf("has not verified a rebuild") >= 0)
+                verify(summary.text.indexOf("Only this signer's record in this program") >= 0)
+                verify(summary.text.indexOf("Network fees only") >= 0)
+                verify(risk.visible)
+                var readiness = findChild(view, "programApprovalReadiness")
+                var unavailable = JSON.parse(JSON.stringify(reviewed))
+                unavailable.publicationAvailable = false
+                unavailable.publicationBlocker = "account_or_grant_unavailable"
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(unavailable)
+                tryCompare(readiness, "text", "The selected account or app permission is no longer eligible.")
+                verify(!confirm.enabled)
+                unavailable.publicationBlocker = "quote_helper_unavailable"
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(unavailable)
+                tryCompare(readiness, "text", "The installed wallet cannot measure this program's fee.")
+                for (var k of ["signer","program","image","zone","idlSha256","instructionHex","effectScope"]) {
+                    var changed = JSON.parse(JSON.stringify(reviewed))
+                    changed.feeReview[k] = "ff".repeat(32)
+                    fakeBackend.approvalProgramVerificationJson = JSON.stringify(changed)
+                    tryCompare(confirm,"enabled",false)
+                    verify(summary.text.indexOf("immutable program image") < 0)
+                }
+                reviewed.registry.loaderImmutable = false
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(reviewed)
+                tryCompare(label, "text", "Mutable program · Blocked")
+                verify(!confirm.enabled)
+                reviewed.registry.status = "not_registered"
+                fakeBackend.approvalProgramVerificationJson = JSON.stringify(reviewed)
+                tryCompare(label, "text", "Mutable · Not registered · Blocked")
+                verify(!confirm.enabled)
                 // Bound to the fresh entry: another IDL hash, or a stale entry, shows nothing decoded.
                 var wrongBytes=JSON.parse(JSON.stringify(verified)); wrongBytes.effectPreview.instructionHex="0c0d"
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(wrongBytes)

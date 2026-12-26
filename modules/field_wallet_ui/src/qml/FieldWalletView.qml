@@ -289,7 +289,8 @@ Rectangle {
             var r=JSON.parse(backend.approvalProgramVerificationJson || "{}")
             if(r.ok !== true || r.publicationAvailable !== true || r.executionAuthorized !== false ||
                 r.requestId !== String(activeApproval.requestId) || r.programId !== activeApproval.publicProgramId ||
-                r.zoneId !== zoneBinding.zoneId || !programDecoded)
+                r.zoneId !== zoneBinding.zoneId || r.accountId !== activeApproval.accountId ||
+                activeApproval.accountKind !== "public" || !programDecoded || approvalRegistry.loaderImmutable !== true)
                 return null
             return r
         } catch(e) { return null }
@@ -299,6 +300,11 @@ Rectangle {
         var f=programExecutionContext ? programExecutionContext.feeReview : null
         if(!f || f.unsigned !== true || f.bufferPercent !== programFeeBuffer ||
                 String(f.requestId) !== String(activeApproval.requestId) || !/^[0-9a-f]{64}$/.test(f.approvalDigest || "")) return null
+        if (f.effectScope !== "single_public_actor_v1" || f.signer !== activeApproval.accountId ||
+                f.program !== activeApproval.publicProgramId || f.zone !== zoneBinding.zoneId ||
+                !/^[0-9a-f]{64}$/.test(f.image || "") || f.image !== approvalRegistry.liveImage ||
+                f.idlSha256 !== programInstructionPreview.idlSha256 ||
+                f.instructionHex !== programInstructionPreview.instructionHex) return null
         if(!isDecimalString(f.feeEstimate) || !isDecimalString(f.minimumReserve) ||
                 !isDecimalString(f.maxCharge) || !isDecimalString(f.nextReserve) ||
                 compareDecimal(f.feeEstimate,f.minimumReserve)>0 || compareDecimal(f.minimumReserve,f.maxCharge)>0) return null
@@ -366,6 +372,8 @@ Rectangle {
             var registry = result.registry
             if (!registry || registry.claimVerified !== false)
                 return "Registry unavailable · Not executable"
+            if (registry.loaderImmutable === false)
+                return registry.status === "not_registered" ? "Mutable · Not registered · Blocked" : "Mutable program · Blocked"
             switch (registry.status) {
             case "fresh": return programExecutionAvailable ? "Registry image matches" : "Registry image matches · Not executable"
             case "stale": return "Registry stale · Not executable"
@@ -374,6 +382,45 @@ Rectangle {
             }
         } catch (error) {
             return "Unable to verify · Not executable"
+        }
+    }
+
+    function programReadinessText() {
+        if (programExecutionAvailable)
+            return genericProgramFee
+                ? "Confirm signs this exact call; program-specific effects remain unverified."
+                : "Check the fee before confirming."
+        if (!approvalRegistry)
+            return "Check the registry and review the fee before confirming."
+        if (approvalRegistry.loaderImmutable === false)
+            return "Field requires immutable code and a current registry entry."
+        if (approvalRegistry.status !== "fresh")
+            return "A matching registry entry is required to send."
+        if (!programDecoded)
+            return "The instruction must decode with the registered IDL."
+        try {
+            var result = JSON.parse(backend.approvalProgramVerificationJson || "{}")
+            if (result.requestId !== String(activeApproval.requestId) ||
+                    result.programId !== activeApproval.publicProgramId ||
+                    result.zoneId !== zoneBinding.zoneId)
+                return "Check the registry again for this request."
+            switch (result.publicationBlocker) {
+            case "adapter_unavailable":
+            case "quote_helper_unavailable":
+                return "The installed wallet cannot measure this program's fee."
+            case "session_not_ready":
+                return "The wallet session is not ready. Reopen or finish syncing."
+            case "account_or_grant_unavailable":
+                return "The selected account or app permission is no longer eligible."
+            case "program_mutable":
+                return "Field requires immutable code and a current registry entry."
+            case "submission_disabled":
+                return "Sending is unavailable in this session. You can reject the request."
+            default:
+                return "The wallet cannot review this fee in the current session."
+            }
+        } catch (e) {
+            return "Check the registry again for this request."
         }
     }
 
@@ -477,7 +524,7 @@ Rectangle {
     }
     function programDecodedText(decoded) {
         if (!decoded) return ""
-        var lines = [decoded.message + " (tag " + decoded.tag + ")"]
+        var lines = ["Declared inputs · " + decoded.message + " (tag " + decoded.tag + ")"]
         for (var i = 0; i < decoded.fields.length; ++i) {
             var f = decoded.fields[i]
             lines.push(f.path + " (" + f.type + ")" + (f.escaped ? " [escaped]" : "") + ": " + f.value)
@@ -13103,7 +13150,42 @@ Rectangle {
                         // Fixed scrollbar gutter: a width that depended on
                         // overflow would re-wrap the text in a loop.
                         width: Math.max(0, approvalViewport.width - 12)
-                        spacing: 12
+                        spacing: root.publicProgramApproval ? 7 : 12
+
+                    Text {
+                        objectName: "programEffectSummary"
+                        Layout.fillWidth: true
+                        visible: root.publicProgramApproval
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: root.primary
+                        font.pixelSize: 12
+                        text: visible && root.activeApproval
+                            ? (root.genericProgramFee
+                                ? "Estimated fee  " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
+                                : "Network fee  ·  Not checked")
+                            + "\nSigner  ·  " + root.transactionAccountLabel(root.activeApproval.accountId, "public")
+                            + "\nProgram  ·  " + (root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
+                            + "\nSource  ·  Field has not verified a rebuild"
+                            + (root.approvalRegistry && root.approvalRegistry.loaderImmutable === false
+                                ? "\nBlocked · The code can change before execution."
+                                : root.genericProgramFee
+                                ? "\nCode  ·  Simulation checked the immutable program image"
+                                  + "\nScope  ·  Only this signer's record in this program"
+                                  + "\nNative spending  ·  Network fees only"
+                                : "\nProgram effects have not been simulated.") : ""
+                    }
+
+                    Text {
+                        objectName: "programRiskWarning"
+                        Layout.fillWidth: true
+                        visible: root.publicProgramApproval
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: fieldTheme.warning
+                        font.pixelSize: 12
+                        text: "Within this program, the call may change asset balances or grant unlimited spending rights. Field has not verified the program-specific amounts, recipients or permissions. Reject if you cannot verify these effects."
+                    }
 
                     Text {
                         objectName: "approvalAppPublisherStatus"
@@ -13120,7 +13202,7 @@ Rectangle {
                     Rectangle {
                         Layout.fillWidth: true
 
-                        Layout.preferredHeight: root.publicProgramApproval ? 68 : 90
+                        Layout.preferredHeight: root.publicProgramApproval ? (providerApprovalDialogBox.programAdvancedOpen ? 68 : 32) : 90
                         radius: 15
                         color: fieldTheme.inset
                         border.width: 1
@@ -13132,6 +13214,7 @@ Rectangle {
 
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                visible: !root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
                                 text: root.publicProgramApproval ? "Public program proposal" : "Native transfer"
                                 color: root.secondary
                                 font.pixelSize: 10
@@ -13140,6 +13223,7 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 objectName: "programInstructionSizeLabel"
+                                visible: !root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
                                 text: root.publicProgramApproval
                                     ? root.programInstructionSizeText
                                     : root.activeApproval
@@ -13226,7 +13310,7 @@ Rectangle {
                             visible: root.publicProgramApproval && !!root.programDecoded
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
-                            text: "The registered IDL describes these bytes. It does not authorize or enable publishing."
+                            text: "These inputs use labels from the registered IDL. Decoding does not authorize the call or prove its effects."
                             color: root.secondary
                             font.pixelSize: 9
                         }
@@ -13304,7 +13388,7 @@ Rectangle {
                                     objectName: "approvalRegistryEvidence"
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    visible: !!root.approvalRegistry
+                                    visible: !!root.approvalRegistry && providerApprovalDialogBox.programAdvancedOpen
                                     Text {
                                         objectName: "approvalRegistryStatus"
                                         Layout.fillWidth: true
@@ -13314,6 +13398,8 @@ Rectangle {
                                             ? fieldTheme.warning : root.secondary
                                         font.pixelSize: 11
                                         text: root.registryStatusText(root.approvalRegistry)
+                                            + (root.approvalRegistry && root.approvalRegistry.liveImage
+                                                ? "\nLive image · " + root.approvalRegistry.liveImage : "")
                                     }
                                     Text {
                                         objectName: "approvalRegistryProgramName"
@@ -13373,6 +13459,8 @@ Rectangle {
                                 }
 
                     Text {
+                        visible: !root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
+                        textFormat: Text.PlainText
 
                         text: root.activeApproval
                             ? "From     "
@@ -13385,6 +13473,8 @@ Rectangle {
                     }
 
                     Text {
+                        visible: !root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
 
                         wrapMode: Text.WrapAnywhere
@@ -13778,11 +13868,11 @@ Rectangle {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
 
+                        objectName: "programApprovalReadiness"
                         text: root.publicProgramApproval
-                            ? (root.programExecutionAvailable ? "Confirm signs the reviewed call. A registry match is not a security audit."
-                                : "Program execution is unavailable. Registry identity is not an execution proof.")
+                            ? root.programReadinessText()
                             : !root.submissionEnabled
-                            ? "Sending is disabled in this testnet preview. You can reject the request."
+                            ? "Sending is unavailable in this session. You can reject the request."
                             : !root.executionRouteSupported("provider", "public", "software")
                             ? "App transaction execution is unavailable in this session."
                             : !root.approvalExecutable

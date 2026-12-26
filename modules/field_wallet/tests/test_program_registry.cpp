@@ -524,6 +524,24 @@ LOGOS_TEST(registry_lookup_reports_fresh_stale_and_not_registered)
     ASSERT_STATUS(lookup(chain), "not_registered", "");
 }
 
+LOGOS_TEST(registry_image_and_registration_do_not_establish_immutability_or_source)
+{
+    auto baseline = chainWith(targetWith(kFixtureBaseline));
+    const auto live = lookup(baseline);
+    LOGOS_ASSERT_TRUE(live.immutable);
+    for (bool registered : {false, true}) {
+        auto chain = chainWith(account({{std::string(kPin.loader), header(live.live_image, false)},
+            {std::string(kPin.program), registered ? std::string(kFixtureBaseline) : ""}}));
+        const auto result = lookup(chain);
+        LOGOS_ASSERT_EQ(std::string(result.status), std::string(registered ? "fresh" : "not_registered"));
+        const auto evidence = field::programRegistryJson(kPin, result);
+        LOGOS_ASSERT_EQ(evidence.at("liveImage"), live.live_image);
+        LOGOS_ASSERT_FALSE(evidence.at("loaderImmutable").get<bool>());
+        LOGOS_ASSERT_FALSE(evidence.at("claimVerified").get<bool>());
+    }
+    LOGOS_ASSERT_TRUE(field::programRegistryJson(kPin, {}).at("loaderImmutable").is_null());
+}
+
 LOGOS_TEST(registry_lookup_distinguishes_malformed_records_from_missing_entries)
 {
     auto trailing = std::string(kFixtureBaseline) + "00";

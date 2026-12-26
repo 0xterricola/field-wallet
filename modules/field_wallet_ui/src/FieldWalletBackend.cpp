@@ -7232,8 +7232,8 @@ void FieldWalletBackend::clearProviderReview()
 
 // Program source check (read-only, any public program): Field Core reports
 // bytecode/registry/rebuild evidence and the raw instruction, decoded only by
-// an explicit review adapter bound to its zone and program. Execution stays
-// closed.
+// an explicit review adapter bound to its zone and program. The source
+// check never authorizes execution; the unsigned fee review is separate.
 void FieldWalletBackend::verifyApprovalProgramSource(
     QString requestText, QString programId, QString zoneId)
 {
@@ -7267,8 +7267,11 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 result.value(QStringLiteral("executionAuthorized")) == QJsonValue(false)) {
                 shown.insert(QStringLiteral("ok"), true);
                 shown.insert(QStringLiteral("artifactStatus"), result.value(QStringLiteral("artifactStatus")));
+                shown.insert(QStringLiteral("accountId"), result.value(QStringLiteral("accountId")));
                 shown.insert(QStringLiteral("publicationBlocker"), result.value(QStringLiteral("publicationBlocker")));
-                shown.insert(QStringLiteral("publicationAvailable"), result.value(QStringLiteral("publicationAvailable")) == QJsonValue(true));
+                // Eligibility on the wire alone is insufficient; the visible
+                // actor, immutable registry and decoded instruction must agree.
+                shown.insert(QStringLiteral("publicationAvailable"), false);
                 // Registry evidence is passed on beside artifactStatus, never merged
                 // into it: a known status and an explicit claimVerified == false.
                 const QJsonObject registry = result.value(QStringLiteral("registry")).toObject();
@@ -7287,6 +7290,14 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                         result.value(QStringLiteral("effectPreview")).toObject(),
                         shown.value(QStringLiteral("registry")).toObject()))
                     shown.insert(QStringLiteral("effectPreview"), *preview);
+                const auto verifiedRegistry = shown.value(QStringLiteral("registry")).toObject();
+                const auto verifiedPreview = shown.value(QStringLiteral("effectPreview")).toObject();
+                shown.insert(QStringLiteral("publicationAvailable"),
+                    result.value(QStringLiteral("publicationAvailable")) == QJsonValue(true) &&
+                    isHex64(shown.value(QStringLiteral("accountId")).toString()) &&
+                    verifiedRegistry.value(QStringLiteral("loaderImmutable")) == QJsonValue(true) &&
+                    isHex64(verifiedRegistry.value(QStringLiteral("liveImage")).toString()) &&
+                    verifiedPreview.value(QStringLiteral("decodeStatus")) == QJsonValue("decoded"));
             } else {
                 shown.insert(QStringLiteral("ok"), false);
                 shown.insert(QStringLiteral("artifactStatus"), QStringLiteral("verification_unavailable"));
@@ -7364,6 +7375,21 @@ void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int buffer
                 QString::number(r.value("requestId").toVariant().toULongLong())!=requestText||
                 !isHex64(r.value("approvalDigest").toString())||r.value("unsigned")!=QJsonValue(true)){
                 setApprovalError(QStringLiteral("Fee unavailable. Check again."));return;
+            }
+            // A new valid registry entry can still differ from the one on screen.
+            const auto registry = shown.value("registry").toObject();
+            const auto preview = shown.value("effectPreview").toObject();
+            if (registry.value("loaderImmutable") != QJsonValue(true) ||
+                r.value("effectScope") != QJsonValue("single_public_actor_v1") ||
+                !isHex64(r.value("image").toString()) || r.value("image") != registry.value("liveImage") ||
+                !isHex64(r.value("idlSha256").toString()) || r.value("idlSha256") != preview.value("idlSha256") ||
+                r.value("instructionHex") != preview.value("instructionHex") ||
+                !isHex64(r.value("signer").toString()) || r.value("signer") != shown.value("accountId") ||
+                !isHex64(r.value("zone").toString()) || r.value("zone") != shown.value("zoneId") ||
+                r.value("program") != shown.value("programId")) {
+                clearApprovalProgramVerification();
+                setApprovalError(QStringLiteral("The program review no longer matches. Check Registry again."));
+                return;
             }
             for(auto name:{"feeEstimate","minimumReserve","maxCharge","nextReserve","gasLimit"})
                 if(!isCanonicalDecimal(r.value(QString::fromLatin1(name)),39)){

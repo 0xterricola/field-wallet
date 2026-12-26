@@ -249,7 +249,8 @@ the exact raw bytes, live registry freshness and the author's source/build claim
 No app-specific decoder or embedded reference artifact is shipped.
 
 Field decodes a call only with the program's registered IDL, using the LEZ
-Program Registry as the source of truth:
+Program Registry to bind the descriptor bytes to the live program image.
+This checks the descriptor's integrity, not the semantics of its labels:
 
 1. The app attaches the IDL bytes to its pending request with
    `provider_attach_program_idl(request_id, idl_hex)`. Field resolves the program's
@@ -267,9 +268,29 @@ Program Registry as the source of truth:
    an unknown message tag, truncated or trailing bytes, or more than 128
    decoded values. Nothing undecodable is presented as verified.
 
-A verified IDL describes the data. It is never an authorization to execute.
-Execution of program calls and token writes stays unavailable on official
-Core 0.8.1 (actor authorization is not preserved).
+A hash-verified IDL describes the declared inputs, not the resulting asset
+movements, allowances or recipients. Registry freshness does not prove a
+source rebuild, and a publisher display label does not prove identity.
+Field reports these separately and does not claim a local source rebuild.
+
+The Field-owned adapter supports reviewed public program calls with one
+owned public Schnorr actor, a distinct immutable registered program and
+a matching decoded instruction. An unsigned simulation of the exact bytes
+and immutable image must succeed in the current session before fee review.
+The simulation and submitted authority are restricted to the signer's
+record in that program. Native asset movement is not authorized; the signer
+pays the network fee. A program's opaque state may still represent balances
+or unlimited permissions. Field cannot infer or verify these program-specific
+effects solely from arbitrary IDL field labels. The approval screen explains
+this uncertainty; the user must verify the behavior, or reject the call.
+
+Mutable or unregistered code, missing or stale registry identity or IDL,
+unsupported actor shape, unavailable unsigned simulation, and invalid
+account or permission context cannot execute through this path. The current
+generic path does not authorize private or multiple-actor execution. Typed
+fungible-token writes require their own verified review/execution path; they
+are not disguised as generic calls. The standalone Core 0.8.1 authorization
+defect remains upstream; the adapter does not alter that interface.
 
 Original design list of capabilities:
 
