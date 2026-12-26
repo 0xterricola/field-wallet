@@ -1362,13 +1362,8 @@ Item {
                         && actions.mapToItem(view, 0, actions.height).y <= assets.mapToItem(view, 0, 0).y
                 })
                 verify(activity.mapToItem(view, 0, activity.height).y <= badge.y - 8)
-                // Unknown outcomes stay prominent above the list.
-                var banner = findChild(view, "activityUnknownOutcomeBanner")
-                verify(banner.visible)
-                compare(findChild(view, "activityUnknownOutcomeText").text,
-                        "1 request has an unknown outcome for this account. It may have been sent: do not send it again.")
-                tryVerify(function() { return banner.mapToItem(view, 0, 0).y < list.mapToItem(view, 0, 0).y })
-
+                // The row already warns about the unknown outcome; no duplicate banner.
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
                 tryVerify(function() { return list.itemAtIndex(0) !== null })
                 var status = findChild(list.itemAtIndex(0), "activityStatus")
                 compare(status.text, "Unknown outcome · do not resend")
@@ -1764,7 +1759,8 @@ Item {
                 tryVerify(function() { return !findChild(view, "activityUnknownOutcomeBanner").visible })
                 mouseClick(allAccounts)
                 tryCompare(list, "count", 3)
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                compare(activityStatusTexts()[0], "Unknown outcome · do not resend")
                 verify(allAccounts.selected && allAccounts.Accessible.checked && !thisAccount.selected)
                 mouseClick(thisAccount)
                 tryCompare(list, "count", 2)
@@ -1777,15 +1773,15 @@ Item {
                 other.initialFeeCheckUnverified = true
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 1)
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
-                verify(findChild(view, "activityUnknownOutcomeText").text.indexOf("Fee check unverified") === 0)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
                 compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
                 delete other.feePayerId
                 other.destinationAccountId = fakeBackend.accountId
                 other.kind = "private_to_public_native_transfer"
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 1)
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
                 other.kind = "private_to_foreign_private_native_transfer"
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 0)
@@ -1804,19 +1800,28 @@ Item {
                 var empty = findChild(view, "activityEmpty")
                 verify(empty.visible)
                 verify(empty.text.indexOf("No requests for this account") === 0)
+                mouseClick(allAccounts)
+                tryCompare(list, "count", 1)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
+                mouseClick(thisAccount)
+                tryCompare(list, "count", 0)
+                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
                 // Private selected source or owned private destination remains involved.
                 fakeBackend.accountKind = "private"
                 fakeBackend.accountId = "44".repeat(32)
                 other.kind = "private_to_public_native_transfer"
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 1)
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
                 fakeBackend.accountId = "55".repeat(32)
                 other.kind = "public_to_owned_private_native_transfer"
                 other.destinationAccountId = fakeBackend.accountId
                 fakeBackend.walletTransactionsJson = JSON.stringify([other])
                 tryCompare(list, "count", 1)
-                verify(findChild(view, "activityUnknownOutcomeBanner").visible)
+                verify(!findChild(view, "activityUnknownOutcomeBanner").visible)
+                compare(activityStatusTexts()[0], "Fee check unverified · do not retry")
             } finally {
                 view.activityAllAccounts = false
                 fakeBackend.walletTransactionsJson = "[]"

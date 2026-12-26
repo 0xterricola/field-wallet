@@ -3986,17 +3986,13 @@ Rectangle {
                 border.width: 1
                 border.color: root.line
 
-                readonly property var scopedUnknowns: root.visibleActivityEntries.filter(function(e) {
-                    return e.outcome === "indeterminate" && e.initialFeeCheckUnverified !== true
-                })
-                readonly property var scopedFeeChecks: root.visibleActivityEntries.filter(function(e) {
-                    return e.outcome === "indeterminate" && e.initialFeeCheckUnverified === true
-                })
-                readonly property bool ambiguousUnknownScope: !root.activityAllAccounts &&
+                // Scoped rows already explain their own unresolved outcomes.
+                // A banner is necessary only when an unresolved entry cannot
+                // be attributed to the selected account and is therefore hidden.
+                readonly property bool ambiguousUnknownScope: !root.activityAllAccounts && !!root.liveAccountId &&
                     root.activityEntries.some(function(e) {
                         return e.outcome === "indeterminate" && root.activityAccountScope(e) === "ambiguous"
                     })
-                readonly property int unknownOutcomeCount: scopedUnknowns.length + scopedFeeChecks.length
                 property bool scanDetailsOpen: false
                 readonly property bool showNetworkScan: root.remoteActivityDiscoveryAvailable && !root.privacyMode
                 onShowNetworkScanChanged: if (!showNetworkScan) scanDetailsOpen = false
@@ -4090,11 +4086,11 @@ Rectangle {
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.line }
 
-                    // Warnings stay at the top, never inside details.
+                    // Only warn here about unresolved rows hidden by the account filter.
                     Rectangle {
                         objectName: "activityUnknownOutcomeBanner"
                         Layout.fillWidth: true
-                        visible: activityPanel.unknownOutcomeCount > 0 || activityPanel.ambiguousUnknownScope
+                        visible: activityPanel.ambiguousUnknownScope
                         Layout.preferredHeight: unknownBannerText.implicitHeight + 16
                         radius: 10
                         color: fieldTheme.warningSoft
@@ -4111,21 +4107,7 @@ Rectangle {
                             textFormat: Text.PlainText
                             color: root.primary
                             font.pixelSize: 12
-                            text: {
-                                var notices = []
-                                var n = activityPanel.scopedUnknowns.length
-                                if (n > 0)
-                                    notices.push((n === 1 ? "1 request has an unknown outcome" : n + " requests have an unknown outcome")
-                                        + (root.activityAllAccounts ? " in this wallet." : " for this account.")
-                                        + " It may have been sent: do not send it again.")
-                                n = activityPanel.scopedFeeChecks.length
-                                if (n > 0)
-                                    notices.push((n === 1 ? "Fee check unverified." : n + " fee checks unverified.")
-                                        + " The fee check could not be verified. Do not retry; review Activity.")
-                                if (activityPanel.ambiguousUnknownScope)
-                                    notices.push("This wallet has an unresolved request whose account scope is unavailable. Review All accounts; do not retry it.")
-                                return notices.join("\n")
-                            }
+                            text: "This wallet has an unresolved request whose account scope is unavailable. Review All accounts; do not retry it."
                         }
                     }
                     Text {
