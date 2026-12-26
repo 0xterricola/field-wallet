@@ -161,6 +161,11 @@ Report feedback at [GitHub Issues](https://github.com/0xterricola/field-wallet/i
 
 Don't post wallet files, screenshots that show secrets, or canned endorsements.
 
+## Receiving a private payment
+
+See [Private Receive](PRIVATE_RECEIVE.md) for the candidate flow and limitations.
+A private payment is not spendable until claimed and synchronized.
+
 ## Not available on official Core 0.8.1
 
 Each of these is closed in Field, which says why. Details:
@@ -171,7 +176,6 @@ Each of these is closed in Field, which says why. Details:
 | Publishing a Testimonial | Core 0.8.1 drops the signer's authorization on generic public transactions. Needs an official backport of `c4a403de`. |
 | Token initialization and transfers | Needs a live read-only check of the token program's loader, plus the same authorization fix. Token balances and tracking are read-only. |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
-| Receiving a payment to your private account from another wallet | Core has no call to list or receive pending messages (LEZ module PR #101). Sending to another wallet's private account works; your receive keys stay closed. |
 | Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
 
 ## Builder quest · Make something of your own

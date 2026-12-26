@@ -126,6 +126,11 @@ public slots:
     void refreshRecipientReadiness(QString recipient) override;
     void refreshReceiveInitialKey(QString accountId) override;
     void refreshReceivePrivateKeys(QString accountId) override;
+    void refreshPrivateInbox(QString accountId) override;
+    void reviewPrivateReceipt(QString accountId, QString position, QString payerId, QString bufferPercent) override;
+    void claimPrivateReceipt(QString accountId, QString position, QString approvalDigest) override;
+    void checkPrivateReceipt(QString accountId, QString position) override;
+    void clearPrivateReceiptReview() override;
     void clearTokenTransferPreflight() override;
     void preflightTokenTransfer(QString recipientAddress, QString amountRaw) override;
     void prepareTokenInitialization() override;
@@ -246,6 +251,11 @@ private:
     quint64 m_recipientReadinessGeneration = 0;
     quint64 m_receiveKeyGeneration = 0;
     quint64 m_receivePrivateKeysGeneration = 0;
+    quint64 m_privateInboxGeneration = 0;
+    quint64 m_privateReceiptGeneration = 0;
+    bool privateInboxContext(const QString& account) const;
+    void invalidatePrivateInbox();
+    void receiptOperation(QString account, QString position, QString digest, bool claim);
     QString m_readinessStorage;
     QString m_readinessZone;
     QJsonObject m_readinessAccounts;

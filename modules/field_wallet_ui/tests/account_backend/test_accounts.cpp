@@ -3436,9 +3436,8 @@ private slots:
         QVERIFY(account_test::state.initialKeyRequests.isEmpty());
     }
 
-    // Official Core 0.8.1 exposes no private receive-keys endpoint: the
-    // export is closed with a stated reason and makes no Core call (the stub
-    // no longer has the endpoint, so a call would not compile).
+    // If the runtime has not supplied the explicit recipient-side capability,
+    // the export remains closed and no request is sent.
     void privateReceiveKeysStayUnavailableOnOfficialCore() {
         useKeyAccounts();
         keyReply(sevensId, sevensKey);
@@ -3452,7 +3451,148 @@ private slots:
         QCOMPARE(keys.value("state").toString(), QString("unavailable"));
         QCOMPARE(keys.value("code").toString(), QString("route_disabled_in_release"));
         QVERIFY(!keys.contains("shareText"));
+        QVERIFY(account_test::state.privateKeyRequests.isEmpty());
         // Public Receive is unchanged (receiveKey* tests).
+    }
+
+
+    void privateInboxRejectsStaleAndCrossAccountResultsAndSingleDispatch() {
+        useKeyAccounts();
+        auto& st=account_test::state;
+        st.privateInboxStatus = {{"available",true},{"receiveKeysExport",true}};
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        backend.refreshExecutionAvailability();
+        QVERIFY(QJsonDocument::fromJson(backend.releaseRoutesJson().toUtf8()).object().value("foreignPrivateTransfer").toBool());
+        const QString pos="9007199254740993"; // lossless decimal, beyond Javascript integer precision
+        const auto list = [&](QString recipient) {
+            return account_test::encode({{"ok",true},{"accountId",privateId},
+                {"messages",QJsonArray{QJsonObject{{"receivingAccount",recipient},{"position",pos},
+                 {"status","pending"},{"amountBaseUnits","1000000"},{"message_hex","do not expose"}}}}});
+        };
+        auto publishInbox = [&]() {
+            QVERIFY(bool(st.deferredInbox));
+            auto cb=std::move(st.deferredInbox);
+            st.deferredInbox={};
+            cb();
+        };
+        st.inboxReply=list(sevensId);
+        backend.refreshPrivateInbox(privateId);
+        publishInbox();
+        QVERIFY(!QJsonDocument::fromJson(backend.privateInboxJson().toUtf8()).object().value("ok").toBool());
+        st.inboxReply=list(privateId);
+        backend.refreshPrivateInbox(privateId);
+        backend.selectAccount(sevensId);
+        publishInbox();
+        QVERIFY(backend.privateInboxJson().isEmpty());
+        backend.selectAccount(privateId);
+        backend.refreshPrivateInbox(privateId);
+        publishInbox();
+        QVERIFY(!backend.privateInboxJson().contains("message_hex"));
+        QVERIFY(backend.privateInboxJson().contains(pos));
+        st.receiptReviewReply=account_test::encode({{"ok",true},{"accountId",privateId},{"position",pos},
+            {"payerId",sevensId},{"bufferPercent","10"},{"feeAtHead","100"},{"reserveAtHead","100"},{"maxFee","110"},
+            {"amountBaseUnits","1000000"},{"approvalDigest","review-token"}});
+        backend.reviewPrivateReceipt(privateId,pos,privateId,"10");
+        QCOMPARE(st.receiptReviews,0);
+        backend.reviewPrivateReceipt(privateId,pos,sevensId,"10");
+        QVERIFY(bool(st.deferredReceiptReview));
+        auto deliver=std::move(st.deferredReceiptReview);
+        deliver();
+        QCOMPARE(st.receiptReviews,1);
+        QCOMPARE(st.receiptClaims,0);
+        backend.clearPrivateReceiptReview();
+        QCOMPARE(st.receiptCancels,1);
+        backend.claimPrivateReceipt(privateId,pos,"review-token");
+        QCOMPARE(st.receiptClaims,0);
+        backend.reviewPrivateReceipt(privateId,pos,sevensId,"10");
+        auto newReview=std::move(st.deferredReceiptReview);
+        newReview();
+        QCOMPARE(st.receiptReviews,2);
+        backend.claimPrivateReceipt(privateId,pos,"incorrect");
+        QCOMPARE(st.receiptClaims,0);
+        st.receiptClaimReply=account_test::encode({{"accountId",privateId},{"position",pos},{"state","indeterminate"}});
+        backend.claimPrivateReceipt(privateId,pos,"review-token");
+        backend.claimPrivateReceipt(privateId,pos,"review-token");
+        QCOMPARE(st.receiptClaims,1);
+        publishInbox();
+        QVERIFY(backend.privateReceiptOutcomeJson().contains("indeterminate"));
+        backend.checkPrivateReceipt(privateId,pos);
+        QCOMPARE(st.receiptChecks,1);
+        QCOMPARE(st.receiptClaims,1);
+        publishInbox();
+    }
+
+    void privateReceiveKeysRequireExplicitCapabilityAndCurrentAccount() {
+        useKeyAccounts();
+        auto& st = account_test::state;
+        st.privateInboxStatus = {{"available", true}, {"receiveKeysExport", false}};
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        backend.selectAccount(privateId);
+        backend.refreshReceivePrivateKeys(privateId);
+        QVERIFY(st.privateKeyRequests.isEmpty());
+
+        st.privateInboxStatus = {{"available", true}, {"receiveKeysExport", true}};
+        backend.refreshExecutionAvailability();
+        QVERIFY(QJsonDocument::fromJson(backend.releaseRoutesJson().toUtf8()).object()
+            .value("foreignPrivateTransfer").toBool());
+
+        const QString pair = QString("1f").repeated(32) + "\n" +
+                             QString("a5").repeated(1184) + "\n";
+        auto keys = [&]() {
+            return QJsonDocument::fromJson(backend.receivePrivateKeysJson().toUtf8()).object();
+        };
+        auto deliver = [&]() {
+            QVERIFY(!st.pendingPrivateKeys.empty());
+            auto cb=std::move(st.pendingPrivateKeys.front());
+            st.pendingPrivateKeys.erase(st.pendingPrivateKeys.begin());
+            cb();
+        };
+        st.privateKeyReplies[privateId] = account_test::encode(
+            {{"ok",true}, {"accountId",privateId}, {"zoneId",zoneA}, {"shareText",pair}});
+        backend.refreshReceivePrivateKeys(sevensId);
+        QVERIFY(st.privateKeyRequests.isEmpty());
+        backend.refreshReceivePrivateKeys(privateId);
+        QCOMPARE(keys().value("state").toString(), QString("loading"));
+        deliver();
+        QCOMPARE(keys().value("shareText").toString(),pair);
+
+        // A late result cannot restore a revoked capability or change accounts.
+        backend.refreshReceivePrivateKeys(privateId);
+        st.privateInboxStatus = {{"available", false}, {"receiveKeysExport", true}};
+        backend.refreshExecutionAvailability();
+        deliver();
+        QVERIFY(!keys().contains("shareText"));
+        QVERIFY(!QJsonDocument::fromJson(backend.releaseRoutesJson().toUtf8()).object()
+            .value("foreignPrivateTransfer").toBool());
+
+        st.privateInboxStatus = {{"available", true}, {"receiveKeysExport", true}};
+        backend.refreshExecutionAvailability();
+        backend.refreshReceivePrivateKeys(privateId);
+        backend.selectAccount(sevensId);
+        deliver();
+        QVERIFY(!keys().contains("shareText"));
+        backend.selectAccount(privateId);
+        const QString original = st.privateKeyReplies.value(privateId);
+        // Malformed pair and unrelated identity must be refused.
+        st.privateKeyReplies[privateId] = account_test::encode(
+            {{"ok",true},{"accountId",privateId},{"zoneId",zoneA},{"shareText",QString("11")}});
+        backend.refreshReceivePrivateKeys(privateId);
+        deliver();
+        QCOMPARE(keys().value("code").toString(), QString("receive_keys_invalid"));
+        st.privateKeyReplies[privateId] = account_test::encode(
+            {{"ok",true},{"accountId",sevensId},{"zoneId",zoneA},{"shareText",pair}});
+        backend.refreshReceivePrivateKeys(privateId);
+        deliver();
+        QVERIFY(!keys().contains("shareText"));
+
+        // A refreshed result for this account may be used again.
+        st.privateKeyReplies[privateId]=original;
+        backend.refreshReceivePrivateKeys(privateId);
+        deliver();
+        QCOMPARE(keys().value("shareText").toString(),pair);
     }
 
     void readinessReportsReadyOnlyForVerifiedExistingAccounts() {

@@ -30,23 +30,16 @@ inline constexpr bool kReleaseDeshielding = true;
 // after sync, sender debited). Fee review, one explicit approval, sync and
 // duplicate/unknown-outcome blocking are unchanged.
 inline constexpr bool kReleasePrivateTransfer = true;
-// Owned private -> another user's private account by receive keys
-// (transfer_private). Closed: LEZ delivers a foreign private credit as a
-// pending message, and official lez_core 0.8.1 exposes no call to list or
-// receive pending messages (the LEZ FFI has wallet_ffi_list_pending_messages
-// and wallet_ffi_receive_pending_message; the Core module does not wrap
-// them). A Field recipient could not see or receive the payment. The
-// receive-keys export stays closed with it.
-inline constexpr bool kReleaseForeignPrivateTransfer = false;
+// The recipient-side capability (inbox and receive-key export) is enabled
+// only by an explicit, fresh wallet_status reply from Field Core. No version
+// string or sender capability implies the recipient can claim a payment.
 // Sending to another user's private account by its public receive keys
 // (transfer_shielded from public, transfer_private from owned private).
 // Enabled on the sender side: both keys required and checked, reviewed fee,
 // one explicit approval, unknown outcomes never resent. The credit is a
 // pending message the recipient's wallet must receive (LEZ CLI `wallet
 // pending receive`); Field shows it as pending recipient receipt and never as
-// confirmed credit. A Field recipient still cannot receive it (the export
-// above stays closed). Live disposable-sequencer proof is still required
-// before catalog release.
+// confirmed credit. Recipient-side capability is separate from sending.
 inline constexpr bool kReleaseForeignPrivateSend = true;
 // Deshielding to another user's public account already in the public state
 // (transfer_deshielded), with admission checked at preparation, review and
@@ -61,14 +54,14 @@ inline constexpr bool kReleaseTokenTransfer = false;
 
 inline constexpr const char* kRouteDisabledCode = "route_disabled_in_release";
 
-inline QString releaseRoutesJson()
+inline QString releaseRoutesJson(bool privateInboxAvailable = false)
 {
     const QJsonObject routes{
         {QStringLiteral("publicNativeSend"), kReleasePublicNativeSend},
         {QStringLiteral("shielding"), kReleaseShielding},
         {QStringLiteral("deshielding"), kReleaseDeshielding},
         {QStringLiteral("privateTransfer"), kReleasePrivateTransfer},
-        {QStringLiteral("foreignPrivateTransfer"), kReleaseForeignPrivateTransfer},
+        {QStringLiteral("foreignPrivateTransfer"), privateInboxAvailable},
         {QStringLiteral("foreignPrivateSend"), kReleaseForeignPrivateSend},
         {QStringLiteral("foreignDeshielding"), kReleaseForeignDeshielding},
         {QStringLiteral("tokenInitialization"), kReleaseTokenInitialization},

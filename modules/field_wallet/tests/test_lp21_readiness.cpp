@@ -7,6 +7,9 @@
 
 #include "generic_execution_gate.h"
 #include "private_inbox.h"
+#include "private_receipt_journal.h"
+#include <filesystem>
+#include <fstream>
 #include "token_effect_preview.h"
 
 #include <QCryptographicHash>
@@ -59,18 +62,65 @@ LOGOS_TEST(inbox_parses_the_exact_pr101_contract_strictly)
         LOGOS_ASSERT_FALSE(parsePendingMessages(bad, {kMine}).has_value());
 }
 
-LOGOS_TEST(inbox_is_unavailable_on_official_core_and_export_stays_closed)
+LOGOS_TEST(inbox_uses_field_owned_pinned_ffi_not_core_wrapper)
 {
-    LOGOS_ASSERT_FALSE(kPrivateInboxAvailable);
+    LOGOS_ASSERT_TRUE(kPrivateInboxAvailable);
     const auto status = privateInboxStatus();
-    LOGOS_ASSERT_FALSE(status["available"].get<bool>());
-    LOGOS_ASSERT_FALSE(status["receiveKeysExport"].get<bool>());
+    LOGOS_ASSERT_TRUE(status["available"].get<bool>());
+    LOGOS_ASSERT_TRUE(status["receiveKeysExport"].get<bool>());
     LOGOS_ASSERT_EQ(status["blocker"].get<std::string>(), std::string(kPrivateInboxBlocker));
     // Field never calls the #101 methods on stock Core.
     LOGOS_ASSERT_TRUE(kModuleSource.find("lez_core.list_pending_messages(") == std::string::npos);
     LOGOS_ASSERT_TRUE(kModuleSource.find("lez_core.receive_pending_message(") == std::string::npos);
-    LOGOS_ASSERT_TRUE(kModuleSource.find("out[\"privateInbox\"] = field::privateInboxStatus();") !=
+    LOGOS_ASSERT_TRUE(kModuleSource.find("out[\"privateInbox\"] = field::privateInboxStatus(privateReceiptRuntimeReady());") !=
                       std::string::npos);
+}
+
+LOGOS_TEST(private_receipt_accepts_exact_native_credit_only)
+{
+    const std::string native(64,'0');
+    std::uint8_t bytes[17]{1,0xe8,3};
+    LOGOS_ASSERT_EQ(*nativeCreditAmount(native,native,bytes,17),std::string("1000"));
+    LOGOS_ASSERT_FALSE(nativeCreditAmount(kOther,native,bytes,17).has_value());
+    LOGOS_ASSERT_FALSE(nativeCreditAmount(native,kOther,bytes,17).has_value());
+    LOGOS_ASSERT_FALSE(nativeCreditAmount(native,native,bytes,16).has_value());
+    LOGOS_ASSERT_FALSE(nativeCreditAmount(native,native,bytes,18).has_value());
+    bytes[0]=0;
+    LOGOS_ASSERT_FALSE(nativeCreditAmount(native,native,bytes,17).has_value());
+    bytes[0]=1;
+    for(unsigned i=1;i<17;++i)bytes[i]=255;
+    LOGOS_ASSERT_EQ(*nativeCreditAmount(native,native,bytes,17),
+        std::string("340282366920938463463374607431768211455"));
+}
+
+LOGOS_TEST(private_receipt_journal_preserves_attempt_and_refuses_corruption)
+{
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("field-receipt-"+std::to_string(::getpid()));
+    fs::create_directories(root);
+    const auto dir=fs::canonical(root);
+    const auto wallet=(dir/"storage.json").string();
+    const auto path=dir/kPrivateReceiptJournalFilename;
+    const std::string zone(64,'c'),payer(64,'d');
+    NativePendingCredit credit{9,kMine,kOther,"1000"};
+    auto journal=readPrivateReceiptJournal(wallet);
+    LOGOS_ASSERT_TRUE(journal&&journal->empty());
+    journal->push_back(receiptBarrier(zone,credit,payer,"5000"));
+    LOGOS_ASSERT_TRUE(validPrivateReceiptJournal(*journal));
+    LOGOS_ASSERT_TRUE(writePrivateReceiptJournal(wallet,*journal));
+    auto restarted=readPrivateReceiptJournal(wallet);
+    LOGOS_ASSERT_TRUE(restarted&&*restarted==*journal);
+    LOGOS_ASSERT_TRUE(receiptRecord(*restarted,zone,9)!=restarted->end());
+    LOGOS_ASSERT_TRUE(receiptRecord(*restarted,std::string(64,'e'),9)==restarted->end());
+    restarted->push_back(restarted->front());
+    LOGOS_ASSERT_FALSE(validPrivateReceiptJournal(*restarted));
+    LOGOS_ASSERT_FALSE(writePrivateReceiptJournal(wallet,*restarted));
+    std::ofstream(path,std::ios::trunc) << "{ broken";
+    LOGOS_ASSERT_FALSE(readPrivateReceiptJournal(wallet).has_value());
+    fs::remove(path);
+    fs::create_symlink(dir/"not-present",path);
+    LOGOS_ASSERT_FALSE(readPrivateReceiptJournal(wallet).has_value());
+    fs::remove_all(dir);
 }
 
 LOGOS_TEST(receipt_state_machine_never_confirms_without_inclusion_or_resends)

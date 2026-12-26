@@ -187,6 +187,20 @@ Item {
         property string remoteActivityError: ""
         property string remoteActivitySyncStatus: ""
         property bool executionStatusPending: false
+        property string privateInboxJson: ""
+        property bool privateInboxBusy: false
+        property string privateReceiptReviewJson: ""
+        property string privateReceiptOutcomeJson: ""
+        property bool privateReceiptBusy: false
+        property var inboxReads: []
+        property var receiptReviews: []
+        property var receiptClaims: []
+        property var receiptChecks: []
+        function refreshPrivateInbox(id) { inboxReads = inboxReads.concat([id]) }
+        function reviewPrivateReceipt(id,position,payer,buffer) { receiptReviews = receiptReviews.concat([[id,position,payer,buffer]]) }
+        function claimPrivateReceipt(id,position,digest) { receiptClaims = receiptClaims.concat([[id,position,digest]]) }
+        function checkPrivateReceipt(id,position) { receiptChecks = receiptChecks.concat([[id,position]]) }
+        function clearPrivateReceiptReview() { privateReceiptReviewJson = ""; privateReceiptOutcomeJson = "" }
         property bool foregroundActive: false
         function setForegroundActive(value) { foregroundActive = value }
         property string walletExecutionBlocker: "submission_disabled"
@@ -461,6 +475,15 @@ Item {
             fakeBackend.initialKeyRequests = []
             fakeBackend.privateKeysRequests = []
             fakeBackend.receivePrivateKeysJson = ""
+            fakeBackend.privateInboxJson = ""
+            fakeBackend.privateInboxBusy = false
+            fakeBackend.privateReceiptReviewJson = ""
+            fakeBackend.privateReceiptOutcomeJson = ""
+            fakeBackend.privateReceiptBusy = false
+            fakeBackend.inboxReads = []
+            fakeBackend.receiptReviews = []
+            fakeBackend.receiptClaims = []
+            fakeBackend.receiptChecks = []
             fakeBackend.accountReadinessJson = ""
             fakeBackend.recipientReadinessJson = ""
             fakeBackend.prepareCalls = []
@@ -1675,6 +1698,55 @@ Item {
             compare(inboxIcon.width, 14)
             fakeBackend.accountKind = "public"
             verify(!inbox.visible)
+        }
+
+
+        function test_privateInboxScopedReviewClaimAndCheck() {
+            var savedRoutes = fakeBackend.releaseRoutesJson
+            var routes = JSON.parse(savedRoutes)
+            routes.foreignPrivateTransfer = true
+            fakeBackend.releaseRoutesJson = JSON.stringify(routes)
+            fakeBackend.walletExecutionAvailable = true
+            fakeBackend.accountId = zerosId
+            fakeBackend.accountKind = "private"
+            fakeBackend.accountsJson = JSON.stringify([{accountId: zerosId,accountKind:"private",name:"Private account 1"},
+                {accountId: sevensId,accountKind:"public",name:"Public account 1"}])
+            var inbox = findChild(view,"privateInboxButton")
+            tryVerify(function() { return inbox.visible && inbox.enabled })
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:sevensId,messages:[
+                {receivingAccount:sevensId,position:"12",status:"pending",amountBaseUnits:"1000000"}]})
+            verify(!view.privateInboxPending)
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"9007199254740993",status:"pending",amountBaseUnits:"1000000"}]})
+            tryVerify(function() { return view.privateInboxPending })
+            mouseClick(inbox)
+            var popup = findChild(view,"privateInboxDialog")
+            tryCompare(popup,"opened",true)
+            popup.chooseEntry("9007199254740993")
+            popup.payerId = sevensId
+            var checkFee = findChild(view,"privateReceiptCheckFeeButton")
+            tryVerify(function() { return checkFee.visible && checkFee.enabled })
+            mouseClick(checkFee)
+            compare(fakeBackend.receiptReviews.length,1)
+            compare(fakeBackend.receiptClaims.length,0)
+            fakeBackend.privateReceiptReviewJson = JSON.stringify({ok:true,accountId:zerosId,position:"9007199254740993",
+                payerId:sevensId,bufferPercent:"10",feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"1000000",approvalDigest:"test"})
+            var confirm = findChild(view,"privateReceiptClaimButton")
+            tryVerify(function() { return confirm.visible && confirm.enabled })
+            wait(100)
+            mouseClick(confirm)
+            compare(fakeBackend.receiptClaims,[[zerosId,"9007199254740993","test"]])
+            fakeBackend.privateReceiptReviewJson = ""
+            fakeBackend.privateReceiptOutcomeJson = JSON.stringify({accountId:zerosId,position:"9007199254740993",state:"indeterminate"})
+            var status = findChild(view,"privateReceiptCheckStatus")
+            tryVerify(function() { return status.visible && status.enabled && !confirm.visible })
+            mouseClick(status)
+            compare(fakeBackend.receiptChecks.length,1)
+            view.privacyMode = true
+            tryCompare(popup,"opened",false)
+            verify(!view.privateInboxPending)
+            view.privacyMode = false
+            fakeBackend.releaseRoutesJson = savedRoutes
         }
 
         function test_fieldThemeTokensDriveControls() {
@@ -4940,6 +5012,7 @@ Item {
             var copy = findChild(view, "receivePrivateKeysCopyButton")
             verify(copy.visible)
             verify(!copy.enabled)
+            verify(!findChild(view, "receiveCopyButton").visible)
             // Malformed or another account's keys are never shown.
             fakeBackend.receivePrivateKeysJson = JSON.stringify(
                 {accountId: zerosId, state: "ready", shareText: "1f".repeat(32) + "\n" + "a5".repeat(10) + "\n"})
@@ -4954,6 +5027,10 @@ Item {
             tryVerify(function() { return copy.enabled })
             mouseClick(copy)
             compare(readClipboard().trim(), keys.trim())
+            view.privacyMode = true
+            compare(dialog.privateKeysText, "")
+            verify(!copy.enabled)
+            view.privacyMode = false
             dialog.close()
             fakeBackend.releaseRoutesJson = saved
         }

@@ -21,6 +21,13 @@ public:
         const generic_approval::FreshQuote& fresh,const std::function<bool()>& barrier) {
         return session_.submitGeneric(review,digest,fresh,false,true,barrier);
     }
+    Result<std::vector<NativePendingCredit>> pendingNativeCredits() {
+        return session_.pendingNativeCredits();
+    }
+    TransferReply receiveNativeCredit(const NativePendingCredit& expected,
+        const std::string& payer,const std::string& params,bool dry_run) {
+        return session_.receiveNativeCredit(expected,payer,params,dry_run);
+    }
     bool hasWalletLock() { return session_.isOpen(); }
     std::string version(logos::CallError* err=nullptr,int=0) {
         clear(err); return "LEZ 0.4.1 (official Core 0.8.1 ABI)";
@@ -94,6 +101,13 @@ public:
         clear(err);FfiBytes32 bytes{};if(!marshalling::hexToBytes32(id,&bytes)){fail(err,FfiOperationError_InvalidAccountId);return {};}
         auto r=session_.initialPublicKey(bytes);if(!r.ok()||r.value.key_type!=FfiKeyType_Schnorr){fail(err,r.ok()?FfiOperationError_NotSupported:r.error);return {};}
         return marshalling::bytes32ToHex(r.value.key_commitment);
+    }
+    std::string get_private_account_receive_keys(const std::string& id,logos::CallError* err=nullptr,int=0){
+        clear(err);FfiBytes32 bytes{};
+        if(!marshalling::hexToBytes32(id,&bytes)){fail(err,FfiOperationError_InvalidAccountId);return {};}
+        auto r=session_.privateReceiveKeys(bytes);
+        if(!r.ok()){fail(err,r.error);return {};}
+        return field::privateRecipientKeysToCoreJson(r.value);
     }
     std::int64_t get_current_block_height(logos::CallError* err=nullptr,int=0){return height(false,err);}
     std::int64_t get_last_synced_block(logos::CallError* err=nullptr,int=0){return height(true,err);}

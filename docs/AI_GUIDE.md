@@ -13,7 +13,7 @@ Facts about this Field release (LP-0021 landing build):
 - Field Wallet will install from the Terricola Basecamp catalog after publication. Do not treat the draft catalog as a published release. The official Logos catalog must stay enabled, because Field depends on lez_core from it.
 - The Testimonial app is a separate app (0.2.0) for the Testimonial V2 program registered on the LEZ testnet. Until the catalog release it is installed from two files, testimonial.lgx then testimonial_ui.lgx.
 - Publishing a Testimonial is NOT available on official Core 0.8.1. I can connect the app, propose a post and review it in Field, but not publish it.
-- Apps can propose every supported native route; separate private-account consent is required. App transfer proposals are adopted into Field's normal Send; apps never sign or submit. External private sends require complete receive keys; receiving those payments in Field remains unavailable. Token writes and first credit to an unadmitted public account also remain unavailable.
+- Apps can propose every supported native route; separate private-account consent is required. App transfer proposals are adopted into Field's normal Send; apps never sign or submit. External private sends require complete receive keys; receiving those payments uses the wallet-only [private Inbox](PRIVATE_RECEIVE.md) with an explicitly approved public receipt fee; live acceptance remains pending. Token writes and first credit to an unadmitted public account also remain unavailable.
 
 Trusted starting points:
 - Logos Basecamp install docs: https://docs.logos.co/basecamp/install-logos-basecamp

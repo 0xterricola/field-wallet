@@ -1548,21 +1548,21 @@ Rectangle {
     readonly property bool statusCheckPending: !!backend && backend.executionStatusPending === true
     readonly property bool foregroundActive: sendDialog.visible || tokenDialog.visible ||
         receiveDialog.visible || accountManager.visible || zoneBindDialog.visible ||
-        emptyRequestsDialog.visible || emptyDraftsDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
+        emptyRequestsDialog.visible || emptyDraftsDialog.visible || privateInboxDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
     onForegroundActiveChanged: {
         if (backend && backend.setForegroundActive)
             backend.setForegroundActive(foregroundActive)
     }
 
     function refreshWallet() {
-        if (backgroundSyncBusy)
+        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
             return
         if (backend)
             backend.refreshWallet()
     }
 
     function refreshApprovals() {
-        if (backgroundSyncBusy)
+        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
             return
         if (backend && root.walletState === "open" && !root.privacyMode)
             backend.refreshConnections()
@@ -1572,7 +1572,7 @@ Rectangle {
     }
 
     function refreshExecutionAvailability() {
-        if (backgroundSyncBusy)
+        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
             return
         if (backend && walletState === "open"
                 && !backend.sendExecuteBusy
@@ -2126,7 +2126,7 @@ Rectangle {
     }
 
     function refreshActivity() {
-        if (backgroundSyncBusy)
+        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
             return
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -2165,6 +2165,30 @@ Rectangle {
     readonly property bool tokenInitializationReleased: releaseRoutes.tokenInitialization === true
     readonly property bool tokenTransferReleased: releaseRoutes.tokenTransfer === true
     readonly property bool foreignPrivateTransferReleased: releaseRoutes.foreignPrivateTransfer === true
+    readonly property var privateInboxSnapshot: {
+        try {
+            var value = backend && backend.privateInboxJson ? JSON.parse(backend.privateInboxJson) : null
+            return foreignPrivateTransferReleased && liveAccountKind === "private" && !privacyMode
+                && value && value.accountId === liveAccountId.toLowerCase() ? value : null
+        } catch (error) { return null }
+    }
+    readonly property var privateInboxMessages: privateInboxSnapshot && privateInboxSnapshot.ok === true
+        && Array.isArray(privateInboxSnapshot.messages) ? privateInboxSnapshot.messages.filter(function(entry) {
+            return entry.receivingAccount === root.liveAccountId.toLowerCase() && typeof entry.position === "string"
+        }) : []
+    readonly property bool privateInboxAvailable: pendingListsAvailable && foreignPrivateTransferReleased
+        && liveAccountKind === "private" && !backgroundSyncBusy
+    readonly property bool privateInboxPending: !privacyMode && foreignPrivateTransferReleased && liveAccountKind === "private"
+        && privateInboxMessages.some(function(entry) {
+        return entry.status === "pending" || entry.status === "submitted" || entry.status === "indeterminate"
+    })
+    function refreshPrivateInbox() {
+        if (privateInboxAvailable && backend && backend.refreshPrivateInbox && !backend.privateReceiptBusy
+                && !backend.privateInboxBusy && (!foregroundActive || privateInboxDialog.visible))
+            backend.refreshPrivateInbox(liveAccountId)
+    }
+    onForeignPrivateTransferReleasedChanged: Qt.callLater(refreshPrivateInbox)
+
     readonly property string releaseRouteOffText:
         "This feature is not available yet."
     readonly property bool externalFirstCreditAvailable:
@@ -2602,14 +2626,15 @@ Rectangle {
     Connections {
         target: root.backend
         ignoreUnknownSignals: true
-        function onAccountIdChanged() { Qt.callLater(root.refreshActivity) }
-        function onWalletStateChanged() { Qt.callLater(root.refreshActivity) }
+        function onAccountIdChanged() { Qt.callLater(root.refreshActivity); Qt.callLater(root.refreshPrivateInbox) }
+        function onWalletStateChanged() { Qt.callLater(root.refreshActivity); Qt.callLater(root.refreshPrivateInbox) }
         function onBackgroundSyncInFlightChanged() {
             if (!root.backgroundSyncBusy)
                 Qt.callLater(function() {
                     root.refreshExecutionAvailability()
                     root.refreshApprovals()
                     root.refreshActivity()
+                    root.refreshPrivateInbox()
                     if (receiveDialog.visible) {
                         receiveDialog.requestInitialKey()
                         receiveDialog.requestPrivateKeys()
@@ -2800,6 +2825,13 @@ Rectangle {
             font.pixelSize: 12
             wrapMode: Text.WordWrap
         }
+    }
+
+    Timer {
+        interval: 30000
+        repeat: true
+        running: root.privateInboxAvailable && !root.foregroundActive
+        onTriggered: root.refreshPrivateInbox()
     }
 
     component FieldActionButton: Button {
@@ -3701,32 +3733,49 @@ Rectangle {
                             }
                         }
                         FieldActionButton {
+                            id: inboxAction
                             objectName: "privateInboxButton"
                             text: "Inbox"
                             visible: root.liveAccountKind === "private"
-                            enabled: false
-                            Accessible.name: "Private Inbox: not available on this Core"
+                            enabled: root.privateInboxAvailable && !root.backend.privateReceiptBusy
+                            Accessible.name: !root.foreignPrivateTransferReleased ? "Private Inbox: unavailable"
+                                : root.privateInboxPending ? "Inbox: pending payment" : "Inbox"
                             contentItem: Item {
-                                implicitWidth: inboxLabel.implicitWidth
+                                implicitWidth: inboxLabel.implicitWidth + (root.privateInboxPending ? 12 : 0)
                                 implicitHeight: inboxLabel.implicitHeight
                                 Row {
                                     id: inboxLabel
                                     anchors.centerIn: parent
                                     spacing: 6
-                                    opacity: 0.5
+                                    opacity: inboxAction.enabled ? 1.0 : 0.5
                                     ActionLineIcon {
                                         objectName: "fieldActionIcon"
                                         kind: "inbox"
-                                        ink: root.secondary
+                                        ink: inboxAction.enabled ? root.cyan : root.secondary
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
                                         text: "Inbox"
-                                        color: root.secondary
+                                        color: inboxAction.enabled ? root.cyan : root.secondary
                                         font.pixelSize: 13
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }
+                                Rectangle {
+                                    objectName: "privateInboxPendingDot"
+                                    visible: root.privateInboxPending
+                                    width: 8; height: 8; radius: 4
+                                    color: fieldTheme.notification
+                                    border.width: 1
+                                    border.color: fieldTheme.textOnAccent
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                }
+                            }
+                            onClicked: {
+                                privateInboxDialog.expectedAccount = root.liveAccountId.toLowerCase()
+                                privateInboxDialog.expectedStorage = root.storagePath
+                                privateInboxDialog.open()
                             }
                         }
                         Item { Layout.fillWidth: true }
@@ -11021,6 +11070,429 @@ Rectangle {
         }
     }
 
+
+    Popup {
+        id: privateInboxDialog
+        objectName: "privateInboxDialog"
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        width: Math.min(530, root.width - 40)
+        padding: 24
+        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        property string expectedAccount: ""
+        property string expectedStorage: ""
+        property string selectedPosition: ""
+        property string payerId: ""
+        property string bufferPercent: "10"
+        readonly property bool validBuffer: /^(0|[1-9][0-9]{0,2}|1000)$/.test(bufferPercent)
+        onBufferPercentChanged: {
+            if (receiptBufferField && receiptBufferField.text !== bufferPercent)
+                receiptBufferField.text = bufferPercent
+        }
+        property bool submitting: false
+        readonly property bool matching: root.liveAccountId.toLowerCase() === expectedAccount
+            && root.storagePath === expectedStorage && root.liveAccountKind === "private"
+            && root.walletState === "open" && !root.privacyMode && root.foreignPrivateTransferReleased
+        readonly property bool busy: !!(root.backend && root.backend.privateReceiptBusy)
+        readonly property var selected: root.privateInboxMessages.find(function(entry) {
+            return entry.position === selectedPosition
+        }) || null
+        readonly property var review: {
+            try {
+                var value = root.backend && root.backend.privateReceiptReviewJson
+                    ? JSON.parse(root.backend.privateReceiptReviewJson) : null
+                return matching && value && value.accountId === expectedAccount
+                    && value.position === selectedPosition ? value : null
+            } catch(error) { return null }
+        }
+        readonly property var outcome: {
+            try {
+                var value = root.backend && root.backend.privateReceiptOutcomeJson
+                    ? JSON.parse(root.backend.privateReceiptOutcomeJson) : null
+                return matching && value && value.accountId === expectedAccount
+                    && value.position === selectedPosition ? value : null
+            } catch(error) { return null }
+        }
+        readonly property var publicPayers: root.accounts.filter(function(entry) {
+            return entry.accountKind === "public" && /^[a-fA-F0-9]{64}$/.test(entry.accountId || "")
+        })
+        onMatchingChanged: if (!matching && visible && !busy) close()
+        onBusyChanged: {
+            if (!busy) {
+                submitting = false
+                if (!matching && visible) close()
+            }
+        }
+        onOpened: {
+            selectedPosition = ""
+            payerId = ""
+            bufferPercent = "10"
+            submitting = false
+            if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
+            root.refreshPrivateInbox()
+        }
+        onClosed: {
+            if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
+        }
+        function chooseEntry(position) {
+            if (busy || !matching) return
+            root.backend.clearPrivateReceiptReview()
+            selectedPosition = position
+            payerId = ""
+            bufferPercent = "10"
+        }
+        function backToList() {
+            if (busy) return
+            root.backend.clearPrivateReceiptReview()
+            selectedPosition = ""
+            payerId = ""
+            root.refreshPrivateInbox()
+        }
+
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 16
+            border.color: root.line
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: 13
+            DialogHeader {
+                Layout.fillWidth: true
+                title: privateInboxDialog.selectedPosition.length ? "Review private payment" : "Inbox"
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.transactionAccountLabel(privateInboxDialog.expectedAccount, "private")
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "privateInboxMessage"
+                Layout.fillWidth: true
+                visible: !privateInboxDialog.selectedPosition.length
+                text: root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
+                    : root.privateInboxSnapshot && (root.privateInboxSnapshot.ok === false || root.privateInboxSnapshot.listingAvailable === false) ? "Inbox could not be checked. Existing receipt records remain available."
+                    : !root.privateInboxSnapshot ? "Check for private payments."
+                    : root.privateInboxMessages.length ? "Private payments" : "No pending private payments."
+                color: root.primary
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !privateInboxDialog.selectedPosition.length
+                text: "Claim an incoming private payment to add it to your balance. You decide when to claim it."
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            ScrollView {
+                id: privateInboxList
+                objectName: "privateInboxList"
+                visible: !privateInboxDialog.selectedPosition.length && root.privateInboxMessages.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(inboxRows.implicitHeight, 288)
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    id: inboxRows
+                    width: privateInboxList.availableWidth
+                    spacing: 8
+                    Repeater {
+                        model: root.privateInboxMessages
+                        delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: row.implicitHeight + 18
+                            color: fieldTheme.inset
+                            border.color: root.line
+                            radius: 10
+                            RowLayout {
+                                id: row
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: root.formatBaseUnits(modelData.amountBaseUnits)
+                                        color: root.primary
+                                        font.weight: Font.DemiBold
+                                        font.pixelSize: 14
+                                    }
+                                    Text {
+                                        text: modelData.status === "included" ? "Applied"
+                                            : modelData.status === "submitted" ? "Submitted"
+                                            : modelData.status === "indeterminate" ? "Outcome unknown" : modelData.status === "reverted" ? "Reverted" : "Awaiting claim"
+                                        color: modelData.status === "indeterminate" ? fieldTheme.warning : root.secondary
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                DialogActionButton {
+                                    objectName: "privateInboxEntryButton"
+                                    text: modelData.status === "pending" ? "Review" : "Details"
+                                    enabled: privateInboxDialog.matching && !privateInboxDialog.busy
+                                        && !(root.backend && root.backend.privateInboxBusy)
+                                    onClicked: privateInboxDialog.chooseEntry(modelData.position)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: privateInboxDialog.selectedPosition.length > 0
+                text: {
+                    var r = privateInboxDialog.review
+                    var entry = privateInboxDialog.selected
+                    return root.formatBaseUnits(r && r.ok ? r.amountBaseUnits : entry ? entry.amountBaseUnits : "")
+                }
+                color: root.primary
+                font.pixelSize: 24
+                font.weight: Font.DemiBold
+            }
+            BusyIndicator {
+                objectName: "privateReceiptSpinner"
+                Layout.alignment: Qt.AlignHCenter
+                running: privateInboxDialog.busy
+                visible: running
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: privateInboxDialog.busy
+                text: privateInboxDialog.submitting ? "Claiming payment… Keep Field Wallet open." : "Checking payment…"
+                color: root.secondary
+                wrapMode: Text.Wrap
+            }
+            ColumnLayout {
+                visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
+                    && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
+                    && !(privateInboxDialog.review && privateInboxDialog.review.ok)
+                    && !privateInboxDialog.outcome
+                Layout.fillWidth: true
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: "Choose a public account to pay the network fee. This makes the fee payer visible on the claim transaction; the payment is received privately."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: privateInboxDialog.publicPayers
+                    delegate: DialogActionButton {
+                        required property var modelData
+                        objectName: "privateReceiptPayerButton"
+                        Layout.fillWidth: true
+                        text: root.transactionAccountLabel(modelData.accountId, "public")
+                        visualRole: privateInboxDialog.payerId === modelData.accountId.toLowerCase() ? "primary" : "secondary"
+                        onClicked: {
+                            root.backend.clearPrivateReceiptReview()
+                            privateInboxDialog.payerId = modelData.accountId.toLowerCase()
+                        }
+                    }
+                }
+                Text {
+                    objectName: "privateReceiptReviewError"
+                    Layout.fillWidth: true
+                    visible: !!privateInboxDialog.review && privateInboxDialog.review.ok === false
+                    text: "Could not review this payment. Check that the public fee payer has enough funds and your private balance is synced."
+                    color: fieldTheme.error
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Fee buffer (%)"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+                    FieldTextField {
+                        id: receiptBufferField
+                        objectName: "privateReceiptFeeBuffer"
+                        Layout.preferredWidth: 100
+                        text: privateInboxDialog.bufferPercent
+                        onTextEdited: privateInboxDialog.bufferPercent = text.trim()
+                        validator: IntValidator { bottom: 0; top: 1000 }
+                    }
+                    Repeater {
+                        model: ["0","10","25"]
+                        delegate: DialogActionButton {
+                            required property string modelData
+                            text: modelData + "%"
+                            visualRole: privateInboxDialog.bufferPercent === modelData ? "primary" : "secondary"
+                            onClicked: {
+                                privateInboxDialog.bufferPercent = modelData
+                            }
+                        }
+                    }
+                }
+                DialogActionButton {
+                    objectName: "privateReceiptCheckFeeButton"
+                    Layout.fillWidth: true
+                    visualRole: "primary"
+                    text: "Check fee"
+                    enabled: root.submissionEnabled && privateInboxDialog.payerId.length > 0 && privateInboxDialog.validBuffer
+                        && root.privateInboxSnapshot && root.privateInboxSnapshot.listingAvailable !== false
+                        && privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: root.backend.reviewPrivateReceipt(privateInboxDialog.expectedAccount,
+                        privateInboxDialog.selectedPosition, privateInboxDialog.payerId, privateInboxDialog.bufferPercent)
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !privateInboxDialog.busy && !!privateInboxDialog.review && privateInboxDialog.review.ok === true
+                    && privateInboxDialog.review.payerId === privateInboxDialog.payerId
+                    && privateInboxDialog.review.bufferPercent === privateInboxDialog.bufferPercent
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: "Fee payer: " + root.transactionAccountLabel(privateInboxDialog.payerId,"public")
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "privateReceiptEstimate"
+                    Layout.fillWidth: true
+                    text: privateInboxDialog.review && privateInboxDialog.review.ok
+                        ? "Estimated network fee: " + root.formatBaseUnits(privateInboxDialog.review.feeAtHead) : ""
+                    color: root.primary
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "privateReceiptMaximum"
+                    Layout.fillWidth: true
+                    text: privateInboxDialog.review && privateInboxDialog.review.ok
+                        ? "Maximum fee you approve: " + root.formatBaseUnits(privateInboxDialog.review.maxFee) : ""
+                    color: root.primary
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Buffer: " + privateInboxDialog.bufferPercent + "%. The unused reserve is refunded."
+                    color: root.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "An unfinalized payment can change if the chain reorganizes. Your fee limit still applies."
+                    color: fieldTheme.warning
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    DialogActionButton {
+                        objectName: "privateReceiptEditFeeButton"
+                        Layout.fillWidth: true
+                        text: "Edit fee buffer"
+                        onClicked: root.backend.clearPrivateReceiptReview()
+                    }
+                    DialogActionButton {
+                        objectName: "privateReceiptClaimButton"
+                        Layout.fillWidth: true
+                        visualRole: "primary"
+                        text: "Confirm claim"
+                        enabled: privateInboxDialog.matching && root.submissionEnabled && !privateInboxDialog.busy
+                            && !!privateInboxDialog.review && privateInboxDialog.review.ok === true
+                            && privateInboxDialog.review.payerId === privateInboxDialog.payerId
+                            && privateInboxDialog.review.bufferPercent === privateInboxDialog.bufferPercent
+                            && !(root.backend && root.backend.privateInboxBusy)
+                        onClicked: {
+                            privateInboxDialog.submitting = true
+                            root.backend.claimPrivateReceipt(privateInboxDialog.expectedAccount,
+                                privateInboxDialog.selectedPosition,privateInboxDialog.review.approvalDigest)
+                        }
+                    }
+                }
+            }
+            Text {
+                objectName: "privateReceiptOutcome"
+                Layout.fillWidth: true
+                visible: privateInboxDialog.selectedPosition.length && !privateInboxDialog.busy
+                    && (!!privateInboxDialog.outcome || (!!privateInboxDialog.selected && privateInboxDialog.selected.status !== "pending"))
+                text: {
+                    var state = privateInboxDialog.outcome ? privateInboxDialog.outcome.state
+                        : privateInboxDialog.selected ? privateInboxDialog.selected.status : ""
+                    if (state === "included") return "Applied · balance updates after sync."
+                    if (state === "submitted") return "Submitted · waiting for inclusion."
+                    if (state === "reverted") return "Reverted · payment not credited."
+                    if (state === "pending_review_required" || state === "not_sent") return "Not sent. Return to Inbox and review again."
+                    return "Outcome unknown. Check status; do not claim again."
+                }
+                color: root.primary
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!privateInboxDialog.selectedPosition.length && !privateInboxDialog.busy
+                    && !!privateInboxDialog.selected && typeof privateInboxDialog.selected.actualFee === "string"
+                text: privateInboxDialog.selected && typeof privateInboxDialog.selected.actualFee === "string"
+                    ? "Actual fee: " + root.formatBaseUnits(privateInboxDialog.selected.actualFee)
+                        + (typeof privateInboxDialog.selected.reportedRefund === "string"
+                            ? " · Refund: " + root.formatBaseUnits(privateInboxDialog.selected.reportedRefund) : "")
+                    : ""
+                color: root.secondary
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!privateInboxDialog.selectedPosition.length && !privateInboxDialog.busy
+                    && !!privateInboxDialog.selected && !!privateInboxDialog.selected.txHash
+                DialogActionButton {
+                    text: "Copy hash"
+                    enabled: privateInboxDialog.matching
+                    onClicked: root.copyToClipboard(privateInboxDialog.selected.txHash)
+                }
+                DialogActionButton {
+                    text: "Copy explorer link"
+                    enabled: privateInboxDialog.matching && !!privateInboxDialog.selected
+                        && !!root.explorerLink(privateInboxDialog.selected.txHash)
+                    onClicked: root.copyToClipboard(root.explorerLink(privateInboxDialog.selected.txHash))
+                }
+            }
+            DialogActionButton {
+                objectName: "privateReceiptCheckStatus"
+                Layout.fillWidth: true
+                text: "Check status"
+                visible: !!privateInboxDialog.selectedPosition.length && !privateInboxDialog.busy && (
+                    !!privateInboxDialog.outcome && ["submitted","indeterminate"].indexOf(privateInboxDialog.outcome.state) >= 0
+                    || !privateInboxDialog.outcome && !!privateInboxDialog.selected
+                        && ["submitted","indeterminate"].indexOf(privateInboxDialog.selected.status) >= 0)
+                enabled: privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
+                onClicked: root.backend.checkPrivateReceipt(privateInboxDialog.expectedAccount,privateInboxDialog.selectedPosition)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                DialogActionButton {
+                    objectName: "privateInboxClose"
+                    text: privateInboxDialog.selectedPosition.length ? "Back" : "Close"
+                    Layout.fillWidth: true
+                    enabled: !privateInboxDialog.busy
+                    onClicked: {
+                        if (privateInboxDialog.selectedPosition.length) privateInboxDialog.backToList()
+                        else privateInboxDialog.close()
+                    }
+                }
+                DialogActionButton {
+                    objectName: "privateInboxRefresh"
+                    text: "Refresh"
+                    visible: !privateInboxDialog.selectedPosition.length
+                    Layout.fillWidth: true
+                    enabled: privateInboxDialog.matching && !privateInboxDialog.busy
+                        && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: root.refreshPrivateInbox()
+                }
+            }
+        }
+    }
+
     function openDraftsEntry(expectedAccount, expectedKind) {
         if (!pendingListsAvailable || liveAccountId !== expectedAccount ||
                 liveAccountKind !== expectedKind)
@@ -11239,6 +11711,13 @@ Rectangle {
         }
         // Private accounts: receive keys (public keys only), while the
         // foreign private route is released.
+        Connections {
+            target: root
+            function onForeignPrivateTransferReleasedChanged() {
+                if (receiveDialog.opened && root.foreignPrivateTransferReleased)
+                    receiveDialog.requestPrivateKeys()
+            }
+        }
         function requestPrivateKeys() {
             if (addressKind !== "private" || root.privacyMode || !root.backend
                     || !root.foreignPrivateTransferReleased
@@ -11250,6 +11729,8 @@ Rectangle {
         }
         readonly property string privateKeysText: {
             if (addressKind !== "private" || !root.foreignPrivateTransferReleased
+                    || root.privacyMode || root.walletState !== "open"
+                    || root.liveAccountKind !== "private"
                     || !root.backend || !root.backend.receivePrivateKeysJson)
                 return ""
             try {
@@ -11468,16 +11949,15 @@ Rectangle {
                 }
             }
 
-            // Private-payment inbox (recipient side): prepared for the LEZ
-            // Core pending-receive contract (PR #101), unavailable on official
-            // Core 0.8.1 (private_inbox.h). Payments other wallets send to this
-            // account stay pending and are not spendable until then.
+            // Private payments are pending until the recipient claims them.
             Text {
                 objectName: "receivePrivateInboxNotice"
                 Layout.fillWidth: true
                 visible: receiveDialog.addressKind === "private"
                 textFormat: Text.PlainText
-                text: "Private payments inbox unavailable on Core 0.8.1. Foreign-wallet payments remain pending and cannot be spent until pending-receive support is available."
+                text: root.foreignPrivateTransferReleased
+                    ? "Claim incoming private payments from Inbox before spending them."
+                    : "Private payments inbox is unavailable. Foreign-wallet payments remain pending and cannot be spent until pending-receive support is available."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -11500,8 +11980,8 @@ Rectangle {
                     objectName: "receivePrivateKeysExplanation"
                     Layout.fillWidth: true
                     text: root.foreignPrivateTransferReleased
-                        ? "Another user's wallet sends to this private account with its receive keys. "
-                          + "They are public keys and cannot spend funds."
+                        ? "Copy and share both public receive keys together. They cannot spend funds. "
+                          + "An account address alone cannot receive a foreign private payment."
                         : "Receiving from another user's private account is not available in this "
                           + "release: Field cannot yet receive the pending private credit such a "
                           + "transfer creates. Move funds between your own accounts instead."
@@ -11531,8 +12011,9 @@ Rectangle {
                     objectName: "receivePrivateKeysCopyButton"
                     visible: receiveDialog.addressKind === "private"
                         && root.foreignPrivateTransferReleased
-                    text: "Copy keys"
-                    Layout.preferredWidth: 110
+                    visualRole: "primary"
+                    text: "Copy receive keys"
+                    Layout.preferredWidth: 160
                     enabled: visible && !root.privacyMode
                         && receiveDialog.privateKeysText.length > 0
                     onClicked: {
@@ -11546,6 +12027,7 @@ Rectangle {
                 DialogActionButton {
                     id: receiveCopyButton
                     objectName: "receiveCopyButton"
+                    visible: receiveDialog.addressKind !== "private" || !root.foreignPrivateTransferReleased
                     visualRole: "primary"
                     text: "Copy address"
                     Layout.preferredWidth: 130

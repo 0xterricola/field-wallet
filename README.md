@@ -73,12 +73,14 @@ signer; verify them against the final publication before installing.
 
 Feature-by-feature status and evidence: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
 
+**Private Receive:** candidate implementation over the pinned Field-owned LEZ adapter. A private
+recipient shares both public receive keys and explicitly claims native credits in Inbox using an
+owned public fee payer. See [Private Receive](docs/PRIVATE_RECEIVE.md) for validation status and limits.
+
 ## Not available on official Core 0.8.1
 
 These need upstream changes, and Field keeps each one closed and says why
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- receiving another wallet's private payment, and exporting your own receive keys (LEZ module
-  PR #101);
 - token transfers (actor authorization `c4a403de` still needed for the standalone official module);
 - Testimonial V2 publication through the standalone official Core 0.8.1 interface. The temporary
   Field-owned adapter over unchanged official LEZ 0.4.1 has passed live publication;

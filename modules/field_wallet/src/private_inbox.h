@@ -11,9 +11,9 @@
 //   receive_pending_message(position, fee_params_json, dry_run) ->
 //     the ordinary transfer result envelope.
 //
-// Official LEZ Core 0.8.1 has neither call, so on stock Core the adapter is
-// unavailable: Field lists nothing, receives nothing and keeps the
-// receive-keys export closed. Known facts this model keeps (no invented
+// Official LEZ Core 0.8.1 does not wrap these calls, but the Field-owned
+// session now uses the unmodified pinned LEZ FFI directly. Known facts
+// this model keeps (no invented
 // guarantees):
 //  - a pending credit is not spendable and not part of the balance;
 //  - a dry run may discover and persist an owned account locally, so it is
@@ -31,11 +31,14 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <array>
+#include "fee_integer.h"
+#include "native_fee_buffer.h"
 
 namespace field {
 
-inline constexpr bool kPrivateInboxAvailable = false;   // official Core 0.8.1
-inline constexpr const char* kPrivateInboxBlocker = "official_core_pending_receive_unavailable";
+inline constexpr bool kPrivateInboxAvailable = true;    // Field-owned pinned LEZ 0.4.1 ABI
+inline constexpr const char* kPrivateInboxBlocker = "";
 
 struct PendingMessage {
     std::uint64_t position = 0;
@@ -113,6 +116,29 @@ inline std::optional<std::vector<PendingMessage>> parsePendingMessages(
     return out;
 }
 
+// Exact native Credit(amount: u128) Borsh wire representation at LEZ 3478211.
+// Native program ID is zero; neither arbitrary messages nor program calls enter
+// the receipt flow. Only the value and account identities leave this boundary.
+struct NativePendingCredit {
+    std::uint64_t position = 0;
+    std::string recipient, sender, amount;
+    bool operator==(const NativePendingCredit&) const = default;
+};
+
+inline std::optional<std::string> nativeCreditAmount(
+    const std::string& from_program, const std::string& to_program,
+    const std::uint8_t* bytes, std::size_t length)
+{
+    const std::string native(64, '0');
+    if (from_program != native || to_program != native ||
+        !bytes || length != 17 || bytes[0] != 1)
+        return std::nullopt;
+    detail::u128 amount = 0;
+    for (unsigned i=0;i<16;++i)
+        amount |= detail::u128(bytes[i+1]) << (8*i);
+    return amount ? std::optional(nativeFeeDecimal(amount)) : std::nullopt;
+}
+
 // The reviewed receipt of one pending message.
 enum class ReceiptState {
     Pending,         // listed; not spendable, not in the balance
@@ -167,12 +193,12 @@ inline bool receiptStateConfirmsCredit(ReceiptState s)
 }
 
 // What Field reports about the inbox on this build.
-inline nlohmann::json privateInboxStatus()
+inline nlohmann::json privateInboxStatus(bool runtime_ready = kPrivateInboxAvailable)
 {
-    return {{"available", kPrivateInboxAvailable},
-            {"receiveKeysExport", false},
-            {"blocker", kPrivateInboxBlocker},
-            {"contract", "logos-execution-zone-module PR #101 (unmerged)"}};
+    return {{"available", kPrivateInboxAvailable && runtime_ready},
+            {"receiveKeysExport", kPrivateInboxAvailable && runtime_ready},
+            {"blocker", runtime_ready ? kPrivateInboxBlocker : "runtime_receipt_verifier_unavailable"},
+            {"contract", "Field-owned pinned LEZ 0.4.1 native credit receipt"}};
 }
 
 } // namespace field

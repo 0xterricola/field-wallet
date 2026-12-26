@@ -1,0 +1,81 @@
+# Private Receive
+
+Field's ordinary Basecamp release candidate uses the same Field-owned wallet
+session and unchanged official LEZ 0.4.1 dependency (3478211) as its Send
+routes. The standalone LEZ Core wrapper PR #101 and experimental LEZ Code
+format are not prerequisites.
+
+## User flow
+
+1. Select your private account and open **Receive**. Copy the receive-key pair
+   together. Both are public keys: a 32-byte nullifier public key and a
+   1184-byte ML-KEM viewing public key, in the existing two-line LEZ share format.
+   The private account ID alone is not a receive identifier for another wallet.
+2. The sender chooses **Private → Another wallet** for the destination and
+   pastes the entire pair. Sending and receiving are distinct transactions.
+3. On the receiving account, open **Inbox**. Recognized native credits are
+   pending until you claim them. Select the entry, choose an admitted,
+   funded public account in your wallet as the receipt fee payer, and check
+   the fee. The approved maximum includes an adjustable buffer (10% by default). The public fee payer
+   is visible; the payment is received privately. A claim can cost more than
+   a small incoming payment; decide whether to leave it pending.
+4. Confirm the claim once. The wallet proves and submits the receipt. If the
+   outcome is uncertain, use **Check status**, never approve it again.
+5. Field verifies positive sequencer receipt evidence, synchronizes and persists
+   the private state before reporting applied. Check the resulting balance.
+
+## Boundaries
+
+- An opened, verified, synchronized wallet and official zone are required.
+- Claims target recognized native credits only, not arbitrary deferred programs.
+- Listing is read-only. Quotes use the pinned unsigned public-funded receipt
+  path; only explicit approval permits a submission. The receipt maximum,
+  public payer, exact credit/position, wallet and zone remain bound.
+- The private payer route is not offered: pinned private-fee execution can
+  automatically sweep related credits, which would exceed one-message approval.
+- A durable per-wallet position barrier survives restarts, prevents automatic
+  resends and retains unknown attempts. Evidence of inclusion is not a
+  balance credit until successful synchronization. A reverted receipt is not
+  a credit.
+- The two public receive keys can be shared intentionally; no private keys,
+  secret viewing keys, recovery phrases or pending message bytes are exported.
+  Apps cannot receive funds or approve claims through the provider SDK.
+
+## Evidence and release gate
+
+Source implementation and focused UI/model regression are distinct from
+end-to-end acceptance. On 2026-12-25, a fresh isolated pinned-ABI synthetic
+loopback chain accepted a public-funded foreign-private send and receipt:
+1,100 base units exact recipient credit, 5,161,392 base units public fee below
+the 5,677,532 maximum. The unsigned quote changed neither balance, a mismatched
+credit was refused, and duplicate claim was refused before FFI dispatch.
+A subsequent independent private-source send on the same isolated fixture
+credited exactly 800 units (total 1,900), charged 5,161,128 to the public payer
+under the 5,677,241 cap, and refused a duplicate without changing either balance.
+Both ran in RISC0 DEV MODE (proofs skipped), not production proof acceptance. Verify the actual pinned FFI against a disposable
+sequencer with separate sender and recipient wallets and then the ordinary
+Basecamp packages on official testnet. Both foreign-private routes must
+confirm exact recipient credit, correct payer charge and duplicate refusal.
+Do not publish solely on a mock, package build, or sender inclusion.
+
+The reproducible synthetic harness is `scripts/e2e/run-private-receipt-pair.py`.
+It takes the repo root, clean pinned LEZ checkout, trusted built FFI library,
+R0VM, nlohmann include path and a new output directory (see `--help`).
+It uses two fresh synthetic wallets and a disposable loopback sequencer,
+never a user's wallet, and asserts exact receipt credit, fee cap and
+duplicate refusal. The combined fresh runner is provided for repeatability;
+the validation recorded above used a retained verified synthetic fixture
+after the first send. No real chain submission is made by this harness.
+
+## Remaining receipt identity constraint (upstream)
+
+The pinned wallet FFI accepts a message position, not the expected publication
+commitment. Field re-lists and compares the complete supported native credit
+immediately before calling it, with the reviewed public fee cap enforced. The
+FFI then independently refetches that position. A reorganization between these
+operations can replace an unfinalized publication, so this is not an atomic
+commitment binding. The ordinary testnet candidate discloses the remaining risk;
+do not represent the receipt path as fully hardened. A compatible upstream
+expected-commitment check (or independently verified finalized membership)
+is required before a stronger security claim. No modified upstream dependency
+is used.

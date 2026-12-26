@@ -184,6 +184,20 @@ struct State {
     bool initialKeyTransportFailure = false;
     QStringList initialKeyRequests;
     std::vector<std::function<void()>> pendingInitialKeys;
+    // Public-only private receive-key endpoint. Test replies are deferred
+    // to prove context and capability invalidation prevents stale display.
+    QJsonObject privateInboxStatus;
+    QString inboxReply;
+    QString receiptReviewReply;
+    QString receiptClaimReply;
+    QString receiptCheckReply;
+    int inboxReads=0, receiptReviews=0, receiptClaims=0, receiptChecks=0, receiptCancels=0;
+    std::function<void()> deferredInbox;
+    std::function<void()> deferredReceiptReview;
+    QMap<QString, QString> privateKeyReplies;
+    QStringList privateKeyRequests;
+    std::vector<std::function<void()>> pendingPrivateKeys;
+
     QMap<QString, QString> readinessReplies;
     QStringList readinessTransportFailures;
     QStringList readinessRequests;
@@ -332,6 +346,36 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_list_private_inboxAsyncResult(const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.inboxReads;
+        const auto reply=s.inboxReply;
+        s.deferredInbox=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
+    }
+    template<class Callback>
+    void wallet_review_private_receiptAsyncResult(const QString&, const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.receiptReviews;
+        const auto reply=s.receiptReviewReply;
+        s.deferredReceiptReview=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
+    }
+    template<class Callback>
+    void wallet_cancel_private_receipt_reviewAsyncResult(const QString&, const QString&, const QString&, Callback cb, Timeout)
+    { ++account_test::state.receiptCancels; cb(logos::AsyncResult<QString>{QStringLiteral("{\"ok\":true}"), {}}); }
+    template<class Callback>
+    void wallet_claim_private_receiptAsyncResult(const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.receiptClaims;
+        cb(logos::AsyncResult<QString>{s.receiptClaimReply,{}});
+    }
+    template<class Callback>
+    void wallet_check_private_receiptAsyncResult(const QString&, const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.receiptChecks;
+        cb(logos::AsyncResult<QString>{s.receiptCheckReply,{}});
+    }
+
+    template<class Callback>
     void wallet_get_public_account_initial_keyAsyncResult(
         const QString& id, Callback cb, Timeout)
     {
@@ -345,6 +389,18 @@ struct TestFieldWallet {
             if (fail)
                 result.error.message = "timeout";
             cb(result);
+        });
+    }
+
+    template<class Callback>
+    void wallet_get_private_account_receive_keysAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s=account_test::state;
+        s.privateKeyRequests << id;
+        const QString reply=s.privateKeyReplies.value(id, QStringLiteral("{\"ok\":false}"));
+        s.pendingPrivateKeys.emplace_back([cb,reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
         });
     }
 
@@ -734,6 +790,10 @@ struct TestFieldWallet {
             {"storagePath", st.storage}, {"syncComplete", true}};
         if (!st.privateSyncStatus.isUndefined())
             status.insert("privateSync", st.privateSyncStatus);
+        if (!st.privateInboxStatus.isEmpty()) {
+            status.insert("zoneBinding", "verified");
+            status.insert("privateInbox", st.privateInboxStatus);
+        }
         status.insert("explorerTransactionPrefix",
             st.explorerPrefixStatus.isEmpty() ? QJsonValue() : QJsonValue(st.explorerPrefixStatus));
         // Mirrors the core: both gates closed unless a test opens them.

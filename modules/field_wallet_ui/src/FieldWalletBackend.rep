@@ -127,6 +127,13 @@ class FieldWalletBackend
     PROP(QString recipientReadinessJson READONLY)
     PROP(QString receiveInitialKeyJson READONLY)
     PROP(QString receivePrivateKeysJson READONLY)
+    // Wallet-only inbox snapshots. Receipt quotes are ephemeral and are cleared
+    // when the account, wallet, zone or dialog changes. No message bytes.
+    PROP(QString privateInboxJson READONLY)
+    PROP(bool privateInboxBusy READONLY)
+    PROP(QString privateReceiptReviewJson READONLY)
+    PROP(QString privateReceiptOutcomeJson READONLY)
+    PROP(bool privateReceiptBusy READONLY)
     // Release route policy (ReleaseRoutes.h) and routes official Core 0.8.1
     // cannot carry (first credit: no initial-key send; provider execution).
     PROP(QString releaseRoutesJson READONLY)
@@ -190,6 +197,11 @@ class FieldWalletBackend
     SLOT(void refreshRecipientReadiness(QString recipient))
     SLOT(void refreshReceiveInitialKey(QString accountId))
     SLOT(void refreshReceivePrivateKeys(QString accountId))
+    SLOT(void refreshPrivateInbox(QString accountId))
+    SLOT(void reviewPrivateReceipt(QString accountId, QString position, QString payerId, QString bufferPercent))
+    SLOT(void claimPrivateReceipt(QString accountId, QString position, QString approvalDigest))
+    SLOT(void checkPrivateReceipt(QString accountId, QString position))
+    SLOT(void clearPrivateReceiptReview())
     SLOT(void clearTokenTransferPreflight())
     SLOT(void preflightTokenTransfer(QString recipientAddress, QString amountRaw))
     SLOT(void prepareTokenInitialization())

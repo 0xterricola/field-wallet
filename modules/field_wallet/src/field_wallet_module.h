@@ -19,6 +19,7 @@
 #include "restore_guard.h"
 #include "sync_freshness.h"
 #include "native_fee_buffer.h"
+#include "private_receipt_journal.h"
 
 namespace field::official_lez { struct RuntimeModules; }
 
@@ -91,6 +92,23 @@ public:
     /// Read only: the verified initial public key of an owned public account
     /// (it must derive the account). Trusted wallet UI only.
     std::string wallet_get_public_account_initial_key(const std::string& account_id);
+
+    /// Read only: public nullifier + viewing keys for one owned private
+    /// account in a verified wallet/zone. Trusted wallet UI only; no secrets.
+    /// Available only while the private-payment inbox capability is available.
+    std::string wallet_get_private_account_receive_keys(const std::string& account_id);
+
+    // Native private payment inbox: trusted UI, selected owned private account.
+    std::string wallet_list_private_inbox(const std::string& account_id);
+    std::string wallet_review_private_receipt(const std::string& account_id,
+        const std::string& position_decimal, const std::string& payer_id, const std::string& buffer_percent);
+    /// Invalidate a dismissed receipt quote without signing or sending.
+    std::string wallet_cancel_private_receipt_review(const std::string& account_id,
+        const std::string& position_decimal, const std::string& approval_digest);
+    std::string wallet_claim_private_receipt(const std::string& account_id,
+        const std::string& position_decimal, const std::string& approval_digest);
+    std::string wallet_check_private_receipt(const std::string& account_id,
+        const std::string& position_decimal);
 
     std::string wallet_get_receive_details(
         const std::string& account_id);
@@ -452,6 +470,10 @@ private:
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
     field::ExclusiveLock instance_lock_;
+    std::optional<field::PrivateReceiptApproval> private_receipt_approval_;
+    bool privateReceiptRuntimeReady();
+    bool privateReceiptContext(const std::string& account_id, const std::string& payer_id = "");
+    std::optional<field::NativePendingCredit> findPrivateCredit(const std::string& account_id, uint64_t position);
     std::unique_ptr<field::official_lez::RuntimeModules> official_runtime_;
     field::official_lez::RuntimeModules& walletRuntime();
     bool instance_locked_out_ = false;

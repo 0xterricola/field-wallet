@@ -361,7 +361,11 @@ FieldWalletBackend::FieldWalletBackend(
     connect(this, &FieldWalletBackend::zoneBindingBusyChanged,
             this, [this] { invalidateConnections(); });
     connect(this, &FieldWalletBackend::zoneBindingJsonChanged,
-            this, [this] { invalidateConnections(); });
+            this, [this] {
+                invalidateConnections();
+                ++m_receivePrivateKeysGeneration;
+                setReceivePrivateKeysJson(QString());
+            });
     setReleaseRoutesJson(field_wallet_ui::releaseRoutesJson());
     setTokenPendingTransactionsJson(QStringLiteral("[]"));
     setWalletExternalFirstCreditAvailable(false);
@@ -378,6 +382,17 @@ FieldWalletBackend::FieldWalletBackend(
     setPrivateLastSyncedMs(0);
     setPrivateSyncFailureCode(QString());
     setExplorerTransactionPrefix(QString());
+    setPrivateInboxJson(QString());
+    setPrivateInboxBusy(false);
+    setPrivateReceiptReviewJson(QString());
+    setPrivateReceiptOutcomeJson(QString());
+    setPrivateReceiptBusy(false);
+    connect(this, &FieldWalletBackend::accountIdChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::accountKindChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::walletStateChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::zoneBindingJsonChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::releaseRoutesJsonChanged, this, [this] { invalidatePrivateInbox(); });
     m_autoSyncTimer = new QTimer(this);
     m_autoSyncTimer->setSingleShot(true);
     connect(m_autoSyncTimer, &QTimer::timeout, this, [this] { runAutoSync(); });
@@ -447,7 +462,7 @@ bool FieldWalletBackend::autoSyncAllowed() const
         m_executionStatusInFlight || m_autoSyncAwaitingStatus || walletPollBusy() || !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
-        sendExecuteBusy() || approvalBusy() ||
+        sendExecuteBusy() || approvalBusy() || privateReceiptBusy() || privateInboxBusy() ||
         m_sendPreparedForContext || !sendFeeReviewJson().isEmpty() || m_autoSyncInFlight)
         return false;
     // Only wallets with a private account need private state.
@@ -572,6 +587,7 @@ void FieldWalletBackend::clearAccountData()
     setConnectionBusy(false);
     clearTokenViews();
     invalidateReceiveInitialKey();
+    setReleaseRoutesJson(field_wallet_ui::releaseRoutesJson());
     invalidateAccountReadiness();
     ++m_recipientReadinessGeneration;
     setRecipientReadinessJson(QString());
@@ -3784,7 +3800,7 @@ void FieldWalletBackend::setForegroundActive(bool active)
 
 void FieldWalletBackend::refreshExecutionAvailability()
 {
-    if (m_autoSyncInFlight || m_executionStatusInFlight || sendExecuteBusy())
+    if (m_autoSyncInFlight || m_executionStatusInFlight || sendExecuteBusy() || privateReceiptBusy())
         return;
     m_executionStatusInFlight = true;
     setExecutionStatusPending(true);
@@ -3807,6 +3823,20 @@ void FieldWalletBackend::applyExecutionAvailability(const QString& raw)
 {
     QJsonObject status;
     const bool statusParsed = parseObject(raw, status);
+    const auto inbox = status.value(QStringLiteral("privateInbox")).toObject();
+    const bool privateInboxAvailable = statusParsed &&
+        status.value(QStringLiteral("ok")) == QJsonValue(true) &&
+        status.value(QStringLiteral("state")).toString() == QStringLiteral("open") &&
+        status.value(QStringLiteral("storagePath")).toString() == storagePath() &&
+        status.value(QStringLiteral("zoneBinding")).toString() == QStringLiteral("verified") &&
+        inbox.value(QStringLiteral("available")) == QJsonValue(true) &&
+        inbox.value(QStringLiteral("receiveKeysExport")) == QJsonValue(true);
+    const auto routes = field_wallet_ui::releaseRoutesJson(privateInboxAvailable);
+    if (releaseRoutesJson() != routes && !privateInboxAvailable) {
+        ++m_receivePrivateKeysGeneration;
+        setReceivePrivateKeysJson(QString());
+    }
+    setReleaseRoutesJson(routes);
     if (statusParsed && status.value(QStringLiteral("ok")) == QJsonValue(true)) {
         // Read only: never changes the last synced time.
         if (status.contains(QStringLiteral("privateSync")))
@@ -5854,6 +5884,223 @@ void FieldWalletBackend::invalidateReceiveInitialKey()
     setReceivePrivateKeysJson(QString());
 }
 
+
+namespace {
+bool receiptPositionValid(const QString& value)
+{
+    bool ok = false;
+    const auto position = value.toULongLong(&ok);
+    return ok && QString::number(position) == value;
+}
+bool receiptDecimalValid(const QString& value)
+{
+    return !value.isEmpty() && value.size() <= 39 &&
+        (value.size() == 1 || value[0] != QLatin1Char('0')) &&
+        std::all_of(value.cbegin(), value.cend(), [](QChar ch) {return ch >= '0' && ch <= '9';});
+}
+QString compactReceiptJson(const QJsonObject& value)
+{
+    return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
+}
+}
+
+bool FieldWalletBackend::privateInboxContext(const QString& account) const
+{
+    QJsonObject routes;
+    return parseObject(releaseRoutesJson(), routes) && routes.value("foreignPrivateTransfer").toBool()
+        && walletState() == QStringLiteral("open") && !storagePath().isEmpty()
+        && accountKind() == QStringLiteral("private") && account == accountId().toLower()
+        && !m_autoSyncInFlight && !m_autoSyncAwaitingStatus && !walletSwitchBusy();
+}
+
+void FieldWalletBackend::invalidatePrivateInbox()
+{
+    clearPrivateReceiptReview();
+    ++m_privateInboxGeneration;
+    ++m_privateReceiptGeneration;
+    setPrivateInboxJson(QString());
+    setPrivateReceiptReviewJson(QString());
+    setPrivateReceiptOutcomeJson(QString());
+}
+
+void FieldWalletBackend::clearPrivateReceiptReview()
+{
+    if (privateReceiptBusy())
+        return;
+    ++m_privateReceiptGeneration;
+    QJsonObject review;
+    if (parseObject(privateReceiptReviewJson(), review) && review.value("ok").toBool()) {
+        const auto account = review.value("accountId").toString();
+        const auto position = review.value("position").toString();
+        const auto digest = review.value("approvalDigest").toString();
+        if (receiptPositionValid(position) && !digest.isEmpty())
+            m_logos->field_wallet.wallet_cancel_private_receipt_reviewAsyncResult(
+                account,position,digest,[](logos::AsyncResult<QString>){},Timeout(30000));
+    }
+    setPrivateReceiptReviewJson(QString());
+    setPrivateReceiptOutcomeJson(QString());
+}
+
+void FieldWalletBackend::refreshPrivateInbox(QString account)
+{
+    account = account.trimmed().toLower();
+    if (!privateInboxContext(account) || privateInboxBusy() || privateReceiptBusy() ||
+        sendExecuteBusy() || sendReviewBusy() || approvalBusy())
+        return;
+    const auto generation = ++m_privateInboxGeneration;
+    const auto scope = storagePath();
+    setPrivateInboxBusy(true);
+    m_logos->field_wallet.wallet_list_private_inboxAsyncResult(account,
+        [this, account, scope, generation](logos::AsyncResult<QString> outcome) {
+            setPrivateInboxBusy(false);
+            if (generation != m_privateInboxGeneration || scope != storagePath() ||
+                !privateInboxContext(account)) {
+                const auto current=accountId().toLower();
+                if (privateInboxContext(current))
+                    QTimer::singleShot(0,this,[this,current] { refreshPrivateInbox(current); });
+                return;
+            }
+            QJsonObject raw;
+            if (!outcome.ok() || !parseObject(outcome.value, raw) ||
+                !raw.value("ok").toBool() || raw.value("accountId").toString() != account ||
+                !raw.value("messages").isArray()) {
+                setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                return;
+            }
+            QJsonArray messages;
+            QSet<QString> positions;
+            for (const QJsonValue& value : raw.value("messages").toArray()) {
+                const auto entry = value.toObject();
+                const auto position = entry.value("position").toString();
+                const auto status = entry.value("status").toString();
+                const auto amount = entry.value("amountBaseUnits").toString();
+                if (!receiptPositionValid(position) || positions.contains(position) ||
+                    entry.value("receivingAccount").toString() != account ||
+                    (status != "pending" && status != "submitted" && status != "indeterminate" &&
+                     status != "included" && status != "reverted") || !receiptDecimalValid(amount)) {
+                    setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                    return;
+                }
+                positions.insert(position);
+                QJsonObject shown{{"position",position},{"status",status},
+                    {"amountBaseUnits",amount},{"receivingAccount",account}};
+                const auto hash = entry.value("txHash").toString();
+                if (QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch())
+                    shown["txHash"] = hash;
+                if (status == "included" || status == "reverted") {
+                    for (const auto* key : {"actualFee", "reportedRefund"})
+                        if (receiptDecimalValid(entry.value(key).toString())) shown[key] = entry.value(key);
+                }
+                messages.append(shown);
+            }
+            setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",true},
+                {"listingAvailable",raw.value("listingAvailable").toBool(true)},{"messages",messages}}));
+        }, Timeout(30000));
+}
+
+void FieldWalletBackend::reviewPrivateReceipt(QString account, QString position, QString payer, QString buffer)
+{
+    account = account.trimmed().toLower();
+    payer = payer.trimmed().toLower();
+    bool bufferOk = false;
+    const auto percent = buffer.toUInt(&bufferOk);
+    if (!bufferOk || percent > 1000 || QString::number(percent) != buffer) return;
+    if (!privateInboxContext(account) || !receiptPositionValid(position) || privateReceiptBusy()
+        || privateInboxBusy() || sendExecuteBusy() || sendReviewBusy() || approvalBusy())
+        return;
+    const auto inventory = QJsonDocument::fromJson(accountsJson().toUtf8()).array();
+    bool owned = false;
+    for (const auto& entry : inventory) {
+        const auto a = entry.toObject();
+        owned |= a.value("accountId").toString().toLower() == payer && a.value("accountKind").toString() == "public";
+    }
+    if (!owned) return;
+    clearPrivateReceiptReview();
+    const auto generation = ++m_privateReceiptGeneration;
+    const auto scope = storagePath();
+    setPrivateReceiptBusy(true);
+    m_logos->field_wallet.wallet_review_private_receiptAsyncResult(account,position,payer,buffer,
+        [this,account,position,payer,buffer,generation,scope](logos::AsyncResult<QString> outcome) {
+            setPrivateReceiptBusy(false);
+            QJsonObject raw;
+            const bool parsed = outcome.ok() && parseObject(outcome.value,raw);
+            if (generation != m_privateReceiptGeneration || scope != storagePath() ||
+                !privateInboxContext(account)) {
+                if (parsed && scope == storagePath() && raw.value("ok").toBool() &&
+                    raw.value("accountId").toString() == account && raw.value("position").toString() == position &&
+                    !raw.value("approvalDigest").toString().isEmpty())
+                    m_logos->field_wallet.wallet_cancel_private_receipt_reviewAsyncResult(
+                        account,position,raw.value("approvalDigest").toString(),
+                        [](logos::AsyncResult<QString>){},Timeout(30000));
+                return;
+            }
+            if (!parsed || !raw.value("ok").toBool() ||
+                raw.value("accountId").toString() != account || raw.value("position").toString() != position ||
+                raw.value("payerId").toString() != payer || raw.value("bufferPercent").toString() != buffer || !receiptDecimalValid(raw.value("feeAtHead").toString()) ||
+                !receiptDecimalValid(raw.value("reserveAtHead").toString()) || !receiptDecimalValid(raw.value("maxFee").toString()) ||
+                !receiptDecimalValid(raw.value("amountBaseUnits").toString()) || raw.value("approvalDigest").toString().isEmpty()) {
+                setPrivateReceiptReviewJson(compactReceiptJson({{"ok",false},{"accountId",account},{"position",position},
+                    {"code",raw.value("code").toString().left(64)}}));
+                return;
+            }
+            setPrivateReceiptReviewJson(compactReceiptJson({{"ok",true},{"accountId",account},{"position",position},{"payerId",payer},
+                {"feeAtHead",raw.value("feeAtHead")},{"reserveAtHead",raw.value("reserveAtHead")},{"maxFee",raw.value("maxFee")},
+                {"amountBaseUnits",raw.value("amountBaseUnits")},{"bufferPercent",buffer},{"approvalDigest",raw.value("approvalDigest")}}));
+        }, Timeout(120000));
+}
+
+void FieldWalletBackend::claimPrivateReceipt(QString account, QString position, QString digest)
+{
+    QJsonObject review;
+    if (!parseObject(privateReceiptReviewJson(), review) || !review.value("ok").toBool() ||
+        review.value("accountId").toString() != account || review.value("position").toString() != position ||
+        review.value("approvalDigest").toString() != digest || digest.isEmpty())
+        return;
+    receiptOperation(account,position,digest,true);
+}
+
+void FieldWalletBackend::checkPrivateReceipt(QString account, QString position)
+{
+    receiptOperation(account,position,QString(),false);
+}
+
+void FieldWalletBackend::receiptOperation(QString account, QString position, QString digest, bool claim)
+{
+    if (!privateInboxContext(account) || !receiptPositionValid(position) || privateReceiptBusy() ||
+        privateInboxBusy() || sendExecuteBusy() || sendReviewBusy() || approvalBusy())
+        return;
+    const auto generation = ++m_privateReceiptGeneration;
+    const auto scope = storagePath();
+    setPrivateReceiptReviewJson(QString()); // exactly one dispatch for this review
+    setPrivateReceiptOutcomeJson(QString());
+    setPrivateReceiptBusy(true);
+    auto done = [this,account,position,scope,generation](logos::AsyncResult<QString> outcome) {
+        setPrivateReceiptBusy(false);
+        if (generation != m_privateReceiptGeneration || scope != storagePath() ||
+            !privateInboxContext(account)) return;
+        QJsonObject raw;
+        QString state = QStringLiteral("indeterminate");
+        if (outcome.ok() && parseObject(outcome.value,raw) &&
+            raw.value("accountId").toString() == account && raw.value("position").toString() == position) {
+            const auto reported = raw.value("state").toString();
+            if (reported == "included" || reported == "submitted" || reported == "indeterminate" ||
+                reported == "pending_review_required" || reported == "not_sent" || reported == "reverted")
+                state = reported;
+        }
+        setPrivateReceiptOutcomeJson(compactReceiptJson({{"accountId",account},{"position",position},
+            {"state",state},{"code",raw.value("code").toString().left(64)}}));
+        refreshPrivateInbox(account);
+        if (state == "included") {
+            refreshAssets();
+            refreshWalletTransactions();
+        }
+    };
+    if (claim)
+        m_logos->field_wallet.wallet_claim_private_receiptAsyncResult(account,position,digest,done,Timeout(900000));
+    else
+        m_logos->field_wallet.wallet_check_private_receiptAsyncResult(account,position,done,Timeout(120000));
+}
+
 void FieldWalletBackend::publishReceivePrivateKeys(
     const QString& accountId, const QString& state,
     const QString& shareText, const QString& code)
@@ -5870,24 +6117,69 @@ void FieldWalletBackend::publishReceivePrivateKeys(
         QJsonDocument(value).toJson(QJsonDocument::Compact)));
 }
 
-// Read-only lookup for the Receive dialog of a private account: its receive
-// keys (public keys only) in the LEZ CLI share format. Off while the foreign
-// private route is closed (ReleaseRoutes.h). Published only for the request
-// that is still current, for the selected private account, and only when
-// the keys re-parse exactly; anything else is unavailable.
+// Read-only lookup for the Receive dialog of a private account: the public
+// receive keys in the official two-line share format, never secret keys.
+// The capability and the selected wallet/account must remain current.
 void FieldWalletBackend::refreshReceivePrivateKeys(QString requestedAccountId)
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    const quint64 generation = ++m_receivePrivateKeysGeneration;
+    const QString id = requestedAccountId.trimmed().toLower();
+    const QString scope = storagePath();
+    const auto hex64 = [](const QString& value) {
+        return value.size() == 64 && std::all_of(value.cbegin(), value.cend(), [](QChar c) {
+            const ushort u=c.unicode();
+            return (u>='0' && u<='9') || (u>='a' && u<='f');
+        });
+    };
+    const auto available = [this] {
+        return QJsonDocument::fromJson(releaseRoutesJson().toUtf8()).object()
+            .value(QStringLiteral("foreignPrivateTransfer")) == QJsonValue(true);
+    };
+    const auto refuse = [this,id](const QString& code) {
+        publishReceivePrivateKeys(id, QStringLiteral("unavailable"), QString(), code);
+    };
+    if (!available()) {
+        refuse(QString::fromLatin1(field_wallet_ui::kRouteDisabledCode));
         return;
-    // Official LEZ Core 0.8.1 has no call to list or receive pending messages,
-    // so another wallet could not receive with these keys, and Field Core
-    // exposes no private receive-keys endpoint. The export stays closed and
-    // says so; no Core call is made. Public Receive (address and verified
-    // initial key) is unaffected.
-    ++m_receivePrivateKeysGeneration;
-    publishReceivePrivateKeys(requestedAccountId.trimmed().toLower(),
-                              QStringLiteral("unavailable"), QString(),
-                              QString::fromLatin1(field_wallet_ui::kRouteDisabledCode));
+    }
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus) {
+        refuse(QStringLiteral("sync_in_progress"));
+        return;
+    }
+    if (!hex64(id) || scope.isEmpty() || walletState()!=QStringLiteral("open") ||
+        id!=accountId().toLower() || accountKind()!=QStringLiteral("private")) {
+        refuse(QStringLiteral("account_not_selected"));
+        return;
+    }
+
+    publishReceivePrivateKeys(id, QStringLiteral("loading"), QString(), QString());
+    m_logos->field_wallet.wallet_get_private_account_receive_keysAsyncResult(
+        id,
+        [this,id,scope,generation,hex64,available,refuse](logos::AsyncResult<QString> outcome) {
+            if (generation!=m_receivePrivateKeysGeneration ||
+                scope!=storagePath() || id!=accountId().toLower() ||
+                walletState()!=QStringLiteral("open") || accountKind()!=QStringLiteral("private") ||
+                !available())
+                return;
+            QJsonObject result;
+            if (!outcome.ok() || !parseObject(outcome.value,result) ||
+                result.value(QStringLiteral("ok"))!=QJsonValue(true) ||
+                result.value(QStringLiteral("accountId")).toString()!=id ||
+                !hex64(result.value(QStringLiteral("zoneId")).toString()) ||
+                (m_readinessZone.size()==64 &&
+                    result.value(QStringLiteral("zoneId")).toString()!=m_readinessZone)) {
+                refuse(QStringLiteral("receive_keys_unavailable"));
+                return;
+            }
+            const auto share=result.value(QStringLiteral("shareText")).toString();
+            const auto keys=field_wallet_ui::parsePrivateReceiveKeys(share);
+            if (!keys || field_wallet_ui::privateReceiveKeysShareText(*keys)!=share) {
+                refuse(QStringLiteral("receive_keys_invalid"));
+                return;
+            }
+            publishReceivePrivateKeys(id,QStringLiteral("ready"),share,QString());
+        },
+        Timeout(30000));
 }
 
 void FieldWalletBackend::publishReceiveInitialKey(

@@ -7,6 +7,9 @@
 #include "process_lock.h"
 #include "generic_approval_intent.h"
 #include "program_source_identity.h"
+#include "private_recipient_keys.h"
+
+#include "private_inbox.h"
 #include <core_ffi.h>
 #include "official_compat/lez_core_ffi_marshalling.h"
 #include <atomic>
@@ -23,6 +26,8 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <algorithm>
+#include <set>
 
 namespace field::official_lez {
 #if defined(__GNUC__) || defined(__clang__)
@@ -253,6 +258,28 @@ public:
         return {code,value};
     }
 
+    // The official API only exports the two public receive keys for an owned
+    // private account. It does not export the spending/nullifier secret key
+    // or the viewing decryption key. Validate the FFI structure before copy.
+    Result<field::PrivateRecipientKeys> privateReceiveKeys(const FfiBytes32& id) {
+        std::lock_guard guard(mutex_);
+        if (!handle_ || poisoned_ || restore_allowed_)
+            return {FfiOperationError_WalletNotInitialized, {}};
+        FfiPrivateAccountKeys keys{};
+        const auto code=wallet_ffi_get_private_account_keys(handle_, &id, &keys);
+        if (code!=FfiOperationError_Success) return {code, {}};
+        struct Free { FfiPrivateAccountKeys* ptr; ~Free(){ primitives_ffi_free_private_account_keys(ptr); } } free{&keys};
+        const auto& viewing=keys.viewing_public_key;
+        if (!viewing.entries || viewing.len!=field::kViewingPublicKeyHexLength/2 ||
+            viewing.capacity<viewing.len)
+            return {FfiOperationError_InternalError, {}};
+        const auto parsed=field::makePrivateRecipientKeys(
+            marshalling::bytes32ToHex(keys.nullifier_public_key),
+            marshalling::bytesToHex(viewing.entries, viewing.len));
+        if (!parsed) return {FfiOperationError_InvalidKeyValue, {}};
+        return {code, *parsed};
+    }
+
     Result<std::string> sequencer() {
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};
@@ -268,6 +295,64 @@ public:
         bool included=false;
         const auto code=wallet_ffi_poll_transaction_status(handle_,hash,&included);
         return {code,included};
+    }
+
+    Result<std::vector<NativePendingCredit>> pendingNativeCredits() {
+        std::lock_guard guard(mutex_);
+        return pendingNativeCreditsLocked();
+    }
+
+    // A publicly paid native receipt. The only explicit actor is the owned
+    // public native fee payer; the pinned receipt path adds the private
+    // recipient WITHOUT authorization. No auto-sweep for an authorized private
+    // actor or private fee payer. In the public-funded send_proven path the
+    // dry-run return precedes both proving and WitnessSet::sign.
+    TransferReply receiveNativeCredit(const NativePendingCredit& expected,
+        const std::string& payer_hex,const std::string& fee_json,bool dry_run) {
+        std::lock_guard guard(mutex_);
+        using namespace marshalling;
+        auto failed=[&](FfiOperationError e,const std::string& why){
+            return TransferReply{e,transferResultToJson(nullptr,why),false,handle_&&!poisoned_};
+        };
+        if(!handle_||poisoned_||restore_allowed_)
+            return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
+        const auto pending=pendingNativeCreditsLocked();
+        if(!pending.ok())return failed(pending.error,"pending_list_unavailable");
+        if(std::count(pending.value.begin(),pending.value.end(),expected)!=1)
+            return failed(FfiOperationError_InvalidArgument,"pending_credit_changed");
+        FfiBytes32 payer{};
+        if(!hexToBytes32(payer_hex,&payer))
+            return failed(FfiOperationError_InvalidArgument,"invalid_fee_payer");
+        FfiFeeParams params{};bool allow_revert=false;std::string parse_error;
+        if(!jsonToFeeParams(fee_json,&params,&allow_revert,&parse_error)||
+           allow_revert||params.tip||params.has_refund_to||!params.has_payer||
+           !params.payer_is_public||std::memcmp(params.payer.data,payer.data,32)!=0||
+           (!dry_run&&(!params.has_gas_limit||!params.has_max_fee)))
+            return failed(FfiOperationError_InvalidArgument,"invalid_receipt_fee_terms");
+        FfiAccountMention mention{};
+        const auto resolved=wallet_ffi_resolve_public_account(payer,true,&mention.identity);
+        if(resolved!=FfiOperationError_Success)return failed(resolved,"payer_identity_unavailable");
+        struct FreeIdentity {FfiAccountIdentity* p;~FreeIdentity(){wallet_ffi_free_account_identity(p);}} free_identity{&mention.identity};
+        mention.authorizes=true;
+        // Zero-initialized program_account_id is the pinned native actor.
+        struct Reset {
+            Session* session;bool done=false;
+            void restore(){if(!done){done=true;session->resetOptionsLocked();}}
+            ~Reset(){restore();}
+        } reset{this};
+        auto a=wallet_ffi_set_fee_params(handle_,&params);
+        auto b=wallet_ffi_set_allow_revert(handle_,false);
+        auto c=wallet_ffi_set_dry_run(handle_,dry_run);
+        if(a||b||c){reset.restore();return failed(FfiOperationError_InternalError,"receipt_option_failed");}
+        FfiTransferResult result{};
+        struct Free {FfiTransferResult* p;~Free(){wallet_ffi_free_transfer_result(p);}} free{&result};
+        const auto e=wallet_ffi_receive_pending_message_with(handle_,expected.position,
+            &mention,1,nullptr,nullptr,nullptr,&result);
+        const auto reply=e==FfiOperationError_Success
+            ? transferResultToJson(&result,{})
+            : transferResultToJson(nullptr,"native receipt: wallet FFI error "+std::to_string(e));
+        reset.restore();
+        return {e,reply,true,!poisoned_};
     }
 
     // Internal transport primitive. Future Field integration must obtain
@@ -487,6 +572,31 @@ public:
     }
 
 private:
+    Result<std::vector<NativePendingCredit>> pendingNativeCreditsLocked() {
+        using namespace marshalling;
+        if(!handle_||poisoned_||restore_allowed_)
+            return {FfiOperationError_WalletNotInitialized,{}};
+        FfiPendingMessageList list{};
+        const auto code=wallet_ffi_list_pending_messages(handle_,&list);
+        if(code!=FfiOperationError_Success)return {code,{}};
+        struct Free{FfiPendingMessageList* p;~Free(){wallet_ffi_free_pending_message_list(p);}} free{&list};
+        if((list.count&&!list.entries)||list.count>100000)
+            return {FfiOperationError_InternalError,{}};
+        std::vector<NativePendingCredit> result;
+        std::set<std::uint64_t> positions;
+        for(std::size_t i=0;i<list.count;++i) {
+            const auto& item=list.entries[i];
+            if(!positions.insert(item.position).second)
+                return {FfiOperationError_InternalError,{}};
+            const auto amount=nativeCreditAmount(bytes32ToHex(item.from_program),
+                bytes32ToHex(item.to_program),item.message,item.message_len);
+            if(!amount)continue;
+            result.push_back({item.position,bytes32ToHex(item.receiving_account),
+                bytes32ToHex(item.from_account),*amount});
+        }
+        return {FfiOperationError_Success,std::move(result)};
+    }
+
     void bindScopeLocked(const std::filesystem::path& config,const std::filesystem::path& storage){
         scope_hash_=field::sha256Hex(storage.string());zone_.clear();
         std::error_code ec;auto size=std::filesystem::file_size(config,ec);
