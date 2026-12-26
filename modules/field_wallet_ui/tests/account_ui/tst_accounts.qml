@@ -156,7 +156,9 @@ Item {
             tokenDiscoveryJson = ""
         }
 
+        property var tokenDiscoveryArguments: []
         function discoverToken(accountId, definitionAddress) {
+            tokenDiscoveryArguments = [accountId, definitionAddress]
             tokenDiscoveryJson = '{"state":"checking"}'
         }
         property var prepareCalls: []
@@ -1320,6 +1322,30 @@ Item {
         // Private accounts can inspect token holdings: shown from the
         // synchronized private state, labelled as such; a stale state is
         // explained. Writes stay closed.
+        function test_addTokenInspectPreservesPastedBase58Case() {
+            var add=findChild(findChild(view,"assetsPanel"),"inspectTokenButton")
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var address="HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb"
+            try {
+                tryVerify(function(){return add.visible && add.enabled})
+                revealInWallet(add);mouseClick(add)
+                tryCompare(dialog,"opened",true)
+                var input=findChild(dialog,"tokenDefinitionInput")
+                verify(input.placeholderText.indexOf("Base58")>=0)
+                verify(input.placeholderText.indexOf("hex")>=0)
+                input.text=address
+                var inspect=findChild(dialog,"discoverTokenButton")
+                tryCompare(inspect,"enabled",true)
+                inspect.clicked()
+                compare(fakeBackend.tokenDiscoveryArguments,[dialog.accountId,address])
+                fakeBackend.tokenDiscoveryJson=JSON.stringify({state:"unable_to_verify",code:"invalid_address"})
+                var error=findChild(dialog,"tokenDiscoveryError")
+                tryCompare(error,"visible",true)
+                verify(error.text.indexOf("Base58 or 64 hex characters")>=0)
+                verify(error.text.indexOf("invalid_address")<0)
+            } finally {dialog.close();tryCompare(dialog,"opened",false)}
+        }
+
         function test_privateTokenHoldingIsLabelledAndReadOnly() {
             var previousKind = fakeBackend.accountKind
             var assets = findChild(view, "assetsPanel")

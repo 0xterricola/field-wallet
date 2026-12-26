@@ -7811,7 +7811,7 @@ Rectangle {
                     id: tokenDefinitionInput
                     objectName: "tokenDefinitionInput"
                     Layout.fillWidth: true
-                    placeholderText: "Base58 address"
+                    placeholderText: "Base58 or 64-character hex address"
                     maximumLength: 128
                     readOnly: !!tokenDialog.executionAttempt
                         || (tokenDialog.result !== null
@@ -7985,13 +7985,15 @@ Rectangle {
                 }
 
                 Text {
+                    objectName: "tokenDiscoveryError"
                     Layout.fillWidth: true
                     visible: tokenDialog.result !== null
                         && tokenDialog.result.state === "unable_to_verify"
                     textFormat: Text.PlainText
                     text: tokenDialog.result
-                        ? "Unable to verify token: "
-                            + (tokenDialog.result.code || "unknown")
+                        ? (tokenDialog.result.code === "invalid_address"
+                            ? "Enter a valid token definition address (Base58 or 64 hex characters)."
+                            : "Unable to verify token: " + (tokenDialog.result.code || "unknown"))
                         : ""
                     wrapMode: Text.WordWrap
                     color: root.secondary

@@ -5638,7 +5638,10 @@ void FieldWalletBackend::discoverToken(QString requestedAccount, QString request
     clearTokenDiscovery();
     const quint64 generation = m_tokenDiscoveryGeneration;
     const QString account = requestedAccount.trimmed().toLower();
-    const QString definition = requestedDefinition.trimmed().toLower();
+    // Preserve the case of Base58; only normalize after decoding the
+    // complete 32-byte public token definition address.
+    const auto normalizedDefinition = field_wallet_ui::accountIdHexFromAddress(requestedDefinition);
+    const QString definition = normalizedDefinition.value_or(QString());
     const auto fail = [this](const QString& code) {
         setTokenDiscoveryJson(compactJson(QJsonObject{
             {QStringLiteral("state"), QStringLiteral("unable_to_verify")},

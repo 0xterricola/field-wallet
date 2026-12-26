@@ -1,3 +1,4 @@
+#include "AccountAddressCodec.h"
 #include "../../src/ActivityRemoteView.h"
 #include "FieldWalletBackend.h"
 #include "logos_sdk.h"
@@ -3438,6 +3439,35 @@ private slots:
         backend.removeTrackedAsset(publicId, zone, QString(64, '7'), unverifiedDef);
         drainTokens();
         QCOMPARE(trackedView(backend).size(), 3);
+    }
+
+    void addTokenAcceptsCanonicalBase58AndHexDefinition() {
+        FieldWalletBackend backend;backend.refreshWallet();
+        // Official testnet TKNA address and independently decoded 32 bytes.
+        const QString address="HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb";
+        const QString definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8";
+        QCOMPARE(field_wallet_ui::accountIdHexFromAddress(address).value_or(QString()),definition);
+        QCOMPARE(field_wallet_ui::base58FromAccountIdHex(definition).value_or(QString()),address);
+        auto& st=account_test::state;
+        st.tokenReplies[definition]=account_test::encode(tokenReply(publicId,definition,"initialized","75"));
+        for(const auto& input:{address,QString("  ")+address+"  ",definition,definition.toUpper()}){
+            backend.discoverToken(publicId,input);
+            QCOMPARE(tokenView(backend).value("state"),QJsonValue("checking"));
+            QCOMPARE(tokenView(backend).value("definitionId"),QJsonValue(definition));
+            drainTokens();
+            QCOMPARE(tokenView(backend).value("state"),QJsonValue("ready"));
+            QCOMPARE(tokenView(backend).value("definitionId"),QJsonValue(definition));
+            QCOMPARE(tokenView(backend).value("balanceRaw"),QJsonValue("75"));
+        }
+        const int calls=st.tokenDiscoveryCalls;
+        // Reject invalid alphabet and a valid Base58 alphabet string with
+        // too few/too many decoded bytes; never dispatch a malformed ID.
+        for(const auto& bad:{QString("0OIl"),QString("1"),QString(45,'1'),QString(63,'a'),QString("Private/")+address,QString(64,'z')}){
+            backend.discoverToken(publicId,bad);
+            QCOMPARE(tokenView(backend).value("code"),QJsonValue("invalid_address"));
+            QVERIFY(!tokenView(backend).contains("balanceRaw"));
+        }
+        QCOMPARE(st.tokenDiscoveryCalls,calls);
     }
 
     void tokenDiscoveryRefusesInconsistentReplies() {
