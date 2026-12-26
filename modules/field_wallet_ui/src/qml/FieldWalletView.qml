@@ -1839,9 +1839,26 @@ Rectangle {
         if (receiver===selected && !/_foreign_private_/.test(entry.kind || "")) return "Incoming · "
         return String(entry.feePayerId || "").toLowerCase()===selected ? "Fee payer · " : ""
     }
+    function isReceiptFeePayerView(entry) {
+        return entry.kind === "private_receipt" && !activityAllAccounts
+            && String(liveAccountId || "").toLowerCase() === String(entry.feePayerId || "").toLowerCase()
+            && String(entry.destinationAccountId || "").toLowerCase() !== String(liveAccountId || "").toLowerCase()
+    }
+    function privateReceiptActivityLabel(entry) {
+        if(entry.outcome !== "applied") return activityLabel(entry.outcome, entry.initialFeeCheckUnverified)
+        if(isReceiptFeePayerView(entry)) return entry.creditKind === "fee_refund"
+            ? "Fee paid · refund claim" : "Fee paid · private claim"
+        return entry.creditKind === "fee_refund" ? "Refund received · private claim" : "Received · private claim"
+    }
     function activityDetail(entry) {
         if (entry.kind === "private_receipt") {
-            var receipt = (entry.outcome === "applied" ? "Received " : "Claim reverted · ")
+            if (entry.outcome === "applied" && isReceiptFeePayerView(entry))
+                return "Paid " + root.formatBaseUnits(entry.actualFee) + " fee · "
+                    + (entry.creditKind === "fee_refund" ? "Refund claim " : "Private claim ")
+                    + root.formatBaseUnits(entry.amountBaseUnits) + " → "
+                    + root.activityAccountLabel(entry.destinationAccountId)
+                    + (entry.txHash.length ? " · tx " + entry.txHash.substring(0,10) + "…" : "")
+            var receipt = (entry.outcome === "applied" ? (entry.creditKind === "fee_refund" ? "Refund " : "Received ") : "Claim reverted · ")
                 + root.formatBaseUnits(entry.amountBaseUnits) + " · "
                 + root.activityAccountLabel(entry.destinationAccountId)
                 + " · Fee payer " + root.activityAccountLabel(entry.feePayerId)
@@ -4311,8 +4328,8 @@ Rectangle {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: (modelData.kind === "private_receipt" && modelData.outcome === "applied"
-                                        ? "Received · private claim" : root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified))
+                                    text: (modelData.kind === "private_receipt" ? root.privateReceiptActivityLabel(modelData)
+                                        : root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified))
                                         + (modelData.outcome === "pending" && modelData.feeReviewed
                                             ? " · fee reviewed" : "")
                                         + (modelData.feeDiscrepancy
@@ -11177,6 +11194,7 @@ Rectangle {
         readonly property var selected: root.privateInboxMessages.find(function(entry) {
             return entry.position === selectedPosition
         }) || null
+        readonly property bool selectedRefund: !!selected && selected.creditKind === "fee_refund"
         readonly property var review: {
             try {
                 var value = root.backend && root.backend.privateReceiptReviewJson
@@ -11239,7 +11257,8 @@ Rectangle {
             spacing: 13
             DialogHeader {
                 Layout.fillWidth: true
-                title: privateInboxDialog.selectedPosition.length ? "Review private payment" : "Inbox"
+                title: privateInboxDialog.selectedPosition.length
+                    ? (privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
             }
             Text {
                 Layout.fillWidth: true
@@ -11255,7 +11274,7 @@ Rectangle {
                 text: root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
                     : root.privateInboxSnapshot && (root.privateInboxSnapshot.ok === false || root.privateInboxSnapshot.listingAvailable === false) ? "Inbox could not be checked. Existing receipt records remain available."
                     : !root.privateInboxSnapshot ? "Check for private payments."
-                    : root.privateInboxActionable.length ? "Private payments" : "No pending private payments."
+                    : root.privateInboxActionable.length ? "Pending private credits" : "No pending private payments."
                 color: root.primary
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
@@ -11264,7 +11283,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 visible: !privateInboxDialog.selectedPosition.length
-                text: "Claim an incoming private payment to add it to your balance. You decide when to claim it."
+                text: "Claim payments to add them to your balance. Fee refunds may be collected automatically on your next private spend."
                 color: root.secondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -11307,6 +11326,7 @@ Rectangle {
                                         width: parent.width
                                         elide: Text.ElideRight
                                         text: root.formatBaseUnits(modelData.amountBaseUnits)
+                                            + (modelData.creditKind === "fee_refund" ? " · Fee refund" : "")
                                         color: root.primary
                                         font.weight: Font.DemiBold
                                         font.pixelSize: 14
@@ -11316,7 +11336,8 @@ Rectangle {
                                         elide: Text.ElideRight
                                         text: modelData.status === "included" ? "Applied"
                                             : modelData.status === "submitted" ? "Submitted"
-                                            : modelData.status === "indeterminate" ? "Outcome unknown" : modelData.status === "reverted" ? "Reverted" : "Awaiting claim"
+                                             : modelData.status === "indeterminate" ? "Outcome unknown" : modelData.status === "reverted" ? "Reverted"
+                                            : modelData.creditKind === "fee_refund" ? "Awaiting collection" : "Awaiting claim"
                                         color: modelData.status === "indeterminate" ? fieldTheme.warning : root.secondary
                                         font.pixelSize: 12
                                     }
@@ -11380,7 +11401,9 @@ Rectangle {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "This account pays the network fee and is publicly visible. The payment is received privately."
+                    text: privateInboxDialog.selectedRefund
+                        ? "Refunds may be collected on your next private spend. Claiming now incurs a separate network fee; the public fee payer is visible."
+                        : "This account pays the network fee and is publicly visible. The payment is received privately."
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap

@@ -4159,7 +4159,7 @@ private slots:
         auto& st=account_test::state;
         const QJsonObject receipt{{"position","9007199254740993"},{"receivingAccount",privateId},
             {"payerId",publicId},{"amountBaseUnits","1000000"},{"status","included"},
-            {"txHash",QString(64,'b')},{"actualFee","5867259"},{"reportedRefund","0"}};
+            {"txHash",QString(64,'b')},{"actualFee","5867259"},{"reportedRefund","0"},{"creditKind","fee_refund"}};
         st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
             {"privateReceiptActivity",QJsonArray{receipt}}});
         FieldWalletBackend backend;
@@ -4169,6 +4169,7 @@ private slots:
         QCOMPARE(shown[0].toObject().value("kind").toString(),QString("private_receipt"));
         QCOMPARE(shown[0].toObject().value("outcome").toString(),QString("applied"));
         QCOMPARE(shown[0].toObject().value("feePayerId").toString(),publicId);
+        QCOMPARE(shown[0].toObject().value("creditKind").toString(),QString("fee_refund"));
         QVERIFY(!shown[0].toObject().value("pollable").toBool());
         auto invalid=receipt;
         invalid["status"]="submitted";

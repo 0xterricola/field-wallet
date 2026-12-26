@@ -67,6 +67,26 @@ duplicate refusal. The combined fresh runner is provided for repeatability;
 the validation recorded above used a retained verified synthetic fixture
 after the first send. No real chain submission is made by this harness.
 
+## Official testnet acceptance — 2026-12-25
+
+Ordinary Basecamp packages, pinned LEZ 3478211, proof-enabled. Two independent
+wallets shared the recipient's public receive keys. The public-funded foreign
+private payment (1,000,000 base units) and private-funded foreign private
+payment (800,000 base units) both applied; the recipient discovered both in
+Inbox and claimed them independently. The private balance increased from zero
+to exactly 1,800,000 units. Actual public claim fees were 6,102,636 and
+5,161,128 units, below their approved caps of 7,334,074 and 6,745,632.
+Completed records persisted after restart in Activity for the recipient and
+the public payer; pending Inbox cleared and its indicator disappeared.
+Live duplicate submission was not attempted; the disposable fixture verifies
+duplicate refusal. Automated post-sync reconciliation was not separately
+exercised with a fresh live claim.
+
+Private fee refunds are pending native credits from the pinned, restricted
+fee inbox system account, not incoming payments. Field identifies that source
+by its pinned PDA identity (never by matching an amount). LEZ may collect
+them on a subsequent private spend; an explicit claim incurs its own fee.
+
 ## Remaining receipt identity constraint (upstream)
 
 The pinned wallet FFI accepts a message position, not the expected publication

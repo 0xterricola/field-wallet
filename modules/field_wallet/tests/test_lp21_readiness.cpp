@@ -119,6 +119,19 @@ LOGOS_TEST(private_inbox_reconciliation_requires_saved_cursor_and_exact_receipt)
     LOGOS_ASSERT_TRUE(body.find("receiveNativeCredit(")==std::string::npos);
 }
 
+LOGOS_TEST(private_refunds_use_pinned_fee_inbox_source_not_amount)
+{
+    const auto sha=[](const QByteArray& data){return QCryptographicHash::hash(data,QCryptographicHash::Sha256);};
+    const QByteArray prefix=QByteArray("/LEE/v0.2/AccountId/PDA/")+QByteArray(8,'\0');
+    const auto seed=sha(QByteArray("/LEE/SystemUpgrader/v1/Name")+QByteArray(5,'\0')+
+        QByteArray("fee")+QByteArray(29,'\0'));
+    const auto systemFee=sha(prefix+QByteArray(32,static_cast<char>(0xfd))+seed);
+    const auto inbox=sha(prefix+systemFee+QByteArray("/LEZ/v0.3/FeeSeed/Inbox/0000000/")).toHex().toStdString();
+    LOGOS_ASSERT_EQ(inbox,std::string(kPinnedFeeInboxAccount));
+    LOGOS_ASSERT_EQ(std::string(nativeCreditKind(inbox)),std::string("fee_refund"));
+    LOGOS_ASSERT_EQ(std::string(nativeCreditKind(std::string(64,'1'))),std::string("payment"));
+}
+
 LOGOS_TEST(private_receipt_accepts_exact_native_credit_only)
 {
     const std::string native(64,'0');

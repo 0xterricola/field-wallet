@@ -3315,12 +3315,14 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
         if(item["zone"]!=zone||item["receivingAccount"]!=account_id)continue;
         auto shown=item;
         shown.erase("zone");
+        shown["creditKind"]=field::nativeCreditKind(item["fromAccount"].get<std::string>());
         messages.push_back(std::move(shown));
     }
     if(listing.ok())for(const auto& credit:listing.value) {
         if(credit.recipient!=account_id||field::receiptRecord(*journal,zone,credit.position)!=journal->end())continue;
         messages.push_back({{"position",std::to_string(credit.position)},{"receivingAccount",account_id},
-            {"fromAccount",credit.sender},{"amountBaseUnits",credit.amount},{"status","pending"}});
+            {"fromAccount",credit.sender},{"amountBaseUnits",credit.amount},{"status","pending"},
+            {"creditKind",field::nativeCreditKind(credit.sender)}});
     }
     return nlohmann::json{{"ok",true},{"accountId",account_id},
         {"messages",std::move(messages)},{"listingAvailable",listing.ok()},
@@ -7763,7 +7765,8 @@ std::string FieldWalletModule::wallet_list_transactions()
         if(r["zone"]!=claim_zone||(r["status"]!="included"&&r["status"]!="reverted"))continue;
         claims.push_back({{"position",r["position"]},{"receivingAccount",r["receivingAccount"]},
             {"payerId",r["payerId"]},{"amountBaseUnits",r["amountBaseUnits"]},{"status",r["status"]},
-            {"txHash",r["txHash"]},{"actualFee",r["actualFee"]},{"reportedRefund",r["reportedRefund"]}});
+            {"txHash",r["txHash"]},{"actualFee",r["actualFee"]},{"reportedRefund",r["reportedRefund"]},
+            {"creditKind",field::nativeCreditKind(r["fromAccount"].get<std::string>())}});
     }
     out["privateReceiptActivity"]=std::move(claims);
     // Possible broadcasts recorded in the quarantine sidecar whose request

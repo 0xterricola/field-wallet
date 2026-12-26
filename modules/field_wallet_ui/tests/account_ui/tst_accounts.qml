@@ -1703,6 +1703,25 @@ Item {
         }
 
 
+        function test_privateClaimActivityNamesTheSelectedAccountsActualRole() {
+            var e={kind:"private_receipt",outcome:"applied",amountBaseUnits:"800000",
+                actualFee:"5161128",accountId:zerosId,destinationAccountId:zerosId,
+                feePayerId:sevensId,txHash:"a".repeat(64),creditKind:"payment"}
+            fakeBackend.accountId=sevensId
+            fakeBackend.accountKind="public"
+            view.activityAllAccounts=false
+            compare(view.privateReceiptActivityLabel(e),"Fee paid · private claim")
+            verify(view.activityDetail(e).indexOf("Paid 0.005161128 TestToken fee")===0)
+            fakeBackend.accountId=zerosId
+            fakeBackend.accountKind="private"
+            compare(view.privateReceiptActivityLabel(e),"Received · private claim")
+            verify(view.activityDetail(e).indexOf("Received 0.0008 TestToken")===0)
+            e.creditKind="fee_refund"
+            compare(view.privateReceiptActivityLabel(e),"Refund received · private claim")
+            fakeBackend.accountId=sevensId
+            compare(view.privateReceiptActivityLabel(e),"Fee paid · refund claim")
+        }
+
         function test_privateInboxRefreshesWhenAccountBecomesAvailableAndAlignsActions() {
             var savedRoutes = fakeBackend.releaseRoutesJson
             var routes = JSON.parse(savedRoutes)
@@ -1737,6 +1756,12 @@ Item {
             compare(a.mapToItem(popup.contentItem,a.width,0).x,b.mapToItem(popup.contentItem,b.width,0).x)
             compare(a.x+a.width,a.parent.width)
             compare(b.x+b.width,b.parent.width)
+            fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"pending",amountBaseUnits:"1000000",creditKind:"fee_refund"},
+                {receivingAccount:zerosId,position:"11",status:"pending",amountBaseUnits:"800000",creditKind:"payment"}]})
+            popup.chooseEntry("10")
+            verify(popup.selectedRefund)
+            popup.backToList()
             // Applied claims disappear from pending Inbox without deleting
             // their verified receipt history; remaining payment stays visible.
             fakeBackend.privateInboxJson = JSON.stringify({ok:true,accountId:zerosId,messages:[

@@ -4538,6 +4538,8 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
         const auto position=r.value("position").toString(), hash=r.value("txHash").toString();
         const auto recipient=r.value("receivingAccount").toString(), payer=r.value("payerId").toString();
         const auto status=r.value("status").toString();
+        const auto kind=r.value("creditKind").toString("payment");
+        if(kind!="payment"&&kind!="fee_refund")return std::nullopt;
         bool posOk=false; const auto pos=position.toULongLong(&posOk);
         if(!posOk||QString::number(pos)!=position||positions.contains(position)||hashes.contains(hash)
            ||!isHex64(hash)||!isHex64(recipient)||!isHex64(payer)||
@@ -4549,6 +4551,7 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
             {"outcome",status=="included"?"applied":"reverted"},{"accountId",recipient.toLower()},
             {"destinationAccountId",recipient.toLower()},{"feePayerId",payer.toLower()},
             {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash.toLower()},{"pollable",false},
+            {"creditKind",kind},
             {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}});
     }
     return out;
@@ -6055,8 +6058,13 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                     return;
                 }
                 positions.insert(position);
+                const auto kind=entry.value("creditKind").toString("payment");
+                if(kind!="payment"&&kind!="fee_refund"){
+                    setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                    return;
+                }
                 QJsonObject shown{{"position",position},{"status",status},
-                    {"amountBaseUnits",amount},{"receivingAccount",account}};
+                    {"amountBaseUnits",amount},{"receivingAccount",account},{"creditKind",kind}};
                 const auto hash = entry.value("txHash").toString();
                 if (QRegularExpression("^[0-9a-f]{64}$").match(hash).hasMatch())
                     shown["txHash"] = hash;

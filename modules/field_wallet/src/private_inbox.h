@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <array>
 #include "fee_integer.h"
@@ -119,6 +120,18 @@ inline std::optional<std::vector<PendingMessage>> parsePendingMessages(
 // Exact native Credit(amount: u128) Borsh wire representation at LEZ 3478211.
 // Native program ID is zero; neither arbitrary messages nor program calls enter
 // the receipt flow. Only the value and account identities leave this boundary.
+// Pinned LEZ 3478211: system_accounts::fee_inbox_account_id() is the
+// fee program PDA with seed /LEZ/v0.3/FeeSeed/Inbox/0000000/.
+// The fee program refunds private reserves by native Transfer from this
+// restricted system account. Classify by authenticated message source,
+// never by amount or by a previous local transaction's fee.
+inline constexpr std::string_view kPinnedFeeInboxAccount =
+    "45003d797a2203edd96039bb27ca3247f34a4620d9b2534582c68a84bab6f239";
+inline const char* nativeCreditKind(std::string_view sender)
+{
+    return sender == kPinnedFeeInboxAccount ? "fee_refund" : "payment";
+}
+
 struct NativePendingCredit {
     std::uint64_t position = 0;
     std::string recipient, sender, amount;
