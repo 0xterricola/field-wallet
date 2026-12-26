@@ -6,6 +6,7 @@
 #include "private_inbox.h"
 #include "durable_file.h"
 #include "fee_review.h"
+#include "receipt_evidence.h"
 #include "provider_validation.h"
 #include <set>
 #include <algorithm>
@@ -25,7 +26,8 @@ inline bool validPrivateReceiptJournal(const ReceiptJournal& j) {
         if(!j.is_array()||j.size()>10000)return false;
         std::set<std::pair<std::string,std::uint64_t>> keys;
         for(const auto& r:j) {
-            if(!r.is_object()||r.size()!=12)return false;
+            // Older records have no gas evidence and remain readable.
+            if(!r.is_object()||r.size()!=(r.contains("executionReceipt")?13:12))return false;
             for(const auto* f:{"zone","receivingAccount","fromAccount","payerId"})
                 if(!detail::inboxHex(r.at(f),64))return false;
             auto p=detail::canonicalPosition(r.at("position"));
@@ -43,6 +45,13 @@ inline bool validPrivateReceiptJournal(const ReceiptJournal& j) {
             if(!r.at("code").is_string()||r.at("code").get_ref<const std::string&>().size()>100)return false;
             const auto charged=r.at("actualFee").get<std::string>();
             const auto refund=r.at("reportedRefund").get<std::string>();
+            if(r.contains("executionReceipt")){
+                const auto& evidence=r.at("executionReceipt");
+                if((state!="included"&&state!="reverted")||
+                   !validSequencerReceipt(evidence,hash,r.at("zone").get<std::string>())||
+                   evidence.at("success")!=(state=="included")||
+                   evidence.at("charged")!=charged||evidence.at("refund")!=refund)return false;
+            }
             if(state=="included"||state=="reverted"){
                 const auto cap=detail::parseU128Decimal(r.at("maxFee").get<std::string>());
                 const auto c=detail::parseU128Decimal(charged);
@@ -84,8 +93,9 @@ inline bool writePrivateReceiptJournal(const std::string& wallet_path,const Rece
     if(wallet_path.empty()||!validPrivateReceiptJournal(j))return false;
     const auto dir=std::filesystem::path(wallet_path).parent_path();
     std::error_code ec;
-    return dir==std::filesystem::canonical(dir,ec)&&!ec&&
-        writeFileDurablyUnder(dir,dir/kPrivateReceiptJournalFilename,j.dump(),false);
+    const auto bytes=j.dump();
+    return bytes.size()<=10000000 && dir==std::filesystem::canonical(dir,ec)&&!ec&&
+        writeFileDurablyUnder(dir,dir/kPrivateReceiptJournalFilename,bytes,false);
 }
 inline ReceiptJournal::iterator receiptRecord(ReceiptJournal& j,const std::string& zone,std::uint64_t position) {
     return std::find_if(j.begin(),j.end(),[&](const auto& r){

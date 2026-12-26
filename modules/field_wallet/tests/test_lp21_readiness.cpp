@@ -168,6 +168,27 @@ LOGOS_TEST(private_receipt_journal_preserves_attempt_and_refuses_corruption)
     LOGOS_ASSERT_TRUE(restarted&&*restarted==*journal);
     LOGOS_ASSERT_TRUE(receiptRecord(*restarted,zone,9)!=restarted->end());
     LOGOS_ASSERT_TRUE(receiptRecord(*restarted,std::string(64,'e'),9)==restarted->end());
+    auto settled=*journal;
+    auto& row=settled.front();
+    row["zone"]=std::string(kZonePins[0].zone_id);
+    row["status"]="included";
+    row["txHash"]=std::string(64,'a');
+    row["actualFee"]="123";row["reportedRefund"]="1";
+    LOGOS_ASSERT_TRUE(validPrivateReceiptJournal(settled)); // pre-gas release
+    row["executionReceipt"]={{"ok",true},{"format",kReceiptFormat},{"status","found"},
+        {"hash",row["txHash"]},{"zone",row["zone"]},{"endpoint",std::string(kZonePins[0].sequencer)},
+        {"block","42"},{"success",true},{"charged","123"},{"fee_base","123"},{"tip","0"},
+        {"refund","1"},{"gas_exec","409764"},{"gas_stor","235661"}};
+    LOGOS_ASSERT_TRUE(writePrivateReceiptJournal(wallet,settled));
+    auto saved=readPrivateReceiptJournal(wallet);
+    LOGOS_ASSERT_TRUE(saved && *saved==settled);
+    for(const auto key:{"hash","zone","charged","refund","gas_exec","gas_stor","success"}){
+        auto bad=settled;
+        bad.front()["executionReceipt"][key]="18446744073709551616";
+        LOGOS_ASSERT_FALSE(validPrivateReceiptJournal(bad));
+    }
+    row["status"]="submitted";
+    LOGOS_ASSERT_FALSE(validPrivateReceiptJournal(settled));
     restarted->push_back(restarted->front());
     LOGOS_ASSERT_FALSE(validPrivateReceiptJournal(*restarted));
     LOGOS_ASSERT_FALSE(writePrivateReceiptJournal(wallet,*restarted));

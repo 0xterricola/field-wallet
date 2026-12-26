@@ -77,6 +77,7 @@ class CliTests : public QObject {
         state.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", maximum}, {"tip", "0"},
                 {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"},
+                {"estimatedGas",QJsonObject{{"execution","0"},{"storage","554"}}},
                 {"estimateUnavailable", false}, {"height", "12"}, {"feeAtHead", "900"},
                 {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
                 {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')}}}});
@@ -365,6 +366,9 @@ private slots:
         QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
         QCOMPARE(review.json.value("requestId").toString(), QString("42"));
         QCOMPARE(review.json.value("feeReview").toObject().value("maxCharge").toString(), QString("20001"));
+        const auto gas=review.json.value("feeReview").toObject().value("estimatedGas").toObject();
+        QCOMPARE(gas.value("execution").toString(),QString("0"));
+        QCOMPARE(gas.value("storage").toString(),QString("554"));
         QCOMPARE(account_test::state.unsignedReviews, 1);
         QCOMPARE(account_test::state.reviews, 1);
         QCOMPARE(account_test::state.walletExecutes, 0);

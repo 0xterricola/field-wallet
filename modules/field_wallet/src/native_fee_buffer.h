@@ -154,11 +154,27 @@ inline bool validForeignPrivatePublicFundingShape(const FeeReview& q)
           (q.report.wire_bytes=="236752"||q.report.wire_bytes=="236785")));
 }
 
+// LEZ 3478211: lez/programs/fee/core/src/assess.rs:35-42 and
+// lez/wallet/src/lib.rs:2082,2383. Execution includes proof verification
+// once for privacy-preserving transactions. Storage is signed serialized size.
+// Display only. Never derive usage from a fee, a rate or a gas limit.
+inline nlohmann::json estimatedGas(const std::string& cycles, const std::string& bytes,
+                                   bool verifiesProof)
+{
+    if (!isU64Decimal(cycles) || !isU64Decimal(bytes) || bytes == "0")
+        return nullptr;
+    const auto cost = verifiesProof ? kPrivateVerifyGas : 0ULL;
+    const auto count = std::stoull(cycles);
+    if (count > UINT64_MAX - cost) return nullptr;
+    return {{"execution", std::to_string(count + cost)}, {"storage", bytes}};
+}
+
 struct AdmittedPublicFeeQuote {
     std::string nonce;
     std::string height;
     std::string reserve;
     std::string nextCeiling;
+    std::string storageGas;
 };
 
 inline std::optional<AdmittedPublicFeeQuote> admittedPublicFeeQuote(
@@ -186,7 +202,7 @@ inline std::optional<AdmittedPublicFeeQuote> admittedPublicFeeQuote(
         return std::nullopt;
     const auto reserve = static_cast<detail::u128>(bytes) * std::stoull(storage);
     const auto ceiling = static_cast<detail::u128>(bytes) * std::stoull(next);
-    return AdmittedPublicFeeQuote{nonce, height, nativeFeeDecimal(reserve), nativeFeeDecimal(ceiling)};
+    return AdmittedPublicFeeQuote{nonce, height, nativeFeeDecimal(reserve), nativeFeeDecimal(ceiling), std::to_string(bytes)};
 }
 
 } // namespace field

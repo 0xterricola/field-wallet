@@ -3391,6 +3391,42 @@ bool isCanonicalDecimal(const QJsonValue& value, int maxDigits)
     return true;
 }
 
+// Never convert gas through a double. Only expose the two canonical counters.
+QJsonObject gasPair(const QJsonValue& execution, const QJsonValue& storage)
+{
+    const auto valid=[](const QJsonValue& v) {
+        return isCanonicalDecimal(v,20)
+            && QString::number(v.toString().toULongLong()) == v.toString();
+    };
+    if (!valid(execution) || !valid(storage)) return {};
+    return {{"execution",execution},{"storage",storage}};
+}
+
+QJsonObject gasEstimate(const QJsonObject& review)
+{
+    const auto pair=review.value("estimatedGas").toObject();
+    return gasPair(pair.value("execution"), pair.value("storage"));
+}
+
+// Core validates the complete receipt against the current zone and journal.
+// Recheck identity and settlement before extracting display-only counters.
+void appendGasUsed(QJsonObject& shown, const QJsonObject& receipt)
+{
+    if (receipt.size()!=14 || !isCanonicalDecimal(receipt.value("block"),20) ||
+        receipt.value("block").toString().toULongLong()==0 ||
+        receipt.value("ok") != true || receipt.value("status") != "found" ||
+        receipt.value("format") != "field-sequencer-receipt/1" ||
+        receipt.value("hash") != shown.value("txHash") ||
+        receipt.value("charged") != shown.value("actualFee") ||
+        receipt.value("refund") != shown.value("reportedRefund") ||
+        receipt.value("success") != QJsonValue(shown.value("outcome") == "applied") ||
+        receipt.value("endpoint") != "https://testnet.lez.logos.co" ||
+        receipt.value("zone") != "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb")
+        return;
+    const auto gas=gasPair(receipt.value("gas_exec"),receipt.value("gas_stor"));
+    if (!gas.isEmpty()) shown.insert("gasUsed",gas);
+}
+
 } // namespace
 
 void FieldWalletBackend::reviewWalletSend(
@@ -3560,6 +3596,7 @@ void FieldWalletBackend::reviewShieldingAtMaximum(qulonglong requestId, quint32 
                 }
                 shown.insert(QStringLiteral("height"), review.value(QStringLiteral("height")).toString());
                 shown.insert(QStringLiteral("chargeIsMaximum"), !privateFee);
+                shown.insert("estimatedGas",gasEstimate(review));
                 shown.insert(QStringLiteral("equivalentUnresolved"),
                              review.value(QStringLiteral("equivalentUnresolved")).toBool());
 
@@ -3665,6 +3702,7 @@ void FieldWalletBackend::reviewWalletSendWithMaximum(
                 shown.insert(QStringLiteral("tip"), QStringLiteral("0"));
                 shown.insert(QStringLiteral("payer"), payer);
                 shown.insert(QStringLiteral("estimateUnavailable"), false);
+                shown.insert("estimatedGas",gasEstimate(review));
                 shown.insert(QStringLiteral("limitChosenBy"), review.value(QStringLiteral("limitChosenBy")));
                 {
                     for (const QString& name : {QStringLiteral("bufferPercent"), QStringLiteral("reserveAtHead"),
@@ -4485,6 +4523,7 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                r.value(QStringLiteral("pollable")).toBool())return std::nullopt;
             shown.insert(QStringLiteral("actualFee"),receipt.value(QStringLiteral("charged")));
             shown.insert(QStringLiteral("reportedRefund"),receipt.value(QStringLiteral("refund")));
+            appendGasUsed(shown,receipt);
         }
 
         const QJsonValue phase = r.value(QStringLiteral("initialFeeCheckUnverified"));
@@ -4571,12 +4610,14 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
            !decimal(r.value("amountBaseUnits"))||r.value("amountBaseUnits")=="0"||
            !decimal(r.value("actualFee"))||!decimal(r.value("reportedRefund"))) return std::nullopt;
         positions.insert(position); hashes.insert(hash);
-        out.append(QJsonObject{{"requestId","receipt:"+position},{"kind","private_receipt"},
+        QJsonObject shown{{"requestId","receipt:"+position},{"kind","private_receipt"},
             {"outcome",status=="included"?"applied":"reverted"},{"accountId",recipient.toLower()},
             {"destinationAccountId",recipient.toLower()},{"feePayerId",payer.toLower()},
             {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash.toLower()},{"pollable",false},
             {"creditKind",kind},
-            {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}});
+            {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}};
+        appendGasUsed(shown,r.value("executionReceipt").toObject());
+        out.append(shown);
     }
     return out;
 }
@@ -6162,6 +6203,8 @@ void FieldWalletBackend::reviewPrivateReceipt(QString account, QString position,
                 return;
             }
             setPrivateReceiptReviewJson(compactReceiptJson({{"ok",true},{"accountId",account},{"position",position},{"payerId",payer},
+                {"estimatedGas",gasEstimate(raw)},
+                {"gasLimit",isCanonicalDecimal(raw.value("gasLimit"),20) ? raw.value("gasLimit") : QJsonValue()},
                 {"feeAtHead",raw.value("feeAtHead")},{"reserveAtHead",raw.value("reserveAtHead")},{"maxFee",raw.value("maxFee")},
                 {"amountBaseUnits",raw.value("amountBaseUnits")},{"bufferPercent",buffer},{"approvalDigest",raw.value("approvalDigest")}}));
         }, Timeout(120000));
@@ -7326,6 +7369,7 @@ void FieldWalletBackend::reviewApprovalProgramFee(QString requestText,int buffer
                 if(!isCanonicalDecimal(r.value(QString::fromLatin1(name)),39)){
                     setApprovalError(QStringLiteral("Fee response could not be verified."));return;
                 }
+            r.insert("estimatedGas",gasEstimate(r));
             r.insert("bufferPercent",bufferPercent);shown.insert("feeReview",r);
             setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
         })){

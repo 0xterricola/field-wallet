@@ -60,6 +60,8 @@ Item {
 
         property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true}'
 
+        function reviewApprovalProgramFee(request, buffer) {}
+        function executeApprovalProgram(request, digest) {}
         function verifyApprovalProgramSource(requestId, programId, zoneId) {
             programVerificationCalls++
             programVerificationArguments = [requestId, programId, zoneId]
@@ -1876,7 +1878,15 @@ Item {
             compare(fakeBackend.receiptReviews.length,1)
             compare(fakeBackend.receiptClaims.length,0)
             fakeBackend.privateReceiptReviewJson = JSON.stringify({ok:true,accountId:zerosId,position:"9007199254740993",
+                estimatedGas:{execution:"409764",storage:"1234"},
                 payerId:sevensId,bufferPercent:"10",feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"1000000",approvalDigest:"test"})
+            var receiptGas=findChild(view,"receiptGas")
+            verify(!receiptGas.visible)
+            var toggle=findChild(view,"receiptGasToggle")
+            tryCompare(toggle,"visible",true)
+            toggle.checked=true
+            tryCompare(findChild(receiptGas,"gas_execution"),"text","409,764")
+            toggle.checked=false
             var confirm = findChild(view,"privateReceiptClaimButton")
             tryVerify(function() { return confirm.visible && confirm.enabled })
             wait(100)
@@ -2296,6 +2306,41 @@ Item {
             verify(view.activityDetail(entry).indexOf("Incoming · ")===-1)
             view.activityAllAccounts=false
         }
+        function test_gasIsExactScopedAndNeverInferredFromFee() {
+            compare(view.gasText("18446744073709551615"),"18,446,744,073,709,551,615")
+            for (var v of [0, null, "", "01", "18446744073709551616", "-1", "1.5"])
+                compare(view.gasText(v),"Not available")
+            var e=activityEntry(26,"applied","ab".repeat(32),false)
+            e.actualFee="3912"
+            e.gasUsed={execution:"0",storage:"489"}
+            var list=findChild(view,"activityList")
+            for (var kind of ["public_native_transfer","public_to_owned_private_native_transfer",
+                    "private_to_owned_private_native_transfer","private_to_public_native_transfer",
+                    "private_to_foreign_public_native_transfer","public_to_foreign_private_native_transfer",
+                    "private_to_foreign_private_native_transfer","public_program_call_review","private_receipt"]) {
+                e.kind=kind
+                fakeBackend.walletTransactionsJson=JSON.stringify([e])
+                tryVerify(function(){return list.itemAtIndex(0)!==null})
+                var row=list.itemAtIndex(0)
+                var toggle=findChild(row,"activityGasToggle"), gas=findChild(row,"activityGas")
+                verify(!gas.visible)
+                toggle.checked=true
+                tryCompare(findChild(gas,"gas_execution"),"text","0")
+                compare(findChild(gas,"gas_storage").text,"489")
+                toggle.checked=false
+            }
+            e.outcome="included"
+            fakeBackend.walletTransactionsJson=JSON.stringify([e])
+            tryVerify(function(){return list.itemAtIndex(0)!==null})
+            var pending=list.itemAtIndex(0)
+            findChild(pending,"activityGasToggle").checked=true
+            tryCompare(findChild(pending,"gas_execution"),"text","Not available")
+            e.accountId="bb".repeat(32)
+            e.feePayerId="cc".repeat(32)
+            fakeBackend.walletTransactionsJson=JSON.stringify([e])
+            tryCompare(list,"count",0)
+        }
+
         function test_activityShowsAnyAppProgramCallUnderApprovingAccount() {
             var first=activityEntry(14,"included","ab".repeat(32),true)
             first.kind="public_program_call_review"
@@ -2936,6 +2981,24 @@ Item {
                 compare(findChild(view,"programDecodeStatusText").text,"Decoded with the registered IDL (SHA-256 verified)")
                 verify(findChild(view,"programDecodedNote").text.indexOf("does not authorize") >= 0)
                 verify(!view.approvalExecutable)
+                var gas = findChild(view,"programGas")
+                tryCompare(gas,"visible",true)
+                compare(findChild(gas,"gas_execution").text,"Not available")
+                var quoted=JSON.parse(JSON.stringify(verified))
+                quoted.publicationAvailable=true
+                quoted.feeReview={requestId:"51",unsigned:true,bufferPercent:10,approvalDigest:"aa".repeat(32),
+                    feeEstimate:"100",minimumReserve:"110",maxCharge:"121",nextReserve:"111",gasLimit:"999",
+                    estimatedGas:{execution:"72",storage:"94"}}
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(quoted)
+                tryCompare(findChild(gas,"gas_execution"),"text","72")
+                delete quoted.feeReview.estimatedGas
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(quoted)
+                tryCompare(gas,"limitOnly",true)
+                compare(findChild(gas,"gas_execution").text,"999")
+                compare(findChild(gas,"gas_storage").text,"Not available")
+                quoted.feeReview.requestId="52"
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(quoted)
+                tryCompare(findChild(gas,"gas_execution"),"text","Not available")
                 // Bound to the fresh entry: another IDL hash, or a stale entry, shows nothing decoded.
                 var wrongBytes=JSON.parse(JSON.stringify(verified)); wrongBytes.effectPreview.instructionHex="0c0d"
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(wrongBytes)
@@ -3474,6 +3537,20 @@ Item {
             tryVerify(function() { return send.feeReview !== null })
             return send
         }
+        function checkSendGas(send, execution, storage) {
+            var review=JSON.parse(fakeBackend.sendFeeReviewJson)
+            review.gasLimit="999999"
+            review.estimatedGas={execution:execution,storage:storage}
+            fakeBackend.sendFeeReviewJson=JSON.stringify(review)
+            var panel=findChild(view,"sendGas")
+            var expanded=send.advancedReviewOpen
+            send.advancedReviewOpen=true
+            tryCompare(panel,"visible",true)
+            tryCompare(findChild(panel,"gas_execution"),"text",view.groupDigits(execution))
+            compare(findChild(panel,"gas_storage").text,view.groupDigits(storage))
+            send.advancedReviewOpen=expanded
+        }
+
         function test_shieldingConfirmationRequiresExplicitCapability() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
@@ -3500,6 +3577,7 @@ Item {
                 fakeBackend.sendFeeReviewJson = JSON.stringify({requestId: "42", kind: "public",
                     maxCharge: "1200", bufferPercent: "10", reserveAtHead: "1090",
                     tip: "0", feeAtHead: "900", payer: "P", height: "5"})
+                checkSendGas(send,"409764","235661")
                 var selector = findChild(view, "sendShieldingFeeBuffer")
                 selector.text = "25"
                 verify(send.feeReview === null)
@@ -3555,6 +3633,10 @@ Item {
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 verify(send.canConfirm)
                 verify(findChild(view, "sendConfirmSummary").text.indexOf("Reviewed reserve") >= 0)
+                var gasReview=JSON.parse(fakeBackend.sendFeeReviewJson)
+                gasReview.estimatedGas={execution:"409764",storage:"235661"}
+                fakeBackend.sendFeeReviewJson=JSON.stringify(gasReview)
+                verify(!findChild(view,"sendGas").visible)
                 var compact = findChild(view, "sendConfirmSummary")
                 verify(compact.reviewLines.join("\n").indexOf("Reviewed reserve") >= 0)
                 verify(compact.reviewLines.join("\n").indexOf("not enforceable for private fees") >= 0)
@@ -3563,6 +3645,7 @@ Item {
                 verify(!findChild(view, "sendShieldingFeeBuffer").visible)
                 verify(!findChild(view, "sendMaxFeeField").visible)
                 clickSendAction(findChild(view, "sendAdvancedToggle"))
+                tryCompare(findChild(findChild(view,"sendGas"),"gas_storage"),"text","235,661")
                 verify(compact.reviewLines.join("\n").indexOf("Potential refund") >= 0)
                 verify(!findChild(view, "sendMaxFeeField").visible)
                 verify(send.canConfirm)
@@ -3608,6 +3691,7 @@ Item {
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 verify(send.canConfirm)
 
+                checkSendGas(send,"409770","235662")
                 // The confirmation discloses publicity and the variable reserve,
                 // never an enforceable maximum.
                 var summary = findChild(view, "sendConfirmSummary").text
@@ -3933,6 +4017,7 @@ Item {
                     maxCharge: "5000", tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
                 tryVerify(function() { return send.feeReview !== null && send.feeReview.kind === "private" })
                 tryVerify(function() { return send.canConfirm })
+                checkSendGas(send,"409780","235663")
                 // The capability withdrawn: the prepared request no longer matches.
                 fakeBackend.walletForeignDeshieldingAvailable = false
                 tryVerify(function() { return !send.canConfirm })
@@ -4089,6 +4174,7 @@ Item {
                     : {requestId: "42", kind: "private", maxCharge: "5000",
                         tip: "0", feeAtHead: "4000", payer: "P", height: "5"})
                 tryVerify(function() { return send.canConfirm })
+                checkSendGas(send,kind === "public" ? "0" : "409764",kind === "public" ? "489" : "235664")
                 verify(send.confirmationSummary.indexOf("0123456789abcdef") >= 0)
                 compare(fakeBackend.walletExecutes, 0)
                 compare(fakeBackend.foreignPrepareCalls.length, 0)
@@ -4432,6 +4518,7 @@ Item {
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             try {
+                checkSendGas(send,"0","554")
                 verify(send.canConfirm)
                 verify(!findChild(view, "sendTipField").visible)
                 compare(send.tipBaseUnits, "0")

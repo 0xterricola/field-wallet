@@ -1941,6 +1941,52 @@ Rectangle {
         return trimmed.length ? trimmed : "0"
     }
 
+    // Keep u64 counters as decimal strings, including measured zero.
+    function gasText(value) {
+        return isDecimalString(value) && value.length <= 20 && stripLeadingZeros(value) === value
+            && compareDecimal(value, "18446744073709551615") <= 0
+            ? groupDigits(value) : "Not available"
+    }
+
+    component GasDetails: ColumnLayout {
+        id: gas
+        property var counters: null
+        property bool settled: false
+        property var executionLimit: null
+        readonly property bool limitOnly: !settled && (!counters || counters.execution === undefined)
+            && root.gasText(executionLimit) !== "Not available"
+        Layout.fillWidth: true
+        spacing: 2
+        Text {
+            text: gas.settled ? "Gas used" : gas.limitOnly ? "Gas limit" : "Estimated gas"
+            color: root.primary
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+        Repeater {
+            model: ["execution", "storage"]
+            delegate: RowLayout {
+                required property string modelData
+                Layout.fillWidth: true
+                Text {
+                    text: modelData === "execution" ? "Execution" : "Storage"
+                    color: root.secondary
+                    font.pixelSize: 11
+                }
+                Text {
+                    objectName: "gas_" + modelData
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: root.gasText(gas.limitOnly && modelData === "execution"
+                        ? gas.executionLimit : gas.counters && gas.counters[modelData])
+                    color: root.primary
+                    font.pixelSize: 11
+                    font.family: "Monospace"
+                }
+            }
+        }
+    }
+
     function groupDigits(value) {
         if (!isDecimalString(value))
             return "—"
@@ -4362,6 +4408,13 @@ Rectangle {
                                     color: root.secondary
                                     font.pixelSize: 10
                                 }
+                                GasDetails {
+                                    objectName: "activityGas"
+                                    visible: activityGasToggle.visible && activityGasToggle.checked && !root.privacyMode
+                                    settled: true
+                                    counters: visible && (modelData.outcome === "applied" || modelData.outcome === "reverted")
+                                        ? modelData.gasUsed || null : null
+                                }
                                 // Reported hash: copy it, or the official
                                 // explorer link (verified official zone only).
                                 // Inclusion is not proof of applied execution.
@@ -4402,6 +4455,25 @@ Rectangle {
                                                 "link:" + modelData.requestId,
                                                 root.explorerLink(modelData.txHash))
                                         }
+                                    }
+                                }
+                                ToolButton {
+                                    id: activityGasToggle
+                                    objectName: "activityGasToggle"
+                                    visible: root.isTxHash(modelData.txHash) && !root.privacyMode
+                                        && (root.activityAllAccounts || root.activityAccountScope(modelData) === "involved")
+                                    checkable: true
+                                    onVisibleChanged: if (!visible) checked = false
+                                    padding: 0
+                                    text: checked ? "Hide advanced details" : "Advanced details"
+                                    contentItem: Text {
+                                        text: activityGasToggle.text
+                                        color: activityGasToggle.hovered ? root.primary : root.cyan
+                                        font.pixelSize: 11
+                                    }
+                                    background: Rectangle {
+                                        color: activityGasToggle.down ? fieldTheme.pressed : "transparent"
+                                        border.color: activityGasToggle.activeFocus ? fieldTheme.focus : "transparent"
                                     }
                                 }
                                 Text {
@@ -10627,6 +10699,16 @@ Rectangle {
                         onClicked: sendDialog.advancedReviewOpen = !sendDialog.advancedReviewOpen
                     }
 
+                    GasDetails {
+                        objectName: "sendGas"
+                        visible: sendDialog.advancedReviewOpen && !!sendDialog.preparedTransaction
+                            && !sendDialog.reviewBlocked && !root.privacyMode
+                        readonly property var currentReview: visible && !sendDialog.tipChangedSinceReview
+                            && !sendDialog.feeReviewBusy ? sendDialog.feeReview : null
+                        counters: currentReview && currentReview.estimatedGas || null
+                        executionLimit: currentReview && currentReview.gasLimit
+                    }
+
                     Text {
                         objectName: "sendAdvancedIdentity"
                         Layout.fillWidth: true
@@ -11547,6 +11629,20 @@ Rectangle {
                     color: root.secondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
+                }
+                DialogActionButton {
+                    id: receiptGasToggle
+                    objectName: "receiptGasToggle"
+                    Layout.fillWidth: true
+                    checkable: true
+                    text: checked ? "Hide advanced details" : "Advanced details"
+                    onVisibleChanged: if (!visible) checked = false
+                }
+                GasDetails {
+                    objectName: "receiptGas"
+                    visible: receiptGasToggle.checked && privateInboxDialog.matching
+                    executionLimit: visible && privateInboxDialog.review && privateInboxDialog.review.gasLimit
+                    counters: visible && privateInboxDialog.review ? privateInboxDialog.review.estimatedGas || null : null
                 }
                 Text {
                     Layout.fillWidth: true
@@ -13071,6 +13167,14 @@ Rectangle {
                             visible: root.publicProgramApproval
                             text: providerApprovalDialogBox.programAdvancedOpen ? "Hide advanced details" : "Advanced details"
                             onClicked: providerApprovalDialogBox.programAdvancedOpen = !providerApprovalDialogBox.programAdvancedOpen
+                        }
+
+                        GasDetails {
+                            objectName: "programGas"
+                            visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
+                                && !root.privacyMode
+                            executionLimit: visible && root.genericProgramFee && root.genericProgramFee.gasLimit
+                            counters: visible && root.genericProgramFee ? root.genericProgramFee.estimatedGas || null : null
                         }
 
                         Text {

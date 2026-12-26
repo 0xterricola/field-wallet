@@ -1377,6 +1377,7 @@ private slots:
         st.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", "20001"}, {"tip", "0"},
                 {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"}, {"estimateUnavailable", false},
+                {"estimatedGas",QJsonObject{{"execution","0"},{"storage","554"},{"unknown","drop"}}},
                 {"feeAtHead", "900"}, {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
                 {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
                 {"height", "5"}, {"equivalentUnresolved", true}}}});
@@ -1385,6 +1386,10 @@ private slots:
         QVERIFY(backend.sendReviewError().isEmpty());
         QCOMPARE(QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8()).object()
                      .value("equivalentUnresolved").toBool(), true);
+        const auto gas=QJsonDocument::fromJson(backend.sendFeeReviewJson().toUtf8()).object().value("estimatedGas").toObject();
+        QCOMPARE(gas.size(),2);
+        QCOMPARE(gas.value("execution").toString(),QString("0"));
+        QCOMPARE(gas.value("storage").toString(),QString("554"));
     }
 
     void publicSendMaximumIsValidatedBeforeTheCore() {
@@ -4209,6 +4214,41 @@ private slots:
         st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{bad}}});
         backend.refreshWalletTransactions();
         QVERIFY(!backend.walletTransactionsError().isEmpty());
+    }
+
+    void walletHistoryGasRequiresMatchedCanonicalEvidence() {
+        const QString hash(64,'b');
+        const QJsonObject evidence{{"format","field-sequencer-receipt/1"},{"ok",true},{"status","found"},
+            {"hash",hash},{"endpoint","https://testnet.lez.logos.co"},
+            {"zone","52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"},
+            {"success",true},{"charged","3912"},{"refund","0"},{"fee_base","3912"},{"tip","0"},
+            {"gas_exec","0"},{"gas_stor","489"},{"block","1"}};
+        FieldWalletBackend backend;
+        auto load=[&](const QJsonObject& proof,bool claim) {
+            auto entry=history_test::historyEntry("applied",hash,false);
+            entry["executionReceipt"]=proof;
+            QJsonObject receipt{{"position","22"},{"receivingAccount",privateId},{"payerId",publicId},
+                {"amountBaseUnits","1000000"},{"status","included"},{"txHash",hash},
+                {"actualFee","3912"},{"reportedRefund","0"},{"executionReceipt",proof}};
+            account_test::state.transactionsReply=account_test::encode({{"ok",true},
+                {"requests",claim?QJsonArray{}:QJsonArray{entry}},
+                {"privateReceiptActivity",claim?QJsonArray{receipt}:QJsonArray{}}});
+            backend.refreshWalletTransactions();
+            auto rows=QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+            return rows.isEmpty()?QJsonObject{}:rows.first().toObject().value("gasUsed").toObject();
+        };
+        for(bool claim:{false,true}){
+            QCOMPARE(load(evidence,claim).value("execution").toString(),QString("0"));
+            QCOMPARE(load(evidence,claim).value("storage").toString(),QString("489"));
+            for(auto key:{"hash","endpoint","zone","success","gas_exec","gas_stor"}){
+                auto bad=evidence;
+                bad[key]="18446744073709551616";
+                QVERIFY(load(bad,claim).isEmpty());
+            }
+            auto malformed=evidence;
+            malformed["gas_exec"]=0;
+            QVERIFY(load(malformed,claim).isEmpty());
+        }
     }
 
     void walletHistoryDisplaysOnlyValidatedCompletedPrivateReceipts() {

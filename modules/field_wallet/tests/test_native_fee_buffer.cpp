@@ -52,6 +52,8 @@ LOGOS_TEST(native_public_quote_requires_an_admitted_pair_and_counts_nonce_depend
     const auto one = field::admittedPublicFeeQuote(senderOne, present, fee);
     LOGOS_ASSERT_TRUE(zero.has_value());
     LOGOS_ASSERT_TRUE(one.has_value());
+    LOGOS_ASSERT_EQ(zero->storageGas, std::string("587"));
+    LOGOS_ASSERT_EQ(one->storageGas, std::string("554"));
     LOGOS_ASSERT_EQ(zero->reserve, std::string("1174"));
     LOGOS_ASSERT_EQ(one->reserve, std::string("1108"));
     LOGOS_ASSERT_EQ(zero->nextCeiling, std::string("1761"));
@@ -119,6 +121,8 @@ LOGOS_TEST(foreign_private_public_fee_models_first_and_bound_credit_without_sign
         LOGOS_ASSERT_EQ(q->report.wire_bytes,std::string(wire));
         LOGOS_ASSERT_EQ(q->report.reserve_at_head,std::string(reserve));
         LOGOS_ASSERT_TRUE(field::validForeignPrivatePublicFundingShape(*q));
+        auto estimate=field::estimatedGas(q->report.cycles,q->report.wire_bytes,q->fee.gas_limit!="0");
+        LOGOS_ASSERT_TRUE(estimate["execution"]==gas && estimate["storage"]==wire);
         LOGOS_ASSERT_TRUE(field::shieldingNextReserveCeiling(*q).has_value());
         const auto adjusted=field::shieldingReviewWithBuffer(*q,10);
         LOGOS_ASSERT_TRUE(adjusted.has_value());
@@ -151,4 +155,17 @@ LOGOS_TEST(foreign_private_account_id_derives_from_both_canonical_receive_keys)
     LOGOS_ASSERT_EQ(*id,std::string("2376f2496158ccaec452c29f4d121be3313a6a480e59aa23a4d13354ee06e6d7"));
     LOGOS_ASSERT_FALSE(field::foreignPrivateRecipientIdHex(npk,std::string(2368,'f')).has_value());
     LOGOS_ASSERT_FALSE(field::foreignPrivateRecipientIdHex("08",vpk).has_value());
+}
+
+LOGOS_TEST(gas_estimates_keep_execution_and_storage_exact)
+{
+    // Public and generic calls, mixed and privately paid routes, Inbox.
+    LOGOS_ASSERT_TRUE(field::estimatedGas("0","554",false)["execution"]=="0");
+    LOGOS_ASSERT_TRUE(field::estimatedGas("51","909",false)["execution"]=="51");
+    LOGOS_ASSERT_TRUE(field::estimatedGas("51","909",true)["execution"]=="409815");
+    LOGOS_ASSERT_TRUE(field::estimatedGas("0","909",true)["storage"]=="909");
+    LOGOS_ASSERT_TRUE(field::estimatedGas("18446744073709551615","1",true).is_null());
+    LOGOS_ASSERT_TRUE(field::estimatedGas("","1",false).is_null());
+    LOGOS_ASSERT_TRUE(field::estimatedGas("0","0",false).is_null());
+    LOGOS_ASSERT_TRUE(field::estimatedGas("0","-1",false).is_null());
 }

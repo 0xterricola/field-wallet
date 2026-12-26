@@ -3315,6 +3315,7 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
         if(item["zone"]!=zone||item["receivingAccount"]!=account_id)continue;
         auto shown=item;
         shown.erase("zone");
+        shown.erase("executionReceipt"); // Full evidence belongs to scoped Activity only.
         shown["creditKind"]=field::nativeCreditKind(item["fromAccount"].get<std::string>());
         messages.push_back(std::move(shown));
     }
@@ -3386,6 +3387,7 @@ std::string FieldWalletModule::wallet_review_private_receipt(const std::string& 
     return nlohmann::json{{"ok",true},{"accountId",account_id},{"position",position_decimal},
         {"payerId",payer_id},{"amountBaseUnits",credit->amount},{"feeAtHead",reviewed->report.fee_at_head},
         {"reserveAtHead",reviewed->report.reserve_at_head},{"maxFee",reviewed->fee.max_fee},
+        {"estimatedGas",field::estimatedGas(reviewed->report.cycles,reviewed->report.wire_bytes,true)},
         {"gasLimit",reviewed->fee.gas_limit},{"bufferPercent",buffer_percent},{"approvalDigest",token}}.dump();
 }
 
@@ -3574,9 +3576,11 @@ std::string FieldWalletModule::reconcilePrivateReceiptRecord(field::ReceiptJourn
         }
         record["status"]="included";record["code"]="";
     }
+    record["executionReceipt"]=*receipt;
     record["actualFee"]=(*receipt)["charged"];
     record["reportedRefund"]=(*receipt)["refund"];
     if(!field::writePrivateReceiptJournal(scope,journal)){
+        record.erase("executionReceipt");
         record["actualFee"]="";record["reportedRefund"]="";
         record["status"]="indeterminate";
         return std::string("receipt_journal_unverified");
@@ -4726,6 +4730,8 @@ std::string FieldWalletModule::approval_review_program_call(uint64_t request_id,
     return nlohmann::json{{"ok",true},{"requestId",request_id},{"approvalDigest",*digest},
         {"feeEstimate",snapshot->suggested.estimated_fee},{"minimumReserve",snapshot->suggested.reserve_at_head},
         {"maxCharge",snapshot->suggested.approved_maximum},{"nextReserve",snapshot->next_reserve},
+        {"estimatedGas",field::estimatedGas(std::to_string(snapshot->fresh.cycles),
+            std::to_string(snapshot->fresh.wire_bytes),false)},
         {"gasLimit",std::to_string(snapshot->suggested.gas_limit)},{"unsigned",true}}.dump();
 }
 
@@ -6666,6 +6672,9 @@ std::string FieldWalletModule::wallet_review_transfer_with_buffer(
         {"tip", review.fee.tip},
         {"payer", review.fee.payer},
         {"feeAtHead", review.report.fee_at_head},
+        // A repeat foreign credit with an existing binding has no proof.
+        {"estimatedGas", field::estimatedGas(review.report.cycles, review.report.wire_bytes,
+            !foreign_shielding || review.fee.gas_limit != "0")},
         {"height", review.report.fee_state_height},
     };
     if (shielding) {
@@ -6867,6 +6876,8 @@ std::string FieldWalletModule::wallet_review_transfer_unsigned(
         out["feeReview"]["reserveAtHead"] = quote->reserve;
         out["feeReview"]["feeAtHead"] = quote->reserve;
         out["feeReview"]["nextReserveCeiling"] = quote->nextCeiling;
+        // Admitted native public sends have no program cycles (official_lez_session.h).
+        out["feeReview"]["estimatedGas"] = field::estimatedGas("0", quote->storageGas, false);
         out["feeReview"]["quoteNonce"] = quote->nonce;
         out["feeReview"]["quoteZone"] = review.quote_zone;
     }
@@ -7840,6 +7851,8 @@ std::string FieldWalletModule::wallet_list_transactions()
             {"payerId",r["payerId"]},{"amountBaseUnits",r["amountBaseUnits"]},{"status",r["status"]},
             {"txHash",r["txHash"]},{"actualFee",r["actualFee"]},{"reportedRefund",r["reportedRefund"]},
             {"creditKind",field::nativeCreditKind(r["fromAccount"].get<std::string>())}});
+        if (r.contains("executionReceipt"))
+            claims.back()["executionReceipt"]=r.at("executionReceipt");
     }
     out["privateReceiptActivity"]=std::move(claims);
     // Possible broadcasts recorded in the quarantine sidecar whose request
