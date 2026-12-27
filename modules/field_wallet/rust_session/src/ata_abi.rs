@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Field-private typed ATA ABI. Quote is keyless simulation; dispatch is only
-//! called after external journal/approval and repeats exact state checks.
+//! called after approval; the local durable journal callback runs only after
+//! Rust preflight, immediately before the signing-capable path.
 use lee::{AccountId,program::Program,privacy_preserving_transaction::circuit::ProgramCatalog};
 use wallet::account::AccountIdWithPrivacy;
 use crate::{abi::{boundary,session,Status},session::{FieldSession,SessionError},query_abi::Options,send_abi::SendResult,
@@ -19,8 +20,9 @@ pub(crate) unsafe fn program(image:[u8;32],ptr:*const u8,len:usize)->Result<Prog
  let p=Program::new(unsafe{std::slice::from_raw_parts(ptr,len)}.to_vec().into()).map_err(|_|Status::Serialization)?;
  if !p.id().iter().flat_map(|i|i.to_le_bytes()).eq(image){return Err(Status::InvalidInput)}Ok(p)
 }
+pub(crate) type CommitAttempt = Option<unsafe extern "C" fn(*mut std::ffi::c_void)->bool>;
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn field_session_ata_send(p:*const FieldSession,r:*const AtaRequest,opts:*const Options,out:*mut SendResult)->Status{
+pub unsafe extern "C" fn field_session_ata_send(p:*const FieldSession,r:*const AtaRequest,opts:*const Options,commit:CommitAttempt,context:*mut std::ffi::c_void,out:*mut SendResult)->Status{
  boundary(||unsafe{
     let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=SendResult::default();
     let r=r.as_ref().ok_or(Status::InvalidInput)?;let opts=opts.as_ref().ok_or(Status::InvalidInput)?;
@@ -31,6 +33,7 @@ pub unsafe extern "C" fn field_session_ata_send(p:*const FieldSession,r:*const A
       source:AccountId::new(r.source_holding),destination:AccountId::new(r.destination_holding),amount:u128::from_le_bytes(r.amount),
       source_hash:r.source_state_hash,destination_hash:r.destination_state_hash,definition_hash:r.definition_state_hash};
     let fees=opts.fees();
+    if opts.dry_run == commit.is_some(){return Err(Status::InvalidInput)}
     if opts.allow_revert||fees.tip!=0||fees.refund_to.is_some()||fees.payer!=Some(AccountIdWithPrivacy::Public(t.owner))||
       (!opts.dry_run&&(fees.gas_limit.is_none()||fees.max_fee.is_none())){return Err(Status::InvalidInput)}
     let catalog=ProgramCatalog::from_iter([(ata,program(r.ata_image,r.ata_packed,r.ata_packed_len)?),(token,program(r.token_image,r.token_packed,r.token_packed_len)?)]);
@@ -41,6 +44,8 @@ pub unsafe extern "C" fn field_session_ata_send(p:*const FieldSession,r:*const A
        let quote=ata_public::quote(w,&plan,&t,&catalog,fees).map_err(map)?;
        fs.runtime.block_on(ata_public::recheck(w,&policy,&plan)).map_err(map)?;
        if opts.dry_run{return Ok(SendOutcome::Quote(quote))}
+       // No wallet/session calls from this callback: the core lock is held.
+       if !commit.ok_or(SessionError::Serialization)?(context){return Err(SessionError::Storage)}
        apply_options(w,fees,false);
        let sent=fs.runtime.block_on(w.send_pub_tx_with_pre_check(plan.mentions.clone(),0,plan.message.clone(),Some(t.owner),|rows|ata_public::check_rows(&plan,rows))).map(|h|(h,0));
        let declared=reset_options(w);Ok(outcome(sent,declared,false))

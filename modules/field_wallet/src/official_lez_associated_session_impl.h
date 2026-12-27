@@ -112,11 +112,13 @@ inline TransferReply Session::associatedInvokeLocked(const AssociatedPrepared& p
     FfiFeeState actual{};uint64_t height=0;uint8_t head[32]{};
     if(rust::feeState(handle_,&actual)!=FfiOperationError_Success||feeStateToJson(actual)!=feeStateToJson(prepared.state)||
         field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=prepared.height||
-        std::memcmp(head,prepared.head,32)||!barrier())return ownedPrivateFailure("ata_context_changed");
+        std::memcmp(head,prepared.head,32)||(dry&&!barrier()))return ownedPrivateFailure("ata_context_changed");
     const auto options=rust::options(fee,dry);FieldSendResult result{};
-    auto transport=field_session_ata_send(handle_,&request,&options,&result);
+    AtaAttemptBoundary attempt{barrier};
+    auto transport=field_session_ata_send(handle_,&request,&options,dry?nullptr:&AtaAttemptBoundary::commit,dry?nullptr:&attempt,&result);
     auto code=rust::stockCode(transport,result);rust::SendView view(result);
     if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
+    if(!dry&&!attempt.committed)return ownedPrivateFailure("ata_preflight_not_sent");
     if(result.secret_count||(dry&&result.has_hash)||(result.success&&result.is_dry_run!=dry)){
         auto invalid=nlohmann::json{{"success",false},{"tx_hash",view.hash},{"error","ata_result_unverified"},{"is_dry_run",false}};
         return {FfiOperationError_InternalError,invalid.dump(),true,!poisoned_};

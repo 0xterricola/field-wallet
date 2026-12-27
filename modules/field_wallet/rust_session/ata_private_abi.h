@@ -10,7 +10,7 @@ typedef struct{
  const uint8_t* receive_link;size_t receive_link_len;
  FieldTokenReceiveEvidence receive_evidence;
 } FieldAtaPrivateRequest;
-FieldSessionStatus field_session_ata_private_send(const FieldSession*,const FieldAtaPrivateRequest*,const FieldOptions*,FieldSendResult*);
+FieldSessionStatus field_session_ata_private_send(const FieldSession*,const FieldAtaPrivateRequest*,const FieldOptions*,FieldAtaCommitAttempt,void*,FieldSendResult*);
 #ifdef __cplusplus
 }
 #endif

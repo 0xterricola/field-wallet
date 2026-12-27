@@ -291,7 +291,7 @@ Rectangle {
     property string walletFeeAutoPendingKey: ""
     property string walletFeeAttemptKey: ""
     function checkWalletProgramFee() {
-        if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying)
+        if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying || approvalStatusUncertain)
             return
         if (programExecutionAvailable) {
             walletFeeAutoPendingKey = ""
@@ -1053,6 +1053,7 @@ Rectangle {
 
     readonly property bool approvalBusy:
         !!(backend && backend.approvalBusy)
+    readonly property bool approvalStatusUncertain: !!(backend && backend.approvalStatusUncertain)
 
     readonly property string approvalError:
         backend && backend.approvalError
@@ -2367,9 +2368,9 @@ Rectangle {
                 + " " + asset.symbol + " (" + raw + " raw units)"
     }
 
-    // Presentation only; string arithmetic retains the exact amount for
-    // Advanced and reviews. Never convert a token quantity to a JS Number.
-    function compactHoldingAmount(asset) {
+    // Display all meaningful decimal digits without converting to JS Number.
+    // Asset rows already identify the token on the left.
+    function compactHoldingAmount(asset, includeSymbol) {
         if (!asset || !isDecimalString(asset.balanceRaw))
             return "Balance unavailable"
         var raw = stripLeadingZeros(asset.balanceRaw)
@@ -2380,18 +2381,8 @@ Rectangle {
         var digits = raw.padStart(19, "0")
         var whole = digits.slice(0, -18)
         var fraction = digits.slice(-18).replace(/0+$/, "")
-        if (fraction.length <= 6)
-            return groupDigits(whole) + (fraction ? "." + fraction : "") + " " + asset.symbol
-        if (whole === "0" && /^0{6}/.test(fraction))
-            return "< 0.000001 " + asset.symbol
-        // Round at six displayed decimal places by exact integer strings;
-        // mark the abbreviated display explicitly as approximate.
-        var displayed = whole + fraction.slice(0, 6)
-        if (fraction[6] >= "5") displayed = addDecimal(displayed, "1")
-        displayed = stripLeadingZeros(displayed).padStart(7, "0")
-        var shownFraction = displayed.slice(-6).replace(/0+$/, "")
-        return "≈ " + groupDigits(displayed.slice(0, -6))
-            + (shownFraction ? "." + shownFraction : "") + " " + asset.symbol
+        return groupDigits(whole) + (fraction ? "." + fraction : "")
+            + (includeSymbol === false ? "" : " " + asset.symbol)
     }
 
     // Published precision belongs to these exact official testnet definitions,
@@ -2476,12 +2467,12 @@ Rectangle {
         return matches.length === 1 ? matches[0] : null
     }
 
-    function tokenHoldingPresentation(asset, kind, exact) {
+    function tokenHoldingPresentation(asset, kind, exact, includeSymbol) {
         var h=tokenPublicHolding(asset,kind)
         if(!h) return "Holding unavailable"
         if(h.holdingStatus === "initialized") {
             var balance=Object.assign({},asset,{balanceRaw:h.balanceRaw})
-            return exact ? holdingAmount(balance) : compactHoldingAmount(balance)
+            return exact ? holdingAmount(balance) : compactHoldingAmount(balance, includeSymbol)
         }
         return h.holdingStatus === "not_initialized" ? "Not initialized" : "Holding unavailable"
     }
@@ -4721,7 +4712,7 @@ Rectangle {
                                 && (modelData.programEvidence === "published_mutable_artifact" || modelData.programEvidence === "published_immutable_artifact")
                                 && modelData.symbol === root.publishedFungibleSymbol(modelData.definitionId)
                                 ? (modelData.symbol || "") : ""
-                            height: associatedReady && directReady ? 64 : 48
+                            height: Math.max(associatedReady && directReady ? 64 : 48, trackedHoldingText.paintedHeight + 12)
                             enabled: root.accountControlsEnabled && !root.privacyMode
                             hoverEnabled: true
                             padding: 0
@@ -4758,19 +4749,21 @@ Rectangle {
                                     }
                                 }
                                 Text {
+                                    id: trackedHoldingText
                                     objectName: "trackedAssetHoldingStatus"
-                                    Layout.maximumWidth: Math.max(90, trackedRow.width * 0.5)
+                                    Layout.minimumWidth: 0
+                                    Layout.maximumWidth: Math.max(90, trackedRow.width * 0.6)
                                     horizontalAlignment: Text.AlignRight
                                     text: {
                                         if (root.privacyMode) return "Hidden"
                                         if (modelData.state === "ready") {
                                             var associated=root.tokenPublicHolding(modelData,"associated")
                                             if (associated && associated.holdingStatus === "initialized")
-                                                return "Associated · " + root.tokenHoldingPresentation(modelData,"associated",false)
+                                                return "Associated · " + root.tokenHoldingPresentation(modelData,"associated",false, !trackedRow.ticker)
                                                     + (modelData.holdingStatus === "initialized"
-                                                        ? "\nDirect · " + root.compactHoldingAmount(modelData) : "")
+                                                        ? "\nDirect · " + root.compactHoldingAmount(modelData, !trackedRow.ticker) : "")
                                             if (modelData.holdingStatus === "initialized")
-                                                return root.compactHoldingAmount(modelData)
+                                                return root.compactHoldingAmount(modelData, !trackedRow.ticker)
                                             if (modelData.holdingStatus === "not_initialized")
                                                 return "Holding not initialized"
                                             return "Holding unavailable"
@@ -4782,7 +4775,7 @@ Rectangle {
                                             : "Balance unavailable"
                                     }
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.WrapAnywhere
                                     color: root.primary
                                     font.pixelSize: 13
                                     font.weight: Font.Medium
@@ -8506,7 +8499,7 @@ Rectangle {
                         objectName: "tokenHoldingStatus"
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.WrapAnywhere
                         color: root.primary
 
                         text: {
@@ -14436,6 +14429,7 @@ Rectangle {
             readonly property bool narrow: width < 470
             width: Math.min(root.walletTokenApproval ? 500 : 480, Math.max(0, parent.width - 24))
             property bool programAdvancedOpen: false
+            readonly property bool submitting: root.publicProgramApproval && !!(root.backend && root.backend.approvalSubmitting)
             Connections {
                 target: root
                 function onProviderApprovalKeyChanged() { providerApprovalDialogBox.programAdvancedOpen = false }
@@ -14445,10 +14439,11 @@ Rectangle {
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
-                             Math.max(preferredHeight, approvalHeader.implicitHeight
+                             submitting ? 230 : Math.max(preferredHeight, approvalHeader.implicitHeight
                                  + approvalContent.implicitHeight + approvalFooter.implicitHeight
                                  + approvalReadiness.implicitHeight + 100
-                                 + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)))
+                                 + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)
+                                 + (approvalRiskAcknowledgment.visible ? 48 : 0)))
             clip: true
             anchors.centerIn: parent
             radius: 22
@@ -14468,7 +14463,7 @@ Rectangle {
                     title: root.walletTokenApproval
                         ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
                         : root.publicProgramApproval ? "Program request" : "Transaction request"
-                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || root.publishedFungibleSymbol(root.activeApproval.tokenDefinition) || "Fungible token") + " · " + root.compactNetworkLabel
+                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || root.publishedFungibleSymbol(root.activeApproval ? root.activeApproval.tokenDefinition : "") || "Fungible token") + " · " + root.compactNetworkLabel
                         : root.activeApproval
                         ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
                             + (!root.publicProgramApproval && root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
@@ -14478,7 +14473,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     id: approvalSyncNotice
-                    visible: root.backgroundSyncBusy
+                    visible: root.backgroundSyncBusy && !providerApprovalDialogBox.submitting
                     text: "Waiting for private state sync before reviewing this request."
                     color: root.secondary
                     wrapMode: Text.Wrap
@@ -14486,6 +14481,7 @@ Rectangle {
 
                 Flickable {
                     id: approvalViewport
+                    visible: !providerApprovalDialogBox.submitting
                     enabled: !root.backgroundSyncBusy
                     objectName: "providerApprovalViewport"
                     Layout.fillWidth: true
@@ -14653,15 +14649,7 @@ Rectangle {
                         font.pixelSize: 11
                         wrapMode: Text.WrapAnywhere
                     }
-                    DialogActionButton {
-                        objectName: "programMutableRiskAcknowledgment"
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        visible: root.programRiskRequired && !!root.genericProgramFee
-                        visualRole: "secondary"
-                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
-                        onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
-                    }
+
 
                     Text {
                         objectName: "approvalAppPublisherStatus"
@@ -15251,10 +15239,32 @@ Rectangle {
                     }
                 }
 
+                DialogActionButton {
+                    id: approvalRiskAcknowledgment
+                    objectName: "programMutableRiskAcknowledgment"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    enabled: !root.backgroundSyncBusy && !root.approvalBusy && !root.programSourceVerifying
+                    visible: !providerApprovalDialogBox.submitting && root.programRiskRequired && !!root.genericProgramFee
+                    visualRole: "secondary"
+                    text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
+                    onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
+                }
+
+                BusyIndicator {
+                    objectName: "programSubmissionProgress"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    visible: providerApprovalDialogBox.submitting
+                    running: visible
+                }
+
                 // Footer: fixed, always visible. Later and Reject on the left,
                 // the one primary action on the right.
                 RowLayout {
                     id: approvalFooter
+                    visible: !providerApprovalDialogBox.submitting
                     enabled: !root.backgroundSyncBusy
                     objectName: "providerApprovalFooter"
                     Layout.fillWidth: true
@@ -15283,7 +15293,7 @@ Rectangle {
                         Layout.fillHeight: true
                         visualRole: "danger"
                         text: root.walletTokenApproval ? "Cancel draft" : "Reject"
-                        enabled: !root.approvalBusy
+                        enabled: !root.approvalBusy && !root.approvalStatusUncertain
                         onClicked: {
                             approvalPin.text = ""
                             if (root.activeApproval && root.backend)
@@ -15377,10 +15387,13 @@ Rectangle {
                             Layout.fillHeight: true
                             visible: root.walletTokenApproval && !root.genericProgramFee
                             visualRole: "primary"
-                            text: root.programSourceVerifying || root.approvalBusy ? "Calculating…" : "Review fee"
+                            text: root.approvalBusy ? "Checking status…" : root.programSourceVerifying ? "Calculating…" : root.approvalStatusUncertain ? "Check status" : "Review fee"
                             enabled: !root.programSourceVerifying && !root.approvalBusy
-                                && (root.programExecutionAvailable || root.programVerificationPossible)
-                            onClicked: root.checkWalletProgramFee()
+                                && (root.approvalStatusUncertain || root.programExecutionAvailable || root.programVerificationPossible)
+                            onClicked: {
+                                if(root.approvalStatusUncertain) root.backend.refreshApprovals()
+                                else root.checkWalletProgramFee()
+                            }
                         }
                         DialogActionButton {
                             objectName: "genericProgramConfirmButton"
@@ -15389,7 +15402,7 @@ Rectangle {
                             visible: root.programExecutionAvailable && (!root.walletTokenApproval || !!root.genericProgramFee)
                             visualRole: "primary"
                             text: root.walletTokenInitialization ? "Confirm creation" : "Confirm and send"
-                            enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying &&
+                            enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying && !root.approvalStatusUncertain &&
                                 (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
                                 if(root.genericProgramFee && root.activeApproval) {
@@ -15407,8 +15420,13 @@ Rectangle {
 
                         id: approvalReadiness
                         objectName: "programApprovalReadiness"
-                        text: root.walletTokenApproval && !root.genericProgramFee
-                            ? (root.programSourceVerifying || root.approvalBusy ? "Calculating fee. Nothing signed or sent."
+                        text: providerApprovalDialogBox.submitting
+                            ? (root.walletTokenInitialization ? "Creating token holding…" : "Submitting transaction…")
+                                + " Keep Field Wallet open while the approved terms are checked and the transaction is submitted."
+                            : root.approvalError.length > 0
+                            ? "Read the result above before proceeding."
+                            : root.walletTokenApproval && !root.genericProgramFee
+                            ? (root.programSourceVerifying ? "Calculating fee. Nothing signed or sent."
                                 : root.programVerificationKey && !root.programExecutionAvailable ? root.programReadinessText() : "Nothing signed or sent.")
                             : root.publicProgramApproval
                             ? root.programReadinessText()

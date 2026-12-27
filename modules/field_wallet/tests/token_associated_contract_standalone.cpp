@@ -104,11 +104,30 @@ int main()
     request.program_zone_id=i.root.identity.zone;request.program_id=i.root.identity.program;request.program_instruction_hex=i.root.identity.instruction_hex;
     request.token_definition=def;request.token_route=kAtaRoute;request.associated_token_payload=*associatedProposal(send);
     auto id=store.createProgramCallReview(request);assert(id&&*id==1);
+    // Unresolved native sends must be detected even without a program zone.
+    TransactionRequestStore nativeBlock;
+    auto native=nativeBlock.createPublicTransfer("module|5:app_a|0:","app_a","",owner,other,
+        "01000000000000000000000000000000",SigningSource::Software,request.wallet_storage_path);
+    auto tokenDraft=nativeBlock.createProgramCallReview(request);
+    assert(native&&tokenDraft&&!nativeBlock.associatedExecutionBlocked(*tokenDraft));
+    assert(nativeBlock.beginExecution(*native));
+    assert(nativeBlock.associatedExecutionBlocked(*tokenDraft));
     auto raw=transactionStoreToJsonString(store);auto parsed=nlohmann::json::parse(raw);
     assert(parsed["version"]==12&&transactionStoreFromJsonString(raw));
     parsed["requests"][0]["associatedTokenPayload"]="malformed";assert(!transactionStoreFromJsonString(parsed.dump()));
     i.root.identity.wallet_scope_hash=sha256Hex(request.wallet_storage_path);q.identity=i.root.identity;approval=digest(i);assert(approval);
+    assert(!store.associatedExecutionBlocked(*id));
     assert(store.beginAssociatedExecution(*id,i,*approval));
+    // A second draft from the same payer is blocked before fee review;
+    // another public owner is not blocked by this unresolved attempt.
+    auto sameOwner=store.createProgramCallReview(request);assert(sameOwner);
+    assert(store.associatedExecutionBlocked(*sameOwner));
+    auto another=request;another.account_id=other;
+    AssociatedCall otherCreate{other,def,"initialize","associated","","",""};
+    another.program_instruction_hex=loaderBytesHex(associatedPlan(otherCreate)->call.message);
+    another.associated_token_payload=*associatedProposal(otherCreate);
+    auto otherId=store.createProgramCallReview(another);assert(otherId);
+    assert(!store.associatedExecutionBlocked(*otherId));
     auto saved=transactionStoreFromJsonString(transactionStoreToJsonString(store));assert(saved);
     assert(saved->find(*id)->associated_token_approval);
     const std::string txhash(64,'c');

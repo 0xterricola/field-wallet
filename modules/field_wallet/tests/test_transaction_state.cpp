@@ -240,7 +240,7 @@ LOGOS_TEST(program_call_reviews_survive_restart_and_block_only_their_own_duplica
     LOGOS_ASSERT_EQ(std::string(duplicate.code), std::string("program_proposal_pending"));
     auto differentAccount = example;
     differentAccount.account_id = std::string(64, 'b');
-    LOGOS_ASSERT_FALSE(first.createProgramCallReview(differentAccount).id.has_value());
+    LOGOS_ASSERT_TRUE(first.createProgramCallReview(differentAccount).id.has_value());
     // The same app may have open reviews for different programs.
     auto secondProgram = poll;
     secondProgram.program_id = std::string(64, '8');

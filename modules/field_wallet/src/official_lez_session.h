@@ -77,8 +77,24 @@ enum class NativeRoute { Public, ShieldOwned, ShieldForeign, PrivateOwned, Priva
 struct TransferReply {
     FfiOperationError error=FfiOperationError_InternalError;
     std::string payload;
-    bool attempted=false; // true once the FFI operation has been entered
+    bool attempted=false; // true once dispatch is possible (or an unsigned FFI operation is entered)
     bool session_usable=false; // false means further signing is blocked
+};
+
+// The C ABI invokes this exactly once, synchronously, only after Rust has
+// completed its own preflight. Never acquire either session lock here.
+struct AtaAttemptBoundary {
+    const std::function<bool()>& persist;
+    bool entered=false;
+    bool committed=false;
+    static bool commit(void* raw) noexcept {
+        auto& self=*static_cast<AtaAttemptBoundary*>(raw);
+        if(self.entered)return false;
+        self.entered=true;
+        try { self.committed=self.persist(); }
+        catch (...) { return false; }
+        return self.committed;
+    }
 };
 
 // Internal-only staged route. No wallet module/SDK entry point exposes it.

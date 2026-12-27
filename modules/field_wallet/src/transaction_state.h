@@ -33,7 +33,7 @@ public:
         const char* code = nullptr;
     };
 
-    // One open (non-rejected) review per app, wallet and program: the app
+    // One open (non-rejected) review per app, wallet, account and program: the app
     // waits for the user's decision before proposing another call to it.
     ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request,
         const PermissionStore* permissions=nullptr)
@@ -48,6 +48,7 @@ public:
         for (const auto& existing : store_.all())
             if (existing.kind == TransactionRequestKind::PublicProgramCallReview &&
                 existing.wallet_storage_path == request.wallet_storage_path &&
+                existing.account_id == request.account_id &&
                 existing.caller_key == request.caller_key &&
                 existing.program_id == request.program_id &&
                 existing.status != TransactionRequestStatus::Rejected &&
@@ -180,6 +181,11 @@ public:
         }
 
         return store_.find(id);
+    }
+
+    bool associatedExecutionBlocked(std::uint64_t id) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return status_!=TransactionStateStatus::Ready || store_.associatedExecutionBlocked(id);
     }
 
     std::vector<TransactionRequest> all() const

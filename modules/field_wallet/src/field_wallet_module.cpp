@@ -5429,6 +5429,7 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
     const auto q=transaction_state_.find(request_id);
     if(q&&field::associatedPrivateTokenRequest(*q)){
         using namespace field;
+        if(transaction_state_.associatedExecutionBlocked(request_id))return connectionRefusal("associated_account_unresolved");
         if(buffer_percent>1000||!associatedPrivateContext(*q,false)||!walletRuntime().lez_core.associatedPrivateTokenRuntimeAvailable())
             return connectionRefusal("associated_private_token_context_unverified");
         if(auto code=publicAdapterBlocker(testnetSubmissionEnvironment(walletRuntime(),wallet_open_,current_config_path_,current_storage_path_,verified_zone_id_),true))return connectionRefusal(code);
@@ -5897,6 +5898,7 @@ std::string FieldWalletModule::approval_review_program_call(uint64_t request_id,
     const auto q=transaction_state_.find(request_id);
     if(!q||!programApprovalContext(*q))return connectionRefusal("request_not_found");
     if(const auto call=field::associatedTokenCall(*q)){
+        if(transaction_state_.associatedExecutionBlocked(request_id))return connectionRefusal("associated_account_unresolved");
         if(!walletRuntime().lez_core.associatedTokenRuntimeAvailable())return connectionRefusal("associated_token_runtime_unavailable");
         const auto generation=connection_requests_.generation();
         const auto current=[&](){return generation==connection_requests_.generation()&&programApprovalContext(*q)&&review_generation==generic_review_generation_.load();};
@@ -5978,7 +5980,17 @@ std::string FieldWalletModule::approval_execute_program_call(uint64_t request_id
         const auto current=[&](){return generation==connection_requests_.generation()&&generation==reviewed->identity.session_generation&&
             programApprovalContext(*q)&&review_generation==generic_review_generation_.load();};
         const auto consume=[&](const field::token_review::AssociatedIntent& fresh,const field::generic_approval::FreshQuote& evidence){
-            return current()&&!gate()&&transaction_state_.beginAssociatedExecution(request_id,*associated,command,fresh,evidence,true,true,&provider_state_.permissions());
+            // submitAssociatedToken holds the Session lock. The initial gate
+            // and tokenCommonLocked have verified the actual loaded endpoint.
+            // Recheck the on-disk binding without re-entering the wallet.
+            if(!current())return false;
+            if constexpr(field::kTestnetReleaseBuild){
+                const auto pin=field::testnetZonePin();
+                std::ifstream input(current_config_path_);
+                if(!pin||!input||!field::releaseZoneStillMatches(verified_zone_id_,pin->sequencer,
+                    nlohmann::json::parse(input,nullptr,false)))return false;
+            }
+            return transaction_state_.beginAssociatedExecution(request_id,*associated,command,fresh,evidence,true,true,&provider_state_.permissions());
         };
         const auto reply=walletRuntime().lez_core.submitAssociatedToken(*associated,digest,current,consume,true);
         const auto& result=reply.submission;

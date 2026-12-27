@@ -44,6 +44,8 @@ Item {
         property string sendPendingTransactionsJson: "[]"
         property string approvalTransactionsJson: "[]"
         property bool approvalBusy: false
+        property bool approvalSubmitting: false
+        property bool approvalStatusUncertain: false
         property string approvalError: ""
         property string approvalResult: ""
         property string approvalFeeReviewJson: ""
@@ -3147,7 +3149,7 @@ Item {
             row.decimals=18;row.symbol="TKNA";row.balanceRaw="9999999999999999999999"
             fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
             tryVerify(function(){return !!list.itemAtIndex(0)})
-            tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","≈ 10,000 TKNA")
+            tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","9,999.999999999999999999 TKNA")
             row.zoneId="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
             row.programId="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
             row.definitionId="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
@@ -3155,6 +3157,7 @@ Item {
             fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
             tryVerify(function(){return !!list.itemAtIndex(0) && findChild(list.itemAtIndex(0),"trackedAssetTicker").text==="TKNA"})
             compare(findChild(list.itemAtIndex(0),"trackedAssetFullName").text,"Token A")
+            tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","9,999.999999999999999999")
             compare(findChild(view,"nativeAssetName").text,"Native asset")
             verify(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus").horizontalAlignment===Text.AlignRight)
 
@@ -3211,6 +3214,11 @@ Item {
                 var confirm=findChild(view,"genericProgramConfirmButton")
                 var ack=findChild(view,"programMutableRiskAcknowledgment")
                 tryCompare(ack,"visible",true)
+                // Acknowledgment is pinned after advanced content, before confirm.
+                var viewport=findChild(view,"providerApprovalViewport")
+                var footer=findChild(view,"providerApprovalFooter")
+                compare(ack.parent, footer.parent)
+                tryVerify(function(){return ack.y + 1 >= viewport.y + viewport.height && footer.y + 1 >= ack.y + ack.height})
                 verify(!confirm.enabled)
                 verify(findChild(view,"programRiskWarning").text.indexOf("does not bind exact code at settlement")>=0)
                 ack.clicked()
@@ -3253,8 +3261,10 @@ Item {
                 tryVerify(function(){return view.approvalVisible})
                 var button=findChild(view,"verifyProgramSourceButton"), label=findChild(view,"programSourceVerificationLabel")
                 compare(fakeBackend.programVerificationCalls,0)
-                tryVerify(function(){return button.enabled})
+                tryVerify(function(){return button.enabled && button.visible && button.width > 0 && button.height > 0})
+                wait(40) // allow the newly opened dialog layout to settle before mouse input
                 mouseClick(button)
+                tryCompare(fakeBackend,"programVerificationCalls",1)
                 compare(fakeBackend.programVerificationArguments,["51",program,zone])
                 var result={ok:true, requestId:"51", programId:program, zoneId:zone, artifactStatus:"registry_only", executionAuthorized:false,
                     registry:{status:"fresh",claimVerified:false,claim:{name:"Example",version:"1",sourceRepo:"https://example.org",idl:{sha256:"aa".repeat(32)}}},
@@ -3482,7 +3492,23 @@ Item {
                 confirm.clicked()
                 if(data.privateRoute)compare(fakeBackend.privateTokenExecuteDigest,"mutable-ata-private-v1/"+r.feeReview.approvalDigest)
                 else compare(fakeBackend.associatedExecuteArguments,["51","mutable-ata-v1/"+r.feeReview.approvalDigest])
+                // Backend consumes the quote before starting submission.
+                delete r.feeReview
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
+                var submit=findChild(view,"walletReviewFeeButton")
+                tryCompare(findChild(view,"programSubmissionProgress"),"visible",true)
+                verify(!submit.visible && !submit.enabled)
+                verify(!findChild(view,"providerApprovalViewport").visible)
+                verify(findChild(view,"programApprovalReadiness").text.indexOf("Submitting transaction…")===0)
+                fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
+                fakeBackend.approvalError="Outcome not confirmed. Check request status before taking further action."
+                fakeBackend.approvalStatusUncertain=true
+                tryCompare(submit,"text","Check status")
+                verify(!findChild(view,"approvalRejectButton").enabled)
+                tryCompare(findChild(view,"programApprovalReadiness"),"text","Read the result above before proceeding.")
             }finally{
+                fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false;fakeBackend.approvalStatusUncertain=false;fakeBackend.approvalError=""
                 fakeBackend.approvalTransactionsJson="[]";fakeBackend.clearApprovalProgramVerification()
                 fakeBackend.zoneBindingJson=previousZone;fakeBackend.accountId=previousAccount
                 tryVerify(function(){return !view.approvalVisible})
@@ -6365,7 +6391,7 @@ Item {
                     holdingSource:"public_state",previewSupported:false,executionSupported:false}
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryCompare(findChild(dialog,"discoveredTokenName"),"text","Token A (TKNA)")
-                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · ≈ 10,000 TKNA")
+                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · 9,999.999999999999999999 TKNA")
                 verify(findChild(dialog,"tokenProgramTrustStatus").visible)
                 verify(findChild(dialog,"tokenProgramTrustStatus").text.indexOf("Mutable · Not registered by deployer")>=0)
                 var advanced=findChild(dialog,"tokenDetailsAdvanced")
@@ -6385,7 +6411,7 @@ Item {
                 verify(advanced.text.indexOf("Mint authority present")>=0)
                 token.balanceRaw="1"
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
-                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · < 0.000001 TKNA")
+                tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · 0.000000000000000001 TKNA")
                 verify(advanced.text.indexOf("0.000000000000000001 TKNA (1 raw units)")>=0)
                 toggle.clicked()
                 tryCompare(advanced,"visible",false)

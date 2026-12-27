@@ -339,6 +339,8 @@ FieldWalletBackend::FieldWalletBackend(
     setSendPreparedJson(QString());
 
     setApprovalTransactionsJson(QStringLiteral("[]"));
+    setApprovalSubmitting(false);
+    setApprovalStatusUncertain(false);
     setApprovalBusy(false);
     setApprovalError(QString());
     setApprovalResult(QString());
@@ -600,6 +602,8 @@ void FieldWalletBackend::clearAccountData()
 {
     ++m_requestContextGeneration;
     setApprovalTransactionsJson(QStringLiteral("[]"));
+    setApprovalSubmitting(false);
+    setApprovalStatusUncertain(false);
     setApprovalBusy(false);
     setApprovalError(QString());
     invalidateConnections();
@@ -2288,7 +2292,9 @@ std::optional<qulonglong> approvalRequestId(const QString& text)
 
 } // namespace
 
-void FieldWalletBackend::refreshApprovals()
+void FieldWalletBackend::refreshApprovals() { refreshApprovalsImpl(approvalStatusUncertain()); }
+
+void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || approvalProgramVerificationBusy())
         return;
@@ -2299,16 +2305,16 @@ void FieldWalletBackend::refreshApprovals()
     const auto wallet = storagePath();
 
     setApprovalBusy(true);
-    setApprovalError(QString());
+    if (!preserveOutcome) setApprovalError(QString());
 
     m_logos
         ->field_wallet
         .approval_list_transaction_requestsAsyncResult(
-            [this, generation, wallet](logos::AsyncResult<QString> outcome) {
+            [this, generation, wallet, preserveOutcome](logos::AsyncResult<QString> outcome) {
                 if (generation != m_requestContextGeneration || wallet != storagePath())
                     return;
                 if (!outcome.ok()) {
-                    setApprovalError(
+                    if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
                         QStringLiteral(
                             "Approval refresh failed: ") +
                         QString::fromStdString(
@@ -2322,7 +2328,7 @@ void FieldWalletBackend::refreshApprovals()
                 if (!parseObject(
                         outcome.value,
                         result)) {
-                    setApprovalError(
+                    if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
                         QStringLiteral(
                             "Approval list returned an "
                             "invalid response."));
@@ -2333,7 +2339,7 @@ void FieldWalletBackend::refreshApprovals()
                 if (!result
                          .value(QStringLiteral("ok"))
                          .toBool()) {
-                    setApprovalError(
+                    if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
                         resultCode(
                             result,
                             QStringLiteral(
@@ -2347,7 +2353,7 @@ void FieldWalletBackend::refreshApprovals()
                         QStringLiteral("requests"));
 
                 if (!requests.isArray()) {
-                    setApprovalError(
+                    if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
                         QStringLiteral(
                             "Approval list did not "
                             "contain a requests array."));
@@ -2362,6 +2368,7 @@ void FieldWalletBackend::refreshApprovals()
                             .toJson(
                                 QJsonDocument::Compact)));
 
+                setApprovalStatusUncertain(false);
                 setApprovalBusy(false);
             },
             Timeout(30000));
@@ -2369,7 +2376,7 @@ void FieldWalletBackend::refreshApprovals()
 
 void FieldWalletBackend::rejectTransaction(QString requestText)
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (approvalStatusUncertain() || m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
     const auto id = approvalRequestId(requestText);
     if (!id)
@@ -8142,7 +8149,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
         setApprovalError(QStringLiteral("Wallet sync is in progress. Review fee again when ready. Nothing was signed or sent."));
         return;
     }
-    if(approvalBusy()||approvalProgramVerificationBusy())return;
+    if(approvalStatusUncertain()||approvalBusy()||approvalProgramVerificationBusy())return;
     if(walletState()!=QStringLiteral("open")||bufferPercent<0||bufferPercent>1000){
         setApprovalError(QStringLiteral("Fee review is unavailable in this wallet state. Nothing was signed or sent."));
         return;
@@ -8170,7 +8177,9 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                 }else if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
                     setApprovalError(QStringLiteral("Fee check unverified. Check Activity; do not retry."));
                     refreshApprovals();
-                }else if(r.value("code")=="associated_token_head_changed")
+                }else if(r.value("code")=="associated_account_unresolved")
+                    setApprovalError(QStringLiteral("This account has an unresolved transaction. Check its status in Activity before reviewing this holding. Nothing was signed or sent."));
+                else if(r.value("code")=="associated_token_head_changed")
                     setApprovalError(QStringLiteral("The network advanced during fee calculation. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_quote_unavailable")
                     setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
@@ -8272,7 +8281,7 @@ void FieldWalletBackend::executeOwnedPrivateToken(QString requestText,QString di
 { executeProgramImpl(requestText,digest,true); }
 void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,bool privateRoute)
 {
-    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||walletState()!=QStringLiteral("open"))return;
+    if(approvalStatusUncertain()||m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||walletState()!=QStringLiteral("open"))return;
     auto id=approvalRequestId(requestText);QJsonObject shown;
     if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
        shown.value("requestId").toString()!=requestText||
@@ -8292,17 +8301,18 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
         risk?QStringLiteral("mutable-testnet-v1/"):QString();
     if(!isHex64(approved)||digest!=prefix+approved)return;
     // One click consumes the displayed quote, even on a lost reply.
-    forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
+    setApprovalSubmitting(true);forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
     auto wallet=storagePath();
     const auto requestContext=m_requestContextGeneration;
     auto callback=[this,wallet,requestText,requestContext,privateRoute](logos::AsyncResult<QString> outcome){
         if(wallet!=storagePath()||requestContext!=m_requestContextGeneration)return;
-        setApprovalBusy(false);
+        setApprovalSubmitting(false);setApprovalBusy(false);
         QJsonObject r;
         if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("ok")==QJsonValue(true)&&
             QString::number(r.value("requestId").toVariant().toULongLong())==requestText&&
             r.value("status").toString()==QStringLiteral("submitted")&&isHex64(r.value("txHash").toString())){
             setApprovalResult(outcome.value);
+            setApprovalStatusUncertain(true);
         } else if(outcome.ok()&&recipientVerificationPending(r)){
             setApprovalError(QStringLiteral("Not sent. Recipient verification is still in progress. Review the fee again before confirming."));
         } else if(outcome.ok()&&parseObject(outcome.value,r)&&
@@ -8311,14 +8321,15 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
                         "associated_token_review_again","associated_token_approval_mismatch","associated_token_context_unverified"}.contains(r.value("code").toString())){
             setApprovalError(QStringLiteral("Not sent. Check fee again."));
         } else {
+            setApprovalStatusUncertain(true);
             setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));
         }
-        refreshApprovals();
+        refreshApprovalsImpl(true);
     };
     if(privateRoute)
         m_logos->field_wallet.approval_execute_owned_private_token_callAsyncResult(*id,digest,callback,Timeout(120000));
     else if(!executeGenericCall(m_logos->field_wallet,*id,digest,callback)){
-        setApprovalBusy(false);setApprovalError(QStringLiteral("Program execution unavailable."));
+        setApprovalSubmitting(false);setApprovalBusy(false);setApprovalError(QStringLiteral("Program execution unavailable."));
     }
 }
 

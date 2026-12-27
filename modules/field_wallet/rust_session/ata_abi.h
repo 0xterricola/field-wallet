@@ -14,7 +14,9 @@ typedef struct{
  const uint8_t* ata_packed;size_t ata_packed_len;
  const uint8_t* token_packed;size_t token_packed_len;
 } FieldAtaRequest;
-FieldSessionStatus field_session_ata_send(const FieldSession*,const FieldAtaRequest*,const FieldOptions*,FieldSendResult*);
+/* Synchronous, one-shot local durable journal callback; must not re-enter FieldSession. */
+typedef bool (*FieldAtaCommitAttempt)(void*);
+FieldSessionStatus field_session_ata_send(const FieldSession*,const FieldAtaRequest*,const FieldOptions*,FieldAtaCommitAttempt,void*,FieldSendResult*);
 #ifdef __cplusplus
 }
 #endif

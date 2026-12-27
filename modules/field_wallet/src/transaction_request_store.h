@@ -1413,18 +1413,27 @@ public:
         it->second=std::move(q);return true;
     }
 
+    // The same predicate is used before an unsigned review and at the
+    // durable attempt boundary. Native requests have no program zone.
+    bool associatedExecutionBlocked(uint64_t id) const {
+        auto it=requests_.find(id);if(it==requests_.end())return true;
+        const auto& q=it->second;
+        for(const auto& [other_id,other]:requests_){
+            if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.account_id!=q.account_id||
+               (!other.program_zone_id.empty()&&other.program_zone_id!=q.program_zone_id))continue;
+            if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
+               other.status==TransactionRequestStatus::Succeeded)return true;
+        }
+        return false;
+    }
+
     bool beginAssociatedPrivateExecution(uint64_t id,const token_review::AssociatedPrivateIntent& review,const std::string& digest){
         auto it=requests_.find(id);if(it==requests_.end())return false;
         auto q=it->second;
         if(!associatedPrivateTokenRequest(q)||q.status!=TransactionRequestStatus::Executing||!q.private_token_preview||q.program_approval||q.associated_private_approval)return false;
         q.private_token_preview=false;q.associated_private_approval=review;
         if(!programApprovalMatches(q,review.root,digest))return false;
-        for(const auto& [other_id,other]:requests_){
-            if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.program_zone_id!=q.program_zone_id||
-               other.account_id!=q.account_id)continue;
-            if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
-               other.status==TransactionRequestStatus::Succeeded)return false;
-        }
+        if(associatedExecutionBlocked(id))return false;
         q.program_approval=review.root;q.program_approval_digest=digest;it->second=std::move(q);return true;
     }
 
@@ -1433,12 +1442,7 @@ public:
         auto q=it->second;q.associated_token_approval=review;
         if(!associatedTokenRequest(q)||q.status!=TransactionRequestStatus::Pending||q.program_approval||
            !programApprovalMatches(q,review.root,digest))return false;
-        for(const auto& [other_id,other]:requests_){
-            if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.program_zone_id!=q.program_zone_id||
-               other.account_id!=q.account_id)continue;
-            if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
-               other.status==TransactionRequestStatus::Succeeded)return false;
-        }
+        if(associatedExecutionBlocked(id))return false;
         q.program_approval=review.root;q.program_approval_digest=digest;q.status=TransactionRequestStatus::Executing;
         it->second=std::move(q);return true;
     }

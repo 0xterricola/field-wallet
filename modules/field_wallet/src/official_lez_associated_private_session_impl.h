@@ -47,10 +47,12 @@ inline TransferReply Session::associatedPrivateInvokeLocked(const AssociatedPriv
     if(rust::feeState(handle_,&actual)!=FfiOperationError_Success||feeStateToJson(actual)!=feeStateToJson(prepared.state)||
         (!foreign&&!ownedPrivateSyncLocked(actual))||
         field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=prepared.height||
-        std::memcmp(head,prepared.head,32)||!barrier())return ownedPrivateFailure("ata_private_context_changed");
+        std::memcmp(head,prepared.head,32)||(dry&&!barrier()))return ownedPrivateFailure("ata_private_context_changed");
     const auto opts=rust::options(fee,dry);FieldSendResult raw{};
-    auto transport=field_session_ata_private_send(handle_,&request,&opts,&raw);auto code=rust::stockCode(transport,raw);rust::SendView view(raw);
+    AtaAttemptBoundary attempt{barrier};
+    auto transport=field_session_ata_private_send(handle_,&request,&opts,dry?nullptr:&AtaAttemptBoundary::commit,dry?nullptr:&attempt,&raw);auto code=rust::stockCode(transport,raw);rust::SendView view(raw);
     if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
+    if(!dry&&!attempt.committed)return ownedPrivateFailure("ata_private_preflight_not_sent");
     // Pinned shared_secrets() enumerates witnessed private actor states:
     // one for an owned private recipient; zero for foreign clear delivery
     // (including first recovery) and for unsigned dry-run reports.

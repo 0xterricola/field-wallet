@@ -162,6 +162,8 @@ class FieldWalletBackend
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
+    PROP(bool approvalSubmitting READONLY)
+    PROP(bool approvalStatusUncertain READONLY)
     PROP(QString approvalError READONLY)
     PROP(QString approvalResult READONLY)
     PROP(QString connectionSnapshotJson READONLY)
