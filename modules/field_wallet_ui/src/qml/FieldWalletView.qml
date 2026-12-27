@@ -8105,6 +8105,18 @@ Rectangle {
         property bool privateTokenDestination: false
         property bool foreignTokenDestination: false
         property string tokenLinkPayer: ""
+        property string privateInitializationMode: "own"
+        readonly property bool privateHoldingUninitialized: !sendMode && privateSource && !!result
+            && result.state === "ready" && result.programVerified === true
+            && result.holdingStatus === "not_initialized"
+        readonly property bool privateSetupChoices: privateHoldingUninitialized && tokenLinkAvailable
+            && reviewable && !matchingPendingInitialization && !result.initializationState
+        readonly property bool externalPrivateSetup: privateSetupChoices && privateInitializationMode === "external"
+        function choosePrivateInitialization(mode) {
+            if (!privateSetupChoices || requestStatus || (mode !== "own" && mode !== "external")) return
+            privateInitializationMode = mode
+            tokenLinkPayer = ""
+        }
         readonly property bool foreignTokenAvailable: selectedSource==="associated" ? associatedPrivateAvailable :
             !!result && result.foreignPrivateTokenReviewAvailable === true &&
             result.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
@@ -8402,6 +8414,7 @@ Rectangle {
             privateTokenDestination = false
             foreignTokenDestination = false
             tokenLinkPayer = ""
+            privateInitializationMode = receiveMode ? "external" : "own"
             ownedPrivateTokenRecipient = ""
             tokenTransferRecipient.text = ""
             tokenTransferAmount.text = ""
@@ -8506,8 +8519,11 @@ Rectangle {
                     }
 
                     onTextChanged: {
-                        if (tokenDialog.opened && root.backend)
+                        if (tokenDialog.opened && root.backend) {
+                            tokenDialog.privateInitializationMode = tokenDialog.receiveMode ? "external" : "own"
+                            tokenDialog.tokenLinkPayer = ""
                             root.backend.clearTokenDiscovery()
+                        }
                     }
                 }
 
@@ -8801,25 +8817,80 @@ Rectangle {
                         onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.result.accountId))
                     }
                 }
+                Text {
+                    objectName: "privateTokenPermanentBinding"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.privateHoldingUninitialized
+                    text: "One token per private account. This choice is permanent, even if the balance becomes zero. Use another private account for a different token."
+                    color: fieldTheme.warning
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                }
+                ColumnLayout {
+                    objectName: "privateTokenSetupChoices"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.privateSetupChoices && !root.privacyMode
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: "How will you receive this token?"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        OwnedRecipientButton {
+                            objectName: "privateTokenOwnTransfersChoice"
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.privateInitializationMode === "own"
+                            text: "Own transfers"
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.choosePrivateInitialization("own")
+                        }
+                        OwnedRecipientButton {
+                            objectName: "privateTokenExternalReceiveChoice"
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.privateInitializationMode === "external"
+                            text: "Receive from others"
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.choosePrivateInitialization("external")
+                        }
+                    }
+                    Text {
+                        objectName: "privateTokenOwnSetupDescription"
+                        Layout.fillWidth: true
+                        visible: !tokenDialog.externalPrivateSetup
+                        text: "Initialize with your private account for transfers between your own accounts."
+                        color: root.secondary
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                    }
+                }
                 ColumnLayout {
                     objectName: "tokenReceiveLinkControls"
                     Layout.fillWidth: true
                     visible: !tokenDialog.sendMode && tokenDialog.tokenLinkAvailable && tokenDialog.privateSource && !root.privacyMode
-                    spacing: 8
+                        && (tokenDialog.externalPrivateSetup || (tokenDialog.receiveMode && tokenDialog.result.holdingStatus === "initialized"))
+                    spacing: 6
                     Text {
                         Layout.fillWidth: true
-                        text: "Receive this token privately"
-                        font.weight: Font.DemiBold
-                        color: root.primary
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "A token receive request links this holding to its initialization transaction and public fee payer. Share it only with the sender you trust. Payments are claimed in Inbox."
+                        objectName: "tokenReceiveLinkPrivacyWarning"
+                        text: "The receive request exposes the initialization transaction and public fee payer to the sender. Share only with a trusted sender. Claim payments in Inbox."
                         color: fieldTheme.warning
                         wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.externalPrivateSetup
+                        text: "Choose a public fee payer"
+                        color: root.secondary
+                        font.pixelSize: 12
                     }
                     Repeater {
-                        model: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "not_initialized"
+                        objectName: "tokenReceiveLinkPayers"
+                        model: tokenDialog.externalPrivateSetup
                             ? root.accounts.filter(function(a) {return a.accountKind === "public" && /^[0-9a-f]{64}$/.test(a.accountId)}) : []
                         OwnedRecipientButton {
                             required property var modelData
@@ -8833,8 +8904,10 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareTokenReceiveLinkButton"
                         Layout.fillWidth: true
-                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "not_initialized"
-                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.tokenLinkPayer.length === 64
+                        visualRole: "primary"
+                        visible: tokenDialog.externalPrivateSetup
+                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && !root.backend.sendExecuteBusy
+                            && root.accounts.some(function(a){return a.accountKind === "public" && a.accountId === tokenDialog.tokenLinkPayer && /^[0-9a-f]{64}$/.test(a.accountId)})
                         text: "Review holding initialization"
                         onClicked: root.backend.prepareTokenReceiveLink(tokenDialog.tokenLinkPayer)
                     }
@@ -9486,7 +9559,17 @@ Rectangle {
                     wrapMode: Text.WordWrap
                 }
 
+                Text {
+                    objectName: "publicTokenInitializationDescription"
+                    Layout.fillWidth: true
+                    visible: associatedInitializeAction.visible
+                    text: "Initialize an empty associated holding for this token. No tokens are transferred or minted."
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                }
                 DialogActionButton {
+                    id: associatedInitializeAction
                     objectName: "createAssociatedHoldingButton"
                     Layout.fillWidth: true
                     visualRole: "primary"
@@ -9494,7 +9577,7 @@ Rectangle {
                         && tokenDialog.associatedHolding.holdingStatus==="not_initialized"
                         && (!tokenDialog.directReady || tokenDialog.tokenDetailsExpanded)
                     enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && !root.backend.sendExecuteBusy
-                    text: "Create associated holding"
+                    text: "Review holding initialization"
                     onClicked: root.backend.prepareAssociatedTokenCall("initialize","associated","","","")
                 }
                 Text {
@@ -9505,12 +9588,13 @@ Rectangle {
                     color: root.secondary
                     wrapMode: Text.WordWrap
                 }
-                Button {
+                DialogActionButton {
                     id: initializeTokenAction
                     objectName: "initializeTokenButton"
                     Layout.fillWidth: true
+                    visualRole: "primary"
 
-                    visible: !tokenDialog.sendMode && !tokenDialog.hasAssociatedModel && (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
+                    visible: !tokenDialog.sendMode && !tokenDialog.externalPrivateSetup && !tokenDialog.hasAssociatedModel && (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                         && tokenDialog.result.holdingStatus === "not_initialized"
 
@@ -9522,7 +9606,7 @@ Rectangle {
                         && !tokenDialog.result.initializationState
 
                     text: tokenDialog.matchingPendingInitialization
-                        ? "Resume initialization" : tokenDialog.tokenLinkAvailable ? "Initialize for my own transfers" : "Initialize holding"
+                        ? "Resume initialization" : "Review holding initialization"
 
                     onClicked: {
                         var pending = tokenDialog.matchingPendingInitialization
@@ -9534,21 +9618,6 @@ Rectangle {
                             root.backend.prepareTokenInitialization()
                     }
 
-                    background: Rectangle {
-                        radius: 10
-                        color: initializeTokenAction.enabled
-                            ? fieldTheme.accent : fieldTheme.muted
-                        border.color: initializeTokenAction.enabled
-                            ? fieldTheme.accentBorder : root.line
-                    }
-
-                    contentItem: Text {
-                        text: initializeTokenAction.text
-                        color: initializeTokenAction.enabled
-                            ? fieldTheme.textOnAccent : fieldTheme.textMuted
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
                 }
 
                 Text {

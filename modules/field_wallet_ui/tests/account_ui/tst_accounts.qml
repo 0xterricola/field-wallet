@@ -1431,6 +1431,70 @@ Item {
             }
         }
 
+        function test_privateTokenSetupShowsOnlyChosenPrivacyPath() {
+            var oldKind=fakeBackend.accountKind, oldAccount=fakeBackend.accountId, oldAccounts=fakeBackend.accountsJson
+            var owner="11".repeat(32), payer="22".repeat(32)
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            fakeBackend.accountKind="private";fakeBackend.accountId=owner
+            fakeBackend.accountsJson=JSON.stringify([{accountId:owner,accountKind:"private"},
+                {accountId:payer,accountKind:"public"}])
+            var token={state:"ready",accountId:owner,accountKind:"private",zoneId:zone,definitionId:definition,
+                programId:program,name:"Token A",symbol:"TKNA",decimals:18,holdingSource:"private_state_synced",
+                holdingStatus:"not_initialized",programVerified:true,tokenReviewAvailable:true,
+                programEvidence:"published_mutable_artifact",tokenReceiveLinkAvailable:true}
+            try {
+                tryVerify(function(){return view.accountControlsEnabled && view.liveAccountId===owner})
+                view.openTokenAsset(definition,false);tryCompare(dialog,"opened",true)
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                var own=findChild(dialog,"initializeTokenButton"), external=findChild(dialog,"prepareTokenReceiveLinkButton")
+                var warning=findChild(dialog,"privateTokenPermanentBinding"), disclosure=findChild(dialog,"tokenReceiveLinkPrivacyWarning")
+                var choices=findChild(dialog,"privateTokenSetupChoices"), payers=findChild(dialog,"tokenReceiveLinkPayers")
+                var ownChoice=findChild(dialog,"privateTokenOwnTransfersChoice"), externalChoice=findChild(dialog,"privateTokenExternalReceiveChoice")
+                tryVerify(function(){return choices.visible && own.visible && own.enabled})
+                verify(ownChoice.chosen);verify(!externalChoice.chosen)
+                verify(warning.visible && warning.text.indexOf("permanent")>=0)
+                verify(!external.visible && !disclosure.visible && payers.count===0)
+                compare(own.text,"Review holding initialization")
+                var before=fakeBackend.holdingRequests
+                var oldPayer=fakeBackend.linkPayer
+                externalChoice.clicked()
+                tryVerify(function(){return external.visible && disclosure.visible && payers.count===1})
+                verify(!own.visible && !external.enabled && warning.visible)
+                verify(disclosure.text.indexOf("public fee payer")>=0)
+                verify(externalChoice.chosen)
+                compare(fakeBackend.linkPayer,oldPayer)
+                compare(fakeBackend.holdingRequests,before)
+                payers.itemAt(0).clicked();tryCompare(external,"enabled",true)
+                ownChoice.clicked()
+                tryVerify(function(){return own.visible && own.enabled && !external.visible && !disclosure.visible})
+                compare(dialog.tokenLinkPayer,"")
+                own.clicked();compare(fakeBackend.holdingRequests,before+1)
+                externalChoice.clicked();tryVerify(function(){return external.visible && !external.enabled && payers.count===1})
+                payers.itemAt(0).clicked();tryCompare(external,"enabled",true)
+                compare(external.text,own.text)
+                external.clicked();compare(fakeBackend.linkPayer,payer)
+                compare(fakeBackend.holdingRequests,before+1)
+                token.holdingStatus="conflicting_token";fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return !choices.visible && !own.visible && !external.visible && !disclosure.visible})
+                // Initialized private holdings expose the link action only in Receive.
+                token.holdingStatus="initialized";token.balanceRaw="0"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                verify(!findChild(dialog,"loadTokenReceiveLinkButton").visible)
+                dialog.close();tryCompare(dialog,"opened",false)
+                view.openTokenAsset(definition,false,true);tryCompare(dialog,"opened",true)
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"loadTokenReceiveLinkButton"),"visible",true)
+                verify(disclosure.visible && !warning.visible && !choices.visible)
+            } finally {
+                dialog.close();tryCompare(dialog,"opened",false)
+                fakeBackend.accountKind=oldKind;fakeBackend.accountId=oldAccount;fakeBackend.accountsJson=oldAccounts
+                fakeBackend.linkPayer=""
+            }
+        }
+
         function test_privateTrackedTokenSendEntersOrdinaryTokenComposer() {
             var previousKind=fakeBackend.accountKind
             var previousAssets=fakeBackend.trackedAssetsJson
@@ -6627,6 +6691,10 @@ Item {
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 var create=findChild(dialog,"createAssociatedHoldingButton")
                 tryVerify(function(){return create.visible&&create.enabled})
+                compare(create.text,"Review holding initialization")
+                verify(findChild(dialog,"publicTokenInitializationDescription").visible)
+                verify(!findChild(dialog,"privateTokenSetupChoices").visible)
+                verify(!findChild(dialog,"privateTokenPermanentBinding").visible)
                 verify(!findChild(dialog,"trackDiscoveredTokenButton").visible)
                 verify(!findChild(dialog,"initializeTokenButton").visible)
                 create.clicked()
