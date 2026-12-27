@@ -3560,23 +3560,57 @@ Item {
                 verify(findChild(view,"programEffectSummary").text.indexOf("Initialize an empty")<0)
                 var callsBefore=fakeBackend.reviewProgramFeeCalls
                 var privateCallsBefore=fakeBackend.privateTokenReviewCalls
+                // Standalone Check Registry is not an approval or a fee quote.
+                var advanced=findChild(view,"programAdvancedToggle")
+                advanced.clicked()
+                findChild(view,"verifyProgramSourceButton").clicked()
+                fakeBackend.approvalProgramVerificationBusy=true
+                tryCompare(findChild(view,"programFeeCalculationProgress"),"visible",true)
+                compare(findChild(view,"providerApprovalHeader").title,"Checking registry…")
+                verify(!findChild(view,"providerApprovalFooter").visible)
+                fakeBackend.approvalError="Verification unavailable"
+                fakeBackend.approvalProgramVerificationBusy=false
+                tryCompare(findChild(view,"programFeeCalculationProgress"),"visible",false)
+                verify(findChild(view,"providerApprovalViewport").visible)
+                verify(findChild(view,"providerApprovalFooter").visible)
+                compare(fakeBackend.reviewProgramFeeCalls,callsBefore)
+                compare(fakeBackend.privateTokenReviewCalls,privateCallsBefore)
+                fakeBackend.approvalError=""
+                advanced.clicked()
                 findChild(view,"walletReviewFeeButton").clicked()
                 verify(view.walletFeeAutoPendingKey.length>0)
+                fakeBackend.approvalProgramVerificationBusy=true
+                var progress=findChild(view,"programFeeCalculationProgress")
+                tryCompare(progress,"visible",true)
+                compare(findChild(view,"providerApprovalHeader").title,"Calculating fee…")
+                verify(!findChild(view,"providerApprovalViewport").visible)
+                verify(!findChild(view,"providerApprovalFooter").visible)
+                verify(!findChild(view,"programMutableRiskAcknowledgment").visible)
+                verify(findChild(view,"programApprovalReadiness").text.indexOf("Nothing signed or sent.")>=0)
                 var r={ok:true,requestId:"51",accountId:source,zoneId:zone,programId:ata,tokenRoute:route,associatedTokenReviewAvailable:true,
                     mutableProgramRisk:true,tokenTrust:trust,ataTrust:at,executionAuthorized:false,ownedPrivateReviewAvailable:data.privateRoute,associatedPrivateTokenReviewAvailable:data.privateRoute,
                     effectPreview:{decodeStatus:"decoded",instructionHex:bytes,effectScope:route},
                     registry:{status:"not_registered",claimVerified:false,loaderImmutable:false,liveImage:at.image,claim:null}}
                 Object.assign(r,terms);fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                fakeBackend.approvalProgramVerificationBusy=false
                 var check=findChild(view,"genericProgramCheckFeeButton"),confirm=findChild(view,"genericProgramConfirmButton")
                 tryCompare(check,"enabled",true);verify(!confirm.enabled)
                 if(data.privateRoute) tryCompare(fakeBackend,"privateTokenReviewCalls",privateCallsBefore+1)
                 else tryCompare(fakeBackend,"reviewProgramFeeCalls",callsBefore+1)
+                fakeBackend.approvalProgramVerificationBusy=true
+                tryCompare(progress,"visible",true)
+                verify(!findChild(view,"providerApprovalFooter").enabled)
                 r.feeReview={requestId:"51",effectScope:route,unsigned:true,bufferPercent:10,approvalDigest:"dd".repeat(32),signer:source,program:ata,zone:zone,
                     image:at.image,idlSha256:at.idl,tokenAmountRaw:"5",instructionHex:bytes,tokenTrust:trust,ataTrust:at,mutableProgramRisk:true,
                     feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",gasLimit:"10"}
                 Object.assign(r.feeReview,terms)
                 if(data.privateRoute)Object.assign(r.feeReview,{associatedPrivateTokenReviewAvailable:true,payer:source,payerKind:"public",publicFeePayerVisible:true,recipient:dest,recipientKind:terms.destinationKind})
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
+                fakeBackend.approvalProgramVerificationBusy=false
+                tryCompare(progress,"visible",false)
+                verify(findChild(view,"providerApprovalViewport").visible)
+                verify(findChild(view,"providerApprovalFooter").visible)
+                compare(findChild(view,"providerApprovalHeader").title,"Review token transaction")
                 tryCompare(confirm,"enabled",false);findChild(view,"programMutableRiskAcknowledgment").clicked();tryCompare(confirm,"enabled",true)
                 compare(confirm.text,"Confirm and send")
                 verify(findChild(view,"programEffectSummary").text.indexOf("Initialize an empty")<0)

@@ -305,17 +305,24 @@ Rectangle {
     readonly property bool walletTokenInitialization: walletTokenIsInitialization(activeApproval)
     property string walletFeeAutoPendingKey: ""
     property string walletFeeAttemptKey: ""
+    property string programReviewOperation: "registry"
+    function reviewProgramFee() {
+        if (!approvalVisible || !activeApproval || !backend || approvalBusy ||
+                programSourceVerifying || approvalStatusUncertain) return
+        programReviewOperation = "fee"
+        if (ownedPrivateTokenApproval)
+            backend.reviewOwnedPrivateTokenFee(String(activeApproval.requestId), programFeeBuffer)
+        else backend.reviewApprovalProgramFee(String(activeApproval.requestId), programFeeBuffer)
+    }
     function checkWalletProgramFee() {
         if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying || approvalStatusUncertain)
             return
         if (programExecutionAvailable) {
             walletFeeAutoPendingKey = ""
             walletFeeAttemptKey = providerApprovalKey
-            if (ownedPrivateTokenApproval)
-                backend.reviewOwnedPrivateTokenFee(String(activeApproval.requestId), programFeeBuffer)
-            else backend.reviewApprovalProgramFee(String(activeApproval.requestId), programFeeBuffer)
+            reviewProgramFee()
         } else if (programVerificationPossible) {
-            requestProgramVerification()
+            requestProgramVerification(true)
             walletFeeAutoPendingKey = providerApprovalKey
             Qt.callLater(finishWalletFeeVerification)
         }
@@ -567,7 +574,7 @@ Rectangle {
             backend.clearApprovalProgramVerification()
     }
 
-    function requestProgramVerification() {
+    function requestProgramVerification(forFee) {
         if (!approvalVisible || !publicProgramApproval ||
                 !backend || !backend.verifyApprovalProgramSource ||
                 !zoneBinding || !zoneBinding.zoneId ||
@@ -576,6 +583,8 @@ Rectangle {
 
         clearProgramVerification()
 
+        programReviewOperation = forFee === true ? "fee" : "registry"
+        if (forFee !== true) walletFeeAutoPendingKey = ""
         programVerificationKey = providerApprovalKey
 
         backend.verifyApprovalProgramSource(
@@ -14561,6 +14570,11 @@ Rectangle {
             width: Math.min(root.walletTokenApproval ? 500 : 480, Math.max(0, parent.width - 24))
             property bool programAdvancedOpen: false
             readonly property bool submitting: root.publicProgramApproval && !!(root.backend && root.backend.approvalSubmitting)
+            readonly property bool reviewingProgram: root.publicProgramApproval && !submitting &&
+                (root.programSourceVerifying || (!!root.walletFeeAutoPendingKey &&
+                 root.walletFeeAutoPendingKey === root.providerApprovalKey &&
+                 root.programExecutionAvailable && !root.approvalBusy))
+            readonly property bool processing: submitting || reviewingProgram
             Connections {
                 target: root
                 function onProviderApprovalKeyChanged() { providerApprovalDialogBox.programAdvancedOpen = false }
@@ -14570,7 +14584,7 @@ Rectangle {
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
-                             submitting ? 230 : Math.max(preferredHeight, approvalHeader.implicitHeight
+                             processing ? 230 : Math.max(preferredHeight, approvalHeader.implicitHeight
                                  + approvalContent.implicitHeight + approvalFooter.implicitHeight
                                  + approvalReadiness.implicitHeight + 100
                                  + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)
@@ -14591,7 +14605,9 @@ Rectangle {
                     Layout.fillWidth: true
                     id: approvalHeader
                     objectName: "providerApprovalHeader"
-                    title: root.walletTokenApproval
+                    title: providerApprovalDialogBox.reviewingProgram
+                        ? (root.programReviewOperation === "fee" ? "Calculating fee…" : "Checking registry…")
+                        : root.walletTokenApproval
                         ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
                         : root.publicProgramApproval ? "Program request" : "Transaction request"
                     subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || root.publishedFungibleSymbol(root.activeApproval ? root.activeApproval.tokenDefinition : "") || "Fungible token") + " · " + root.compactNetworkLabel
@@ -14604,7 +14620,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     id: approvalSyncNotice
-                    visible: root.backgroundSyncBusy && !providerApprovalDialogBox.submitting
+                    visible: root.backgroundSyncBusy && !providerApprovalDialogBox.processing
                     text: "Waiting for private state sync before reviewing this request."
                     color: root.secondary
                     wrapMode: Text.Wrap
@@ -14612,8 +14628,8 @@ Rectangle {
 
                 Flickable {
                     id: approvalViewport
-                    visible: !providerApprovalDialogBox.submitting
-                    enabled: !root.backgroundSyncBusy
+                    visible: !providerApprovalDialogBox.processing
+                    enabled: !root.backgroundSyncBusy && !providerApprovalDialogBox.processing
                     objectName: "providerApprovalViewport"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -14878,11 +14894,7 @@ Rectangle {
                                 visible: (!root.walletTokenApproval && !root.genericProgramFee) ||
                                     (providerApprovalDialogBox.programAdvancedOpen && (!root.walletTokenApproval || !!root.genericProgramFee))
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
-                                onClicked: {
-                                    if(root.ownedPrivateTokenApproval)
-                                        root.backend.reviewOwnedPrivateTokenFee(String(root.activeApproval.requestId),root.programFeeBuffer)
-                                    else root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
-                                }
+                                onClicked: root.reviewProgramFee()
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -15376,7 +15388,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
                     enabled: !root.backgroundSyncBusy && !root.approvalBusy && !root.programSourceVerifying
-                    visible: !providerApprovalDialogBox.submitting && root.programRiskRequired && !!root.genericProgramFee
+                    visible: !providerApprovalDialogBox.processing && root.programRiskRequired && !!root.genericProgramFee
                     visualRole: "secondary"
                     text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
                     onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
@@ -15391,12 +15403,21 @@ Rectangle {
                     running: visible
                 }
 
-                // Footer: fixed, always visible. Later and Reject on the left,
+                BusyIndicator {
+                    objectName: "programFeeCalculationProgress"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    visible: providerApprovalDialogBox.reviewingProgram
+                    running: visible
+                }
+
+                // Footer: fixed during review. Later and Reject on the left,
                 // the one primary action on the right.
                 RowLayout {
                     id: approvalFooter
-                    visible: !providerApprovalDialogBox.submitting
-                    enabled: !root.backgroundSyncBusy
+                    visible: !providerApprovalDialogBox.processing
+                    enabled: !root.backgroundSyncBusy && !providerApprovalDialogBox.processing
                     objectName: "providerApprovalFooter"
                     Layout.fillWidth: true
                     Layout.fillHeight: false
@@ -15554,6 +15575,9 @@ Rectangle {
                         text: providerApprovalDialogBox.submitting
                             ? (root.walletTokenInitialization ? "Creating token holding…" : "Submitting transaction…")
                                 + " Keep Field Wallet open while the approved terms are checked and the transaction is submitted."
+                            : providerApprovalDialogBox.reviewingProgram
+                            ? (root.programReviewOperation === "fee" ? "Calculating network fee." : "Checking program evidence.")
+                                + " Nothing signed or sent."
                             : root.approvalError.length > 0
                             ? "Read the result above before proceeding."
                             : root.walletTokenApproval && !root.genericProgramFee
