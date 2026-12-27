@@ -7573,6 +7573,7 @@ void FieldWalletBackend::queueTokenRequest(bool transfer)
             if (snapshot == tokenDiscoveryJson()) {
                 token.insert("requestState", saved ? "queued" :
                     known && !result.value("ok").toBool() ? "refused" : "unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
                 setTokenDiscoveryJson(compactJson(token));
             }
             refreshApprovals();
@@ -7717,6 +7718,7 @@ void FieldWalletBackend::prepareAssociatedTokenCall(QString operation,QString so
             if(saved&&operation=="initialize")rememberHoldingInitialization(wallet,token,r.value("requestId").toVariant().toULongLong(),"associated");
             if(snapshot==tokenDiscoveryJson()){
                 token.insert("requestState",saved?"queued":recipientVerificationPending(r)?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(r.value("requestId").toVariant().toULongLong()));
                 setTokenDiscoveryJson(compactJson(token));
             }
             refreshApprovals();
@@ -7757,6 +7759,7 @@ void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QSt
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
         if(snapshot==tokenDiscoveryJson()){
             token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -7904,6 +7907,7 @@ void FieldWalletBackend::prepareAssociatedPrivateTokenCall(QString recipientOrLi
             const bool saved=known&&r.value("ok")==true&&r.value("requestId").toVariant().toULongLong()>0;
             if(snapshot==tokenDiscoveryJson()){
                 token.insert("requestState",saved?"queued":recipientVerificationPending(r)?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(r.value("requestId").toVariant().toULongLong()));
                 setTokenDiscoveryJson(compactJson(token));
             }
             refreshApprovals();
@@ -7931,6 +7935,7 @@ void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveReque
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
         if(snapshot==tokenDiscoveryJson()){
             token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -7960,6 +7965,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
         if(saved)rememberHoldingInitialization(wallet,token,result.value("requestId").toVariant().toULongLong(),"link");
         if(snapshot==tokenDiscoveryJson()){
             token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
+                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();

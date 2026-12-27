@@ -2637,6 +2637,51 @@ Item {
             verify(unverified.text.indexOf("outcome unknown") >= 0, unverified.text)
             verify(!findChild(list.itemAtIndex(0), "activityCheckStatus").visible)
         }
+        function test_activityFormatsOnlyCanonicalFungibleAmounts() {
+            var oldZone=fakeBackend.zoneBindingJson
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var tokenProgram="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var ata="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541"
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var e=activityEntry(30,"applied","ab".repeat(32),false)
+            Object.assign(e,{kind:"public_program_call_review",programId:ata,tokenRoute:"public_associated_token_v1",
+                tokenAction:"token_transfer",tokenDefinition:definition,tokenAmountLe16:"000064a7b3b6e00d0000000000000000",
+                tokenActor:"44".repeat(32),destinationHolding:"44".repeat(32)})
+            try {
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+                verify(view.activityDetail(e).indexOf("Send token · 1 TKNA →")>=0)
+                compare(view.activityRawTokenAmount(e),"1000000000000000000")
+                fakeBackend.walletTransactionsJson=JSON.stringify([e])
+                var list=findChild(view,"activityList")
+                tryCompare(list,"count",1)
+                tryVerify(function(){return list.itemAtIndex(0)!==null})
+                var row=list.itemAtIndex(0)
+                var raw=findChild(row,"activityExactTokenAmount")
+                tryCompare(raw,"visible",false)
+                findChild(row,"activityGasToggle").checked=true
+                tryCompare(raw,"visible",true)
+                compare(raw.text,"Exact token amount · 1000000000000000000 raw units")
+                e.tokenAmountLe16="010064a7b3b6e00d0000000000000000"
+                verify(view.activityDetail(e).indexOf("1.000000000000000001 TKNA")>=0)
+                e.tokenDefinition="69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c"
+                verify(view.activityDetail(e).indexOf("1.000000000000000001 TKNB")>=0)
+                e.programId="ee".repeat(32)
+                verify(view.activityDetail(e).indexOf("1000000000000000001 raw units")>=0)
+                e.programId=ata
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:"ff".repeat(32)})
+                verify(view.activityDetail(e).indexOf("1000000000000000001 raw units")>=0)
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+                e.programId=tokenProgram;e.tokenRoute="private_to_foreign_private_token_v1"
+                verify(view.activityDetail(e).indexOf("TKNB → Another private wallet · Recipient claims separately")>=0)
+                var receipt={kind:"private_receipt",creditKind:"token",tokenDefinition:definition,
+                    tokenProgram:tokenProgram,amountBaseUnits:"1000000000000000000"}
+                compare(view.receiptAmount(receipt),"1 TKNA")
+            } finally {
+                fakeBackend.zoneBindingJson=oldZone
+                fakeBackend.walletTransactionsJson="[]"
+            }
+        }
+
         function test_activityShowsTokenTransferRawUnitsAndUnverifiedOutcome() {
             var transfer = activityEntry(9, "submitted", "cc".repeat(32), true)
             transfer.kind = "token_transfer"
@@ -6675,6 +6720,59 @@ Item {
             }finally{
                 dialog.close();tryCompare(dialog,"opened",false)
                 fakeBackend.accountKind=oldKind;fakeBackend.accountId=oldAccount;fakeBackend.accountsJson=oldAccounts
+            }
+        }
+
+        function test_tokenQueueOpensExactReview_data() {
+            return [{tag:"creation",sending:false,instruction:"01",operation:"initialize"},
+                    {tag:"send",sending:true,instruction:"02",operation:"transfer"}]
+        }
+        function test_tokenQueueOpensExactReview(data) {
+            tryVerify(function(){return view.accountControlsEnabled && view.liveAccountKind === "public"})
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var owner=view.liveAccountId.toLowerCase(), definition="de".repeat(32), program="bc".repeat(32)
+            var executions=fakeBackend.tokenExecuteCalls
+            var record={requestId:"61",type:"public_program_proposal",walletToken:true,
+                moduleName:"Field Wallet",moduleInstance:"",accountKind:"public",accountId:owner,
+                tokenDefinition:definition,associatedOperation:data.operation,publicProgramId:program,
+                tokenRoute:"public_associated_token_v1",effectPreview:{kind:"raw_instruction",instructionHex:data.instruction+definition},
+                instructionBytes:33}
+            var other=Object.assign({},record,{requestId:"60"})
+            var wrongAccount=Object.assign({},record,{accountId:"ab".repeat(32)})
+            fakeBackend.approvalTransactionsJson="[]"
+            try {
+                view.openTokenAsset(definition,data.sending)
+                tryCompare(dialog,"opened",true)
+                if(data.sending)tryCompare(findChild(dialog,"tokenLoadingProgress"),"visible",true)
+                var token={state:"ready",accountId:owner,accountKind:"public",
+                    definitionId:definition,programId:program,zoneId:"ab".repeat(32),
+                    name:"Token A",holdingStatus:data.sending?"initialized":"not_initialized",
+                    balanceRaw:"75",programVerified:true,tokenReviewAvailable:true,
+                    previewSupported:false,executionSupported:false}
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"tokenLoadingProgress"),"visible",false)
+                token.requestState="saving"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(findChild(dialog,"tokenLoadingProgress"),"visible",true)
+                token.requestState="queued";token.queuedRequestId="61"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                fakeBackend.approvalTransactionsJson=JSON.stringify([other,wrongAccount])
+                wait(100)
+                verify(dialog.opened)
+                verify(!view.approvalVisible)
+                fakeBackend.approvalTransactionsJson=JSON.stringify([other,record])
+                tryCompare(dialog,"opened",false)
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"61")
+                compare(fakeBackend.tokenExecuteCalls,executions)
+                findChild(view,"approvalLaterButton").clicked()
+                tryVerify(function(){return !view.approvalVisible})
+                verify(findChild(view,"draftsButton").pending)
+            } finally {
+                dialog.close()
+                if(view.approvalVisible)findChild(view,"approvalLaterButton").clicked()
+                fakeBackend.approvalTransactionsJson="[]"
+                tryCompare(dialog,"opened",false)
             }
         }
 

@@ -3379,6 +3379,7 @@ private slots:
         backend.prepareAssociatedTokenCall("initialize","associated","","","");
         QCOMPARE(st.associatedPrepareCalls,1);
         QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({"initialize","associated","","",""}));
+        QCOMPARE(tokenView(backend).value("queuedRequestId"),QJsonValue("99"));
         backend.prepareAssociatedTokenCall("initialize","associated","","","");
         QCOMPARE(st.associatedPrepareCalls,1);
         // Queueing alone or mere inclusion cannot add a holding. The
@@ -3432,6 +3433,7 @@ private slots:
         backend.prepareAssociatedTokenCall("transfer","associated","holding",external,"1");
         QCOMPARE(st.associatedPrepareCalls,2);
         QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({"transfer","associated","holding",external,"01000000000000000000000000000000"}));
+        QCOMPARE(tokenView(backend).value("queuedRequestId"),QJsonValue("99"));
         // Stale reply after a new inspection is ignored.
         publish();backend.resolveAssociatedTokenRecipient(external,"auto");publish();finish();
         QVERIFY(backend.associatedTokenRecipientJson().isEmpty());

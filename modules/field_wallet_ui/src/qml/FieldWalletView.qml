@@ -2145,10 +2145,40 @@ Rectangle {
             && String(liveAccountId || "").toLowerCase() === String(entry.feePayerId || "").toLowerCase()
             && String(entry.destinationAccountId || "").toLowerCase() !== String(liveAccountId || "").toLowerCase()
     }
+    // Activity is wallet/zone-scoped by Core. Only the pinned deployment and
+    // exact official definitions have a known display precision. Unrecognized
+    // programs/definitions, legacy unbound records and other zones stay raw.
+    function activityFungibleSymbol(entry) {
+        if (!entry || !zoneBinding || zoneBinding.pendingReopen === true)
+            return ""
+        var program = entry.kind === "private_receipt" && entry.creditKind === "token"
+            ? entry.tokenProgram : entry.kind === "public_program_call_review" && entry.tokenAction
+            ? entry.programId : ""
+        if (entry.kind === "public_program_call_review" &&
+                (entry.tokenRoute === "public_associated_token_v1" ||
+                 entry.tokenRoute === "public_associated_to_owned_private_token_v1" ||
+                 entry.tokenRoute === "public_associated_to_foreign_private_token_v1") &&
+                program === "b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541")
+            program = "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+        return canonicalFungibleDeployment(zoneBinding.zoneId, program)
+            ? publishedFungibleSymbol(entry.tokenDefinition) : ""
+    }
+    function activityRawTokenAmount(entry) {
+        if (!activityFungibleSymbol(entry)) return ""
+        var raw = entry.kind === "private_receipt" ? entry.amountBaseUnits
+            : entry.tokenAction === "token_transfer" ? le16ToDecimal(entry.tokenAmountLe16) : ""
+        return validFungibleRaw(raw) ? raw : ""
+    }
+    function activityTokenAmount(entry) {
+        return fungibleAmountDisplay(le16ToDecimal(entry.tokenAmountLe16), activityFungibleSymbol(entry))
+    }
     function receiptAmount(entry) {
         if (!entry) return "—"
-        if (entry.creditKind === "token")
-            return String(entry.amountBaseUnits || "") + " raw token units"
+        if (entry.creditKind === "token") {
+            var symbol = activityFungibleSymbol(entry)
+            return symbol ? fungibleAmountDisplay(entry.amountBaseUnits, symbol)
+                : String(entry.amountBaseUnits || "") + " raw token units"
+        }
         return formatBaseUnits(entry.amountBaseUnits)
     }
     function privateReceiptActivityLabel(entry) {
@@ -2178,17 +2208,21 @@ Rectangle {
         if (entry.kind === "public_program_call_review") {
             var source = String(entry.moduleName || "")
             if (entry.tokenRoute==="public_associated_to_foreign_private_token_v1")
-                detail += "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → Another private wallet"
+                detail += "Send token · " + root.activityTokenAmount(entry) + " → Another private wallet"
                     + (entry.outcome==="applied" ? " · Recipient claims separately" : "")
             else if (entry.tokenRoute==="public_associated_to_owned_private_token_v1")
-                detail += "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → " + root.activityAccountLabel(entry.destinationHolding)
+                detail += "Send token · " + root.activityTokenAmount(entry) + " → " + root.activityAccountLabel(entry.destinationHolding)
             else if (entry.tokenRoute==="public_associated_token_v1")
-                detail += entry.tokenAction==="token_initialize" ? "Create token holding · " + root.shortAccount(root.base58FromAccountHex(entry.sourceHolding))
-                    : "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → " + root.shortAccount(root.base58FromAccountHex(entry.destinationHolding))
-            else if (entry.tokenAction === "token_transfer")
-                detail += root.le16ToDecimal(entry.tokenAmountLe16) + " raw units to " + entry.tokenActor + " · Definition " + entry.tokenDefinition
-            else if (entry.tokenAction === "token_initialize")
-                detail += "Initialize holding · " + entry.tokenDefinition
+                detail += entry.tokenAction==="token_initialize" ? "Create token holding · " + (root.activityFungibleSymbol(entry) ? root.activityFungibleSymbol(entry) + " · " : "") + root.shortAccount(root.base58FromAccountHex(entry.sourceHolding))
+                    : "Send token · " + root.activityTokenAmount(entry) + " → " + root.shortAccount(root.base58FromAccountHex(entry.destinationHolding))
+            else if (entry.tokenAction === "token_transfer") {
+                var foreign = /_to_foreign_private_token_v1$/.test(entry.tokenRoute || "")
+                detail += "Send token · " + root.activityTokenAmount(entry) + " → "
+                    + (foreign ? "Another private wallet" : root.activityAccountLabel(entry.tokenActor))
+                    + (foreign && entry.outcome === "applied" ? " · Recipient claims separately" : "")
+                    + (!root.activityFungibleSymbol(entry) ? " · Definition " + entry.tokenDefinition : "")
+            } else if (entry.tokenAction === "token_initialize")
+                detail += "Initialize holding · " + (root.activityFungibleSymbol(entry) || entry.tokenDefinition)
             else detail += "Program call" + (source ? " · " + source.charAt(0).toUpperCase() + source.slice(1) : "")
         }
         else if (entry.kind === "public_program_proposal")
@@ -5090,6 +5124,17 @@ Rectangle {
                                     settled: true
                                     counters: visible && (modelData.outcome === "applied" || modelData.outcome === "reverted")
                                         ? modelData.gasUsed || null : null
+                                }
+                                Text {
+                                    objectName: "activityExactTokenAmount"
+                                    Layout.fillWidth: true
+                                    readonly property string rawAmount: root.activityRawTokenAmount(modelData)
+                                    visible: activityGasToggle.visible && activityGasToggle.checked
+                                        && !root.privacyMode && rawAmount.length > 0
+                                    text: visible ? "Exact token amount · " + rawAmount + " raw units" : ""
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
                                 }
                                 // Reported hash: copy it, or the official
                                 // explorer link (verified official zone only).
@@ -8047,6 +8092,46 @@ Rectangle {
             !!root.backend.prepareTokenReceiveLink && !!root.backend.loadTokenReceiveLink
         readonly property bool tokenRequestSyntax: /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenTransferRecipient.text.trim())
         readonly property string requestStatus: result && result.requestState || ""
+        // A successful prepare returns the exact durable request ID. Wait for
+        // the verified wallet-draft list before handing off, never choose a
+        // different pending request based on list order.
+        readonly property string queuedRequestId: result && typeof result.queuedRequestId === "string"
+            && root.validProviderApprovalId(result.queuedRequestId) ? result.queuedRequestId : ""
+        property bool reviewHandoffTimedOut: false
+        readonly property bool openingQueuedReview: requestStatus === "queued"
+            && !!queuedRequestId && !reviewHandoffTimedOut
+        readonly property bool tokenLoading: (sendMode || receiveMode)
+            && (!result || result.state === "checking") && !root.backgroundSyncBusy
+        function maybeOpenQueuedReview() {
+            if (!opened || !openingQueuedReview || !contextValid ||
+                    !root.pendingListsAvailable || root.approvalError.length ||
+                    !root.walletProgramDrafts.some(function(r) { return r.requestId === queuedRequestId }))
+                return
+            var id = queuedRequestId
+            var account = accountId
+            var kind = root.liveAccountKind
+            var storage = root.storagePath
+            close()
+            Qt.callLater(function() {
+                if (root.liveAccountId === account && root.liveAccountKind === kind &&
+                        root.storagePath === storage && root.pendingListsAvailable &&
+                        !root.approvalError.length)
+                    root.openWalletProgramDraft(id)
+            })
+        }
+        onOpeningQueuedReviewChanged: if (openingQueuedReview) Qt.callLater(maybeOpenQueuedReview)
+        Connections {
+            target: root
+            function onWalletProgramDraftsChanged() { Qt.callLater(tokenDialog.maybeOpenQueuedReview) }
+            function onPendingListsAvailableChanged() { Qt.callLater(tokenDialog.maybeOpenQueuedReview) }
+            function onApprovalErrorChanged() { Qt.callLater(tokenDialog.maybeOpenQueuedReview) }
+        }
+        Timer {
+            interval: 10000
+            running: tokenDialog.opened && tokenDialog.openingQueuedReview
+            repeat: false
+            onTriggered: tokenDialog.reviewHandoffTimedOut = true
+        }
         objectName: "tokenDiscoveryDialog"
         modal: true
         focus: true
@@ -8286,6 +8371,7 @@ Rectangle {
             pendingSend = false
             pendingReceive = false
             tokenDetailsExpanded = false
+            reviewHandoffTimedOut = false
             sourceHoldingChoice = ""
             resetPublicDestination()
             tokenScroll.contentY = 0
@@ -8439,13 +8525,32 @@ Rectangle {
                         tokenDefinitionInput.text.trim())
                 }
 
+                BusyIndicator {
+                    objectName: "tokenLoadingProgress"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    visible: tokenDialog.tokenLoading || tokenDialog.openingQueuedReview
+                        || tokenDialog.requestStatus === "saving"
+                    running: visible
+                }
+                Text {
+                    objectName: "tokenLoadingMessage"
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    visible: tokenDialog.tokenLoading || tokenDialog.openingQueuedReview
+                    text: tokenDialog.openingQueuedReview ? "Opening saved review…" : "Loading token holding…"
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                }
+
                 Text {
                     Layout.fillWidth: true
                     visible: text.length > 0
                     color: root.primary
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
-                    text: tokenDialog.requestStatus === "queued" ? "Saved. Open Drafts to review the network fee before signing."
+                    text: tokenDialog.requestStatus === "queued" && !tokenDialog.openingQueuedReview ? "Saved. Close this dialog, then open Drafts to review the network fee before signing."
                         : tokenDialog.requestStatus === "saving" ? "Saving request…"
                         : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
                         : tokenDialog.requestStatus === "verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent."
