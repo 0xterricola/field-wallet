@@ -1376,15 +1376,14 @@ Rectangle {
     readonly property bool dashboardDataReady: !!backend && hasAccount && !!backend.accountsLoaded
         && backend.walletActivityLoaded === true && backend.trackedAssetsLoaded === true
         && !backend.walletBusy && !backend.accountBusy && !backgroundSyncBusy
+        && (!dashboardTargetAccount.length || (!operationPending && liveAccountId === dashboardTargetAccount))
+    property string dashboardTargetAccount: ""
     property bool dashboardEntryHolding: false
     property real dashboardEntryOpacity: 0
     onDashboardEntryChanged: {
         if (dashboardEntry) {
             if (!dashboardDataReady) {
-                dashboardEntryHolding = true
-                dashboardEntryOpacity = 1
-                dashboardLoadDeadline.restart()
-                dashboardMinimumHold.restart()
+                beginDashboardLoading()
             }
         } else {
             dashboardLoadDeadline.stop()
@@ -1392,7 +1391,26 @@ Rectangle {
             dashboardEntryFade.stop()
             dashboardEntryHolding = false
             dashboardEntryOpacity = 0
+            dashboardTargetAccount = ""
         }
+    }
+    function beginDashboardLoading() {
+        dashboardEntryFade.stop()
+        dashboardEntryHolding = true
+        dashboardEntryOpacity = 1
+        dashboardLoadDeadline.restart()
+        dashboardMinimumHold.restart()
+    }
+    function selectDashboardAccount(selectedId) {
+        if (!selectedId || selectedId === liveAccountId || operationPending || backgroundSyncBusy || !backend)
+            return
+        if (dashboardEntry) {
+            dashboardTargetAccount = selectedId
+            beginDashboardLoading()
+        }
+        runOperation("Selecting account…", function() {
+            backend.selectAccount(selectedId)
+        })
     }
     onDashboardDataReadyChanged: Qt.callLater(maybeRevealDashboard)
     function maybeRevealDashboard() {
@@ -1425,7 +1443,7 @@ Rectangle {
             duration: 650
             easing.type: Easing.InOutCubic
         }
-        ScriptAction { script: root.dashboardEntryHolding = false }
+        ScriptAction { script: { root.dashboardEntryHolding = false; root.dashboardTargetAccount = "" } }
     }
 
     Shortcut {
@@ -4299,9 +4317,7 @@ Rectangle {
                                     checked: modelData.accountId === root.liveAccountId
                                     onTriggered: {
                                         var selectedId = modelData.accountId
-                                        root.runOperation("Selecting account…", function() {
-                                            root.backend.selectAccount(selectedId)
-                                        })
+                                        root.selectDashboardAccount(selectedId)
                                     }
                                 }
                                 onObjectAdded: function(index, object) { accountMenu.insertItem(index, object) }
@@ -5659,7 +5675,7 @@ Rectangle {
             FieldBusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; width: 30; height: 30; running: root.dashboardEntryHolding }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Loading wallet…"
+                text: root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
                 color: root.primary
                 font.pixelSize: 13
             }
@@ -14164,9 +14180,7 @@ Rectangle {
                                     onClicked: {
                                         var selectedId = modelData.accountId
                                         accountManager.close()
-                                        root.runOperation("Selecting account…", function() {
-                                            root.backend.selectAccount(selectedId)
-                                        })
+                                        root.selectDashboardAccount(selectedId)
                                     }
                                 }
                             }
@@ -14683,9 +14697,10 @@ Rectangle {
     Rectangle {
         id: operationOverlay
         objectName: "operationOverlay"
-        visible: root.operationPending
-            || (root.backend && root.backend.walletBusy)
-            || (root.backend && root.backend.accountBusy && !root.privateScanInFlight)
+        visible: !(root.dashboardEntryHolding && root.dashboardTargetAccount.length)
+            && (root.operationPending
+                || (root.backend && root.backend.walletBusy)
+                || (root.backend && root.backend.accountBusy && !root.privateScanInFlight))
 
         anchors.fill: parent
         color: fieldTheme.scrim

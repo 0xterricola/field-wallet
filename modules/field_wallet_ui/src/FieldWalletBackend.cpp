@@ -2303,7 +2303,7 @@ std::optional<qulonglong> approvalRequestId(const QString& text)
 
 void FieldWalletBackend::refreshApprovals() { refreshApprovalsImpl(approvalStatusUncertain()); }
 
-void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
+void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome, qulonglong autoPollId)
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || approvalProgramVerificationBusy())
         return;
@@ -2319,9 +2319,15 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
     m_logos
         ->field_wallet
         .approval_list_transaction_requestsAsyncResult(
-            [this, generation, wallet, preserveOutcome](logos::AsyncResult<QString> outcome) {
+            [this, generation, wallet, preserveOutcome, autoPollId](logos::AsyncResult<QString> outcome) {
                 if (generation != m_requestContextGeneration || wallet != storagePath())
                     return;
+                const auto refreshOutcome=[&] {
+                    if(!preserveOutcome || generation!=m_requestContextGeneration ||
+                       wallet!=storagePath() || walletState()!=QStringLiteral("open"))return;
+                    refreshWalletTransactions();
+                    if(autoPollId)pollWalletTransaction(autoPollId);
+                };
                 if (!outcome.ok()) {
                     if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
                         QStringLiteral(
@@ -2329,6 +2335,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
                         QString::fromStdString(
                             outcome.error.message));
                     setApprovalBusy(false);
+                    refreshOutcome();
                     return;
                 }
 
@@ -2342,6 +2349,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
                             "Approval list returned an "
                             "invalid response."));
                     setApprovalBusy(false);
+                    refreshOutcome();
                     return;
                 }
 
@@ -2354,6 +2362,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
                             QStringLiteral(
                                 "approval_list_failed")));
                     setApprovalBusy(false);
+                    refreshOutcome();
                     return;
                 }
 
@@ -2367,6 +2376,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
                             "Approval list did not "
                             "contain a requests array."));
                     setApprovalBusy(false);
+                    refreshOutcome();
                     return;
                 }
 
@@ -2379,6 +2389,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome)
 
                 setApprovalStatusUncertain(false);
                 setApprovalBusy(false);
+                refreshOutcome();
             },
             Timeout(30000));
 }
@@ -5058,7 +5069,6 @@ void FieldWalletBackend::pollWalletTransaction(
                 QJsonObject result;
                 if (outcome.ok())
                     parseLogged("poll_transaction", outcome.value, result);
-                refreshWalletTransactions();
                 // Receipt does not itself change any balance. Refresh the
                 // selected account only through existing guarded operations.
                 if(result.value(QStringLiteral("ok"))==QJsonValue(true)&&
@@ -5066,6 +5076,7 @@ void FieldWalletBackend::pollWalletTransaction(
                     if(accountKind()==QStringLiteral("private"))scheduleAutoSync(1000);
                     else if(accountKind()==QStringLiteral("public")&&!m_foregroundActive)refreshAssets();
                 }
+                refreshWalletTransactions();
             },
             Timeout(300000));
 }
@@ -8520,11 +8531,13 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
         if(wallet!=storagePath()||requestContext!=m_requestContextGeneration)return;
         setApprovalSubmitting(false);setApprovalBusy(false);
         QJsonObject r;
+        qulonglong autoPollId=0;
         if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("ok")==QJsonValue(true)&&
             QString::number(r.value("requestId").toVariant().toULongLong())==requestText&&
             r.value("status").toString()==QStringLiteral("submitted")&&isHex64(r.value("txHash").toString())){
             setApprovalResult(outcome.value);
             setApprovalStatusUncertain(true);
+            autoPollId=requestText.toULongLong();
         } else if(outcome.ok()&&recipientVerificationPending(r)){
             setApprovalError(QStringLiteral("Not sent. Recipient verification is still in progress. Review the fee again before confirming."));
         } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_quote_head_changed"){
@@ -8546,7 +8559,7 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             setApprovalStatusUncertain(true);
             setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));
         }
-        refreshApprovalsImpl(true);
+        refreshApprovalsImpl(true,autoPollId);
     };
     if(privateRoute)
         m_logos->field_wallet.approval_execute_owned_private_token_callAsyncResult(*id,digest,callback,Timeout(15 * 60 * 1000));

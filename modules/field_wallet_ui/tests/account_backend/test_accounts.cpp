@@ -750,8 +750,18 @@ private slots:
         QCOMPARE(st.privateTokenExecutes,0);
         backend.executeOwnedPrivateToken("9",QString(64,'d'));
         QCOMPARE(st.privateTokenExecutes,0);
+        const int listsBefore=st.transactionLists,pollsBefore=st.polls;
+        st.privateTokenExecuteReply=account_test::encode({{"ok",true},{"requestId",9},{"status","submitted"},{"txHash",QString(64,'c')}});
+        st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}}});
         backend.executeOwnedPrivateToken("9","mutable-testnet-v1/"+QString(64,'d'));
         QCOMPARE(st.privateTokenExecutes,1);
+        QCOMPARE(st.transactionLists,listsBefore+1);
+        QCOMPARE(st.polls,pollsBefore+1);
+        QCOMPARE(st.lastPollId,qulonglong(9));
+        QVERIFY(backend.walletPollBusy());
+        st.pendingPoll();
+        QCOMPARE(st.transactionLists,listsBefore+2);
+        QVERIFY(!backend.walletPollBusy());
         backend.executeOwnedPrivateToken("9",QString(64,'d'));
         QCOMPARE(st.privateTokenExecutes,1);
         for(const auto key:{"zone","program","image","elfSha256","idlSha256","registrySnapshotSha256","category"}){
@@ -4901,6 +4911,21 @@ private slots:
         account_test::state.pendingPoll();
         QVERIFY(!backend.walletPollBusy());
         QCOMPARE(account_test::state.transactionLists, 1);
+    }
+
+    void walletPollAppliedRefreshesAssetsAndHistory() {
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        auto& st=account_test::state;
+        QCOMPARE(backend.accountKind(),QString("public"));
+        const auto before=st.transactionLists;
+        st.pollReply=account_test::encode({{"ok",true},{"requestId",7},{"status","included"},{"receiptOutcome","applied"}});
+        st.balanceReply=account_test::encode({{"ok",true},{"balance","17"}});
+        backend.pollWalletTransaction(7);
+        st.pendingPoll();
+        QCOMPARE(backend.balanceRaw(),QString("17"));
+        QCOMPARE(st.transactionLists,before+1);
+        QVERIFY(backend.walletActivityLoaded());
     }
 
     void nativeSendPreparationSucceeds() {

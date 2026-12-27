@@ -527,6 +527,11 @@ Item {
             fakeBackend.prepareCalls = []
             fakeBackend.recipientRequests = []
             fakeBackend.storagePath = "/test/storage.json"
+            // Each test starts after the settled dashboard entrance, just as
+            // a user must wait for the account switch animation to finish.
+            fakeBackend.walletActivityLoaded = true
+            fakeBackend.trackedAssetsLoaded = true
+            tryCompare(findChild(view,"dashboardEntryOverlay"),"visible",false,9000)
         }
 
 
@@ -1572,6 +1577,38 @@ Item {
                 fakeBackend.walletActivityLoaded=activity
                 fakeBackend.trackedAssetsLoaded=assets
                 view.walletHomeVisible=home
+                if(view.dashboardEntryHolding)view.revealDashboard()
+                tryCompare(overlay,"visible",false,2000)
+            }
+        }
+
+        function test_dashboardAccountSwitchWaitsForScopedData() {
+            var overlay=findChild(view,"dashboardEntryOverlay")
+            var old=fakeBackend.accountId,kind=fakeBackend.accountKind
+            var oldActivity=fakeBackend.walletActivityLoaded,oldAssets=fakeBackend.trackedAssetsLoaded
+            var target="ab".repeat(32)
+            try {
+                tryVerify(function(){return view.dashboardEntry && !view.operationPending})
+                fakeBackend.walletActivityLoaded=false
+                fakeBackend.trackedAssetsLoaded=false
+                view.selectDashboardAccount(target)
+                tryCompare(overlay,"visible",true)
+                compare(view.dashboardTargetAccount,target)
+                verify(!findChild(view,"operationOverlay").visible)
+                tryCompare(fakeBackend,"accountId",target)
+                fakeBackend.walletActivityLoaded=true
+                wait(350)
+                verify(overlay.visible)
+                fakeBackend.trackedAssetsLoaded=true
+                tryCompare(overlay,"visible",false,2000)
+                compare(view.dashboardTargetAccount,"")
+                // Ordinary refresh does not replay entrance animation.
+                fakeBackend.walletActivityLoaded=false
+                wait(100)
+                verify(!overlay.visible)
+            } finally {
+                fakeBackend.accountId=old;fakeBackend.accountKind=kind
+                fakeBackend.walletActivityLoaded=oldActivity;fakeBackend.trackedAssetsLoaded=oldAssets
                 if(view.dashboardEntryHolding)view.revealDashboard()
                 tryCompare(overlay,"visible",false,2000)
             }

@@ -191,7 +191,7 @@ private:
     void queueTokenRequest(bool transfer);
     void reviewProgramFeeImpl(QString requestId, int bufferPercent, bool privateRoute);
     void executeProgramImpl(QString requestId, QString digest, bool privateRoute);
-    void refreshApprovalsImpl(bool preserveOutcome);
+    void refreshApprovalsImpl(bool preserveOutcome, qulonglong autoPollId = 0);
     void resetAutoSync();
     void scheduleAutoSync(int delay_ms);
     void applyPrivateSync(const QJsonValue& value);

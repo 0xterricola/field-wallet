@@ -73,6 +73,7 @@ struct State {
     QString lastBoundZone;
     int transactionLists = 0;
     int polls = 0;
+    QString pollReply;
     qulonglong lastPollId = 0;
     std::function<void()> pendingPoll;
     int reviews = 0;
@@ -110,6 +111,7 @@ struct State {
     QString connectionApprovalReply;
     QString programSourceReply;
     QString programQuoteReply;
+    QString privateTokenExecuteReply;
     int privateTokenPrepares = 0, privateTokenReviews = 0, privateTokenExecutes = 0;
     int foreignPrivatePrepares = 0;
     QString lastForeignKeys;
@@ -484,10 +486,11 @@ struct TestFieldWallet {
         auto& st = account_test::state;
         ++st.polls;
         st.lastPollId = requestId;
-        st.pendingPoll = [cb, requestId]() {
-            cb(logos::AsyncResult<QString>{account_test::encode({
+        const auto reply=st.pollReply.isEmpty()?account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
-                {"status", "included"}}), {}});
+                {"status", "included"}}):st.pollReply;
+        st.pendingPoll = [cb, reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
         };
     }
 
@@ -636,7 +639,7 @@ struct TestFieldWallet {
     void approval_execute_owned_private_token_callAsyncResult(qulonglong, const QString&, Callback cb, Timeout)
     {
         ++account_test::state.privateTokenExecutes;
-        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":false,"code":"token_review_again"})"), {}});
+        cb(logos::AsyncResult<QString>{account_test::state.privateTokenExecuteReply.isEmpty()?QStringLiteral(R"({"ok":false,"code":"token_review_again"})"):account_test::state.privateTokenExecuteReply, {}});
     }
 
     template<class Callback>
