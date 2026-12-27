@@ -554,6 +554,15 @@ void FieldWalletBackend::runAutoSync()
                             accountId() == account && storagePath() == expectedStorage)
                             setBalanceRaw(balance.value(QStringLiteral("balance")).toString());
                     }
+                    // A receipt may have been observed while the private
+                    // holding read was stale or synchronization was busy.
+                    // Retry the local asset intent only after verified sync.
+                    if(accountKind()=="private"&&!m_foregroundActive){
+                        QTimer::singleShot(0,this,[this,generation,expectedStorage]{
+                            if(generation==m_autoSyncGeneration&&storagePath()==expectedStorage&&
+                               accountKind()=="private"&&!m_foregroundActive)refreshTrackedAssets();
+                        });
+                    }
                     scheduleAutoSync(5 * 60 * 1000);
                 } else {
                     // Verified progress short of the tip: continue soon.
@@ -2738,6 +2747,10 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             setAccountBusy(false);
             setPrivateScanInFlight(false);
             setPrivateScanProgressJson(QString());
+            if(matches&&complete)QTimer::singleShot(0,this,[this,generation,storage,account]{
+                if(generation==m_autoSyncGeneration&&storagePath()==storage&&accountId()==account)
+                    refreshTrackedAssets();
+            });
             QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
             scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 : 5 * 60 * 1000);
         }, Timeout(150 * 1000));
@@ -5530,6 +5543,9 @@ QString trackedAssetKey(const QString& storage, const QString& account)
 QString pendingTrackKey(const QString& storage,const QString& account) {
     return walletMetadataKey(storage)+QStringLiteral("pendingHoldingTracks/v1/")+account;
 }
+QString suppressedTrackKey(const QString& storage,const QString& account) {
+    return walletMetadataKey(storage)+QStringLiteral("suppressedHoldingTracks/v1/")+account;
+}
 struct TrackedEntry {
     QString zone;
     QString program;
@@ -5729,6 +5745,7 @@ void FieldWalletBackend::clearTokenViews()
     ++m_assetRefreshGeneration;
     ++m_autoTrackGeneration;
     m_autoTrackInFlight=false;
+    m_autoTrackSyncRetries=0;
     setTokenDiscoveryJson(QString());
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
@@ -5861,8 +5878,35 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
     if(wallet.isEmpty()||!validTokenIdentity(account))return;
     const auto settings=openDisplaySettings();if(!settings)return;
     const auto key=pendingTrackKey(wallet,account);
-    const auto pending=settings->value(key).toStringList();
-    if(pending.size()>128)return;
+    auto pending=settings->value(key).toStringList();
+    const auto suppressed=settings->value(suppressedTrackKey(wallet,account)).toStringList();
+    if(settings->status()!=QSettings::NoError||pending.size()>128||suppressed.size()>128)return;
+    // A private InitializeHolding request is wallet-only in the Core. A
+    // persisted, verified successful receipt can recover the display intent
+    // even if the UI never saved the original queue response or was closed
+    // during a long proof. Do not infer intent from generic/provider calls.
+    if(kind=="private"){
+        const QString canonicalProgram="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        const QString canonicalZone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        for(const auto& value:verified){
+            const auto r=value.toObject();
+            if(r.value("outcome")!="applied"||r.value("moduleName")!="Field Wallet"||
+               r.value("accountId")!=account||r.value("tokenAction")!="token_initialize"||
+               r.value("tokenRoute")!="private_token_initialize_v1"||r.value("programId")!=canonicalProgram||
+               r.value("receiptZone")!=canonicalZone||m_readinessZone!=canonicalZone||
+               r.value("tokenActor")!=r.value("tokenDefinition")||
+               !isHex64(r.value("txHash").toString()))continue;
+            const auto entry=canonicalZone+":"+canonicalProgram+":"+r.value("tokenDefinition").toString();
+            bool ok=false;const auto id=r.value("requestId").toString().toULongLong(&ok);
+            if(!ok||!id||!parseTrackedEntry(entry)||suppressed.contains(entry)||
+               settings->value(trackedAssetKey(wallet,account)).toStringList().contains(entry))continue;
+            const auto record=QString::number(id)+":"+entry+":private";
+            if(!pending.contains(record)&&pending.size()<128){
+                pending.append(record);settings->setValue(key,pending);settings->sync();
+                if(settings->status()!=QSettings::NoError)return;
+            }
+        }
+    }
     for(const auto& record:pending){
         const auto parts=record.split(':');
         if(parts.size()!=5)continue;
@@ -5870,7 +5914,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
         const auto identity=parseTrackedEntry(entry);
         const auto mode=parts[4];
         bool ok=false;const auto id=parts[0].toULongLong(&ok);
-        if(!ok||!id||!identity||identity->zone!=m_readinessZone||
+        if(!ok||!id||!identity||suppressed.contains(entry)||identity->zone!=m_readinessZone||
            !QStringList{"associated","direct","private","link"}.contains(mode)||
            ((mode=="private"||mode=="link")!=(kind=="private")))continue;
         QJsonObject applied;
@@ -5905,11 +5949,18 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                 if(!settingsNow)return;
                 // Hide/Track may have been used while the read was pending.
                 const auto pendingNow=settingsNow->value(pendingTrackKey(wallet,account)).toStringList();
+                if(settingsNow->value(suppressedTrackKey(wallet,account)).toStringList().contains(entry))return;
                 bool stillPending=false;
                 for(const auto& r:pendingNow)stillPending |= r.split(':').mid(1,3).join(':')==entry;
                 if(!stillPending)return;
                 QJsonObject raw;
                 if(!reply.ok()||!parseObject(reply.value,raw))return;
+                if(kind=="private"&&raw.value("code")=="private_sync_stale"){
+                    // Two prompt retries; subsequent refresh follows the
+                    // normal background sync cadence, not an endless RPC loop.
+                    if(m_autoTrackSyncRetries<2){++m_autoTrackSyncRetries;scheduleAutoSync(1000);}
+                    return;
+                }
                 const auto shown=verifiedTokenDiscovery(raw,account,identity->definition,kind);
                 if(!shown||shown->value("zoneId")!=identity->zone||shown->value("programId")!=identity->program||
                    !hasVerifiedTokenHolding(*shown))return;
@@ -5918,6 +5969,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                     if(holding.value("holdingStatus")!="initialized"||holding.value("holdingAccountId")!=applied.value("sourceHolding"))return;
                 }else if(shown->value("holdingStatus")!="initialized")return;
                 if(persistTrackedAsset(wallet,account,entry)){
+                    m_autoTrackSyncRetries=0;
                     forgetPendingTokenTracking(wallet,account,entry);
                     refreshTrackedAssets();
                 }
@@ -5947,6 +5999,11 @@ void FieldWalletBackend::trackDiscoveredToken()
 
     const QString entry=zone+QLatin1Char(':')+program+QLatin1Char(':')+definition;
     if(!persistTrackedAsset(storagePath(),account,entry))return;
+    if(const auto settings=openDisplaySettings()){
+        const auto key=suppressedTrackKey(storagePath(),account);
+        auto hidden=settings->value(key).toStringList();
+        if(hidden.removeAll(entry)){settings->setValue(key,hidden);settings->sync();}
+    }
     forgetPendingTokenTracking(storagePath(),account,entry);
     clearTokenDiscovery();
     refreshTrackedAssets();
@@ -5969,6 +6026,13 @@ void FieldWalletBackend::removeTrackedAsset(
     }
     const QString key = trackedAssetKey(storagePath(), account);
     QStringList entries = settings->value(key).toStringList();
+    const auto hiddenKey=suppressedTrackKey(storagePath(),account);
+    auto hidden=settings->value(hiddenKey).toStringList();
+    if(!hidden.contains(entry)){
+        if(hidden.size()>=128){setTrackedAssetsError("The hidden token list is full.");return;}
+        hidden.append(entry);settings->setValue(hiddenKey,hidden);settings->sync();
+        if(settings->status()!=QSettings::NoError){setTrackedAssetsError("Could not save the token display preference.");return;}
+    }
     forgetPendingTokenTracking(storagePath(),account,entry);
     if (!entries.removeOne(entry))
         return;
@@ -8470,7 +8534,7 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
         refreshApprovalsImpl(true);
     };
     if(privateRoute)
-        m_logos->field_wallet.approval_execute_owned_private_token_callAsyncResult(*id,digest,callback,Timeout(120000));
+        m_logos->field_wallet.approval_execute_owned_private_token_callAsyncResult(*id,digest,callback,Timeout(15 * 60 * 1000));
     else if(!executeGenericCall(m_logos->field_wallet,*id,digest,callback)){
         setApprovalSubmitting(false);setApprovalBusy(false);setApprovalError(QStringLiteral("Program execution unavailable."));
     }

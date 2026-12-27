@@ -3516,6 +3516,51 @@ private slots:
         backend.prepareOwnedPrivateTokenTransfer(external,"2");QCOMPARE(st.privateTokenPrepares,1);
     }
 
+    void recoveredPrivateInitializationTracksWithoutQueueResponseAndHonorsHide() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        const QString definition(64,'2'),hash(64,'e');
+        readyReply(publicId,testnet);
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();account_test::finishAllReadiness();
+        backend.selectAccount(privateId);account_test::finishAllReadiness();drainTokens();
+        auto reply=privateTokenReply(privateId,definition,"initialized","0");
+        reply.insert("zoneId",testnet);reply.insert("programId",program);
+        reply.insert("programEvidence","published_mutable_artifact");
+        st.tokenReplies[definition]=account_test::encode(reply);
+        QJsonObject activity{{"requestId",32},{"kind","public_program_call_review"},
+            {"accountId",privateId},{"destinationAccountId",""},{"amountLe16Hex",""},
+            {"moduleName","Field Wallet"},{"programId",program},{"outcome","submitted"},
+            {"pollable",true},{"txHash",hash},{"tokenAction","token_initialize"},
+            {"tokenActor",definition},{"tokenDefinition",definition},{"tokenAmountLe16",""},
+            {"tokenRoute","private_token_initialize_v1"}};
+        auto history=[&](){
+            st.transactionsReply=account_test::encode(QJsonObject{{"ok",true},{"requests",QJsonArray{activity}},{"privateReceiptActivity",QJsonArray{}}});
+            backend.refreshWalletTransactions();drainTokens();
+        };
+        // There was no UI queue response or pending display marker.
+        history();QCOMPARE(trackedView(backend).size(),0);
+        activity.insert("outcome","applied");activity.insert("pollable",false);
+        QJsonObject receipt{{"format","field-sequencer-receipt/1"},{"status","found"},{"hash",hash},
+            {"zone",QString(64,'a')},{"success",true},{"charged","5305736"},{"refund","3316085"}};
+        activity.insert("executionReceipt",receipt);history();QCOMPARE(trackedView(backend).size(),0);
+        receipt.insert("zone",testnet);activity.insert("executionReceipt",receipt);
+        st.tokenReplies[definition]=account_test::encode(QJsonObject{{"ok",false},{"code","private_sync_stale"}});
+        history();QCOMPARE(trackedView(backend).size(),0);
+        st.tokenReplies[definition]=account_test::encode(reply);
+        // A later refreshed synchronized holding resolves the recovered intent.
+        backend.refreshTrackedAssets();drainTokens();
+        QCOMPARE(trackedView(backend).size(),1);
+        QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw"),QJsonValue("0"));
+        backend.removeTrackedAsset(privateId,testnet,program,definition);drainTokens();
+        history();QCOMPARE(trackedView(backend).size(),0);
+        backend.refreshTrackedAssets();drainTokens();QCOMPARE(trackedView(backend).size(),0);
+        backend.discoverToken(privateId,definition);drainTokens();backend.trackDiscoveredToken();drainTokens();
+        QCOMPARE(trackedView(backend).size(),1);
+    }
+
     void tokenRequestRequiresRegisteredImmutablePublicHoldingContext() {
         readyReply(publicId, zone);
         FieldWalletBackend backend;

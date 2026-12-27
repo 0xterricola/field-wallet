@@ -286,6 +286,7 @@ private:
     quint64 m_assetRefreshGeneration = 0;
     quint64 m_autoTrackGeneration = 0;
     bool m_autoTrackInFlight = false;
+    unsigned m_autoTrackSyncRetries = 0;
     void rememberHoldingInitialization(const QString& wallet,const QJsonObject& token,
                                        qulonglong requestId,const QString& mode);
     void autoTrackCreatedHoldings(const QJsonArray& verified);
