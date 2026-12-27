@@ -1456,7 +1456,7 @@ Item {
                 choice.clicked()
                 tryCompare(dialog,"opened",true)
                 verify(dialog.contextValid)
-                compare(findChild(view,"tokenDefinitionInput").text,"55".repeat(32))
+                compare(findChild(view,"tokenDefinitionInput").text,view.base58FromAccountHex("55".repeat(32)))
                 dialog.close()
             } finally {
                 if(dialog.opened)dialog.close()
@@ -3173,6 +3173,57 @@ Item {
                     panel.capabilityLabel("program.public.propose"))
         }
 
+
+        function test_trackedTokenReceiveUsesReceiveTitleAndNoTrackButton() {
+            var previousAssets=fakeBackend.trackedAssetsJson
+            var previousKind=fakeBackend.accountKind
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var receive=findChild(view,"receiveButton")
+            try {
+                fakeBackend.accountKind="public"
+                tryVerify(function(){return view.liveAccountKind==="public"&&view.liveAccountId.length>0})
+                fakeBackend.trackedAssetsJson=JSON.stringify([{accountId:view.liveAccountId,definitionId:"55".repeat(32),state:"ready",holdingStatus:"initialized",symbol:"TKNA",name:"Token A",balanceRaw:"0"}])
+                tryVerify(function(){return receive.visible&&receive.enabled})
+                revealInWallet(receive);mouseClick(receive)
+                var chooser=findChild(view,"receiveDialog")
+                tryCompare(chooser,"opened",true)
+                var picker=findChild(chooser,"receiveTokenAssetPicker") || findChild(view,"receiveTokenAssetPicker")
+                verify(!!picker)
+                tryCompare(picker,"assetCount",1)
+                tryCompare(picker,"visible",true)
+                var choice
+                tryVerify(function(){choice=findChild(picker,"tokenAssetReceiveChoice");return !!choice&&choice.visible&&choice.enabled})
+                choice.clicked()
+                tryCompare(dialog,"opened",true)
+                compare(findChild(dialog,"tokenHeader").title,"Receive token")
+                compare(findChild(dialog,"tokenDefinitionInput").text,view.base58FromAccountHex("55".repeat(32)))
+                verify(!findChild(dialog,"trackDiscoveredTokenButton").visible)
+            } finally { if(dialog.opened)dialog.close();fakeBackend.trackedAssetsJson=previousAssets;fakeBackend.accountKind=previousKind }
+        }
+
+        function test_trackedAssociatedZeroUsesVerifiedNestedHolding() {
+            var owner="abcd498c850e42de10099f12d644580ff85861f44564641c2744a02ec497c756"
+            var row={accountId:owner,zoneId:"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+                programId:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
+                definitionId:"69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c",
+                name:"Token B",symbol:"TKNB",decimals:18,state:"ready",programVerified:true,
+                programEvidence:"published_mutable_artifact",holdingStatus:"conflicting_token",
+                publicHoldings:[{holdingKind:"direct",ownerAccountId:owner,holdingAccountId:owner,holdingStatus:"conflicting_token"},
+                    {holdingKind:"associated",ownerAccountId:owner,holdingAccountId:"22".repeat(32),holdingStatus:"initialized",balanceRaw:"0"}]}
+            var list=findChild(view,"trackedAssetsList")
+            try {
+                fakeBackend.trackedAssetsJson=JSON.stringify([row])
+                tryCompare(list,"count",1)
+                tryVerify(function(){return !!list.itemAtIndex(0)})
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","0")
+                row.publicHoldings[1].balanceRaw="1000000000000000001"
+                fakeBackend.trackedAssetsJson=JSON.stringify([row])
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","1.000000000000000001")
+                row.publicHoldings[1].holdingStatus="unable_to_verify";delete row.publicHoldings[1].balanceRaw
+                fakeBackend.trackedAssetsJson=JSON.stringify([row])
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","Holding unavailable")
+            } finally { fakeBackend.trackedAssetsJson="[]" }
+        }
 
         // Registry evidence is shown beside the bytecode match, as the author's claim:
         // fresh, stale, not registered or unavailable, and never as a verified rebuild.

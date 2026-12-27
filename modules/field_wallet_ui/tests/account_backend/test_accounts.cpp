@@ -3381,12 +3381,41 @@ private slots:
         QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({"initialize","associated","","",""}));
         backend.prepareAssociatedTokenCall("initialize","associated","","","");
         QCOMPARE(st.associatedPrepareCalls,1);
-        // Only verified chain observation permits tracking; the queued request alone is not evidence.
-        ata.insert("holdingStatus","initialized");ata.insert("balanceRaw","12");
+        // Queueing alone or mere inclusion cannot add a holding. The
+        // durable pending display intent must match a successful receipt
+        // and a current independently verified exact associated holding.
+        const QString hash(64,'c');
+        QJsonObject activity{{"requestId",99},{"kind","public_program_call_review"},
+            {"accountId",publicId},{"destinationAccountId",""},{"amountLe16Hex",""},
+            {"moduleName","Field Wallet"},{"programId","b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541"},
+            {"outcome","submitted"},{"pollable",true},{"txHash",hash},
+            {"tokenAction","token_initialize"},{"tokenActor",definition},{"tokenDefinition",definition},{"tokenAmountLe16",""},
+            {"tokenRoute","public_associated_token_v1"},{"sourceKind","associated"},{"destinationKind",""},
+            {"sourceHolding",associated},{"destinationHolding",definition},{"destinationOwner",""},{"destinationInput",""}};
+        auto history=[&](){
+            st.transactionsReply=account_test::encode(QJsonObject{{"ok",true},{"requests",QJsonArray{activity}},{"privateReceiptActivity",QJsonArray{}}});
+            backend.refreshWalletTransactions();drainTokens();
+        };
+        history();QCOMPARE(trackedView(backend).size(),0);
+        activity.insert("outcome","applied");activity.insert("pollable",false);
+        QJsonObject receipt{{"format","field-sequencer-receipt/1"},{"status","found"},{"hash",hash},
+            {"zone",testnet},{"success",true},{"charged","1"},{"refund","0"}};
+        activity.insert("executionReceipt",receipt);
+        history();QCOMPARE(trackedView(backend).size(),0); // still not initialized
+        ata.insert("holdingStatus","initialized");ata.insert("balanceRaw","0");
         publish();
-        backend.trackDiscoveredToken();drainTokens();
-        QCOMPARE(trackedView(backend).size(),1);
+        receipt.insert("zone",QString(64,'a'));activity.insert("executionReceipt",receipt);
+        history();QCOMPARE(trackedView(backend).size(),0);
+        receipt.insert("zone",testnet);activity.insert("executionReceipt",receipt);
+        history();QCOMPARE(trackedView(backend).size(),1);
         QCOMPARE(trackedView(backend).at(0).toObject().value("publicHoldings").toArray().size(),2);
+        QCOMPARE(trackedView(backend).at(0).toObject().value("publicHoldings").toArray().at(0).toObject().value("balanceRaw"),QJsonValue("0"));
+        backend.removeTrackedAsset(publicId,testnet,program,definition);
+        history();QCOMPARE(trackedView(backend).size(),0); // never re-add after a user hides it
+        ata.insert("balanceRaw","12");
+        publish();backend.trackDiscoveredToken();drainTokens();
+        QCOMPARE(trackedView(backend).size(),1);
+        st.transactionsReply.clear();
         publish();
         auto raw=QJsonObject{{"ok",true},{"holdingKind","holding"},{"ownerAccountId",""},{"holdingAccountId",external},
             {"holdingStatus","initialized"},{"balanceRaw","0"},{"zoneId",testnet},{"programId",program},{"definitionId",definition}};

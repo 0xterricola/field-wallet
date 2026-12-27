@@ -2458,13 +2458,22 @@ Rectangle {
     }
 
     function tokenPublicHolding(asset, kind) {
-        if (!asset || !Array.isArray(asset.publicHoldings)) return null
-        var matches = asset.publicHoldings.filter(function(h) {
-            return h.holdingKind === kind && h.ownerAccountId === asset.accountId
-                && /^[0-9a-f]{64}$/.test(h.holdingAccountId || "")
-                && (kind === "direct" ? h.holdingAccountId === h.ownerAccountId : h.holdingAccountId !== h.ownerAccountId)
-        })
-        return matches.length === 1 ? matches[0] : null
+        // ListView delegates wrap nested JSON arrays as QVariant sequences,
+        // which need not satisfy Array.isArray or expose Array.filter.
+        var rows = asset && asset.publicHoldings
+        if (!rows || typeof rows.length !== "number" || rows.length < 1 || rows.length > 2)
+            return null
+        var matched = null
+        for (var i = 0; i < rows.length; ++i) {
+            var h = rows[i]
+            if (h && h.holdingKind === kind && h.ownerAccountId === asset.accountId
+                    && /^[0-9a-f]{64}$/.test(h.holdingAccountId || "")
+                    && (kind === "direct" ? h.holdingAccountId === h.ownerAccountId : h.holdingAccountId !== h.ownerAccountId)) {
+                if (matched !== null) return null
+                matched = h
+            }
+        }
+        return matched
     }
 
     function tokenHoldingPresentation(asset, kind, exact, includeSymbol) {
@@ -4759,7 +4768,7 @@ Rectangle {
                                         if (modelData.state === "ready") {
                                             var associated=root.tokenPublicHolding(modelData,"associated")
                                             if (associated && associated.holdingStatus === "initialized")
-                                                return "Associated · " + root.tokenHoldingPresentation(modelData,"associated",false, !trackedRow.ticker)
+                                                return (modelData.holdingStatus === "initialized" ? "Associated · " : "") + root.tokenHoldingPresentation(modelData,"associated",false, !trackedRow.ticker)
                                                     + (modelData.holdingStatus === "initialized"
                                                         ? "\nDirect · " + root.compactHoldingAmount(modelData, !trackedRow.ticker) : "")
                                             if (modelData.holdingStatus === "initialized")
@@ -8289,9 +8298,10 @@ Rectangle {
             tokenTransferTip.text = ""
             tokenDefinitionInput.text = ""
             if (pendingDefinition) {
-                tokenDefinitionInput.text = pendingDefinition
+                var knownDefinition = pendingDefinition
+                tokenDefinitionInput.text = root.base58FromAccountHex(knownDefinition) || knownDefinition
                 pendingDefinition = ""
-                root.backend.discoverToken(accountId, tokenDefinitionInput.text)
+                root.backend.discoverToken(accountId, knownDefinition)
             } else tokenDefinitionInput.forceActiveFocus()
         }
 
@@ -8319,8 +8329,8 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.sendMode ? "Send token" : "Add token"
-            subtitle: tokenDialog.sendMode ? "Choose the recipient and amount." : "Inspect a token and track it in Assets."
+            title: tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
           }
 
           Text {
@@ -8637,6 +8647,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "copyAssociatedTokenAddress"
                         Layout.fillWidth: true
+                        visualRole: tokenDialog.directReady ? "secondary" : "primary"
                         visible: !!tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized"
                         text: "Copy associated token holding address"
                         enabled: visible && tokenDialog.contextValid && !root.privacyMode
@@ -8654,6 +8665,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "copyDirectTokenAddress"
                         Layout.fillWidth: true
+                        visualRole: tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized" ? "secondary" : "primary"
                         visible: tokenDialog.directReady
                         enabled: visible && tokenDialog.contextValid && !root.privacyMode
                         text: "Copy direct token holding address"
@@ -9832,7 +9844,7 @@ Rectangle {
                 objectName: "trackDiscoveredTokenButton"
                 visualRole: "primary"
                 text: "Track in Assets"
-                visible: !tokenDialog.trackedRecord && !tokenDialog.sendMode && tokenDialog.result !== null
+                visible: !tokenDialog.trackedRecord && !tokenDialog.sendMode && !tokenDialog.receiveMode && tokenDialog.result !== null
                     && tokenDialog.result.state === "ready"
                     && root.hasTokenHolding(tokenDialog.result)
                 enabled: visible
@@ -13105,9 +13117,10 @@ Rectangle {
                     + " · " + modelData.definitionId.slice(0,10) + "…"
                 onClicked: {
                     var sending = picker.sending
+                    var asset = modelData
                     if (sending) sendDialog.close()
                     else receiveDialog.close()
-                    root.openTokenAsset(modelData.definitionId, sending, !sending)
+                    root.openTokenAsset(asset.definitionId, sending, !sending, asset)
                 }
             }
         }
@@ -13447,7 +13460,7 @@ Rectangle {
                     + " · " + receiveDialog.networkLabel
             }
 
-            TokenAssetPicker { sending: false }
+            TokenAssetPicker { objectName: "receiveTokenAssetPicker"; sending: false }
 
             Text {
                 Layout.fillWidth: true

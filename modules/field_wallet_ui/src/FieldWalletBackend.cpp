@@ -4544,12 +4544,15 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                 const auto actor = r.value("tokenActor").toString();
                 const auto definition = r.value("tokenDefinition").toString();
                 const auto units = r.value("tokenAmountLe16").toString();
+                const auto route=r.value("tokenRoute").toString();
+                const bool link=route=="private_token_receive_link_v1";
                 if (!isHex64(actor) || !isHex64(definition) ||
-                    !((action == "token_initialize" && actor == definition && units.isEmpty()) ||
+                    !((action == "token_initialize" && (actor == definition || (link && actor!=r.value("accountId"))) && units.isEmpty()) ||
                       (action == "token_transfer" && units.size() == 32 && isHex64(units + units))))
                     return std::nullopt;
                 for (const auto key : {"tokenAction","tokenActor","tokenDefinition","tokenAmountLe16"})
                     shown.insert(key,r.value(key));
+                if(!route.isEmpty())shown.insert("tokenRoute",route);
                 if(r.value("tokenRoute")=="public_associated_to_owned_private_token_v1" ||
                    r.value("tokenRoute")=="public_associated_to_foreign_private_token_v1"){
                     const bool foreign=r.value("tokenRoute")=="public_associated_to_foreign_private_token_v1";
@@ -4597,6 +4600,7 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                receipt.value(QStringLiteral("success")).toBool()!=(outcome==QStringLiteral("applied"))||
                !decimal(receipt.value(QStringLiteral("charged")))||!decimal(receipt.value(QStringLiteral("refund")))||
                r.value(QStringLiteral("pollable")).toBool())return std::nullopt;
+            if(isHex64(receipt.value("zone").toString()))shown.insert("receiptZone",receipt.value("zone"));
             shown.insert(QStringLiteral("actualFee"),receipt.value(QStringLiteral("charged")));
             shown.insert(QStringLiteral("reportedRefund"),receipt.value(QStringLiteral("refund")));
             appendGasUsed(shown,receipt);
@@ -5008,6 +5012,7 @@ void FieldWalletBackend::refreshWalletTransactions()
                 setWalletTransactionsError(receipts ? QString() : QStringLiteral("Private receipt history failed verification."));
                 setWalletTransactionsJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+                autoTrackCreatedHoldings(*verified);
             },
             Timeout(30000));
 }
@@ -5522,6 +5527,9 @@ QString trackedAssetKey(const QString& storage, const QString& account)
         QStringLiteral("trackedAssets/v1/") + account;
 }
 
+QString pendingTrackKey(const QString& storage,const QString& account) {
+    return walletMetadataKey(storage)+QStringLiteral("pendingHoldingTracks/v1/")+account;
+}
 struct TrackedEntry {
     QString zone;
     QString program;
@@ -5719,6 +5727,8 @@ void FieldWalletBackend::clearTokenViews()
     ++m_tokenDiscoveryGeneration;
     clearAssociatedTokenRecipient();
     ++m_assetRefreshGeneration;
+    ++m_autoTrackGeneration;
+    m_autoTrackInFlight=false;
     setTokenDiscoveryJson(QString());
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
@@ -5800,6 +5810,122 @@ void FieldWalletBackend::discoverToken(QString requestedAccount, QString request
         Timeout(30000));
 }
 
+bool FieldWalletBackend::persistTrackedAsset(const QString& wallet,const QString& account,const QString& entry)
+{
+    if(wallet.isEmpty()||!validTokenIdentity(account)||!parseTrackedEntry(entry))return false;
+    const auto settings=openDisplaySettings();
+    if(!settings){setTrackedAssetsError("Token list storage is unavailable.");return false;}
+    const auto key=trackedAssetKey(wallet,account);
+    QStringList entries=settings->value(key).toStringList();
+    if(settings->status()!=QSettings::NoError||entries.size()>128||entries.removeDuplicates()!=0||
+       std::any_of(entries.cbegin(),entries.cend(),[](const QString& e){return !parseTrackedEntry(e);})){
+        setTrackedAssetsError("The saved token list failed validation.");return false;
+    }
+    if(entries.contains(entry))return true;
+    if(entries.size()>=128){setTrackedAssetsError("The token list is full.");return false;}
+    entries.append(entry);settings->setValue(key,entries);settings->sync();
+    if(settings->status()!=QSettings::NoError){setTrackedAssetsError("Could not save the token.");return false;}
+    return true;
+}
+void FieldWalletBackend::rememberHoldingInitialization(const QString& wallet,const QJsonObject& token,
+        qulonglong id,const QString& mode)
+{
+    const auto account=token.value("accountId").toString();
+    const auto entry=token.value("zoneId").toString()+":"+token.value("programId").toString()+":"+token.value("definitionId").toString();
+    if(!id||wallet.isEmpty()||wallet!=storagePath()||!validTokenIdentity(account)||!parseTrackedEntry(entry)||
+       !QStringList{"associated","direct","private","link"}.contains(mode))return;
+    const auto settings=openDisplaySettings();if(!settings)return;
+    const auto key=pendingTrackKey(wallet,account);
+    auto pending=settings->value(key).toStringList();
+    const auto record=QString::number(id)+":"+entry+":"+mode;
+    if(!pending.contains(record)&&pending.size()<128){pending.append(record);settings->setValue(key,pending);settings->sync();}
+}
+void FieldWalletBackend::forgetPendingTokenTracking(const QString& wallet,const QString& account,const QString& entry)
+{
+    const auto settings=openDisplaySettings();if(!settings)return;
+    const auto key=pendingTrackKey(wallet,account);
+    auto pending=settings->value(key).toStringList();
+    // A manual Track/Hide action is the user's final display preference.
+    for(int i=pending.size()-1;i>=0;--i){
+        const auto fields=pending[i].split(':');
+        if(fields.size()==5&&fields.mid(1,3).join(':')==entry)pending.removeAt(i);
+    }
+    settings->setValue(key,pending);settings->sync();
+}
+void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
+{
+    if(m_autoTrackInFlight||m_autoSyncInFlight||m_autoSyncAwaitingStatus||walletState()!="open"||
+       !accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+       !isSendingAccountKind(accountKind()))return;
+    const auto wallet=storagePath(),account=accountId().toLower(),kind=accountKind();
+    if(wallet.isEmpty()||!validTokenIdentity(account))return;
+    const auto settings=openDisplaySettings();if(!settings)return;
+    const auto key=pendingTrackKey(wallet,account);
+    const auto pending=settings->value(key).toStringList();
+    if(pending.size()>128)return;
+    for(const auto& record:pending){
+        const auto parts=record.split(':');
+        if(parts.size()!=5)continue;
+        const auto entry=parts.mid(1,3).join(':');
+        const auto identity=parseTrackedEntry(entry);
+        const auto mode=parts[4];
+        bool ok=false;const auto id=parts[0].toULongLong(&ok);
+        if(!ok||!id||!identity||identity->zone!=m_readinessZone||
+           !QStringList{"associated","direct","private","link"}.contains(mode)||
+           ((mode=="private"||mode=="link")!=(kind=="private")))continue;
+        QJsonObject applied;
+        for(const auto& value:verified){
+            const auto r=value.toObject();
+            if(r.value("requestId")!=parts[0]||r.value("tokenDefinition")!=identity->definition||
+               r.value("tokenAction")!="token_initialize"||r.value("moduleName")!="Field Wallet")continue;
+            const auto route=r.value("tokenRoute").toString();
+            const bool matches=mode=="link"?route=="private_token_receive_link_v1"&&r.value("tokenActor")==account:
+                r.value("accountId")==account&&(mode=="associated"?route=="public_associated_token_v1":
+                    mode=="private"?route=="private_token_initialize_v1":route.isEmpty());
+            if(!matches)continue;
+            if(r.value("outcome")=="applied"&&r.value("receiptZone")==identity->zone)applied=r;
+            if(r.value("outcome")=="reverted"||r.value("outcome")=="rejected"||r.value("outcome")=="failed")
+                forgetPendingTokenTracking(wallet,account,entry);
+        }
+        if(applied.isEmpty())continue;
+        if(settings->value(trackedAssetKey(wallet,account)).toStringList().contains(entry)){
+            forgetPendingTokenTracking(wallet,account,entry);continue;
+        }
+        // Only a hash-matched successful receipt plus a current verified
+        // holding permits adding it; absent/stale state never becomes zero.
+        m_autoTrackInFlight=true;
+        const auto generation=++m_autoTrackGeneration;
+        m_logos->field_wallet.wallet_discover_tokenAsyncResult(account,identity->definition,
+            [this,generation,wallet,account,kind,entry,identity,mode,applied](logos::AsyncResult<QString> reply){
+                if(generation!=m_autoTrackGeneration)return;
+                m_autoTrackInFlight=false;
+                if(wallet!=storagePath()||account!=accountId().toLower()||kind!=accountKind()||
+                   walletState()!="open"||m_readinessZone!=identity->zone)return;
+                const auto settingsNow=openDisplaySettings();
+                if(!settingsNow)return;
+                // Hide/Track may have been used while the read was pending.
+                const auto pendingNow=settingsNow->value(pendingTrackKey(wallet,account)).toStringList();
+                bool stillPending=false;
+                for(const auto& r:pendingNow)stillPending |= r.split(':').mid(1,3).join(':')==entry;
+                if(!stillPending)return;
+                QJsonObject raw;
+                if(!reply.ok()||!parseObject(reply.value,raw))return;
+                const auto shown=verifiedTokenDiscovery(raw,account,identity->definition,kind);
+                if(!shown||shown->value("zoneId")!=identity->zone||shown->value("programId")!=identity->program||
+                   !hasVerifiedTokenHolding(*shown))return;
+                if(mode=="associated"){
+                    const auto holding=publicHoldingFor(*shown,"associated");
+                    if(holding.value("holdingStatus")!="initialized"||holding.value("holdingAccountId")!=applied.value("sourceHolding"))return;
+                }else if(shown->value("holdingStatus")!="initialized")return;
+                if(persistTrackedAsset(wallet,account,entry)){
+                    forgetPendingTokenTracking(wallet,account,entry);
+                    refreshTrackedAssets();
+                }
+            },Timeout(30000));
+        return;
+    }
+}
+
 void FieldWalletBackend::trackDiscoveredToken()
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
@@ -5819,33 +5945,9 @@ void FieldWalletBackend::trackDiscoveredToken()
         !parseTrackedEntry(zone + QLatin1Char(':') + program + QLatin1Char(':') + definition))
         return;
 
-    const auto settings = openDisplaySettings();
-    if (!settings) {
-        setTrackedAssetsError(QStringLiteral("Token list storage is unavailable."));
-        return;
-    }
-    const QString key = trackedAssetKey(storagePath(), account);
-    QStringList entries = settings->value(key).toStringList();
-    if (entries.size() > 128 || entries.removeDuplicates() != 0 ||
-        std::any_of(entries.cbegin(), entries.cend(),
-                    [](const QString& e) { return !parseTrackedEntry(e); })) {
-        setTrackedAssetsError(QStringLiteral("The saved token list failed validation."));
-        return;
-    }
-    const QString entry = zone + QLatin1Char(':') + program + QLatin1Char(':') + definition;
-    if (!entries.contains(entry)) {
-        if (entries.size() >= 128) {
-            setTrackedAssetsError(QStringLiteral("The token list is full."));
-            return;
-        }
-        entries.append(entry);
-        settings->setValue(key, entries);
-        settings->sync();
-        if (settings->status() != QSettings::NoError) {
-            setTrackedAssetsError(QStringLiteral("Could not save the token."));
-            return;
-        }
-    }
+    const QString entry=zone+QLatin1Char(':')+program+QLatin1Char(':')+definition;
+    if(!persistTrackedAsset(storagePath(),account,entry))return;
+    forgetPendingTokenTracking(storagePath(),account,entry);
     clearTokenDiscovery();
     refreshTrackedAssets();
 }
@@ -5867,6 +5969,7 @@ void FieldWalletBackend::removeTrackedAsset(
     }
     const QString key = trackedAssetKey(storagePath(), account);
     QStringList entries = settings->value(key).toStringList();
+    forgetPendingTokenTracking(storagePath(),account,entry);
     if (!entries.removeOne(entry))
         return;
     settings->setValue(key, entries);
@@ -5923,6 +6026,7 @@ void FieldWalletBackend::refreshTrackedAssets()
     setTrackedAssetsJson(compactJson(assets));
     if (!assets.isEmpty())
         resolveTrackedAsset(generation, storagePath(), account, 0);
+    else autoTrackCreatedHoldings(QJsonDocument::fromJson(walletTransactionsJson().toUtf8()).array());
 }
 
 // Tracked tokens resolve one at a time: the core runs one exclusive
@@ -5941,8 +6045,10 @@ void FieldWalletBackend::resolveTrackedAsset(
     if (!current())
         return;
     const QJsonArray assets = QJsonDocument::fromJson(trackedAssetsJson().toUtf8()).array();
-    if (index < 0 || index >= assets.size())
+    if (index < 0 || index >= assets.size()) {
+        autoTrackCreatedHoldings(QJsonDocument::fromJson(walletTransactionsJson().toUtf8()).array());
         return;
+    }
     const QJsonObject asset = assets.at(index).toObject();
     const QString definition = asset.value(QStringLiteral("definitionId")).toString();
 
@@ -7457,12 +7563,13 @@ void FieldWalletBackend::queueTokenRequest(bool transfer)
     m_logos->field_wallet.wallet_prepare_token_callAsyncResult(
         token.value("accountId").toString(), token.value("zoneId").toString(),
         token.value("programId").toString(), definition, bytes,
-        [this,wallet,snapshot,token](logos::AsyncResult<QString> reply) mutable {
+        [this,wallet,snapshot,token,transfer](logos::AsyncResult<QString> reply) mutable {
             if (wallet != storagePath()) return;
             QJsonObject result;
             const bool known = reply.ok() && parseObject(reply.value,result) && result.value("ok").isBool();
             const bool saved = known && result.value("ok").toBool() &&
                 result.value("requestId").toVariant().toULongLong() > 0;
+            if(saved&&!transfer)rememberHoldingInitialization(wallet,token,result.value("requestId").toVariant().toULongLong(),token.value("accountKind")=="private"?"private":"direct");
             if (snapshot == tokenDiscoveryJson()) {
                 token.insert("requestState", saved ? "queued" :
                     known && !result.value("ok").toBool() ? "refused" : "unknown");
@@ -7602,11 +7709,12 @@ void FieldWalletBackend::prepareAssociatedTokenCall(QString operation,QString so
         token.value("accountId").toString(),token.value("zoneId").toString(),
         token.value("programId").toString(),token.value("definitionId").toString(),
         operation,sourceKind,destinationKind,destinationOwner,bytes,
-        [this,wallet,generation,snapshot,token](logos::AsyncResult<QString> reply) mutable {
+        [this,wallet,generation,snapshot,token,operation](logos::AsyncResult<QString> reply) mutable {
             if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
             QJsonObject r;
             const bool known=reply.ok()&&parseObject(reply.value,r)&&r.value("ok").isBool();
             const bool saved=known&&r.value("ok")==true&&r.value("requestId").toVariant().toULongLong()>0;
+            if(saved&&operation=="initialize")rememberHoldingInitialization(wallet,token,r.value("requestId").toVariant().toULongLong(),"associated");
             if(snapshot==tokenDiscoveryJson()){
                 token.insert("requestState",saved?"queued":recipientVerificationPending(r)?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
                 setTokenDiscoveryJson(compactJson(token));
@@ -7849,6 +7957,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
         QJsonObject result;
         const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
+        if(saved)rememberHoldingInitialization(wallet,token,result.value("requestId").toVariant().toULongLong(),"link");
         if(snapshot==tokenDiscoveryJson()){
             token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
             setTokenDiscoveryJson(compactJson(token));

@@ -284,6 +284,13 @@ private:
     void publishReceivePrivateKeys(const QString& accountId, const QString& state,
                                    const QString& shareText, const QString& code);
     quint64 m_assetRefreshGeneration = 0;
+    quint64 m_autoTrackGeneration = 0;
+    bool m_autoTrackInFlight = false;
+    void rememberHoldingInitialization(const QString& wallet,const QJsonObject& token,
+                                       qulonglong requestId,const QString& mode);
+    void autoTrackCreatedHoldings(const QJsonArray& verified);
+    bool persistTrackedAsset(const QString& wallet,const QString& account,const QString& entry);
+    void forgetPendingTokenTracking(const QString& wallet,const QString& account,const QString& entry);
     void clearTokenViews();
     void resolveTrackedAsset(quint64 generation, QString storage,
                              QString account, int index);
