@@ -285,9 +285,24 @@ Rectangle {
                 && (r.walletToken !== true || walletProgramDrafts.some(function(d) { return d.requestId === r.requestId }))
         }) || appApprovalRecords[0] || walletProgramDrafts[0] || null
     readonly property bool walletTokenApproval: !!activeApproval && activeApproval.walletToken === true
-    readonly property bool walletTokenInitialization: walletTokenApproval &&
-        (activeApproval.associatedOperation === "initialize" || privateTokenInitialize || tokenLinkApproval ||
-         (!!activeApproval.effectPreview && String(activeApproval.effectPreview.instructionHex || "").startsWith("01")))
+    // Token and ATA programs have different instruction discriminants.
+    // In particular ATA Transfer starts with 01, just like direct token
+    // InitializeHolding. Use the saved typed route before inspecting bytes.
+    function walletTokenIsInitialization(record) {
+        if (!record || record.walletToken !== true) return false
+        var route = String(record.tokenRoute || "")
+        if (route === "public_associated_token_v1")
+            return record.associatedOperation === "initialize"
+        if (route === "private_token_initialize_v1" || route === "private_token_receive_link_v1")
+            return true
+        if (route !== "") return false
+        // Legacy direct-token proposals have no typed route. Match the exact
+        // initialization instruction, including its definition, not a prefix.
+        return /^[0-9a-f]{64}$/.test(record.tokenDefinition || "") &&
+            !!record.effectPreview &&
+            record.effectPreview.instructionHex === "01" + record.tokenDefinition
+    }
+    readonly property bool walletTokenInitialization: walletTokenIsInitialization(activeApproval)
     property string walletFeeAutoPendingKey: ""
     property string walletFeeAttemptKey: ""
     function checkWalletProgramFee() {
@@ -11134,9 +11149,7 @@ Rectangle {
                             required property var modelData
                             objectName: "walletProgramDraftReview"
                             Layout.fillWidth: true
-                            text: "Review token " + (modelData.associatedOperation === "initialize"
-                                || String(modelData.effectPreview && modelData.effectPreview.instructionHex || "").startsWith("01")
-                                || String(modelData.tokenRoute || "").indexOf("initialize") >= 0
+                            text: "Review token " + (root.walletTokenIsInitialization(modelData)
                                 ? "holding creation" : "transaction") + " · #" + modelData.requestId
                             onClicked: root.openWalletProgramDraft(modelData.requestId)
                         }

@@ -3534,7 +3534,8 @@ Item {
             var terms={associatedOperation:"transfer",sourceKind:"associated",destinationKind:"holding",sourceHolding:holding,
                 destinationHolding:dest,destinationOwner:"",destinationInput:dest,tokenDefinition:definition,tokenProgramId:token,
                 ataProgramId:ata,tokenAmountLe16:"05"+"00".repeat(15)}
-            var bytes="02"+dest+terms.tokenAmountLe16,route=data.privateRoute
+            // The actual public ATA Transfer wire starts with 01.
+            var bytes="01"+token+definition+dest+terms.tokenAmountLe16,route=data.privateRoute
                 ? (data.foreign?"public_associated_to_foreign_private_token_v1":"public_associated_to_owned_private_token_v1")
                 : "public_associated_token_v1"
             if(data.privateRoute) {
@@ -3545,7 +3546,7 @@ Item {
                 if(data.foreign)Object.assign(terms,{asyncDeliveryRisk:true,tokenReceiveRequestSha256:"ae".repeat(32),recipientInitializationTx:"be".repeat(32),recipientInitializationPayer:"ce".repeat(32)})
             }
             var request={requestId:"51",type:"public_program_proposal",walletToken:true,accountKind:"public",accountId:source,
-                publicProgramId:ata,tokenRoute:route,instructionBytes:49,effectPreview:{kind:"raw_instruction",instructionHex:bytes,instructionBytes:49},
+                publicProgramId:ata,tokenRoute:route,instructionBytes:bytes.length/2,effectPreview:{kind:"raw_instruction",instructionHex:bytes,instructionBytes:bytes.length/2},
                 moduleName:"Field Wallet",moduleInstance:""}
             Object.assign(request,terms)
             fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
@@ -3554,6 +3555,9 @@ Item {
                 var pending=findChild(view,"draftsButton")
                 tryVerify(function(){return pending.visible && pending.enabled})
                 mouseClick(pending);tryVerify(function(){return view.approvalVisible})
+                compare(findChild(view,"providerApprovalHeader").title,"Review token transaction")
+                verify(!view.walletTokenInitialization)
+                verify(findChild(view,"programEffectSummary").text.indexOf("Initialize an empty")<0)
                 var callsBefore=fakeBackend.reviewProgramFeeCalls
                 var privateCallsBefore=fakeBackend.privateTokenReviewCalls
                 findChild(view,"walletReviewFeeButton").clicked()
@@ -3574,6 +3578,8 @@ Item {
                 if(data.privateRoute)Object.assign(r.feeReview,{associatedPrivateTokenReviewAvailable:true,payer:source,payerKind:"public",publicFeePayerVisible:true,recipient:dest,recipientKind:terms.destinationKind})
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 tryCompare(confirm,"enabled",false);findChild(view,"programMutableRiskAcknowledgment").clicked();tryCompare(confirm,"enabled",true)
+                compare(confirm.text,"Confirm and send")
+                verify(findChild(view,"programEffectSummary").text.indexOf("Initialize an empty")<0)
                 verify(findChild(view,"programRiskWarning").text.indexOf(data.privateRoute ? (data.foreign?"Neither program image":"proof binds the token image") : "Both programs are mutable")>=0)
                 if(data.privateRoute)verify(findChild(view,"programRiskWarning").text.indexOf("recipient address and amount are public")>=0)
 
@@ -6723,9 +6729,39 @@ Item {
             }
         }
 
+        function test_walletTokenInitializationUsesTypedRouteAndExactDirectMessage() {
+            var def="de".repeat(32)
+            var r={walletToken:true,tokenDefinition:def,tokenRoute:"",
+                effectPreview:{instructionHex:"01"+def}}
+            verify(view.walletTokenIsInitialization(r))
+            r.effectPreview.instructionHex+="00"
+            verify(!view.walletTokenIsInitialization(r))
+            r.effectPreview.instructionHex="01"+def
+            r.tokenRoute="public_associated_token_v1"
+            r.associatedOperation="transfer"
+            verify(!view.walletTokenIsInitialization(r))
+            r.associatedOperation="initialize"
+            verify(view.walletTokenIsInitialization(r))
+            r.associatedOperation="transfer"
+            for(var route of ["public_associated_to_owned_private_token_v1",
+                "public_associated_to_foreign_private_token_v1","private_to_public_token_v1",
+                "private_to_owned_private_token_v1","private_to_foreign_private_token_v1",
+                "public_to_owned_private_token_v1","public_to_foreign_private_token_v1","unknown"]){
+                r.tokenRoute=route
+                verify(!view.walletTokenIsInitialization(r))
+            }
+            r.tokenRoute="private_token_initialize_v1"
+            verify(view.walletTokenIsInitialization(r))
+            r.tokenRoute="private_token_receive_link_v1"
+            verify(view.walletTokenIsInitialization(r))
+            r.walletToken=false
+            verify(!view.walletTokenIsInitialization(r))
+        }
+
         function test_tokenQueueOpensExactReview_data() {
-            return [{tag:"creation",sending:false,instruction:"01",operation:"initialize"},
-                    {tag:"send",sending:true,instruction:"02",operation:"transfer"}]
+            return [{tag:"creation",sending:false,instruction:"00",operation:"initialize"},
+                    {tag:"associated_send",sending:true,instruction:"01",operation:"transfer"},
+                    {tag:"direct_send",sending:true,instruction:"02",operation:"transfer"}]
         }
         function test_tokenQueueOpensExactReview(data) {
             tryVerify(function(){return view.accountControlsEnabled && view.liveAccountKind === "public"})
@@ -6764,10 +6800,18 @@ Item {
                 tryCompare(dialog,"opened",false)
                 tryVerify(function(){return view.approvalVisible})
                 compare(view.activeApproval.requestId,"61")
+                compare(findChild(view,"providerApprovalHeader").title,data.sending?"Review token transaction":"Create token holding")
+                compare(view.walletTokenInitialization,!data.sending)
                 compare(fakeBackend.tokenExecuteCalls,executions)
                 findChild(view,"approvalLaterButton").clicked()
                 tryVerify(function(){return !view.approvalVisible})
                 verify(findChild(view,"draftsButton").pending)
+                // Reopen the exact saved draft, not the unrelated earlier one.
+                view.openWalletProgramDraft("61")
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"61")
+                compare(findChild(view,"providerApprovalHeader").title,data.sending?"Review token transaction":"Create token holding")
+                compare(fakeBackend.tokenExecuteCalls,executions)
             } finally {
                 dialog.close()
                 if(view.approvalVisible)findChild(view,"approvalLaterButton").clicked()
