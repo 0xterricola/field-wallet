@@ -3246,7 +3246,7 @@ Item {
         // is labelled like the candidate's.
         function test_trackedTokensFromAnotherZoneAndCapabilityNames() {
             var list = findChild(view, "trackedAssetsList")
-            var row = {accountId: "aaaaaaaaaaaaaaaa", zoneId: "cc".repeat(32), programId: "77".repeat(32),
+            var row = {accountId: view.liveAccountId, zoneId: "cc".repeat(32), programId: "77".repeat(32),
                        definitionId: "11".repeat(32), name: "Field Test Token", state: "ready",
                        holdingStatus: "initialized", balanceRaw: "0"}
             var other = JSON.parse(JSON.stringify(row))
@@ -3283,6 +3283,49 @@ Item {
         }
 
 
+        function test_privateTrackedHoldingAppearsOnDashboardAndReceive() {
+            var oldKind=fakeBackend.accountKind, oldAssets=fakeBackend.trackedAssetsJson
+            var list=findChild(view,"trackedAssetsList")
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var chooser=findChild(view,"receiveDialog")
+            try {
+                fakeBackend.accountKind="private"
+                tryCompare(view,"liveAccountKind","private")
+                var row={accountId:view.liveAccountId,zoneId:"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+                    programId:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
+                    definitionId:"044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8",
+                    name:"Token A",symbol:"TKNA",decimals:18,state:"ready",programVerified:true,
+                    programEvidence:"published_mutable_artifact",holdingStatus:"initialized",balanceRaw:"0"}
+                var wrong=JSON.parse(JSON.stringify(row));wrong.accountId="fe".repeat(32)
+                fakeBackend.trackedAssetsJson=JSON.stringify([row,wrong])
+                tryCompare(list,"count",1)
+                tryVerify(function(){return !!list.itemAtIndex(0)})
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetTicker"),"text","TKNA")
+                compare(findChild(list.itemAtIndex(0),"trackedAssetFullName").text,"Token A")
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","0")
+                var stale=JSON.parse(JSON.stringify(row));stale.state="unavailable";delete stale.balanceRaw
+                fakeBackend.trackedAssetsJson=JSON.stringify([stale,wrong])
+                tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","Balance unavailable")
+                fakeBackend.trackedAssetsJson=JSON.stringify([row,wrong])
+                tryVerify(function(){return !!findChild(view,"receiveButton").enabled})
+                revealInWallet(findChild(view,"receiveButton"));mouseClick(findChild(view,"receiveButton"))
+                tryCompare(chooser,"opened",true)
+                var picker=findChild(chooser,"receiveTokenAssetPicker") || findChild(view,"receiveTokenAssetPicker")
+                tryCompare(picker,"assetCount",1);tryCompare(picker,"visible",true)
+                var choice=findChild(picker,"tokenAssetReceiveChoice")
+                tryVerify(function(){return !!choice&&choice.visible&&choice.enabled})
+                choice.clicked()
+                tryCompare(dialog,"opened",true)
+                compare(findChild(dialog,"tokenHeader").title,"Receive token")
+                verify(!findChild(dialog,"publicTokenReceiveControls").visible)
+            } finally {
+                if(dialog.opened)dialog.close()
+                if(chooser.opened)chooser.close()
+                fakeBackend.accountKind=oldKind
+                fakeBackend.trackedAssetsJson=oldAssets
+            }
+        }
+
         function test_trackedTokenReceiveUsesReceiveTitleAndNoTrackButton() {
             var previousAssets=fakeBackend.trackedAssetsJson
             var previousKind=fakeBackend.accountKind
@@ -3311,7 +3354,7 @@ Item {
         }
 
         function test_trackedAssociatedZeroUsesVerifiedNestedHolding() {
-            var owner="abcd498c850e42de10099f12d644580ff85861f44564641c2744a02ec497c756"
+            var owner=view.liveAccountId
             var row={accountId:owner,zoneId:"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
                 programId:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
                 definitionId:"69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c",

@@ -4791,14 +4791,16 @@ Rectangle {
 
                         model: {
                             if (!root.backend ||
-                                root.liveAccountKind !== "public")
+                                (root.liveAccountKind !== "public" && root.liveAccountKind !== "private"))
                                 return []
 
                             try {
                                 var items = JSON.parse(
                                     root.backend.trackedAssetsJson || "[]")
                                 return Array.isArray(items)
-                                    ? items.filter(function(item) { return item.state !== "other_zone" })
+                                    ? items.filter(function(item) {
+                                        return item.state !== "other_zone" && item.accountId === root.liveAccountId
+                                    })
                                     : []
                             } catch (error) {
                                 return []
@@ -13329,12 +13331,12 @@ Rectangle {
         required property bool sending
         readonly property int assetCount: choices.count
         Layout.fillWidth: true
-        visible: (root.liveAccountKind === "public" || (sending && root.liveAccountKind === "private"))
+        visible: (root.liveAccountKind === "public" || root.liveAccountKind === "private")
             && root.accountControlsEnabled && choices.count > 0
         Repeater {
             id: choices
             model: {
-                if (!root.backend || (root.liveAccountKind !== "public" && !(picker.sending && root.liveAccountKind === "private"))) return []
+                if (!root.backend || (root.liveAccountKind !== "public" && root.liveAccountKind !== "private")) return []
                 try {
                     return JSON.parse(root.backend.trackedAssetsJson || "[]").filter(function(a) {
                         return a.state !== "other_zone" && a.definitionId &&
