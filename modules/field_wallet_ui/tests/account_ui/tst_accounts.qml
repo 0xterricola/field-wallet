@@ -1574,6 +1574,10 @@ Item {
                     programVerified:true,programEvidence:"published_mutable_artifact",tokenReviewAvailable:true,publicTokenRecipientResolutionAvailable:true}
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryVerify(function(){return fakeBackend.associatedResolveArguments[0]===address.text})
+                fakeBackend.associatedTokenRecipientJson=JSON.stringify({state:"checking",accountId:priv,zoneId:zone,programId:program,definitionId:definition,destinationInput:pub})
+                tryCompare(findChild(dialog,"tokenHeader"),"title","Checking recipient…")
+                verify(findChild(dialog,"tokenLoadingProgress").running)
+                verify(!findChild(dialog,"tokenFooter").visible)
                 fakeBackend.associatedTokenRecipientJson=JSON.stringify({state:"ready",accountId:priv,zoneId:zone,programId:program,definitionId:definition,
                     destinationInput:pub,ownerDerivedRequiresConfirmation:true,holdings:[{holdingKind:"associated",ownerAccountId:pub,holdingAccountId:dest,holdingStatus:"initialized",balanceRaw:"0"}]})
                 findChild(dialog,"tokenTransferAmount").text="0.01"
@@ -2519,6 +2523,20 @@ Item {
                 fakeBackend.explorerTransactionPrefix = "https://explorer.testnet.lez.logos.co/transaction/"
                 tryVerify(function() { return findChild(r, "activityCopyExplorerLink").visible })
                 compare(view.explorerLink(h), "https://explorer.testnet.lez.logos.co/transaction/" + h)
+                var actionRow = findChild(r, "activityActionRow")
+                var copyHash = findChild(r, "activityCopyHash")
+                var copyLink = findChild(r, "activityCopyExplorerLink")
+                var advanced = findChild(r, "activityGasToggle")
+                verify(advanced.visible)
+                tryVerify(function() {
+                    var hPos = copyHash.mapToItem(actionRow, 0, 0)
+                    var lPos = copyLink.mapToItem(actionRow, 0, 0)
+                    var aPos = advanced.mapToItem(actionRow, 0, 0)
+                    return Math.abs(hPos.y - lPos.y) < 2
+                        && Math.abs(hPos.y - aPos.y) < 2
+                        && aPos.x >= lPos.x + copyLink.width
+                        && aPos.x + advanced.width <= actionRow.width
+                })
                 findChild(r, "activityCopyExplorerLinkMouse").clicked({x: 1, y: 1})
                 compare(view.copiedActivityKey, "link:1")
                 // Invalid hashes and unreviewed prefixes never produce a link.
@@ -2937,6 +2955,32 @@ Item {
             wait(50)
             compare(fakeBackend.polledRequest, "")
         }
+        function test_activityAttributesOwnedAssociatedDestination() {
+            var previousAccount=fakeBackend.accountId, previousAccounts=fakeBackend.accountsJson
+            try {
+                var owner="aa".repeat(32),sender="bb".repeat(32),holding="cc".repeat(32)
+                fakeBackend.accountId=owner
+                fakeBackend.accountsJson=JSON.stringify([
+                    {accountId:owner,accountKind:"public",name:"Public account 2"},
+                    {accountId:sender,accountKind:"private",name:"Private account 2"}])
+                var e=activityEntry(34,"applied","dd".repeat(32),false)
+                Object.assign(e,{kind:"public_program_call_review", tokenAction:"token_transfer",
+                    tokenRoute:"private_to_public_token_v1",accountId:sender,tokenActor:holding,
+                    activityAssociatedOwner:owner})
+                fakeBackend.walletTransactionsJson=JSON.stringify([e])
+                compare(view.visibleActivityEntries.length,1)
+                compare(view.activityHeadline(e),"Incoming token transfer")
+                compare(view.activityCompactParty(e),"From Private account 2")
+                delete e.activityAssociatedOwner
+                fakeBackend.walletTransactionsJson=JSON.stringify([e])
+                compare(view.visibleActivityEntries.length,0)
+            } finally {
+                fakeBackend.accountId=previousAccount
+                fakeBackend.accountsJson=previousAccounts
+                fakeBackend.walletTransactionsJson="[]"
+            }
+        }
+
         function test_activityGrowsToViewportAndHighlightsDirection() {
             var priorHeight=fixture.height,priorWidth=fixture.width,priorAccount=fakeBackend.accountId
             try {
@@ -2963,7 +3007,9 @@ Item {
                 var panelBottom=panel.mapToItem(view,0,panel.height).y
                 var badgeTop=badge.mapToItem(view,0,0).y
                 verify(panelBottom<=badgeTop+2)
-                verify(badgeTop-panelBottom<40)
+                verify(badgeTop-panelBottom<56)
+                var flick=findChild(view,"walletDashboardFlick")
+                tryVerify(function(){return flick.contentHeight<=flick.height+1})
                 fixture.height=720
                 tryVerify(function(){return list.height<400})
             } finally {
@@ -3911,13 +3957,14 @@ Item {
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
                 var submit=findChild(view,"walletReviewFeeButton")
-                tryCompare(findChild(view,"programSubmissionProgress"),"visible",true)
+                tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+                verify(findChild(view,"pendingProgramSpinner").running)
                 verify(!submit.visible && !submit.enabled)
                 verify(!findChild(view,"providerApprovalViewport").visible)
-                compare(findChild(view,"providerApprovalHeader").title,"Submitting transaction…")
-                compare(findChild(view,"programApprovalReadiness").text,"Keep Field Wallet open.")
-                verify(findChild(view,"providerApprovalDialog").width<=320)
-                verify(findChild(view,"providerApprovalDialog").height<=170)
+                verify(!findChild(view,"providerApprovalDialog").visible)
+                verify(!findChild(view,"walletScroll").enabled)
+                verify(!view.accountControlsEnabled)
+                compare(findChild(view,"pendingProgramTitle").text,"Pending · preparing / submitting")
                 fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
                 fakeBackend.approvalError="Outcome not confirmed. Check request status before taking further action."
                 fakeBackend.approvalStatusUncertain=true

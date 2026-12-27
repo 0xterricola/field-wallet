@@ -296,6 +296,10 @@ private:
     void resolveTrackedAsset(quint64 generation, QString storage,
                              QString account, int index);
 
+    quint64 m_historyRefreshGeneration = 0;
+    void refreshWalletTransactionsAndPoll(qulonglong autoPollId);
+    void refreshWalletTransactionsAttempt(quint64 context, quint64 series,
+                                          unsigned retry, qulonglong autoPollId);
     quint64 m_sendContextGeneration = 0;
     void clearCanceledPreparation(qulonglong requestId);
     bool m_sendPreparedForContext = false;

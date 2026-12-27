@@ -3694,9 +3694,11 @@ private slots:
         QCOMPARE(assets.size(), 4);
         for (const auto& value : assets)
             QCOMPARE(value.toObject().value("state").toString(), QString("unverified"));
-        // One read at a time.
+        // One bounded request carries all four tracked definitions.
         QCOMPARE(account_test::state.pendingTokenDiscovery.size(), std::size_t(1));
+        const int discoveries=account_test::state.tokenDiscoveryCalls;
         drainTokens();
+        QCOMPARE(account_test::state.tokenDiscoveryCalls,discoveries);
         assets = trackedView(backend);
         QCOMPARE(assets.at(0).toObject().value("state").toString(), QString("ready"));
         QCOMPARE(assets.at(0).toObject().value("balanceRaw").toString(), QString("0"));
@@ -4700,6 +4702,46 @@ private slots:
         QCOMPARE(shown[1].toObject().value("outcome").toString(), QString("included"));
         QCOMPARE(shown[2].toObject().value("outcome").toString(), QString("indeterminate"));
         QCOMPARE(shown[0].toObject().value("requestId").toString(), QString("7"));
+    }
+
+    void walletHistoryRetriesBusyWithoutDiscardingLastVerifiedRows() {
+        auto& st=account_test::state;
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{
+            history_test::historyEntry("included",QString(64,'c'),true)}}});
+        FieldWalletBackend backend;
+        backend.refreshWalletTransactions();
+        const auto prior=backend.walletTransactionsJson();
+        st.transactionsReply=account_test::encode({{"ok",false},{"code","operation_in_progress"}});
+        backend.refreshWalletTransactions();
+        QCOMPARE(backend.walletTransactionsJson(),prior);
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+        QVERIFY(!backend.walletActivityLoaded());
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}}});
+        QTRY_VERIFY(backend.walletActivityLoaded());
+        QCOMPARE(backend.walletTransactionsJson(),QString("[]"));
+        QVERIFY(backend.walletTransactionsError().isEmpty());
+    }
+
+    void walletHistoryAttributesExactOwnedAssociatedRecipient() {
+        auto& st=account_test::state;
+        const QString zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        auto preview=zonePreview("zone_already_bound");preview["zoneId"]=zone;
+        st.zonePreviewReply=account_test::encode(preview);
+        FieldWalletBackend backend;backend.refreshWallet();backend.refreshZoneBinding();
+        auto entry=history_test::historyEntry("included",QString(64,'c'),true);
+        entry["kind"]="public_program_call_review";entry["moduleName"]="Field Wallet";
+        entry["programId"]="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        entry["accountId"]=QString(64,'b');entry["destinationAccountId"]="";entry["amountLe16Hex"]="";
+        entry["feePayer"]=entry["accountId"];
+        entry["tokenAction"]="token_transfer";entry["tokenRoute"]="private_to_public_token_v1";
+        entry["tokenActor"]="7a408803dc2fd85af92c94f5d6dfe85eaf760dc042a02932559430bb53521c17";
+        entry["tokenDefinition"]="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8";
+        entry["tokenAmountLe16"]="01000000000000000000000000000000";
+        auto refresh=[&]{st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{entry}}});
+            backend.refreshWalletTransactions();return QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array().at(0).toObject();};
+        QCOMPARE(refresh().value("activityAssociatedOwner").toString(),publicId);
+        entry["tokenActor"]=QString(64,'c');
+        QVERIFY(!refresh().contains("activityAssociatedOwner"));
     }
 
     void walletHistoryDisplaysProgramCallsFromAnyAppWithoutFakeTransferFields() {

@@ -1077,6 +1077,9 @@ Rectangle {
 
     readonly property bool approvalBusy:
         !!(backend && backend.approvalBusy)
+    // A confirmed program submission stays visible on the dashboard while
+    // the existing backend execution lock remains in force.
+    readonly property bool pendingProgramSubmission: !!(backend && backend.approvalSubmitting)
     readonly property bool approvalStatusUncertain: !!(backend && backend.approvalStatusUncertain)
 
     readonly property string approvalError:
@@ -1555,7 +1558,7 @@ Rectangle {
     readonly property var accounts:
         parseSavedWallets(backend && backend.accountsJson ? backend.accountsJson : "[]")
     readonly property bool accountControlsEnabled:
-        walletState === "open" && backend && !operationPending
+        walletState === "open" && backend && !operationPending && !pendingProgramSubmission
         && !backend.walletBusy && !backend.accountBusy
 
     // A restored wallet whose chain sync is not proven: balances may be stale
@@ -2085,7 +2088,8 @@ Rectangle {
         if (!valid.test(id) || !valid.test(from))
             return "ambiguous"
         if (entry.tokenAction === "token_transfer" && (entry.tokenActor === id ||
-            (entry.tokenRoute==="public_associated_token_v1" && entry.destinationOwner===id))) return "involved"
+            (entry.tokenRoute==="public_associated_token_v1" && entry.destinationOwner===id) ||
+            entry.activityAssociatedOwner===id)) return "involved"
         if (id === from || (valid.test(payer) && id === payer))
             return "involved"
         if (entry.kind === "private_receipt")
@@ -2347,7 +2351,7 @@ Rectangle {
         var receiver=String(entry.destinationAccountId || "").toLowerCase()
         if (entry.tokenAction === "token_transfer") {
             if (/_to_foreign_private_token_v1$/.test(entry.tokenRoute || "")) receiver=""
-            else receiver=String(entry.destinationOwner || entry.tokenActor || entry.destinationHolding || receiver).toLowerCase()
+            else receiver=String(entry.destinationOwner || entry.activityAssociatedOwner || entry.tokenActor || entry.destinationHolding || receiver).toLowerCase()
         } else if (/_foreign_private_/.test(entry.kind || "")) receiver=""
         if (activityAllAccounts || !liveAccountId) return "all"
         var selected=liveAccountId.toLowerCase()
@@ -2387,7 +2391,7 @@ Rectangle {
     function activityCompactParty(entry) {
         if (privacyMode) return "Hidden in Privacy Mode"
         var direction=activityTransferDirection(entry)
-        var receiver=entry.destinationOwner || entry.tokenActor || entry.destinationHolding || entry.destinationAccountId
+        var receiver=entry.destinationOwner || entry.activityAssociatedOwner || entry.tokenActor || entry.destinationHolding || entry.destinationAccountId
         var foreign=/_foreign_private_/.test(entry.kind || "") || /_to_foreign_private_token_v1$/.test(entry.tokenRoute || "")
         var from=activityNamedAccount(entry.accountId)
         var to=foreign ? "Another private wallet" : activityNamedAccount(receiver)
@@ -4094,7 +4098,7 @@ Rectangle {
     ScrollView {
         id: walletScroll
         objectName: "walletScroll"
-        enabled: !root.dashboardEntryHolding
+        enabled: !root.dashboardEntryHolding && !root.pendingProgramSubmission
 
         visible:
             root.recoveryPhrase.length === 0
@@ -4118,6 +4122,7 @@ Rectangle {
 
         Flickable {
             id: walletFlick
+            objectName: "walletDashboardFlick"
             contentWidth: width
             contentHeight: Math.max(height, openWalletContent.implicitHeight + 28)
             boundsBehavior: Flickable.StopAtBounds
@@ -5204,7 +5209,7 @@ Rectangle {
                             actionLabel: "Refresh activity"
                             tooltipLabel: "Refresh recorded activity (not a network scan)"
                             busyLabel: "Activity operation in progress"
-                            refreshing: root.remoteActivityBusy && !root.privacyMode
+                            refreshing: (root.remoteActivityBusy || !!root.backend && root.backend.walletActivityLoaded === false) && !root.privacyMode
                             enabled: root.walletState === "open" && !!root.backend
                                 && !root.backgroundSyncBusy && !refreshing && !root.privacyMode
                             onClicked: root.refreshActivity()
@@ -5257,6 +5262,47 @@ Rectangle {
                         font.pixelSize: 11
                     }
 
+                    Rectangle {
+                        objectName: "pendingProgramActivity"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: pendingProgramColumn.implicitHeight + 18
+                        visible: root.pendingProgramSubmission && !root.privacyMode
+                        radius: 10
+                        color: fieldTheme.surfaceTranslucent
+                        border.width: 1
+                        border.color: root.line
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 9
+                            spacing: 12
+                            FieldBusyIndicator {
+                                objectName: "pendingProgramSpinner"
+                                Layout.preferredWidth: 26
+                                Layout.preferredHeight: 26
+                                running: parent.parent.visible
+                            }
+                            ColumnLayout {
+                                id: pendingProgramColumn
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Text {
+                                    objectName: "pendingProgramTitle"
+                                    text: "Pending · preparing / submitting"
+                                    color: root.cyan
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Awaiting submission confirmation. Keep Field Wallet open."
+                                    wrapMode: Text.WordWrap
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                }
+                            }
+                        }
+                    }
+
                     Text {
                         objectName: "recentWalletRequestsTitle"
                         text: "Recent activity"
@@ -5290,7 +5336,7 @@ Rectangle {
                         // On narrow/short screens keep the outer wallet scroll usable.
                         readonly property real availableHeight: Math.max(64,
                             walletFlick.height - openWalletContent.y - walletPanels.y - activityPanel.y
-                            - activityColumn.y - y - 16 - 4
+                            - activityColumn.y - y - 16 - 4 - openWalletContent.spacing
                             - (activityRecordedFooter.visible ? activityRecordedFooter.implicitHeight + activityColumn.spacing : 0)
                             - (activityPanel.showNetworkScan ? 200 : 0))
                         Layout.preferredHeight: count > 0 ? Math.min(availableHeight, Math.max(64, contentHeight)) : 0
@@ -5412,80 +5458,91 @@ Rectangle {
                                 // Reported hash: copy it, or the official
                                 // explorer link (verified official zone only).
                                 // Inclusion is not proof of applied execution.
-                                Row {
-                                    objectName: "activityHashActions"
+                                Flow {
+                                    objectName: "activityActionRow"
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: implicitHeight
                                     spacing: 12
-                                    visible: root.isTxHash(modelData.txHash) && !root.privacyMode
-                                    Text {
-                                        objectName: "activityCopyHash"
-                                        text: root.copiedActivityKey === "hash:" + modelData.requestId
-                                            ? "Hash copied" : "Copy hash"
-                                        color: root.cyan
-                                        font.pixelSize: 10
-                                        Accessible.role: Accessible.Button
-                                        MouseArea {
-                                            objectName: "activityCopyHashMouse"
-                                            anchors.fill: parent
-                                            anchors.margins: -4
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.copyActivityValue(
-                                                "hash:" + modelData.requestId, modelData.txHash)
-                                        }
-                                    }
-                                    Text {
-                                        objectName: "activityCopyExplorerLink"
-                                        visible: root.explorerLink(modelData.txHash).length > 0
-                                        text: root.copiedActivityKey === "link:" + modelData.requestId
-                                            ? "Link copied" : "Copy explorer link"
-                                        color: root.cyan
-                                        font.pixelSize: 10
-                                        Accessible.role: Accessible.Button
-                                        MouseArea {
-                                            objectName: "activityCopyExplorerLinkMouse"
-                                            anchors.fill: parent
-                                            anchors.margins: -4
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.copyActivityValue(
-                                                "link:" + modelData.requestId,
-                                                root.explorerLink(modelData.txHash))
-                                        }
-                                    }
-                                }
-                                ToolButton {
-                                    id: activityGasToggle
-                                    objectName: "activityGasToggle"
                                     visible: !root.privacyMode
-                                        && (root.activityAllAccounts || root.activityAccountScope(modelData) === "involved")
-                                    checkable: true
-                                    onVisibleChanged: if (!visible) checked = false
-                                    padding: 0
-                                    text: checked ? "Hide advanced details" : "Advanced details"
-                                    contentItem: Text {
-                                        text: activityGasToggle.text
-                                        color: activityGasToggle.hovered ? root.primary : root.cyan
-                                        font.pixelSize: 11
+                                        && (root.isTxHash(modelData.txHash)
+                                            || root.isTxHash(modelData.unverifiedTxHash)
+                                            || root.activityAllAccounts
+                                            || root.activityAccountScope(modelData) === "involved")
+                                    Row {
+                                        objectName: "activityHashActions"
+                                        spacing: 12
+                                        visible: root.isTxHash(modelData.txHash) && !root.privacyMode
+                                        Text {
+                                            objectName: "activityCopyHash"
+                                            text: root.copiedActivityKey === "hash:" + modelData.requestId
+                                                ? "Hash copied" : "Copy hash"
+                                            color: root.cyan
+                                            font.pixelSize: 10
+                                            Accessible.role: Accessible.Button
+                                            MouseArea {
+                                                objectName: "activityCopyHashMouse"
+                                                anchors.fill: parent
+                                                anchors.margins: -4
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.copyActivityValue(
+                                                    "hash:" + modelData.requestId, modelData.txHash)
+                                            }
+                                        }
+                                        Text {
+                                            objectName: "activityCopyExplorerLink"
+                                            visible: root.explorerLink(modelData.txHash).length > 0
+                                            text: root.copiedActivityKey === "link:" + modelData.requestId
+                                                ? "Link copied" : "Copy explorer link"
+                                            color: root.cyan
+                                            font.pixelSize: 10
+                                            Accessible.role: Accessible.Button
+                                            MouseArea {
+                                                objectName: "activityCopyExplorerLinkMouse"
+                                                anchors.fill: parent
+                                                anchors.margins: -4
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.copyActivityValue(
+                                                    "link:" + modelData.requestId,
+                                                    root.explorerLink(modelData.txHash))
+                                            }
+                                        }
                                     }
-                                    background: Rectangle {
-                                        color: activityGasToggle.down ? fieldTheme.pressed : "transparent"
-                                        border.color: activityGasToggle.activeFocus ? fieldTheme.focus : "transparent"
+                                    ToolButton {
+                                        id: activityGasToggle
+                                        objectName: "activityGasToggle"
+                                        visible: !root.privacyMode
+                                            && (root.activityAllAccounts || root.activityAccountScope(modelData) === "involved")
+                                        checkable: true
+                                        onVisibleChanged: if (!visible) checked = false
+                                        padding: 0
+                                        text: checked ? "Hide advanced details" : "Advanced details"
+                                        contentItem: Text {
+                                            text: activityGasToggle.text
+                                            color: activityGasToggle.hovered ? root.primary : root.cyan
+                                            font.pixelSize: 10
+                                        }
+                                        background: Rectangle {
+                                            color: activityGasToggle.down ? fieldTheme.pressed : "transparent"
+                                            border.color: activityGasToggle.activeFocus ? fieldTheme.focus : "transparent"
+                                        }
                                     }
-                                }
-                                Text {
-                                    objectName: "activityCopyPossibleHash"
-                                    visible: !root.isTxHash(modelData.txHash)
-                                        && root.isTxHash(modelData.unverifiedTxHash) && !root.privacyMode
-                                    text: root.copiedActivityKey === "possible:" + modelData.requestId
-                                        ? "Possible hash copied" : "Copy possible hash (unverified)"
-                                    color: root.secondary
-                                    font.pixelSize: 10
-                                    Accessible.role: Accessible.Button
-                                    MouseArea {
-                                        objectName: "activityCopyPossibleHashMouse"
-                                        anchors.fill: parent
-                                        anchors.margins: -4
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.copyActivityValue(
-                                            "possible:" + modelData.requestId, modelData.unverifiedTxHash)
+                                    Text {
+                                        objectName: "activityCopyPossibleHash"
+                                        visible: !root.isTxHash(modelData.txHash)
+                                            && root.isTxHash(modelData.unverifiedTxHash) && !root.privacyMode
+                                        text: root.copiedActivityKey === "possible:" + modelData.requestId
+                                            ? "Possible hash copied" : "Copy possible hash (unverified)"
+                                        color: root.secondary
+                                        font.pixelSize: 10
+                                        Accessible.role: Accessible.Button
+                                        MouseArea {
+                                            objectName: "activityCopyPossibleHashMouse"
+                                            anchors.fill: parent
+                                            anchors.margins: -4
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.copyActivityValue(
+                                                "possible:" + modelData.requestId, modelData.unverifiedTxHash)
+                                        }
                                     }
                                 }
                                 TextEdit {
@@ -8448,7 +8505,8 @@ Rectangle {
         property bool reviewHandoffTimedOut: false
         readonly property bool openingQueuedReview: requestStatus === "queued"
             && !!queuedRequestId && !reviewHandoffTimedOut
-        readonly property bool compactLoading: tokenLoading || openingQueuedReview || requestStatus === "saving"
+        readonly property bool recipientChecking: !!associatedRecipient && associatedRecipient.state === "checking"
+        readonly property bool compactLoading: tokenLoading || recipientChecking || openingQueuedReview || requestStatus === "saving"
         readonly property bool tokenLoading: (sendMode || receiveMode)
             && (!result || result.state === "checking") && !root.backgroundSyncBusy
         function maybeOpenQueuedReview() {
@@ -8771,7 +8829,7 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            title: tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
             subtitle: tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
           }
 
@@ -9440,7 +9498,7 @@ Rectangle {
                             wrapMode: Text.WordWrap
                             color: root.secondary
                             visible: !!tokenDialog.associatedRecipient
-                            text: !visible ? "" : tokenDialog.associatedRecipient.state==="checking" ? "Checking recipient…" :
+                            text: !tokenDialog.associatedRecipient ? "" : tokenDialog.associatedRecipient.state==="checking" ? "Checking recipient…" :
                                 tokenDialog.associatedRecipient.state==="raw_holding_required" ? "Cannot verify this address as a public owner. Ask the recipient for their actual token holding address." :
                                 tokenDialog.associatedRecipient.state==="verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent." :
                                 tokenDialog.associatedRecipient.state!=="ready" ? "Unable to verify a recipient holding. Ask the recipient to initialize this token first." :
@@ -14955,7 +15013,7 @@ Rectangle {
     }
 
     Rectangle {
-        visible: root.approvalVisible
+        visible: root.approvalVisible && !root.pendingProgramSubmission
         anchors.fill: parent
         color: fieldTheme.scrim
         z: 50

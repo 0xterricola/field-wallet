@@ -330,6 +330,9 @@ public:
     /// No token transaction is journaled, signed or submitted.
     std::string wallet_discover_token(const std::string& account_id,
                                       const std::string& definition_id);
+    // Bounded display-only snapshot of up to eight tracked definitions.
+    std::string wallet_discover_tokens(const std::string& account_id,
+                                       const std::string& definitions_json);
     std::string wallet_resolve_associated_token_recipient(const std::string& owner,const std::string& expected_zone,
         const std::string& token_program,const std::string& definition,const std::string& destination_kind);
     std::string wallet_prepare_associated_private_token_call(const std::string& owner,const std::string& zone,
@@ -472,7 +475,8 @@ private:
     nlohmann::json discoverTokenImpl(const std::string& account_id,
                                      const std::string& definition_id,
                                      std::string* verified_elf_hex = nullptr, bool public_only = false,
-                                     field::DisplayProgramEvidenceCache* display_cache = nullptr);
+                                     field::DisplayProgramEvidenceCache* display_cache = nullptr,
+                                     std::string* batch_public_owner = nullptr);
     field::DisplayProgramEvidenceCache display_program_cache_;
     std::string syncActivityImpl(
         const std::string& first_block,

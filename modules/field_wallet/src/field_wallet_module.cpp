@@ -9001,7 +9001,7 @@ std::string lowerHex(std::string value)
 }
 
 nlohmann::json FieldWalletModule::discoverTokenImpl(
-    const std::string& account_id, const std::string& definition_id, std::string* verified_elf_hex, bool public_only, field::DisplayProgramEvidenceCache* display_cache)
+    const std::string& account_id, const std::string& definition_id, std::string* verified_elf_hex, bool public_only, field::DisplayProgramEvidenceCache* display_cache, std::string* batch_public_owner)
 {
     const auto fail = [](const char* code) {
         return nlohmann::json{{"ok", false}, {"code", code}};
@@ -9131,9 +9131,20 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
     }
 
     logos::CallError holding_error;
-    const std::string holding_raw = private_holder
-        ? walletRuntime().lez_core.get_account_private(lower_account, &holding_error)
-        : walletRuntime().lez_core.get_account_public(lower_account, &holding_error);
+    std::string holding_raw;
+    if(!private_holder&&display_cache&&batch_public_owner&&!batch_public_owner->empty()){
+        holding_raw=*batch_public_owner;
+        display_cache->noteBatchReuse();
+    }else{
+        holding_raw = private_holder
+            ? walletRuntime().lez_core.get_account_private(lower_account, &holding_error)
+            : walletRuntime().lez_core.get_account_public(lower_account, &holding_error);
+        // The same public owner can contain multiple token actors. Reuse this
+        // fresh sample only inside one head-checked batch, never afterwards.
+        if(!private_holder&&display_cache&&batch_public_owner&&holding_error.ok()
+            && holding_raw.size()<=512*1024&&field::isLezPublicAccountJson(holding_raw))
+            *batch_public_owner=holding_raw;
+    }
     if (!same_context())
         return fail("wallet_context_changed");
     // The private state must still be synchronized after the read.
@@ -9240,6 +9251,63 @@ std::string FieldWalletModule::wallet_discover_token(
     if(!display_program_cache_.finish(before?anchor():std::nullopt))
         result=discoverTokenImpl(account_id,definition_id);
     return diagnosticDump("discover_token",result);
+}
+
+std::string FieldWalletModule::wallet_discover_tokens(
+    const std::string& account_id, const std::string& definitions_json)
+{
+    if (auto refused = refuseIfNotOperational("wallet_discover_tokens"))
+        return *refused;
+    const auto fail=[](const char* code){
+        return nlohmann::json{{"ok",false},{"code",code}}.dump();
+    };
+    if(!field::isTrustedApprovalCaller(logos::currentCaller()))
+        return fail("approval_not_authorized");
+    if(!field::isAccountIdHex(account_id)||definitions_json.size()>1024)
+        return fail("invalid_token_batch");
+    const auto definitions=nlohmann::json::parse(definitions_json,nullptr,false);
+    if(!definitions.is_array()||definitions.empty()||definitions.size()>8)
+        return fail("invalid_token_batch");
+    for(const auto& id:definitions)
+        if(!id.is_string()||!field::detail::isLowerHexString(id.get_ref<const std::string&>(),64))
+            return fail("invalid_token_batch");
+    field::ExclusiveOperation exclusive(transaction_state_);
+    if(!exclusive.acquired())
+        return operationInProgressRefusal("discover_tokens");
+    if(!wallet_open_||zone_bound_pending_reopen_)
+        return fail("wallet_not_open");
+    const auto scope=activeWalletScope(),zone=verified_zone_id_;
+    const auto current=[&](){return wallet_open_&&!zone_bound_pending_reopen_&&
+        activeWalletScope()==scope&&verified_zone_id_==zone;};
+    const auto anchor=[&]()->std::optional<field::DisplayProgramEvidenceCache::Anchor>{
+        if(!current())return std::nullopt;
+        const auto head=walletRuntime().lez_core.displayHeadIdentity();
+        if(!head||!current())return std::nullopt;
+        return field::DisplayProgramEvidenceCache::Anchor{scope,zone,head->second,head->first};
+    };
+    const auto before=anchor();
+    display_program_cache_.begin(before);
+    // Fresh definitions and per-token associated holdings; share public
+    // program evidence and one public-owner sample inside this batch only.
+    // The same pair of head checks covers all results. No balance survives
+    // across refreshes, and the uncached fallback rereads every holding.
+    const auto read=[&](field::DisplayProgramEvidenceCache* evidence){
+        auto results=nlohmann::json::array();
+        std::string public_owner;
+        for(const auto& id:definitions){
+            const auto& definition=id.get_ref<const std::string&>();
+            if(!current())break;
+            results.push_back({{"definitionId",definition},
+                {"result",discoverTokenImpl(account_id,definition,nullptr,false,evidence,evidence?&public_owner:nullptr)}});
+        }
+        return results;
+    };
+    auto results=read(before?&display_program_cache_:nullptr);
+    if(!display_program_cache_.finish(before?anchor():std::nullopt))
+        results=read(nullptr);
+    if(!current()||results.size()!=definitions.size())
+        return fail("wallet_context_changed");
+    return nlohmann::json{{"ok",true},{"results",std::move(results)}}.dump();
 }
 
 std::string FieldWalletModule::wallet_preflight_token_transfer(

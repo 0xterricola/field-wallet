@@ -435,6 +435,28 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_discover_tokensAsyncResult(
+        const QString& account, const QString& definitions, Callback cb, Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.tokenDiscoveryCalls;
+        const auto ids=QJsonDocument::fromJson(definitions.toUtf8()).array();
+        QJsonArray results;
+        for(const auto& id:ids) {
+            auto found=st.tokenReplies.find(id.toString());
+            QJsonObject result;
+            if(found!=st.tokenReplies.end())
+                result=QJsonDocument::fromJson(found->second.toUtf8()).object();
+            results.append(QJsonObject{{"definitionId",id},{"result",result}});
+        }
+        const auto reply=account_test::encode(QJsonObject{{"ok",true},{"results",results}});
+        Q_UNUSED(account);
+        st.pendingTokenDiscovery.push_back([cb,reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
     void wallet_get_receive_detailsAsyncResult(const QString& id, Callback cb, Timeout)
     {
         auto& st = account_test::state;

@@ -2325,8 +2325,7 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome, qulonglong a
                 const auto refreshOutcome=[&] {
                     if(!preserveOutcome || generation!=m_requestContextGeneration ||
                        wallet!=storagePath() || walletState()!=QStringLiteral("open"))return;
-                    refreshWalletTransactions();
-                    if(autoPollId)pollWalletTransaction(autoPollId);
+                    refreshWalletTransactionsAndPoll(autoPollId);
                 };
                 if (!outcome.ok()) {
                     if (!preserveOutcome || approvalError().isEmpty()) setApprovalError(
@@ -4980,27 +4979,112 @@ void FieldWalletBackend::syncRemoteActivityImpl(
     }
 }
 
+namespace {
+// A typed transfer may target a raw ATA PDA rather than an owner account.
+// Resolve only exact canonical PDAs of already-known owned public accounts.
+// This is presentation-only, does not claim a recipient balance or alter
+// the reviewed raw destination, and is never used to sign or send.
+void attributeOwnedAssociatedRecipients(QJsonArray& entries,const QJsonArray& accounts,
+                                        const QJsonObject& zone)
+{
+    const QString tokenProgram="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+    const QString ataProgram="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541";
+    if(zone.value("zoneId")!=QJsonValue("52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb")
+        ||zone.value("pendingReopen")!=QJsonValue(false))return;
+    const auto sha=[](const QByteArray& b){return QCryptographicHash::hash(b,QCryptographicHash::Sha256);};
+    const auto bytes=[](const QString& h){return QByteArray::fromHex(h.toLatin1());};
+    QByteArray domain("/LEE/v0.2/AccountId/PDA/");
+    domain.append(QByteArray(32-domain.size(), '\0'));
+    for(int i=0;i<entries.size();++i){
+        auto e=entries.at(i).toObject();
+        const auto route=e.value("tokenRoute").toString(), program=e.value("programId").toString();
+        if(e.value("tokenAction")!=QJsonValue("token_transfer")||
+            !((route=="private_to_public_token_v1"&&program==tokenProgram)||
+              (route=="public_associated_token_v1"&&(program==tokenProgram||program==ataProgram))))
+            continue;
+        const auto definition=e.value("tokenDefinition").toString(),target=e.value("tokenActor").toString();
+        if(!isHex64(definition)||!isHex64(target)||!e.value("destinationOwner").toString().isEmpty())continue;
+        QString matched;
+        for(const auto& item:accounts){
+            const auto account=item.toObject();
+            const auto owner=account.value("accountId").toString();
+            if(account.value("accountKind")!=QJsonValue("public")||!isHex64(owner))continue;
+            const auto seed=sha(bytes(tokenProgram)+bytes(owner)+bytes(definition));
+            const auto pda=QString::fromLatin1(sha(domain+bytes(ataProgram)+seed).toHex());
+            if(pda==target){
+                if(!matched.isEmpty()&&matched!=owner){matched.clear();break;}
+                matched=owner;
+            }
+        }
+        if(!matched.isEmpty()){
+            e.insert("activityAssociatedOwner",matched);
+            entries.replace(i,e);
+        }
+    }
+}
+}
 void FieldWalletBackend::refreshWalletTransactions()
+{
+    refreshWalletTransactionsAndPoll(0);
+}
+
+void FieldWalletBackend::refreshWalletTransactionsAndPoll(qulonglong autoPollId)
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
-    refreshRemoteActivity();
-    const quint64 generation = m_sendContextGeneration;
+    const auto series=++m_historyRefreshGeneration;
+    setWalletActivityLoaded(false);
+    setWalletTransactionsError(QString());
+    refreshWalletTransactionsAttempt(m_sendContextGeneration,series,0,autoPollId);
+}
+
+void FieldWalletBackend::refreshWalletTransactionsAttempt(
+    quint64 generation, quint64 series, unsigned retry, qulonglong autoPollId)
+{
+    const auto current=[this,generation,series]{
+        return generation==m_sendContextGeneration&&series==m_historyRefreshGeneration;
+    };
+    if(!current())return;
+    const auto finish=[this,current,autoPollId]{
+        if(!current())return;
+        setWalletActivityLoaded(true);
+        // Never race receipt polling against the journal read. The exact
+        // submitted request is visible before the one automatic status poll.
+        if(autoPollId)pollWalletTransaction(autoPollId);
+        else refreshRemoteActivity();
+    };
+    const auto retryBusy=[this,current,generation,series,retry,autoPollId]{
+        if(!current()||retry>=6)return false;
+        const int delay=qMin(4000,250<<retry);
+        QTimer::singleShot(delay,this,[this,generation,series,retry,autoPollId]{
+            refreshWalletTransactionsAttempt(generation,series,retry+1,autoPollId);
+        });
+        return true;
+    };
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus){
+        if(!retryBusy()){
+            setWalletTransactionsError(QStringLiteral("Activity refresh is waiting for wallet sync. Showing last recorded activity."));
+            finish();
+        }
+        return;
+    }
 
     m_logos
         ->field_wallet
         .wallet_list_transactionsAsyncResult(
-            [this, generation](logos::AsyncResult<QString> outcome) {
-                if (generation != m_sendContextGeneration)
+            [this, current, finish, retryBusy](logos::AsyncResult<QString> outcome) {
+                if (!current())
                     return;
 
                 QJsonObject result;
-                if (!outcome.ok() ||
-                    !parseLogged("list_transactions", outcome.value, result) ||
-                    !result.value(QStringLiteral("ok")).toBool()) {
-                    setWalletTransactionsError(QStringLiteral(
-                        "Transaction history unavailable."));
-                    setWalletActivityLoaded(true);
+                const bool readable=outcome.ok()&&parseLogged("list_transactions",outcome.value,result);
+                if (!readable || !result.value(QStringLiteral("ok")).toBool()) {
+                    const bool busy=readable&&result.value(QStringLiteral("code"))==QJsonValue("operation_in_progress");
+                    if(busy&&retryBusy())return;
+                    setWalletTransactionsError(busy
+                        ? QStringLiteral("Activity refresh delayed. Showing last recorded activity.")
+                        : QStringLiteral("Transaction history unavailable."));
+                    finish();
                     return;
                 }
 
@@ -5029,18 +5113,21 @@ void FieldWalletBackend::refreshWalletTransactions()
                     setWalletTransactionsJson(QStringLiteral("[]"));
                     setWalletTransactionsError(QStringLiteral(
                         "Transaction history failed verification."));
-                    setWalletActivityLoaded(true);
+                    finish();
                     return;
                 }
 
                 auto shown=*verified;
+                attributeOwnedAssociatedRecipients(shown,
+                    QJsonDocument::fromJson(accountsJson().toUtf8()).array(),
+                    QJsonDocument::fromJson(zoneBindingJson().toUtf8()).object());
                 const auto receipts=verifiedPrivateReceiptActivity(result.value("privateReceiptActivity"));
                 if(receipts) for(const auto& entry:*receipts) shown.append(entry);
                 setWalletTransactionsError(receipts ? QString() : QStringLiteral("Private receipt history failed verification."));
                 setWalletTransactionsJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
                 autoTrackCreatedHoldings(*verified);
-                setWalletActivityLoaded(true);
+                finish();
             },
             Timeout(30000));
 }
@@ -6118,9 +6205,8 @@ void FieldWalletBackend::refreshTrackedAssets()
     }
 }
 
-// Tracked tokens resolve one at a time: the core runs one exclusive
-// operation at a time, and each reply is checked against the context it
-// was asked for.
+// Resolve a bounded batch under the core's exclusive read operation, rather
+// than repeating program evidence and head checks for each tracked asset.
 void FieldWalletBackend::resolveTrackedAsset(
     quint64 generation, QString storage, QString account, int index)
 {
@@ -6139,60 +6225,76 @@ void FieldWalletBackend::resolveTrackedAsset(
         if(!m_autoTrackInFlight)setTrackedAssetsLoaded(true);
         return;
     }
-    const QJsonObject asset = assets.at(index).toObject();
-    const QString definition = asset.value(QStringLiteral("definitionId")).toString();
-
-    m_logos->field_wallet.wallet_discover_tokenAsyncResult(
-        account, definition,
-        [this, current, generation, storage, account, index, asset, definition, kind](
+    const int end = qMin(index + 8, int(assets.size()));
+    QJsonArray definitions;
+    for (int i = index; i < end; ++i)
+        definitions.append(assets.at(i).toObject().value(QStringLiteral("definitionId")));
+    const auto input = compactJson(definitions);
+    m_logos->field_wallet.wallet_discover_tokensAsyncResult(
+        account, input,
+        [this, current, generation, storage, account, index, end, definitions, kind](
             logos::AsyncResult<QString> outcome) {
             if (!current())
                 return;
-            QJsonObject updated = asset;
-            updated.insert(QStringLiteral("state"), QStringLiteral("unavailable"));
-            QJsonObject result;
-            if (outcome.ok() && parseLogged("discover_token", outcome.value, result)) {
-                const QString code = result.value(QStringLiteral("code")).toString();
-                if (result.value(QStringLiteral("ok")) == QJsonValue(false) &&
-                    code == QStringLiteral("token_zone_unverified")) {
-                    updated.insert(QStringLiteral("state"), QStringLiteral("other_zone"));
-                } else if (const auto shown = verifiedTokenDiscovery(result, account, definition, kind)) {
-                    if (shown->value(QStringLiteral("zoneId")) != asset.value(QStringLiteral("zoneId"))) {
-                        // Tracked in another zone: never shown with this zone's state.
-                        updated.insert(QStringLiteral("state"), QStringLiteral("other_zone"));
-                    } else if (shown->value(QStringLiteral("programId")) !=
-                               asset.value(QStringLiteral("programId"))) {
-                        updated.insert(QStringLiteral("code"), QStringLiteral("token_program_changed"));
-                    } else {
-                        updated.insert(QStringLiteral("name"), shown->value(QStringLiteral("name")));
-                        updated.insert(QStringLiteral("holdingStatus"),
-                                       shown->value(QStringLiteral("holdingStatus")));
-                        if (shown->value(QStringLiteral("programVerified")) == QJsonValue(true)) {
-                            updated.insert(QStringLiteral("state"), QStringLiteral("ready"));
-                            for (const auto* key : {"symbol", "decimals", "programEvidence", "publicHoldings", "associatedTokenReviewAvailable"})
-                                if (shown->contains(key))
-                                    updated.insert(key, shown->value(key));
-                            if (shown->contains(QStringLiteral("balanceRaw")))
-                                updated.insert(QStringLiteral("balanceRaw"),
-                                               shown->value(QStringLiteral("balanceRaw")));
-                        } else {
-                            updated.insert(QStringLiteral("state"),
-                                           QStringLiteral("unverified_program"));
-                        }
-                    }
-                } else if (result.value(QStringLiteral("ok")) == QJsonValue(false) &&
-                           knownTokenRefusals().contains(code)) {
-                    updated.insert(QStringLiteral("code"), code);
-                }
-            }
+            QJsonObject envelope;
+            const auto verified = outcome.ok() && parseLogged("discover_tokens", outcome.value, envelope)
+                && envelope.value(QStringLiteral("ok")) == QJsonValue(true)
+                && envelope.value(QStringLiteral("results")).isArray();
+            const auto results = envelope.value(QStringLiteral("results")).toArray();
             QJsonArray assets = QJsonDocument::fromJson(trackedAssetsJson().toUtf8()).array();
-            if (index >= assets.size())
+            if (end > assets.size())
                 return;
-            assets.replace(index, updated);
+            for (int i=index; i<end; ++i) {
+                const auto asset=assets.at(i).toObject();
+                const auto definition=asset.value(QStringLiteral("definitionId")).toString();
+                const auto item=i-index<results.size()?results.at(i-index).toObject():QJsonObject{};
+                const auto result=item.value(QStringLiteral("result")).toObject();
+                const bool resultValid=verified&&results.size()==definitions.size()
+                    && definitions.at(i-index)==QJsonValue(definition)
+                    && item.value(QStringLiteral("definitionId"))==QJsonValue(definition)
+                    && !result.isEmpty();
+                QJsonObject updated = asset;
+                updated.insert(QStringLiteral("state"), QStringLiteral("unavailable"));
+                if (resultValid) {
+                    const QString code = result.value(QStringLiteral("code")).toString();
+                    if (result.value(QStringLiteral("ok")) == QJsonValue(false) &&
+                        code == QStringLiteral("token_zone_unverified")) {
+                        updated.insert(QStringLiteral("state"), QStringLiteral("other_zone"));
+                    } else if (const auto shown = verifiedTokenDiscovery(result, account, definition, kind)) {
+                        if (shown->value(QStringLiteral("zoneId")) != asset.value(QStringLiteral("zoneId"))) {
+                            // Tracked in another zone: never shown with this zone's state.
+                            updated.insert(QStringLiteral("state"), QStringLiteral("other_zone"));
+                        } else if (shown->value(QStringLiteral("programId")) !=
+                                   asset.value(QStringLiteral("programId"))) {
+                            updated.insert(QStringLiteral("code"), QStringLiteral("token_program_changed"));
+                        } else {
+                            updated.insert(QStringLiteral("name"), shown->value(QStringLiteral("name")));
+                            updated.insert(QStringLiteral("holdingStatus"),
+                                           shown->value(QStringLiteral("holdingStatus")));
+                            if (shown->value(QStringLiteral("programVerified")) == QJsonValue(true)) {
+                                updated.insert(QStringLiteral("state"), QStringLiteral("ready"));
+                                for (const auto* key : {"symbol", "decimals", "programEvidence", "publicHoldings", "associatedTokenReviewAvailable"})
+                                    if (shown->contains(key))
+                                        updated.insert(key, shown->value(key));
+                                if (shown->contains(QStringLiteral("balanceRaw")))
+                                    updated.insert(QStringLiteral("balanceRaw"),
+                                                   shown->value(QStringLiteral("balanceRaw")));
+                            } else {
+                                updated.insert(QStringLiteral("state"),
+                                               QStringLiteral("unverified_program"));
+                            }
+                        }
+                    } else if (result.value(QStringLiteral("ok")) == QJsonValue(false) &&
+                               knownTokenRefusals().contains(code)) {
+                        updated.insert(QStringLiteral("code"), code);
+                    }
+                }
+                assets.replace(i, updated);
+            }
             setTrackedAssetsJson(compactJson(assets));
-            resolveTrackedAsset(generation, storage, account, index + 1);
+            resolveTrackedAsset(generation, storage, account, end);
         },
-        Timeout(30000));
+        Timeout(60000));
 }
 
 

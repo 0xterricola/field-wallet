@@ -39,6 +39,9 @@ public:
             values_.emplace(id,*value);
         return value;
     }
+    // A batch may also reuse a fresh public owner read within this one
+    // operation. It must be discarded on the same end-anchor mismatch.
+    void noteBatchReuse() { reused_=true; }
     // False means a cache-dependent response must not be published.
     bool finish(const std::optional<Anchor>& anchor) {
         const bool same=anchor_&&anchor&&*anchor_==*anchor;

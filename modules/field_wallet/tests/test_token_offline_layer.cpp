@@ -601,6 +601,20 @@ LOGOS_TEST(token_attempt_journal_malformed_records_fail_closed_without_blocking)
 }
 
 
+LOGOS_TEST(tracked_token_batch_is_bounded_readonly_and_rechecks_head)
+{
+    const auto body=functionBody("std::string FieldWalletModule::wallet_discover_tokens(");
+    for(const char* required:{"isTrustedApprovalCaller(logos::currentCaller())",
+        "ExclusiveOperation exclusive(transaction_state_)", "definitions.size()>8",
+        "isLowerHexString", "discoverTokenImpl(account_id,definition,nullptr,false,evidence,evidence?&public_owner:nullptr)",
+        "display_program_cache_.finish", "results=read(nullptr)",
+        "results.size()!=definitions.size()"})
+        LOGOS_ASSERT_TRUE(body.find(required)!=std::string::npos);
+    for(const char* forbidden:{"beginExecution","send_generic_public_transaction",
+        "markSucceeded","transaction_state_.create"})
+        LOGOS_ASSERT_TRUE(body.find(forbidden)==std::string::npos);
+}
+
 LOGOS_TEST(display_program_cache_reuses_only_same_verified_head_and_refuses_moved_snapshot)
 {
     using Cache=field::DisplayProgramEvidenceCache;
