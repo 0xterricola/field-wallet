@@ -1796,6 +1796,11 @@ Item {
                 verify(!findChild(view,"genericProgramConfirmButton").visible)
                 var vp=findChild(view,"providerApprovalViewport")
                 tryVerify(function() { return vp.contentHeight <= vp.height + 2 })
+                var toggle = findChild(view,"programAdvancedToggle")
+                toggle.clicked()
+                tryVerify(function(){return !findChild(view,"genericProgramCheckFeeButton").visible})
+                toggle.clicked()
+                tryVerify(function(){return vp.contentHeight <= vp.height + 2 && vp.contentY === 0})
                 findChild(view,"approvalLaterButton").clicked()
                 tryVerify(function(){return !view.approvalVisible})
                 fakeBackend.approvalTransactionsJson = JSON.stringify([wallet,app])
@@ -3150,6 +3155,7 @@ Item {
             fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
             tryVerify(function(){return !!list.itemAtIndex(0) && findChild(list.itemAtIndex(0),"trackedAssetTicker").text==="TKNA"})
             compare(findChild(list.itemAtIndex(0),"trackedAssetFullName").text,"Token A")
+            compare(findChild(view,"nativeAssetName").text,"Native asset")
             verify(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus").horizontalAlignment===Text.AlignRight)
 
             row.holdingStatus="conflicting_token";delete row.balanceRaw

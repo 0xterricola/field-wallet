@@ -4631,7 +4631,6 @@ Rectangle {
                     Repeater {
                         model: [
                             {
-                                symbol: "LEZ",
                                 name: root.tokenSymbol,
                                 amount: root.formatTokenPlain(root.displayedBalanceRaw)
                             }
@@ -4642,22 +4641,6 @@ Rectangle {
                             width: parent.width
                             height: 48
 
-                            Rectangle {
-                                Layout.preferredWidth: 34
-                                Layout.preferredHeight: 34
-                                radius: 17
-                                color: fieldTheme.accentSoft
-                                border.width: 1
-                                border.color: fieldTheme.accentBorder
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: modelData.symbol
-                                    color: root.cyan
-                                    font.pixelSize: 9
-                                    font.weight: Font.Bold
-                                }
-                            }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
@@ -4672,7 +4655,7 @@ Rectangle {
                                 Text {
                                     objectName: "nativeAssetName"
                                     Layout.fillWidth: true
-                                    text: "LEZ native asset"
+                                    text: "Native asset"
                                     color: root.secondary
                                     font.pixelSize: 11
                                 }
@@ -4750,22 +4733,6 @@ Rectangle {
                             }
                             contentItem: RowLayout {
                                 spacing: 8
-                                Rectangle {
-                                    Layout.preferredWidth: 34
-                                    Layout.preferredHeight: 34
-                                    radius: 17
-                                    color: fieldTheme.accentSoft
-                                    border.width: 1
-                                    border.color: fieldTheme.accentBorder
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: trackedRow.ticker ? trackedRow.ticker.slice(0,4) : "•"
-                                        textFormat: Text.PlainText
-                                        color: root.cyan
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
-                                    }
-                                }
                                 ColumnLayout {
                                     Layout.minimumWidth: 0
                                     Layout.fillWidth: true
@@ -14761,7 +14728,8 @@ Rectangle {
                             objectName: "genericProgramFeePanel"
                             Layout.fillWidth: true
                             spacing: 7
-                            visible: root.programExecutionAvailable
+                            visible: root.programExecutionAvailable && (!root.walletTokenApproval ||
+                                providerApprovalDialogBox.programAdvancedOpen || !!root.genericProgramFee)
                             Text {
                                 Layout.fillWidth: true
                                 visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
@@ -14788,7 +14756,8 @@ Rectangle {
                                 Layout.fillWidth: true
                                 objectName: "genericProgramCheckFeeButton"
                                 text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
-                                visible: (!root.walletTokenApproval && !root.genericProgramFee) || providerApprovalDialogBox.programAdvancedOpen
+                                visible: (!root.walletTokenApproval && !root.genericProgramFee) ||
+                                    (providerApprovalDialogBox.programAdvancedOpen && (!root.walletTokenApproval || !!root.genericProgramFee))
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
                                 onClicked: {
                                     if(root.ownedPrivateTokenApproval)
@@ -14862,7 +14831,10 @@ Rectangle {
                             Layout.fillWidth: true
                             visible: root.publicProgramApproval
                             text: providerApprovalDialogBox.programAdvancedOpen ? "Hide advanced details" : "Advanced details"
-                            onClicked: providerApprovalDialogBox.programAdvancedOpen = !providerApprovalDialogBox.programAdvancedOpen
+                            onClicked: {
+                                providerApprovalDialogBox.programAdvancedOpen = !providerApprovalDialogBox.programAdvancedOpen
+                                if (!providerApprovalDialogBox.programAdvancedOpen) approvalViewport.contentY = 0
+                            }
                         }
 
                         GasDetails {

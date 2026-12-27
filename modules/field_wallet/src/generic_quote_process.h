@@ -85,9 +85,10 @@ inline std::optional<nlohmann::json> runTrustedQuoteHelper(
     auto f=fcntl(fd[0],F_GETFL);if(f<0||fcntl(fd[0],F_SETFL,f|O_NONBLOCK)){killChild();return std::nullopt;}
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
     std::size_t offset=0;bool closed=false,eof=false;
-    // Only this separate fixed catalog result may exceed the original quote
-    // response bound. All other public quote/receipt formats remain 8 KiB.
-    const std::size_t output_limit=expected_format=="field-token-private-catalog/1"
+    // Only the two fixed, pinned catalog results may exceed the original
+    // quote response bound. Other public quote/receipt formats remain 8 KiB.
+    const std::size_t output_limit=(expected_format=="field-token-private-catalog/1" ||
+                                    expected_format=="field-ata-catalog/1")
         ? 1024*1024+4096 : 8192;
     std::string output;output.reserve(1024);
     while(!eof&&std::chrono::steady_clock::now()<deadline){
