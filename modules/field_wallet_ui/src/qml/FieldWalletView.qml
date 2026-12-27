@@ -2251,9 +2251,15 @@ Rectangle {
     function activityColor(outcome) {
         if (outcome === "indeterminate")
             return fieldTheme.warning
-        if (outcome === "rejected" || outcome === "failed" || outcome === "reverted")
+        if (outcome === "reverted" || outcome === "failed")
             return fieldTheme.error
-        if (outcome === "included" || outcome === "applied")
+        if (outcome === "rejected" || outcome === "pending")
+            return root.secondary
+        if (outcome === "included")
+            return fieldTheme.warning
+        if (outcome === "applied")
+            return fieldTheme.success
+        if (outcome === "submitted" || outcome === "executing")
             return root.cyan
         return root.primary
     }
@@ -2327,6 +2333,70 @@ Rectangle {
         if(isReceiptFeePayerView(entry)) return entry.creditKind === "fee_refund"
             ? "Fee paid · refund claim" : "Fee paid · private claim"
         return entry.creditKind === "fee_refund" ? "Refund received · private claim" : "Received · private claim"
+    }
+    function activityNamedAccount(id) {
+        if (privacyMode) return "Hidden in Privacy Mode"
+        var key = String(id || "").toLowerCase()
+        if (!/^[0-9a-f]{64}$/.test(key)) return "Account unavailable"
+        var owned = accounts.find(function(a) { return String(a.accountId).toLowerCase() === key })
+        return owned ? String(owned.name || (owned.accountKind === "private" ? "Private account" : "Public account"))
+            : activityAccountLabel(key)
+    }
+    function activityTransferDirection(entry) {
+        var sender=String(entry.accountId || "").toLowerCase()
+        var receiver=String(entry.destinationAccountId || "").toLowerCase()
+        if (entry.tokenAction === "token_transfer") {
+            if (/_to_foreign_private_token_v1$/.test(entry.tokenRoute || "")) receiver=""
+            else receiver=String(entry.destinationOwner || entry.tokenActor || entry.destinationHolding || receiver).toLowerCase()
+        } else if (/_foreign_private_/.test(entry.kind || "")) receiver=""
+        if (activityAllAccounts || !liveAccountId) return "all"
+        var selected=liveAccountId.toLowerCase()
+        if (sender===selected && receiver===selected) return "self"
+        if (sender===selected) return "out"
+        if (receiver===selected) return "in"
+        if (String(entry.feePayerId || "").toLowerCase()===selected) return "fee"
+        return "all"
+    }
+    function activityHeadline(entry) {
+        if (entry.kind === "private_receipt")
+            return isReceiptFeePayerView(entry) ? "Private claim fee" : entry.creditKind === "fee_refund" ? "Fee refund claim" : "Private payment claim"
+        if (entry.tokenAction === "token_initialize" || entry.kind === "token_initialize_holding")
+            return "Token holding initialization"
+        if (entry.tokenAction === "token_transfer" || entry.kind === "token_transfer") {
+            var direction=activityTransferDirection(entry)
+            return direction==="in" ? "Incoming token transfer" : direction==="out" ? "Outgoing token transfer" : direction==="self" ? "Move between holdings" : direction==="fee" ? "Token transfer fee" : "Token transfer"
+        }
+        if (entry.kind === "public_program_call_review" || entry.kind === "public_program_proposal")
+            return entry.moduleName ? "Program call · " + String(entry.moduleName) : "Program call"
+        var nativeDirection=activityTransferDirection(entry)
+        if (nativeDirection==="in") return "Incoming transfer"
+        if (nativeDirection==="out") return "Outgoing transfer"
+        if (nativeDirection==="self") return "Self-transfer"
+        return nativeDirection==="fee" ? "Transfer fee" : "Transfer"
+    }
+    function activityHeadlineAmount(entry) {
+        if (privacyMode) return ""
+        if (entry.kind === "private_receipt") return isReceiptFeePayerView(entry)
+            ? formatBaseUnits(entry.actualFee) : receiptAmount(entry)
+        if (entry.tokenAction === "token_initialize") return activityFungibleSymbol(entry) || ""
+        if (entry.tokenAction === "token_transfer") return activityTokenAmount(entry)
+        if (entry.kind === "token_transfer") return le16ToDecimal(entry.amountLe16Hex) + " raw units"
+        if (entry.kind === "token_initialize_holding" || entry.kind === "public_program_call_review" || entry.kind === "public_program_proposal") return ""
+        return formatBaseUnits(le16ToDecimal(entry.amountLe16Hex))
+    }
+    function activityCompactParty(entry) {
+        if (privacyMode) return "Hidden in Privacy Mode"
+        var direction=activityTransferDirection(entry)
+        var receiver=entry.destinationOwner || entry.tokenActor || entry.destinationHolding || entry.destinationAccountId
+        var foreign=/_foreign_private_/.test(entry.kind || "") || /_to_foreign_private_token_v1$/.test(entry.tokenRoute || "")
+        var from=activityNamedAccount(entry.accountId)
+        var to=foreign ? "Another private wallet" : activityNamedAccount(receiver)
+        if (entry.kind==="private_receipt") return isReceiptFeePayerView(entry) ? "For " + activityNamedAccount(entry.destinationAccountId) : "To " + activityNamedAccount(entry.destinationAccountId)
+        if (entry.tokenAction==="token_initialize" || entry.kind==="token_initialize_holding") return "For " + from
+        if (entry.kind==="public_program_call_review" && !entry.tokenAction || entry.kind==="public_program_proposal") return "By " + from
+        var party=direction==="in" ? "From " + from : direction==="out" ? "To " + to : direction==="self" ? from : from + " → " + to
+        if (foreign && entry.outcome==="applied") party += " · Recipient claims separately"
+        return party
     }
     function activityDetail(entry) {
         if (entry.kind === "private_receipt") {
@@ -4037,7 +4107,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: experimentalBadge.top
-        anchors.bottomMargin: 12
+        anchors.bottomMargin: 4
         clip: true
 
         // Supply the viewport explicitly. The control observes the
@@ -4049,7 +4119,7 @@ Rectangle {
         Flickable {
             id: walletFlick
             contentWidth: width
-            contentHeight: Math.max(height, openWalletContent.implicitHeight + 48)
+            contentHeight: Math.max(height, openWalletContent.implicitHeight + 28)
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
 
@@ -4060,7 +4130,7 @@ Rectangle {
                 x: 24
                 y: 24
                 width: Math.max(0, walletFlick.width - 48)
-                height: Math.max(0, walletFlick.contentHeight - 48)
+                height: Math.max(0, walletFlick.contentHeight - 28)
                 spacing: 16
 
         RowLayout {
@@ -5216,10 +5286,15 @@ Rectangle {
                         spacing: 8
                         // Always laid out (zero high when empty), so new rows
                         // never wait for a relayout to get their width.
-                        // Bounded: about four requests, then it scrolls.
-                        // A floor while rows exist lets the view create them
-                        // before contentHeight is known.
-                        Layout.preferredHeight: count > 0 ? Math.min(232, Math.max(64, contentHeight)) : 0
+                        // Grow with entries to the dashboard viewport floor.
+                        // On narrow/short screens keep the outer wallet scroll usable.
+                        readonly property real availableHeight: Math.max(64,
+                            walletFlick.height - openWalletContent.y - walletPanels.y - activityPanel.y
+                            - activityColumn.y - y - 16 - 4
+                            - (activityRecordedFooter.visible ? activityRecordedFooter.implicitHeight + activityColumn.spacing : 0)
+                            - (activityPanel.showNetworkScan ? 200 : 0))
+                        Layout.preferredHeight: count > 0 ? Math.min(availableHeight, Math.max(64, contentHeight)) : 0
+                        interactive: contentHeight > height
                         model: root.visibleActivityEntries
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar {
@@ -5237,6 +5312,32 @@ Rectangle {
                                 Layout.preferredWidth: 0
                                 spacing: 2
 
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        objectName: "activityHeadline"
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: root.activityHeadline(modelData)
+                                        color: root.primary
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        objectName: "activityHeadlineAmount"
+                                        textFormat: Text.PlainText
+                                        visible: text.length > 0
+                                        text: root.activityHeadlineAmount(modelData)
+                                        color: root.primary
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.WrapAnywhere
+                                        Layout.maximumWidth: Math.max(80, activityList.width * 0.38)
+                                        horizontalAlignment: Text.AlignRight
+                                    }
+                                }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 5
@@ -5262,8 +5363,28 @@ Rectangle {
                                     }
                                 }
                                 Text {
+                                    objectName: "activityCounterparty"
+                                        textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: root.activityCompactParty(modelData)
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    objectName: "activityCompactFee"
+                                        textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    visible: modelData.actualFee !== undefined && !root.privacyMode
+                                    text: visible ? "Network fee " + root.formatBaseUnits(modelData.actualFee) : ""
+                                    color: root.secondary
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
                                     objectName: "activityDetail"
                                     Layout.fillWidth: true
+                                    visible: activityGasToggle.checked && !root.privacyMode
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
                                     text: root.activityDetail(modelData)
@@ -5333,7 +5454,7 @@ Rectangle {
                                 ToolButton {
                                     id: activityGasToggle
                                     objectName: "activityGasToggle"
-                                    visible: root.isTxHash(modelData.txHash) && !root.privacyMode
+                                    visible: !root.privacyMode
                                         && (root.activityAllAccounts || root.activityAccountScope(modelData) === "involved")
                                     checkable: true
                                     onVisibleChanged: if (!visible) checked = false
@@ -5422,6 +5543,7 @@ Rectangle {
                     }
 
                     RowLayout {
+                        id: activityRecordedFooter
                         Layout.fillWidth: true
                         visible: !root.remoteActivityDiscoveryAvailable
                         spacing: 6
@@ -8199,6 +8321,7 @@ Rectangle {
         property var trackedRecord: null
         property bool pendingSend: false
         property bool pendingReceive: false
+        property var pendingRecipientChoice: null
         property bool sendMode: false
         property bool receiveMode: false
         property bool tokenDetailsExpanded: false
@@ -8242,7 +8365,7 @@ Rectangle {
                  h.holdingKind==="associated" && h.ownerAccountId===associatedRecipient.destinationInput && h.holdingAccountId!==h.ownerAccountId)}) : []
         readonly property bool destinationChoiceRequired: destinationCandidates.length>1 ||
             (destinationCandidates.length===1 && destinationCandidates[0].holdingKind==="associated" &&
-                associatedRecipient.ownerDerivedRequiresConfirmation===true)
+                associatedRecipient.ownerDerivedRequiresConfirmation===true && !ownedPublicTokenDestination)
         readonly property var selectedDestination: destinationCandidates.length===1 && !destinationChoiceRequired
             ? destinationCandidates[0] : destinationCandidates.length>0
             ? destinationCandidates.find(function(h){return h.holdingKind===destinationHoldingChoice}) || null : null
@@ -8263,8 +8386,36 @@ Rectangle {
         onAssociatedTransferChanged: resetPublicDestination()
 
         property string ownedPrivateTokenRecipient: ""
+        property string ownedPublicTokenRecipient: ""
+        property bool ownedPublicTokenDestination: false
         property bool privateTokenDestination: false
         property bool foreignTokenDestination: false
+        readonly property bool ownedPublicRecipientValid: !ownedPublicTokenDestination ||
+            (ownedPublicTokenRecipient.length === 64 &&
+             root.accounts.some(function(a) { return a.accountKind === "public" && a.accountId === ownedPublicTokenRecipient }) &&
+             root.accountHexFromBase58(tokenTransferRecipient.text.trim()) === ownedPublicTokenRecipient)
+        function chooseTokenRecipient(privacy, owner, recipient) {
+            if (!recipient && ((privacy === "private" && owner === "mine" && privateTokenDestination)
+                || (privacy === "private" && owner === "other" && foreignTokenDestination)
+                || (privacy === "public" && owner === "mine" && ownedPublicTokenDestination)
+                || (privacy === "public" && owner === "other" && !privateTokenDestination && !foreignTokenDestination && !ownedPublicTokenDestination))) return
+            privateTokenDestination = privacy === "private" && owner === "mine"
+            foreignTokenDestination = privacy === "private" && owner === "other"
+            ownedPublicTokenDestination = privacy === "public" && owner === "mine"
+            ownedPrivateTokenRecipient = ""
+            ownedPublicTokenRecipient = ""
+            tokenTransferRecipient.text = ""
+            if (recipient && /^[0-9a-f]{64}$/.test(recipient)) {
+                if (privateTokenDestination && root.accounts.some(function(a) { return a.accountKind === "private" && a.accountId === recipient && a.accountId !== accountId }))
+                    ownedPrivateTokenRecipient = recipient
+                if (ownedPublicTokenDestination && root.accounts.some(function(a) { return a.accountKind === "public" && a.accountId === recipient })) {
+                    ownedPublicTokenRecipient = recipient
+                    tokenTransferRecipient.text = root.base58FromAccountHex(recipient)
+                } else if (privacy === "public" && owner === "other" && !root.accounts.some(function(a){return a.accountId === recipient}))
+                    tokenTransferRecipient.text = root.base58FromAccountHex(recipient)
+            }
+            resetPublicDestination()
+        }
         property string tokenLinkPayer: ""
         property string privateInitializationMode: "own"
         readonly property bool privateHoldingUninitialized: !sendMode && privateSource && !!result
@@ -8575,6 +8726,8 @@ Rectangle {
             tokenScroll.contentY = 0
             privateTokenDestination = false
             foreignTokenDestination = false
+            ownedPublicTokenDestination = false
+            ownedPublicTokenRecipient = ""
             tokenLinkPayer = ""
             privateInitializationMode = receiveMode ? "external" : "own"
             ownedPrivateTokenRecipient = ""
@@ -8582,6 +8735,10 @@ Rectangle {
             tokenTransferAmount.text = ""
             tokenTransferTip.text = ""
             tokenDefinitionInput.text = ""
+            var recipientChoice = pendingRecipientChoice
+            pendingRecipientChoice = null
+            if (sendMode && recipientChoice)
+                chooseTokenRecipient(recipientChoice.privacy, recipientChoice.owner, recipientChoice.recipient)
             if (pendingDefinition) {
                 var knownDefinition = pendingDefinition
                 tokenDefinitionInput.text = root.base58FromAccountHex(knownDefinition) || knownDefinition
@@ -9122,8 +9279,6 @@ Rectangle {
                             enabled: !tokenDialog.requestStatus
                             onClicked: {
                                 tokenDialog.sourceHoldingChoice=modelData
-                                tokenDialog.privateTokenDestination=false
-                                tokenDialog.foreignTokenDestination=false
                                 tokenDialog.resetPublicDestination()
                             }
                         }
@@ -9156,53 +9311,62 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: tokenDialog.reviewable && (tokenDialog.privateSource || tokenDialog.selectedSource === "direct" || tokenDialog.associatedPrivateAvailable)
                         DialogActionButton {
+                            objectName: "ownedPublicTokenDestinationButton"
                             Layout.fillWidth: true
-                            text: "Public account"
-                            visualRole: !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination ? "primary" : "secondary"
+                            text: "My public account"
+                            visualRole: tokenDialog.ownedPublicTokenDestination ? "primary" : "secondary"
                             enabled: !tokenDialog.requestStatus
-                            onClicked: {
-                                tokenDialog.privateTokenDestination = false
-                                tokenDialog.foreignTokenDestination = false
-                                tokenTransferRecipient.text = ""
-                                tokenDialog.ownedPrivateTokenRecipient = ""
-                                root.backend.clearTokenTransferPreflight()
-                            }
+                            onClicked: tokenDialog.chooseTokenRecipient("public","mine","")
                         }
+                        DialogActionButton {
+                            objectName: "externalPublicTokenDestinationButton"
+                            Layout.fillWidth: true
+                            text: "Another public account"
+                            visualRole: !tokenDialog.ownedPublicTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination ? "primary" : "secondary"
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.chooseTokenRecipient("public","other","")
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.reviewable && (tokenDialog.privateSource || tokenDialog.selectedSource === "direct" || tokenDialog.associatedPrivateAvailable)
                         DialogActionButton {
                             objectName: "ownedPrivateTokenDestinationButton"
                             Layout.fillWidth: true
                             text: "My private account"
                             visualRole: tokenDialog.privateTokenDestination ? "primary" : "secondary"
                             enabled: !tokenDialog.requestStatus && (tokenDialog.selectedSource==="associated" ? tokenDialog.associatedPrivateAvailable : !!root.backend.prepareOwnedPrivateTokenTransfer)
-                            onClicked: {
-                                tokenDialog.privateTokenDestination = true
-                                tokenDialog.foreignTokenDestination = false
-                                tokenTransferRecipient.text = ""
-                                root.backend.clearTokenTransferPreflight()
-                            }
+                            onClicked: tokenDialog.chooseTokenRecipient("private","mine","")
+                        }
+                        DialogActionButton {
+                            objectName: "foreignPrivateTokenDestinationButton"
+                            Layout.fillWidth: true
+                            visible: tokenDialog.foreignTokenAvailable
+                            text: "Another private account"
+                            visualRole: tokenDialog.foreignTokenDestination ? "primary" : "secondary"
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.chooseTokenRecipient("private","other","")
                         }
                     }
-                    DialogActionButton {
-                        objectName: "foreignPrivateTokenDestinationButton"
-                        Layout.fillWidth: true
-                        visible: tokenDialog.foreignTokenAvailable
-                        text: "Someone else's private account"
-                        visualRole: tokenDialog.foreignTokenDestination ? "primary" : "secondary"
-                        enabled: !tokenDialog.requestStatus
-                        onClicked: {
-                            tokenDialog.foreignTokenDestination = true
-                            tokenDialog.privateTokenDestination = false
-                            tokenDialog.ownedPrivateTokenRecipient = ""
-                            tokenTransferRecipient.text = ""
-                            root.backend.clearTokenTransferPreflight()
+                    Repeater {
+                        objectName: "ownedPublicTokenRecipientChoices"
+                        model: tokenDialog.ownedPublicTokenDestination ? root.accounts.filter(function(a) {
+                            return a.accountKind === "public" && /^[0-9a-f]{64}$/.test(a.accountId)
+                        }) : []
+                        OwnedRecipientButton {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.ownedPublicTokenRecipient === modelData.accountId
+                            text: root.transactionAccountLabel(modelData.accountId, "public")
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: tokenDialog.chooseTokenRecipient("public","mine",modelData.accountId)
                         }
                     }
                     Repeater {
                         objectName: "ownedPrivateTokenRecipientChoices"
                         model: tokenDialog.privateTokenDestination ? root.accounts.filter(function(a) {
-                            return a.accountKind === "private" && /^[0-9a-f]{64}$/.test(a.accountId)
+                            return a.accountKind === "private" && a.accountId !== tokenDialog.accountId && /^[0-9a-f]{64}$/.test(a.accountId)
                         }) : []
                         OwnedRecipientButton {
                             required property var modelData
@@ -9215,7 +9379,7 @@ Rectangle {
                     }
                     TextField {
                         id: tokenTransferRecipient
-                        visible: !tokenDialog.privateTokenDestination
+                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.ownedPublicTokenDestination
                         objectName: "tokenTransferRecipient"
                         Layout.fillWidth: true
                         placeholderText: tokenDialog.foreignTokenDestination ? "Paste token receive request"
@@ -9252,7 +9416,7 @@ Rectangle {
                         Text {
                             Layout.fillWidth: true
                             visible: tokenDialog.destinationChoiceRequired
-                            text: tokenDialog.destinationCandidates.length>1 ? "The recipient has two holdings. Choose where to send."
+                            text: tokenDialog.destinationCandidates.length>1 ? "Choose the recipient's token holding."
                                 : "The pasted address is not a holding of this token. Confirm it is the recipient’s owner address."
                             color: root.secondary
                             font.pixelSize: 12
@@ -9262,7 +9426,7 @@ Rectangle {
                             model: tokenDialog.destinationChoiceRequired ? tokenDialog.destinationCandidates : []
                             DialogActionButton {
                                 required property var modelData
-                                text: (modelData.holdingKind==="associated" ? "Use associated holding" : "Use pasted holding")
+                                text: (modelData.holdingKind==="associated" ? "Associated holding" : tokenDialog.ownedPublicTokenDestination ? "Direct holding" : "Direct / pasted holding")
                                     + " · " + root.shortAccount(root.base58FromAccountHex(modelData.holdingAccountId))
                                 Layout.fillWidth: true
                                 visualRole: tokenDialog.destinationHoldingChoice===modelData.holdingKind ? "primary" : "secondary"
@@ -9283,7 +9447,7 @@ Rectangle {
                                 tokenDialog.selectedDestination ? (tokenDialog.selectedDestination.holdingKind==="associated"
                                     ? "Recipient owner · " + root.shortAccount(root.base58FromAccountHex(tokenDialog.selectedDestination.ownerAccountId))
                                         + "\nAssociated holding · " + root.base58FromAccountHex(tokenDialog.selectedDestination.holdingAccountId)
-                                    : "Pasted holding · " + root.base58FromAccountHex(tokenDialog.selectedDestination.holdingAccountId))
+                                    : (tokenDialog.ownedPublicTokenDestination ? "Direct holding · " : "Pasted holding · ") + root.base58FromAccountHex(tokenDialog.selectedDestination.holdingAccountId))
                                     + (tokenDialog.privateSource && tokenDialog.selectedDestination.holdingKind==="associated" ? " · Control may change if the program upgrades" : "") :
                                 "Choose a recipient holding."
                         }
@@ -9429,7 +9593,7 @@ Rectangle {
                         objectName: "prepareOwnedPrivateTokenTransferButton"
                         Layout.fillWidth: true
                         visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
-                        enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus &&
+                        enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.ownedPublicRecipientValid &&
                             (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 :
                                 tokenDialog.resolvedPublicRecipient ? !!tokenDialog.selectedDestination : !!root.accountHexFromBase58(tokenTransferRecipient.text.trim())) &&
                             (tokenDialog.selectedSource!=="associated" || tokenDialog.associatedPrivateAvailable) &&
@@ -9471,7 +9635,7 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: tokenDialog.associatedTransfer && !tokenDialog.privateSource
                         text: "Review token payment"
-                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus
+                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.ownedPublicRecipientValid
                             && !!tokenDialog.selectedDestination
                             && tokenDialog.transferAmountRaw.length>0
                             && tokenDialog.selectedDestination.holdingAccountId !== (tokenDialog.selectedSource==="direct" ? tokenDialog.directHolding.holdingAccountId : tokenDialog.associatedHolding.holdingAccountId)
@@ -11596,6 +11760,13 @@ Rectangle {
                     visible: !sendDialog.requestsMode
                     Layout.fillWidth: true
                     spacing: 12
+                    TokenAssetPicker {
+                        objectName: "sendTokenAssetPicker"
+                        sending: true
+                        visible: sendDialog.adoptedFromRequest === "" && (root.liveAccountKind === "public" || root.liveAccountKind === "private")
+                            && root.accountControlsEnabled && assetCount > 0
+                    }
+
                     // Recipient: a public address (any account of this wallet,
                     // or another user's public account), or another user's
                     // private account named by its public receive keys.
@@ -11841,13 +12012,6 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: root.secondary
                         font.pixelSize: 11
-                    }
-
-                    TokenAssetPicker {
-                        objectName: "sendTokenAssetPicker"
-                        sending: true
-                        visible: sendDialog.adoptedFromRequest === "" && (root.liveAccountKind === "public" || root.liveAccountKind === "private")
-                            && root.accountControlsEnabled && assetCount > 0
                     }
 
                     TextField {
@@ -13441,13 +13605,14 @@ Rectangle {
         }
     }
 
-    function openTokenAsset(definition, send, receive, trackedRecord) {
+    function openTokenAsset(definition, send, receive, trackedRecord, recipientChoice) {
         if ((liveAccountKind !== "public" && liveAccountKind !== "private") || !accountControlsEnabled) return
         tokenDialog.accountId = liveAccountId
         tokenDialog.pendingDefinition = definition
         tokenDialog.trackedRecord = trackedRecord || null
         tokenDialog.pendingSend = send
         tokenDialog.pendingReceive = receive === true
+        tokenDialog.pendingRecipientChoice = recipientChoice || null
         tokenDialog.open()
     }
 
@@ -13475,13 +13640,15 @@ Rectangle {
                 required property var modelData
                 objectName: picker.sending ? "tokenAssetSendChoice" : "tokenAssetReceiveChoice"
                 text: (picker.sending ? "Send " : "Receive ") + (modelData.symbol || modelData.name || "token")
-                    + " · " + modelData.definitionId.slice(0,10) + "…"
+                    + (modelData.symbol && modelData.name ? " · " + modelData.name : " · " + modelData.definitionId.slice(0,10) + "…")
                 onClicked: {
                     var sending = picker.sending
                     var asset = modelData
+                    var choice = sending ? {privacy: sendDialog.recipientPrivacy, owner: sendDialog.recipientOwner,
+                        recipient: sendDialog.foreignKeysMode ? "" : sendDialog.recipientAccountId} : null
                     if (sending) sendDialog.close()
                     else receiveDialog.close()
-                    root.openTokenAsset(asset.definitionId, sending, !sending, asset)
+                    root.openTokenAsset(asset.definitionId, sending, !sending, asset, choice)
                 }
             }
         }

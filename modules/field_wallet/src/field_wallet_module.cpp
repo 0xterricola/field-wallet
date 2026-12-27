@@ -4681,18 +4681,21 @@ std::string FieldWalletModule::provider_propose_program_call(
 // Registry status is reported beside artifactStatus, never merged into it:
 // a registry entry is the author's claim about source and build.
 field::ProgramRegistryLookup FieldWalletModule::programRegistryLookup(
-    const field::TransactionRequest& request)
+    const field::TransactionRequest& request, field::DisplayProgramEvidenceCache* display_cache)
 {
     const auto current = [this, &request]() {
         return wallet_open_ && !zone_bound_pending_reopen_ &&
             activeWalletScope() == request.wallet_storage_path &&
             verified_zone_id_ == request.program_zone_id;
     };
-    const auto read = [this](std::string_view account) -> std::optional<std::string> {
-        logos::CallError error;
-        const auto raw = walletRuntime().lez_core.get_account_public(
-            std::string(account), &error);
-        return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
+    const auto read = [this,display_cache](std::string_view account) -> std::optional<std::string> {
+        const auto fetch=[this](const std::string& id)->std::optional<std::string>{
+            logos::CallError error;
+            const auto raw = walletRuntime().lez_core.get_account_public(id, &error);
+            return error.ok() ? std::optional<std::string>(raw) : std::nullopt;
+        };
+        const std::string id(account);
+        return display_cache ? display_cache->read(id,fetch) : fetch(id);
     };
     return field::lookupProgramRegistry(field::activeProgramRegistryPin(),
         request.program_zone_id, request.program_id, read, current);
@@ -8998,7 +9001,7 @@ std::string lowerHex(std::string value)
 }
 
 nlohmann::json FieldWalletModule::discoverTokenImpl(
-    const std::string& account_id, const std::string& definition_id, std::string* verified_elf_hex, bool public_only)
+    const std::string& account_id, const std::string& definition_id, std::string* verified_elf_hex, bool public_only, field::DisplayProgramEvidenceCache* display_cache)
 {
     const auto fail = [](const char* code) {
         return nlohmann::json{{"ok", false}, {"code", code}};
@@ -9074,12 +9077,21 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
     if (program_account && program_account->account_kind != field::AccountKind::Public)
         return fail("account_not_public");
 
-    logos::CallError program_error;
-    const auto program = walletRuntime().lez_core.get_account_public(program_id, &program_error);
-    if (!same_context())
-        return fail("wallet_context_changed");
-    if (!program_error.ok() || !field::hasCompatibleProgramHeader(program))
-        return fail("token_program_incompatible");
+    // Reuse only public program/registry evidence within an explicitly
+    // checked display snapshot. Definition and holding reads remain fresh.
+    const auto read_program=[&](std::string_view address)->std::optional<std::string>{
+        if(!same_context())return std::nullopt;
+        const auto fetch=[&](const std::string& id)->std::optional<std::string>{
+            logos::CallError e;auto raw=walletRuntime().lez_core.get_account_public(id,&e);
+            return e.ok()&&same_context()?std::optional<std::string>(raw):std::nullopt;
+        };
+        auto raw=display_cache?display_cache->read(std::string(address),fetch):fetch(std::string(address));
+        return same_context()?raw:std::nullopt;
+    };
+    const auto program_raw=read_program(program_id);
+    if (!same_context())return fail("wallet_context_changed");
+    if (!program_raw || !field::hasCompatibleProgramHeader(*program_raw))return fail("token_program_incompatible");
+    const auto& program=*program_raw;
 
     const bool published = zone == field::kTokenDeployment.zone &&
         program_id == field::kTokenDeployment.program;
@@ -9087,12 +9099,7 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
     bool published_immutable = false;
     if (published) {
         program_verified = field::verifyTokenDeployment(zone, program_id, program,
-            [&](const std::string& id) -> std::optional<std::string> {
-                logos::CallError err;
-                auto state = walletRuntime().lez_core.get_account_public(id, &err);
-                if (!err.ok()) return std::nullopt;
-                return state;
-            }, same_context, verified_elf_hex, &published_immutable);
+            read_program, same_context, verified_elf_hex, &published_immutable);
         if (!same_context()) return fail("wallet_context_changed");
     } else {
         const auto registry = field::loadTokenProgramRegistry(instancePersistencePath());
@@ -9107,17 +9114,13 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         probe.program_id=program_id;
         probe.program_zone_id=zone;
         probe.wallet_storage_path=scope;
-        const auto trust=field::token_review::tokenTrustFromLookup(zone,program_id,programRegistryLookup(probe));
+        const auto trust=field::token_review::tokenTrustFromLookup(zone,program_id,programRegistryLookup(probe,display_cache));
         registered=trust && trust->category==field::token_review::kRegisteredImmutable;
         reviewed_mutable=trust && trust->category==field::token_review::kMutableTestnet;
         if (registered && !published) {
             const auto elf=field::readImmutableGenericUserElf(program_id,
                 std::string(field::kTokenDeployment.image),
-                [&](std::string_view id)->std::optional<std::string>{
-                    logos::CallError err;
-                    auto data=walletRuntime().lez_core.get_account_public(std::string(id),&err);
-                    return err.ok()?std::optional<std::string>(data):std::nullopt;
-                },same_context);
+                read_program,same_context);
             registered=elf && field::programArtifactSha256(*elf)==field::kTokenDeployment.user_elf_sha256;
             if(registered) {
                 program_verified=true;
@@ -9181,10 +9184,7 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
     if (holding.balance_raw)
         out["balanceRaw"] = *holding.balance_raw;
     if(!private_holder&&published&&program_verified){
-        auto read=[&](std::string_view id)->std::optional<std::string>{
-            if(!same_context())return std::nullopt;logos::CallError e;auto raw=walletRuntime().lez_core.get_account_public(std::string(id),&e);
-            return e.ok()&&same_context()?std::optional<std::string>(raw):std::nullopt;
-        };
+        const auto& read=read_program;
         const auto ata=field::token_review::verifyAtaTrust(read,same_context);
         const auto derived=field::token_review::associatedHoldingId(lower_account,lower_id);
         auto holdings=field::token_review::publicAssociatedHoldings(lower_account,lower_id,[&](const std::string& id)->std::optional<std::string>{
@@ -9206,10 +9206,7 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         out["associatedPrivateTokenReviewAvailable"]=ata.has_value()&&reviewed_mutable&&holdings&&
             (*holdings)[1]["holdingStatus"]=="initialized"&&walletRuntime().lez_core.associatedPrivateTokenRuntimeAvailable();
     }else if(private_holder&&published&&program_verified&&reviewed_mutable){
-        auto read=[&](std::string_view id)->std::optional<std::string>{
-            if(!same_context())return std::nullopt;logos::CallError e;auto raw=walletRuntime().lez_core.get_account_public(std::string(id),&e);
-            return e.ok()&&same_context()?std::optional<std::string>(raw):std::nullopt;
-        };
+        const auto& read=read_program;
         out["publicTokenRecipientResolutionAvailable"]=field::token_review::verifyAtaTrust(read,same_context).has_value()&&same_context();
         // Additional public ATA verification must not make a previously
         // synchronized private holding appear fresh after the head changes.
@@ -9229,7 +9226,20 @@ std::string FieldWalletModule::wallet_discover_token(
     field::ExclusiveOperation exclusive(transaction_state_);
     if (!exclusive.acquired())
         return operationInProgressRefusal("discover_token");
-    return diagnosticDump("discover_token", discoverTokenImpl(account_id, definition_id));
+    auto anchor=[&]()->std::optional<field::DisplayProgramEvidenceCache::Anchor>{
+        if(!wallet_open_||zone_bound_pending_reopen_)return std::nullopt;
+        const auto scope=activeWalletScope(),zone=verified_zone_id_;
+        const auto head=walletRuntime().lez_core.displayHeadIdentity();
+        if(!head||!wallet_open_||scope!=activeWalletScope()||zone!=verified_zone_id_||zone_bound_pending_reopen_)
+            return std::nullopt;
+        return field::DisplayProgramEvidenceCache::Anchor{scope,zone,head->second,head->first};
+    };
+    const auto before=anchor();
+    display_program_cache_.begin(before);
+    auto result=discoverTokenImpl(account_id,definition_id,nullptr,false,before?&display_program_cache_:nullptr);
+    if(!display_program_cache_.finish(before?anchor():std::nullopt))
+        result=discoverTokenImpl(account_id,definition_id);
+    return diagnosticDump("discover_token",result);
 }
 
 std::string FieldWalletModule::wallet_preflight_token_transfer(

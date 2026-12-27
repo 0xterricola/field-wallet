@@ -319,6 +319,15 @@ public:
         return {code,std::move(result)};
     }
 
+    std::optional<std::pair<uint64_t,std::string>> displayHeadIdentity() {
+        std::lock_guard guard(mutex_);
+        if(!leaseUsableLocked())return std::nullopt;
+        uint64_t height=0;uint8_t head[32]{};
+        if(field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||!height)
+            return std::nullopt;
+        return std::pair{height,marshalling::bytesToHex(head,32)};
+    }
+
     Result<FfiFeeState> feeState() {
         std::lock_guard guard(mutex_);
         if (!handle_) return {FfiOperationError_WalletNotInitialized, {}};

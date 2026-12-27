@@ -6,6 +6,7 @@
 #include "execution_eligibility.h"
 #include "token_initialization_plan.h"
 #include "token_transfer_plan.h"
+#include "display_program_evidence_cache.h"
 
 #include <string>
 #include <fstream>
@@ -597,4 +598,39 @@ LOGOS_TEST(token_attempt_journal_malformed_records_fail_closed_without_blocking)
     const auto too_big=tokenRecordBytes({{"data",std::string(kTokenAttemptRecordLimit,'x')}});
     LOGOS_ASSERT_FALSE(too_big.has_value());
     std::filesystem::remove_all(root); // test-owned disposable fixture only
+}
+
+
+LOGOS_TEST(display_program_cache_reuses_only_same_verified_head_and_refuses_moved_snapshot)
+{
+    using Cache=field::DisplayProgramEvidenceCache;
+    Cache cache;
+    const Cache::Anchor a{"scope",std::string(64,'a'),std::string(64,'b'),10};
+    int calls=0;
+    auto fetch=[&](const std::string& id)->std::optional<std::string>{++calls;return id+" evidence";};
+    cache.begin(a);
+    LOGOS_ASSERT_TRUE(cache.read("header",fetch).has_value());
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_TRUE(cache.read("header",fetch).has_value());
+    LOGOS_ASSERT_EQ(calls,2);
+    LOGOS_ASSERT_TRUE(cache.finish(a));
+    cache.begin(a);
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_EQ(calls,2);
+    auto moved=a;moved.hash=std::string(64,'c');
+    LOGOS_ASSERT_FALSE(cache.finish(moved));
+    cache.begin(moved);
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_EQ(calls,3);
+    LOGOS_ASSERT_TRUE(cache.finish(moved));
+    auto other=moved;other.scope="other";
+    cache.begin(other);
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_EQ(calls,4);
+    LOGOS_ASSERT_TRUE(cache.finish(other));
+    cache.begin(std::nullopt);
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_TRUE(cache.read("segment",fetch).has_value());
+    LOGOS_ASSERT_EQ(calls,6);
+    LOGOS_ASSERT_TRUE(cache.finish(std::nullopt));
 }

@@ -20,6 +20,7 @@
 #include "sync_freshness.h"
 #include "native_fee_buffer.h"
 #include "private_receipt_journal.h"
+#include "display_program_evidence_cache.h"
 
 namespace field::official_lez { struct RuntimeModules; struct TransferReply; }
 namespace logos { struct LogosCaller; }
@@ -423,7 +424,7 @@ private:
     // or none (no access at all) while the zone binding awaits reopen.
     std::string providerGrantZone() const;
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
-    field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request);
+    field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request, field::DisplayProgramEvidenceCache* display_cache=nullptr);
     bool programApprovalContext(const field::TransactionRequest& request) const;
     std::string prepareAssociatedToken(const field::token_review::AssociatedCall& call,const std::string& zone,
         const logos::LogosCaller* caller);
@@ -470,7 +471,9 @@ private:
 
     nlohmann::json discoverTokenImpl(const std::string& account_id,
                                      const std::string& definition_id,
-                                     std::string* verified_elf_hex = nullptr, bool public_only = false);
+                                     std::string* verified_elf_hex = nullptr, bool public_only = false,
+                                     field::DisplayProgramEvidenceCache* display_cache = nullptr);
+    field::DisplayProgramEvidenceCache display_program_cache_;
     std::string syncActivityImpl(
         const std::string& first_block,
         const std::string& max_blocks,

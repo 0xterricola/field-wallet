@@ -1539,6 +1539,59 @@ Item {
             }
         }
 
+        function test_tokenSendKeepsSelectedOwnedPublicRecipient() {
+            var oldAccount=fakeBackend.accountId,oldKind=fakeBackend.accountKind,oldAccounts=fakeBackend.accountsJson
+            var oldAssets=fakeBackend.trackedAssetsJson
+            var priv="aa".repeat(32),pub="bb".repeat(32),dest="cc".repeat(32)
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var dialog=findChild(view,"tokenDiscoveryDialog"),composer=findChild(view,"sendDialog")
+            try {
+                fakeBackend.accountId=priv;fakeBackend.accountKind="private"
+                fakeBackend.accountsJson=JSON.stringify([{accountId:priv,accountKind:"private",name:"Private account 1"},{accountId:pub,accountKind:"public",name:"Public account 2"}])
+                fakeBackend.trackedAssetsJson=JSON.stringify([{accountId:priv,definitionId:definition,state:"ready",holdingStatus:"initialized",symbol:"TKNA",name:"Token A",balanceRaw:"100000000000000000"}])
+                tryVerify(function(){return view.accountControlsEnabled&&view.liveAccountId===priv})
+                findChild(view,"sendButton").clicked()
+                tryCompare(composer,"opened",true)
+                composer.setRecipientChoice("public","mine")
+                var owned=findChild(composer,"sendOwnedAccountRepeater")
+                tryVerify(function(){return owned.itemAt(0)!==null})
+                owned.itemAt(0).clicked()
+                compare(composer.recipientAccountId,pub)
+                var picker=findChild(composer,"sendTokenAssetPicker")
+                var asset=findChild(picker,"tokenAssetSendChoice")
+                tryVerify(function(){return asset&&asset.enabled})
+                asset.clicked()
+                tryCompare(dialog,"opened",true)
+                tryCompare(dialog,"ownedPublicTokenRecipient",pub)
+                verify(dialog.ownedPublicTokenDestination)
+                var address=findChild(dialog,"tokenTransferRecipient")
+                compare(address.text,view.base58FromAccountHex(pub))
+                verify(!address.visible)
+                var token={state:"ready",accountId:priv,accountKind:"private",zoneId:zone,definitionId:definition,programId:program,
+                    name:"Token A",symbol:"TKNA",decimals:18,holdingStatus:"initialized",holdingSource:"private_state_synced",balanceRaw:"100000000000000000",
+                    programVerified:true,programEvidence:"published_mutable_artifact",tokenReviewAvailable:true,publicTokenRecipientResolutionAvailable:true}
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return fakeBackend.associatedResolveArguments[0]===address.text})
+                fakeBackend.associatedTokenRecipientJson=JSON.stringify({state:"ready",accountId:priv,zoneId:zone,programId:program,definitionId:definition,
+                    destinationInput:pub,ownerDerivedRequiresConfirmation:true,holdings:[{holdingKind:"associated",ownerAccountId:pub,holdingAccountId:dest,holdingStatus:"initialized",balanceRaw:"0"}]})
+                findChild(dialog,"tokenTransferAmount").text="0.01"
+                var review=findChild(dialog,"prepareOwnedPrivateTokenTransferButton")
+                tryCompare(review,"enabled",true)
+                review.clicked()
+                compare(fakeBackend.ownedPrivateTokenPrepareArguments,[dest,"10000000000000000"])
+                findChild(dialog,"externalPublicTokenDestinationButton").clicked()
+                verify(address.visible);compare(address.text,"")
+                verify(!review.enabled)
+            } finally {
+                if(dialog.opened)dialog.close()
+                if(composer.opened)composer.close()
+                fakeBackend.accountId=oldAccount;fakeBackend.accountKind=oldKind;fakeBackend.accountsJson=oldAccounts
+                fakeBackend.trackedAssetsJson=oldAssets
+            }
+        }
+
         function test_dashboardEntryWaitsForExplicitDataOutcomesAndBoundsDelay() {
             var home=view.walletHomeVisible
             var activity=fakeBackend.walletActivityLoaded, assets=fakeBackend.trackedAssetsLoaded
@@ -2883,6 +2936,40 @@ Item {
             mouseClick(check)
             wait(50)
             compare(fakeBackend.polledRequest, "")
+        }
+        function test_activityGrowsToViewportAndHighlightsDirection() {
+            var priorHeight=fixture.height,priorWidth=fixture.width,priorAccount=fakeBackend.accountId
+            try {
+                fixture.width=1200;fixture.height=1000
+                fakeBackend.accountId="aa".repeat(32)
+                var e=activityEntry(1,"applied","cd".repeat(32),false)
+                e.accountId="bb".repeat(32);e.destinationAccountId=fakeBackend.accountId
+                e.kind="public_to_owned_private_native_transfer"
+                fakeBackend.walletTransactionsJson=JSON.stringify([e])
+                var list=findChild(view,"activityList")
+                tryCompare(list,"count",1)
+                tryVerify(function(){return list.itemAtIndex(0)!==null})
+                tryCompare(findChild(list.itemAtIndex(0),"activityHeadline"),"text","Incoming transfer")
+                verify(!findChild(list.itemAtIndex(0),"activityDetail").visible)
+                var small=list.height, entries=[]
+                for(var i=1;i<=20;i++){
+                    var item=Object.assign({},e);item.requestId=i;entries.push(item)
+                }
+                fakeBackend.walletTransactionsJson=JSON.stringify(entries)
+                tryCompare(list,"count",20)
+                tryVerify(function(){return list.height>small && list.contentHeight>list.height})
+                verify(list.height>232)
+                var panel=findChild(view,"activityPanel"),badge=findChild(view,"experimentalBadge")
+                var panelBottom=panel.mapToItem(view,0,panel.height).y
+                var badgeTop=badge.mapToItem(view,0,0).y
+                verify(panelBottom<=badgeTop+2)
+                verify(badgeTop-panelBottom<40)
+                fixture.height=720
+                tryVerify(function(){return list.height<400})
+            } finally {
+                fixture.width=priorWidth;fixture.height=priorHeight
+                fakeBackend.accountId=priorAccount
+            }
         }
         function test_activityShowsErrorAndRefreshes() {
             fakeBackend.walletTransactionsError = "Transaction history failed verification."
