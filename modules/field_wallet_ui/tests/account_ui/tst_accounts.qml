@@ -60,7 +60,8 @@ Item {
 
         property string releaseRoutesJson: '{"publicNativeSend":true,"shielding":true,"deshielding":true,"privateTransfer":true,"foreignPrivateSend":true,"foreignDeshielding":true,"tokenInitialization":true,"tokenTransfer":true}'
 
-        function reviewApprovalProgramFee(requestId, buffer) {}
+        property int reviewProgramFeeCalls: 0
+        function reviewApprovalProgramFee(requestId, buffer) { reviewProgramFeeCalls++ }
         property var associatedExecuteArguments: []
         function executeApprovalProgram(requestId, digest) {associatedExecuteArguments=[requestId,digest]}
         property int privateTokenReviewCalls: 0
@@ -1764,6 +1765,58 @@ Item {
             tryVerify(function() { return requests.enabled && !requests.pending })
         }
 
+        function test_walletTokenDraftIndicatorIsSeparateFromAppRequests() {
+            var originalAccount = fakeBackend.accountId
+            var originalKind = fakeBackend.accountKind
+            var owner = "11".repeat(32)
+            var wallet = {requestId:"51",type:"public_program_proposal",walletToken:true,
+                moduleName:"Field Wallet",moduleInstance:"",accountKind:"public",accountId:owner,
+                tokenDefinition:"22".repeat(32),associatedOperation:"initialize",
+                publicProgramId:"33".repeat(32),tokenRoute:"public_associated_token_v1",
+                effectPreview:{kind:"raw_instruction",instructionHex:"01"+"22".repeat(32)},
+                instructionBytes:33}
+            var app = {requestId:"52",type:"public_native_transfer",accountId:owner,accountKind:"public",
+                moduleName:"app_a",moduleInstance:"",destinationAccountId:"44".repeat(32),
+                amountLe16Hex:"01000000000000000000000000000000"}
+            fakeBackend.accountId = owner
+            fakeBackend.accountKind = "public"
+            fakeBackend.approvalTransactionsJson = JSON.stringify([wallet])
+            fakeBackend.sendPendingTransactionsJson = "[]"
+            try {
+                var drafts = findChild(view,"draftsButton")
+                var requests = findChild(view,"pendingProviderApprovalButton")
+                tryVerify(function(){return drafts.pending && !requests.pending && drafts.enabled})
+                mouseClick(drafts)
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"51")
+                compare(findChild(view,"providerApprovalHeader").title,"Create token holding")
+                verify(!findChild(view,"approvalAppPublisherStatus").visible)
+                verify(!findChild(view,"programDecodeStatusText").visible)
+                verify(findChild(view,"walletReviewFeeButton").visible)
+                verify(!findChild(view,"genericProgramConfirmButton").visible)
+                var vp=findChild(view,"providerApprovalViewport")
+                tryVerify(function() { return vp.contentHeight <= vp.height + 2 })
+                findChild(view,"approvalLaterButton").clicked()
+                tryVerify(function(){return !view.approvalVisible})
+                fakeBackend.approvalTransactionsJson = JSON.stringify([wallet,app])
+                tryVerify(function(){return drafts.pending && requests.pending})
+                mouseClick(requests)
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"52")
+                findChild(view,"approvalLaterButton").clicked()
+                tryVerify(function(){return !view.approvalVisible})
+                mouseClick(drafts)
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"51")
+            } finally {
+                view.openedProviderApprovalKey=""
+                view.selectedApprovalRequestId=""
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.accountId=originalAccount
+                fakeBackend.accountKind=originalKind
+            }
+        }
+
         function test_emptyDraftsAndRequestsOpenAndIncomingProposalNeedsExplicitReview() {
             fakeBackend.approvalTransactionsJson = "[]"
             fakeBackend.sendPendingTransactionsJson = "[]"
@@ -3380,7 +3433,10 @@ Item {
                 var pending=findChild(view,"draftsButton")
                 tryVerify(function(){return pending.visible && pending.enabled})
                 mouseClick(pending);tryVerify(function(){return view.approvalVisible})
-                findChild(view,"verifyProgramSourceButton").clicked()
+                var callsBefore=fakeBackend.reviewProgramFeeCalls
+                var privateCallsBefore=fakeBackend.privateTokenReviewCalls
+                findChild(view,"walletReviewFeeButton").clicked()
+                verify(view.walletFeeAutoPendingKey.length>0)
                 var r={ok:true,requestId:"51",accountId:source,zoneId:zone,programId:ata,tokenRoute:route,associatedTokenReviewAvailable:true,
                     mutableProgramRisk:true,tokenTrust:trust,ataTrust:at,executionAuthorized:false,ownedPrivateReviewAvailable:data.privateRoute,associatedPrivateTokenReviewAvailable:data.privateRoute,
                     effectPreview:{decodeStatus:"decoded",instructionHex:bytes,effectScope:route},
@@ -3388,6 +3444,8 @@ Item {
                 Object.assign(r,terms);fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 var check=findChild(view,"genericProgramCheckFeeButton"),confirm=findChild(view,"genericProgramConfirmButton")
                 tryCompare(check,"enabled",true);verify(!confirm.enabled)
+                if(data.privateRoute) tryCompare(fakeBackend,"privateTokenReviewCalls",privateCallsBefore+1)
+                else tryCompare(fakeBackend,"reviewProgramFeeCalls",callsBefore+1)
                 r.feeReview={requestId:"51",effectScope:route,unsigned:true,bufferPercent:10,approvalDigest:"dd".repeat(32),signer:source,program:ata,zone:zone,
                     image:at.image,idlSha256:at.idl,tokenAmountRaw:"5",instructionHex:bytes,tokenTrust:trust,ataTrust:at,mutableProgramRisk:true,
                     feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",gasLimit:"10"}

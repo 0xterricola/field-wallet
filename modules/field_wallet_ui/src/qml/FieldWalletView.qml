@@ -270,12 +270,50 @@ Rectangle {
             && (id.length < 20 || id <= "18446744073709551615")
     }
 
+    readonly property var appApprovalRecords: approvalTransactions.filter(function(r) {
+        return !!r && r.walletToken !== true && validProviderApprovalId(r.requestId)
+    })
+    readonly property var walletProgramDrafts: approvalTransactions.filter(function(r) {
+        return !!r && r.walletToken === true && validProviderApprovalId(r.requestId)
+            && String(r.accountId).toLowerCase() === liveAccountId.toLowerCase()
+            && r.accountKind === liveAccountKind
+    })
+    property string selectedApprovalRequestId: ""
     readonly property var activeApproval:
-        approvalTransactions.length > 0
-            && !!approvalTransactions[0]
-            && validProviderApprovalId(approvalTransactions[0].requestId)
-            ? approvalTransactions[0]
-            : null
+        approvalTransactions.find(function(r) {
+            return !!r && validProviderApprovalId(r.requestId) && r.requestId === selectedApprovalRequestId
+                && (r.walletToken !== true || walletProgramDrafts.some(function(d) { return d.requestId === r.requestId }))
+        }) || appApprovalRecords[0] || walletProgramDrafts[0] || null
+    readonly property bool walletTokenApproval: !!activeApproval && activeApproval.walletToken === true
+    readonly property bool walletTokenInitialization: walletTokenApproval &&
+        (activeApproval.associatedOperation === "initialize" || privateTokenInitialize || tokenLinkApproval ||
+         (!!activeApproval.effectPreview && String(activeApproval.effectPreview.instructionHex || "").startsWith("01")))
+    property string walletFeeAutoPendingKey: ""
+    function checkWalletProgramFee() {
+        if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying)
+            return
+        if (programExecutionAvailable) {
+            walletFeeAutoPendingKey = ""
+            if (ownedPrivateTokenApproval)
+                backend.reviewOwnedPrivateTokenFee(String(activeApproval.requestId), programFeeBuffer)
+            else backend.reviewApprovalProgramFee(String(activeApproval.requestId), programFeeBuffer)
+        } else if (programVerificationPossible) {
+            requestProgramVerification()
+            walletFeeAutoPendingKey = providerApprovalKey
+            Qt.callLater(finishWalletFeeVerification)
+        }
+    }
+    function finishWalletFeeVerification() {
+        if (walletFeeAutoPendingKey && walletFeeAutoPendingKey === providerApprovalKey
+                && approvalVisible && walletTokenApproval && programExecutionAvailable
+                && !programSourceVerifying && !approvalBusy) {
+            walletFeeAutoPendingKey = ""
+            checkWalletProgramFee()
+        }
+    }
+    onProgramExecutionAvailableChanged: Qt.callLater(finishWalletFeeVerification)
+    onProgramSourceVerifyingChanged: Qt.callLater(finishWalletFeeVerification)
+
 
 
     property string programVerificationKey: ""
@@ -832,7 +870,7 @@ Rectangle {
 
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
-
+            walletFeeAutoPendingKey = ""
             clearProgramVerification()
 
             if (backend && backend.clearProviderReview)
@@ -845,7 +883,7 @@ Rectangle {
         target: root
 
         function onProviderApprovalKeyChanged() {
-
+            root.walletFeeAutoPendingKey = ""
             root.clearProgramVerification()
             // A changed request, account or zone never inherits a review.
 
@@ -1400,7 +1438,7 @@ Rectangle {
     }
     readonly property int savedWalletRequestCount: savedWalletRecords.filter(function(r) {
         return r.outcomeUnknown !== true && !sendDialog.requestReviewBlocked(r.requestId)
-    }).length
+    }).length + walletProgramDrafts.length
 
     readonly property string liveAccountKind:
         (backend && backend.accountKind) ? backend.accountKind : ""
@@ -4411,7 +4449,7 @@ Rectangle {
                 DashboardAction {
                     objectName: "pendingProviderApprovalButton"
                     iconKind: "request"
-                    pending: !root.privacyMode && !!root.activeApproval && !root.approvalError.length
+                    pending: !root.privacyMode && root.appApprovalRecords.length > 0 && !root.approvalError.length
                     visible: root.walletState === "open"
                     enabled: root.pendingListsAvailable
                     primaryAction: pending
@@ -4419,7 +4457,7 @@ Rectangle {
                     Accessible.name: pending ? "Requests: pending app request" : "Requests: none pending"
                     onClicked: {
                         if (pending)
-                            root.openCurrentAppRequest(root.providerApprovalKey)
+                            root.openFirstAppApproval()
                         else
                             emptyRequestsDialog.open()
                     }
@@ -9927,7 +9965,7 @@ Rectangle {
         property bool returnToDraftsAfterClose: false
         property bool enteredDraftList: false
         function maybeShowEmptyDrafts() {
-            if (!visible || !requestsMode || !enteredDraftList || recoveredPending.length ||
+            if (!visible || !requestsMode || !enteredDraftList || recoveredPending.length || root.walletProgramDrafts.length ||
                     !root.backend || root.backend.sendRecoveryBusy || root.backend.sendCancelBusy ||
                     root.backend.sendRecoveryError || root.backgroundSyncBusy)
                 return
@@ -10917,7 +10955,7 @@ Rectangle {
                     Text {
                         objectName: "sendNoSavedRequests"
                         Layout.fillWidth: true
-                        visible: sendDialog.recoveredPending.length === 0
+                        visible: sendDialog.recoveredPending.length === 0 && !root.walletProgramDrafts.length
                             && !!root.backend && !root.backend.sendRecoveryBusy
                             && !root.backend.sendRecoveryError
                         text: "No drafts for this account.\nDrafts are transactions you've prepared but haven't sent. Review and send them when you're ready."
@@ -10927,7 +10965,7 @@ Rectangle {
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: sendDialog.recoveredPending.length > 0
+                        visible: sendDialog.recoveredPending.length > 0 || root.walletProgramDrafts.length > 0
                         text: "Saved transactions"
                         color: root.primary
                         font.pixelSize: 13
@@ -10974,6 +11012,19 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
+                    Repeater {
+                        model: root.walletProgramDrafts
+                        delegate: DialogActionButton {
+                            required property var modelData
+                            objectName: "walletProgramDraftReview"
+                            Layout.fillWidth: true
+                            text: "Review token " + (modelData.associatedOperation === "initialize"
+                                || String(modelData.effectPreview && modelData.effectPreview.instructionHex || "").startsWith("01")
+                                || String(modelData.tokenRoute || "").indexOf("initialize") >= 0
+                                ? "holding creation" : "transaction") + " · #" + modelData.requestId
+                            onClicked: root.openWalletProgramDraft(modelData.requestId)
+                        }
+                    }
                     Repeater {
                         objectName: "recoveredPendingRepeater"
                         model: sendDialog.recoveredPending
@@ -13066,11 +13117,11 @@ Rectangle {
         if (!pendingListsAvailable || liveAccountId !== expectedAccount ||
                 liveAccountKind !== expectedKind)
             return
-        if (activeApproval && activeApproval.walletToken === true && activeApproval.accountId === expectedAccount) {
-            openCurrentAppRequest(providerApprovalKey)
+        if (walletProgramDrafts.length === 1 && !savedWalletRecords.length) {
+            openWalletProgramDraft(walletProgramDrafts[0].requestId)
             return
         }
-        if (savedWalletRecords.length)
+        if (savedWalletRecords.length || walletProgramDrafts.length)
             openWalletDrafts(expectedAccount, expectedKind)
         else {
             emptyDraftsDialog.expectedAccount = expectedAccount
@@ -13167,6 +13218,22 @@ Rectangle {
         }
     }
 
+    function openFirstAppApproval() {
+        if (!pendingListsAvailable || !appApprovalRecords.length || approvalError.length) return
+        selectedApprovalRequestId = appApprovalRecords[0].requestId
+        openCurrentAppRequest(providerApprovalKey)
+    }
+    function openWalletProgramDraft(id) {
+        if (!pendingListsAvailable || !walletProgramDrafts.some(function(r) { return r.requestId === id })) return
+        selectedApprovalRequestId = id
+        if (sendDialog.visible) sendDialog.close()
+        Qt.callLater(function() {
+            if (activeApproval && activeApproval.requestId === id && walletTokenApproval
+                    && walletProgramDrafts.some(function(r) { return r.requestId === id }))
+                openCurrentAppRequest(providerApprovalKey)
+        })
+    }
+
     function openCurrentAppRequest(expectedKey) {
         if (!pendingListsAvailable || !activeApproval || approvalError.length || !expectedKey ||
                 providerApprovalKey !== expectedKey)
@@ -13203,7 +13270,7 @@ Rectangle {
                 objectName: "emptyRequestsMessage"
                 Layout.fillWidth: true
                 text: root.approvalError.length ? "App requests could not be checked."
-                    : root.activeApproval ? "An app proposal is ready for review."
+                    : root.appApprovalRecords.length ? "An app proposal is ready for review."
                     : root.approvalBusy || root.backgroundSyncBusy ? "Checking app requests…"
                     : "No pending app requests."
                 color: root.primary
@@ -13233,12 +13300,11 @@ Rectangle {
                     Layout.fillWidth: true
                     text: "Review request"
                     visualRole: "primary"
-                    visible: !!root.activeApproval && !root.privacyMode && !root.approvalError.length
+                    visible: root.appApprovalRecords.length > 0 && !root.privacyMode && !root.approvalError.length
                     enabled: visible && root.pendingListsAvailable
                     onClicked: {
-                        var expectedKey = root.providerApprovalKey
                         emptyRequestsDialog.close()
-                        Qt.callLater(function() { root.openCurrentAppRequest(expectedKey) })
+                        Qt.callLater(function() { root.openFirstAppApproval() })
                     }
                 }
             }
@@ -14361,7 +14427,7 @@ Rectangle {
             id: providerApprovalDialogBox
             objectName: "providerApprovalDialog"
             readonly property bool narrow: width < 470
-            width: Math.min(480, Math.max(0, parent.width - 24))
+            width: Math.min(root.walletTokenApproval ? 500 : 480, Math.max(0, parent.width - 24))
             property bool programAdvancedOpen: false
             Connections {
                 target: root
@@ -14373,7 +14439,9 @@ Rectangle {
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
                              Math.max(preferredHeight, approvalHeader.implicitHeight
-                                 + approvalContent.implicitHeight + approvalFooter.implicitHeight + 80))
+                                 + approvalContent.implicitHeight + approvalFooter.implicitHeight
+                                 + approvalReadiness.implicitHeight + 100
+                                 + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)))
             clip: true
             anchors.centerIn: parent
             radius: 22
@@ -14390,8 +14458,11 @@ Rectangle {
                     Layout.fillWidth: true
                     id: approvalHeader
                     objectName: "providerApprovalHeader"
-                    title: root.publicProgramApproval ? "Program request" : "Transaction request"
-                    subtitle: root.activeApproval
+                    title: root.walletTokenApproval
+                        ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
+                        : root.publicProgramApproval ? "Program request" : "Transaction request"
+                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || "Fungible token") + " · " + root.compactNetworkLabel
+                        : root.activeApproval
                         ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
                             + (!root.publicProgramApproval && root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
                         : ""
@@ -14399,6 +14470,7 @@ Rectangle {
 
                 Text {
                     Layout.fillWidth: true
+                    id: approvalSyncNotice
                     visible: root.backgroundSyncBusy
                     text: "Waiting for private state sync before reviewing this request."
                     color: root.secondary
@@ -14436,7 +14508,12 @@ Rectangle {
                         color: root.primary
                         font.pixelSize: 12
                         text: visible && root.activeApproval
-                            ? root.associatedTokenApproval
+                            ? root.walletTokenInitialization && !providerApprovalDialogBox.programAdvancedOpen
+                            ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
+                              + "\nInitialize an empty " + (root.associatedTokenApproval ? "associated " : "") + "holding. No tokens transferred or minted."
+                              + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
+                              + (root.associatedApprovalTerms ? "\nToken and associated program sources matched by Field." : "")
+                            : root.associatedTokenApproval
                                 ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public")
                                   + "\nNetwork · " + root.compactNetworkLabel
                                   + "\n" + (root.activeApproval.associatedOperation==="initialize" ? "Create a token holding. No tokens transferred or minted."
@@ -14582,6 +14659,7 @@ Rectangle {
                     Text {
                         objectName: "approvalAppPublisherStatus"
                         Layout.fillWidth: true
+                        visible: !root.walletTokenApproval
                         text: root.appPublisherStatus
                             + (!root.publicProgramApproval || providerApprovalDialogBox.programAdvancedOpen
                                 ? "\n" + root.appPublisherExplanation : "")
@@ -14630,7 +14708,9 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 objectName: "programSourceVerificationLabel"
-                                text: root.publicProgramApproval ? root.programVerificationLabel : "amount"
+                                text: root.walletTokenApproval && !root.programVerificationKey
+                                    ? "Program evidence checked during fee review"
+                                    : root.publicProgramApproval ? root.programVerificationLabel : "amount"
                                 color: root.secondary
                                 font.pixelSize: 9
                             }
@@ -14674,7 +14754,7 @@ Rectangle {
                         Text {
                             objectName: "programDecodeStatusText"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval
+                            visible: root.publicProgramApproval && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
                             text: root.publicProgramApproval && root.programInstructionPreview ? (root.programDecoded
@@ -14712,7 +14792,7 @@ Rectangle {
                             id: verifyProgramSourceButton
                             objectName: "verifyProgramSourceButton"
                             Layout.fillWidth: true
-                            visible: root.publicProgramApproval
+                            visible: root.publicProgramApproval && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
                             enabled: visible && root.programVerificationPossible
                             text: root.programSourceVerifying ? "Verifying..." : "Check Registry"
                             onClicked: root.requestProgramVerification()
@@ -14749,7 +14829,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 objectName: "genericProgramCheckFeeButton"
                                 text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
-                                visible: !root.genericProgramFee || providerApprovalDialogBox.programAdvancedOpen
+                                visible: (!root.walletTokenApproval && !root.genericProgramFee) || providerApprovalDialogBox.programAdvancedOpen
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
                                 onClicked: {
                                     if(root.ownedPrivateTokenApproval)
@@ -15183,7 +15263,7 @@ Rectangle {
                         Layout.fillWidth: providerApprovalDialogBox.narrow
                         Layout.fillHeight: true
                         visualRole: "danger"
-                        text: "Reject"
+                        text: root.walletTokenApproval ? "Cancel draft" : "Reject"
                         enabled: !root.approvalBusy
                         onClicked: {
                             approvalPin.text = ""
@@ -15211,7 +15291,7 @@ Rectangle {
                             border.width: 1
                             border.color: fieldTheme.accentBorder
                             objectName: "approvalExecuteButton"
-                            visible: !root.programExecutionAvailable
+                            visible: !root.programExecutionAvailable && !root.walletTokenApproval
 
                             // The core advertises execution availability; a current
                             // review and explicit click are independently required.
@@ -15273,12 +15353,23 @@ Rectangle {
                             }
                         }
                         DialogActionButton {
+                            objectName: "walletReviewFeeButton"
+                            Layout.preferredWidth: 150
+                            Layout.fillHeight: true
+                            visible: root.walletTokenApproval && !root.genericProgramFee
+                            visualRole: "primary"
+                            text: root.programSourceVerifying || root.approvalBusy ? "Calculating…" : "Review fee"
+                            enabled: !root.programSourceVerifying && !root.approvalBusy
+                                && (root.programExecutionAvailable || root.programVerificationPossible)
+                            onClicked: root.checkWalletProgramFee()
+                        }
+                        DialogActionButton {
                             objectName: "genericProgramConfirmButton"
                             Layout.preferredWidth: 150
                             Layout.fillHeight: true
-                            visible: root.programExecutionAvailable
+                            visible: root.programExecutionAvailable && (!root.walletTokenApproval || !!root.genericProgramFee)
                             visualRole: "primary"
-                            text: "Confirm and send"
+                            text: root.walletTokenInitialization ? "Confirm creation" : "Confirm and send"
                             enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying &&
                                 (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
@@ -15295,8 +15386,12 @@ Rectangle {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
 
+                        id: approvalReadiness
                         objectName: "programApprovalReadiness"
-                        text: root.publicProgramApproval
+                        text: root.walletTokenApproval && !root.genericProgramFee
+                            ? (root.programSourceVerifying || root.approvalBusy ? "Calculating fee. Nothing signed or sent."
+                                : root.programVerificationKey && !root.programExecutionAvailable ? root.programReadinessText() : "Nothing signed or sent.")
+                            : root.publicProgramApproval
                             ? root.programReadinessText()
                             : !root.submissionEnabled
                             ? "Sending is unavailable in this session. You can reject the request."
