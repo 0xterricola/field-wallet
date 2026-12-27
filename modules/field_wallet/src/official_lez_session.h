@@ -625,9 +625,12 @@ public:
         // either route cannot authorize another dispatch.
         auto prepared=ownedPrivateQuoteLocked(*request,0,&reviewed,current,begin_unsigned_recheck);
         out.recheck=std::move(prepared.reply);
-        if(!out.recheck.review||!out.recheck.operation.session_usable||
-           token_review::refusal(reviewed,approved_digest,*out.recheck.review,
-               out.recheck.fresh,false,true,true,risk_acknowledged)||!current()) {
+        if(!out.recheck.review||!out.recheck.operation.session_usable||!current()) {
+            out.submission=ownedPrivateFailure("token_review_changed");return out;
+        }
+        if(const auto why=token_review::refusal(reviewed,approved_digest,*out.recheck.review,
+               out.recheck.fresh,false,true,true,risk_acknowledged)){
+            out.recheck.refusal=why;
             out.submission=ownedPrivateFailure("token_review_changed");return out;
         }
         // The same locked session and exact catalog/actor snapshots used in
@@ -1113,8 +1116,8 @@ private:
                !detail::read(raw["dry_run"],"swept",claim_amount,isU128Decimal))return p;
             claim_count=std::stoull(count);
         }
-        if(!token_review::applyOwnedPrivateFeeQuote(i,*quote.review,p.observed.balance,buffer_percent,pinned,
-            claim_count,claim_amount)||
+        if(!token_review::applyOwnedPrivateFeeQuote(i,*quote.review,p.observed.balance,buffer_percent,
+            private_source?nullptr:pinned,claim_count,claim_amount)||
            i.root.gas_limit>p.observed.fee_state.max_gas_exec||
            i.root.wire_bytes>p.observed.fee_state.max_gas_stor)return p;
         auto next=private_source?std::optional<std::string>{i.root.reserve_at_head}:shieldingNextReserveCeiling(*quote.review);

@@ -102,6 +102,7 @@ FieldSessionStatus field_session_generic_private(const FieldSession*,const Field
             ++previews;assert(!consumed);r->dry_run.state=feeState();r->dry_run.cycles=13996;r->dry_run.wire_bytes=237623;
             wide(r->dry_run.fee_at_head,5291064);wide(r->dry_run.headroom_reserve,8597979);
             r->dry_run.claims=claim_count;wide(r->dry_run.swept,claim_amount);
+            if(head_after_quote)++state.height;
         }else{
             ++submits;assert(consumed);r->has_hash=true;std::memcpy(r->hash,id(hash).data,32);
             r->secret_count=1+private_dest;
@@ -289,6 +290,24 @@ int main(int argc,char**argv){
         auto stale_init=s.submitReviewedOwnedPrivateToken(*init.review,*digest,current,preview,approve,true);
         assert(!stale_init.submission.attempted&&!consumed); // another client already initialized
         accounts[sender].clear();
+        // Confirmation after a block advances must not consume approval
+        // before the caller brings the private cursor to the exact head.
+        ++state.height;stale_sync=true;
+        auto stale_cursor=s.submitReviewedOwnedPrivateToken(*init.review,*digest,current,preview,approve,true);
+        assert(!stale_cursor.submission.attempted&&!stale_cursor.recheck.operation.attempted&&!consumed);
+        assert(stale_cursor.recheck.refusal=="token_quote_private_sync_needed");
+        stale_sync=false; // caller's bounded sync (mock)
+        head_after_quote=true;
+        auto moved_head=s.submitReviewedOwnedPrivateToken(*init.review,*digest,current,preview,approve,true);
+        head_after_quote=false;
+        // private mock path can deliberately advance during the preview.
+        assert(!moved_head.submission.attempted&&!consumed&&moved_head.recheck.operation.attempted);
+        assert(moved_head.recheck.refusal=="token_quote_head_changed");
+        assert(classifyPreviewOutcome(moved_head.recheck.operation.session_usable,moved_head.recheck.operation.payload).outcome==RefreshOutcome::Proceed);
+        claim_count=3;
+        auto changed_fee=s.submitReviewedOwnedPrivateToken(*init.review,*digest,current,preview,approve,true);
+        assert(!changed_fee.submission.attempted&&!consumed&&changed_fee.recheck.refusal=="token_fee_review_changed");
+        claim_count=4;
         auto initialized=s.submitReviewedOwnedPrivateToken(*init.review,*digest,current,preview,approve,true);
         if(!(initialized.submission.attempted&&initialized.submission.error==success&&consumed&&submits==7)){
             std::cerr<<"init mock attempted="<<initialized.submission.attempted<<" error="<<int(initialized.submission.error)

@@ -8448,6 +8448,16 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             setApprovalStatusUncertain(true);
         } else if(outcome.ok()&&recipientVerificationPending(r)){
             setApprovalError(QStringLiteral("Not sent. Recipient verification is still in progress. Review the fee again before confirming."));
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_quote_head_changed"){
+            setApprovalError(QStringLiteral("Not sent. The network advanced during confirmation. Review the fee again."));
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_quote_private_sync_needed"){
+            setApprovalError(QStringLiteral("Not sent. Private state is not current. Choose Later, sync, and review again."));
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_quote_sync_persistence_unverified"){
+            setApprovalError(QStringLiteral("Not sent. Sync could not be saved safely. Reopen Field and sync before reviewing."));
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_fee_review_changed"){
+            setApprovalError(QStringLiteral("Not sent. Fee reserve, gas or incoming credits changed. Review the new terms."));
+        } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_nonce_already_attempted"){
+            setApprovalError(QStringLiteral("Not sent. This account has an unresolved transaction. Check Activity."));
         } else if(outcome.ok()&&parseObject(outcome.value,r)&&
             QStringList{"generic_not_sent_review_again","token_context_changed","generic_review_unavailable",
                         "generic_approval_mismatch","token_mutable_risk_not_acknowledged","token_review_again",

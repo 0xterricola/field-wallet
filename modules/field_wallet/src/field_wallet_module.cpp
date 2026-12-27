@@ -5744,10 +5744,33 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
         generation==review->root.identity.session_generation&&generation==connection_requests_.generation()&&
         ownedPrivateTokenApprovalContext(*q,true);};
     if(!current())return connectionRefusal("token_context_unverified");
-    const auto result=walletRuntime().lez_core.submitOwnedPrivateToken(*review,*digest,current,
-        [&](){return current()&&transaction_state_.beginOwnedPrivatePreview(request_id);},
-        [&](){return current()&&transaction_state_.beginOwnedPrivateExecution(request_id,*review,*digest);},risk_acknowledged);
-    if(!result.submission.attempted){
+    // Confirmation also needs a current private cursor. Refresh before the
+    // locked unsigned recheck, never while the Session mutex is held.
+    // Retry only an explicit head race before any durable approved attempt;
+    // an entered unsigned preview must first prove it returned no hash.
+    field::official_lez::OwnedPrivateDispatchReply result;
+    const auto retry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+    for(unsigned attempt=0;attempt<3;++attempt){
+        if(attempt&&std::chrono::steady_clock::now()>=retry_deadline)
+            return connectionRefusal("token_quote_head_changed");
+        if(!current())return connectionRefusal("token_context_unverified");
+        SyncProgress progress;
+        const bool synced=syncWalletToChainTipInBatches(walletRuntime(),15000,&progress,true);
+        if(progress.start>=0&&progress.reached>progress.start){
+            logos::CallError save_error;
+            const auto saved=walletRuntime().lez_core.save(&save_error,15000);
+            if(!save_error.ok()||saved!=kWalletFfiSuccess||!syncSavedWalletStorage(walletRuntime(),q->wallet_storage_path))
+                return connectionRefusal("token_quote_sync_persistence_unverified");
+            if(synced)sync_freshness_.recordSuccess(q->wallet_storage_path,q->program_zone_id,
+                static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+        }
+        if(!synced)return connectionRefusal("token_quote_private_sync_needed");
+        if(!current())return connectionRefusal("token_context_unverified");
+        result=walletRuntime().lez_core.submitOwnedPrivateToken(*review,*digest,current,
+            [&](){return current()&&transaction_state_.beginOwnedPrivatePreview(request_id);},
+            [&](){return current()&&transaction_state_.beginOwnedPrivateExecution(request_id,*review,*digest);},risk_acknowledged);
+        if(result.submission.attempted)break;
         const auto now=transaction_state_.find(request_id);
         if(now&&now->status==field::TransactionRequestStatus::Executing){
             if(now->private_token_preview){
@@ -5759,8 +5782,26 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
                 return connectionRefusal("token_attempt_barrier_failed");
             }
         }
+        const auto pending=transaction_state_.find(request_id);
+        if(!pending||pending->status!=field::TransactionRequestStatus::Pending||
+           !current()||!result.submission.session_usable)
+            return connectionRefusal("token_review_again");
+        const auto failure=nlohmann::json::parse(result.submission.payload,nullptr,false);
+        const auto error=failure.is_object()?failure.value("error",std::string{}):std::string{};
+        const auto& why=result.recheck.refusal;
+        if(error=="token_quote_head_changed"||why=="token_quote_head_changed"||why=="token_quote_private_sync_needed"){
+            if(attempt<2)continue;
+            return connectionRefusal("token_quote_head_changed");
+        }
+        if(why=="token_fee_review_changed"||why=="token_quote_terms_invalid")
+            return connectionRefusal("token_fee_review_changed");
+        if(why=="token_context_changed"||why=="token_quote_holding_changed"||why=="token_quote_holding_unverified")
+            return connectionRefusal("token_context_changed");
+        if(why=="token_nonce_already_attempted")
+            return connectionRefusal("token_nonce_already_attempted");
         return connectionRefusal("token_review_again");
     }
+    if(!result.submission.attempted)return connectionRefusal("token_review_again");
     const auto classification=field::classifyExecutionOutcome(result.submission.error==FfiOperationError_Success,
                                                                result.submission.payload);
     const auto doc=nlohmann::json::parse(result.submission.payload,nullptr,false);
