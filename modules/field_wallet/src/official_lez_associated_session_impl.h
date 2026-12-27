@@ -201,7 +201,21 @@ inline Session::AssociatedPrepared Session::associatedQuoteLocked(const Associat
     out.reply.review=i;return out;
 }
 inline AssociatedTokenQuoteReply Session::quoteAssociatedToken(const AssociatedTokenRequest& request,unsigned buffer,const std::function<bool()>& current){
-    std::lock_guard guard(mutex_);return associatedQuoteLocked(request,buffer,nullptr,current).reply;
+    std::lock_guard guard(mutex_);
+    // This path is strictly unsigned. On a moving head only, repeat the
+    // complete coherent observation and simulation, never a dispatch.
+    for(unsigned attempt=0;attempt<3;++attempt){
+        auto prepared=associatedQuoteLocked(request,buffer,nullptr,current);
+        if(prepared.reply.review||!prepared.height||!leaseUsableLocked()||!current||!current())return prepared.reply;
+        uint64_t height=0;uint8_t hash[32]{};
+        if(field_session_head_identity(handle_,&height,&hash)!=FIELD_SESSION_SUCCESS||
+           (height==prepared.height&&!std::memcmp(hash,prepared.head,32)))return prepared.reply;
+        if(attempt==2){
+            prepared.reply.operation=ownedPrivateFailure("ata_head_changed");
+            return prepared.reply;
+        }
+    }
+    return {};
 }
 inline AssociatedTokenDispatchReply Session::submitAssociatedToken(const token_review::AssociatedIntent& review,const std::string& approved,
     const std::function<bool()>& current,const std::function<bool(const token_review::AssociatedIntent&,const generic_approval::FreshQuote&)>& consume,bool mutable_ack){

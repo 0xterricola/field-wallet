@@ -3143,6 +3143,15 @@ Item {
             fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
             tryVerify(function(){return !!list.itemAtIndex(0)})
             tryCompare(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus"),"text","≈ 10,000 TKNA")
+            row.zoneId="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            row.programId="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            row.definitionId="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            row.programVerified=true;row.name="Token A"
+            fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
+            tryVerify(function(){return !!list.itemAtIndex(0) && findChild(list.itemAtIndex(0),"trackedAssetTicker").text==="TKNA"})
+            compare(findChild(list.itemAtIndex(0),"trackedAssetFullName").text,"Token A")
+            verify(findChild(list.itemAtIndex(0),"trackedAssetHoldingStatus").horizontalAlignment===Text.AlignRight)
+
             row.holdingStatus="conflicting_token";delete row.balanceRaw
             fakeBackend.trackedAssetsJson=JSON.stringify([row,other])
             tryVerify(function(){

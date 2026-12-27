@@ -2290,7 +2290,7 @@ std::optional<qulonglong> approvalRequestId(const QString& text)
 
 void FieldWalletBackend::refreshApprovals()
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || approvalProgramVerificationBusy())
         return;
     if (approvalBusy())
         return;
@@ -8138,15 +8138,25 @@ void FieldWalletBackend::reviewOwnedPrivateTokenFee(QString requestText,int buff
 { reviewProgramFeeImpl(requestText,bufferPercent,true); }
 void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPercent,bool privateRoute)
 {
-    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||approvalBusy()||approvalProgramVerificationBusy()||
-       walletState()!=QStringLiteral("open")||bufferPercent<0||bufferPercent>1000)return;
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus){
+        setApprovalError(QStringLiteral("Wallet sync is in progress. Review fee again when ready. Nothing was signed or sent."));
+        return;
+    }
+    if(approvalBusy()||approvalProgramVerificationBusy())return;
+    if(walletState()!=QStringLiteral("open")||bufferPercent<0||bufferPercent>1000){
+        setApprovalError(QStringLiteral("Fee review is unavailable in this wallet state. Nothing was signed or sent."));
+        return;
+    }
     auto id=approvalRequestId(requestText);QJsonObject shown;
     if(!id||!parseObject(approvalProgramVerificationJson(),shown)||
        shown.value(QStringLiteral("requestId")).toString()!=requestText||
        (privateRoute ? !reviewedPrivateTokenRoute(shown.value("tokenRoute").toString()) ||
                       shown.value("ownedPrivateReviewAvailable")!=true
                     : associatedTokenRoute(shown.value("tokenRoute").toString()) ? shown.value("associatedTokenReviewAvailable")!=true
-                    : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true))return;
+                    : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true)){
+        setApprovalError(QStringLiteral("Program evidence is no longer current. Review fee again. Nothing was signed or sent."));
+        return;
+    }
     forgetApprovalProgramFee();auto generation=m_programVerificationGeneration;auto wallet=storagePath();
     shown.remove(QStringLiteral("feeReview"));setApprovalProgramVerificationBusy(true);setApprovalError(QString());
     auto callback=[this,generation,wallet,requestText,shown,bufferPercent,privateRoute](logos::AsyncResult<QString> outcome) mutable {
@@ -8160,7 +8170,13 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                 }else if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
                     setApprovalError(QStringLiteral("Fee check unverified. Check Activity; do not retry."));
                     refreshApprovals();
-                }else setApprovalError(QStringLiteral("Fee unavailable. Check again."));
+                }else if(r.value("code")=="associated_token_head_changed")
+                    setApprovalError(QStringLiteral("The network advanced during fee calculation. Review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="associated_token_quote_unavailable")
+                    setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="associated_token_quote_invalid")
+                    setApprovalError(QStringLiteral("The holding fee did not match the reviewed operation. Nothing was signed or sent."));
+                else setApprovalError(QStringLiteral("Fee unavailable. Check again."));
                 return;
             }
             // A new valid registry entry can still differ from the one on screen.

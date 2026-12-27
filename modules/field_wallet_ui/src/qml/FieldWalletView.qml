@@ -289,11 +289,13 @@ Rectangle {
         (activeApproval.associatedOperation === "initialize" || privateTokenInitialize || tokenLinkApproval ||
          (!!activeApproval.effectPreview && String(activeApproval.effectPreview.instructionHex || "").startsWith("01")))
     property string walletFeeAutoPendingKey: ""
+    property string walletFeeAttemptKey: ""
     function checkWalletProgramFee() {
         if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying)
             return
         if (programExecutionAvailable) {
             walletFeeAutoPendingKey = ""
+            walletFeeAttemptKey = providerApprovalKey
             if (ownedPrivateTokenApproval)
                 backend.reviewOwnedPrivateTokenFee(String(activeApproval.requestId), programFeeBuffer)
             else backend.reviewApprovalProgramFee(String(activeApproval.requestId), programFeeBuffer)
@@ -313,6 +315,8 @@ Rectangle {
     }
     onProgramExecutionAvailableChanged: Qt.callLater(finishWalletFeeVerification)
     onProgramSourceVerifyingChanged: Qt.callLater(finishWalletFeeVerification)
+    onApprovalBusyChanged: Qt.callLater(finishWalletFeeVerification)
+    onBackgroundSyncBusyChanged: Qt.callLater(finishWalletFeeVerification)
 
 
 
@@ -871,6 +875,7 @@ Rectangle {
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
             walletFeeAutoPendingKey = ""
+            walletFeeAttemptKey = ""
             clearProgramVerification()
 
             if (backend && backend.clearProviderReview)
@@ -884,6 +889,7 @@ Rectangle {
 
         function onProviderApprovalKeyChanged() {
             root.walletFeeAutoPendingKey = ""
+            root.walletFeeAttemptKey = ""
             root.clearProgramVerification()
             // A changed request, account or zone never inherits a review.
 
@@ -3251,7 +3257,7 @@ Rectangle {
         running: root.walletState === "open" && !!root.backend && !root.backgroundSyncBusy
 
         onTriggered: {
-            root.refreshApprovals()
+            if (!root.approvalVisible) root.refreshApprovals()
             if (sendDialog.visible || tokenDialog.visible)
                 root.refreshExecutionAvailability()
         }
@@ -4652,13 +4658,25 @@ Rectangle {
                                     font.weight: Font.Bold
                                 }
                             }
-                            Text {
-                                text: modelData.name
-                                color: root.primary
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    objectName: "nativeAssetTicker"
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    color: root.primary
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    objectName: "nativeAssetName"
+                                    Layout.fillWidth: true
+                                    text: "LEZ native asset"
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                }
                             }
-                            Item { Layout.fillWidth: true }
                             Text {
                                 text: modelData.amount
                                 color: root.primary
@@ -4708,30 +4726,76 @@ Rectangle {
                             }
                         }
 
-                        delegate: RowLayout {
+                        delegate: Button {
+                            id: trackedRow
+                            objectName: "trackedAssetRow"
                             required property var modelData
-                            width: Math.max(0, ListView.view.width - 12)
+                            width: ListView.view.width
                             readonly property bool associatedReady: !!root.tokenPublicHolding(modelData,"associated") && root.tokenPublicHolding(modelData,"associated").holdingStatus === "initialized"
                             readonly property bool directReady: modelData.holdingStatus === "initialized"
+                            readonly property string ticker: modelData.state === "ready"
+                                && root.canonicalFungibleDeployment(modelData.zoneId,modelData.programId)
+                                && (modelData.programEvidence === "published_mutable_artifact" || modelData.programEvidence === "published_immutable_artifact")
+                                && modelData.symbol === root.publishedFungibleSymbol(modelData.definitionId)
+                                ? (modelData.symbol || "") : ""
                             height: associatedReady && directReady ? 64 : 48
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: modelData.name
-                                        || modelData.definitionId
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideMiddle
-                                    color: root.primary
-                                    font.pixelSize: 13
+                            enabled: root.accountControlsEnabled && !root.privacyMode
+                            hoverEnabled: true
+                            padding: 0
+                            Accessible.name: "Open " + (modelData.name || ticker || "token") + " details"
+                            background: Rectangle {
+                                radius: 9
+                                color: trackedRow.down ? fieldTheme.pressed : trackedRow.hovered ? fieldTheme.hover : "transparent"
+                                border.color: trackedRow.activeFocus ? fieldTheme.focus : "transparent"
+                            }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                Rectangle {
+                                    Layout.preferredWidth: 34
+                                    Layout.preferredHeight: 34
+                                    radius: 17
+                                    color: fieldTheme.accentSoft
+                                    border.width: 1
+                                    border.color: fieldTheme.accentBorder
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: trackedRow.ticker ? trackedRow.ticker.slice(0,4) : "•"
+                                        textFormat: Text.PlainText
+                                        color: root.cyan
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                    }
                                 }
-
-                                Text {
+                                ColumnLayout {
+                                    Layout.minimumWidth: 0
                                     Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        objectName: "trackedAssetTicker"
+                                        Layout.fillWidth: true
+                                        text: trackedRow.ticker || modelData.name || "Unknown token"
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        color: root.primary
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                    }
+                                    Text {
+                                        objectName: "trackedAssetFullName"
+                                        Layout.fillWidth: true
+                                        text: trackedRow.ticker ? (modelData.name || "Token") : "Ticker unavailable"
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        color: root.secondary
+                                        font.pixelSize: 11
+                                    }
+                                }
+                                Text {
                                     objectName: "trackedAssetHoldingStatus"
+                                    Layout.maximumWidth: Math.max(90, trackedRow.width * 0.5)
+                                    horizontalAlignment: Text.AlignRight
                                     text: {
+                                        if (root.privacyMode) return "Hidden"
                                         if (modelData.state === "ready") {
                                             var associated=root.tokenPublicHolding(modelData,"associated")
                                             if (associated && associated.holdingStatus === "initialized")
@@ -4752,52 +4816,12 @@ Rectangle {
                                     }
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    color: root.secondary
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            FieldActionButton {
-                                text: "Open"
-                                enabled: root.accountControlsEnabled
-                                onClicked: root.openTokenAsset(modelData.definitionId, false)
-                            }
-
-                            Button {
-                                text: "Hide"
-                                id: hideAssetAction
-                                hoverEnabled: true
-
-                                background: Rectangle {
-                                    implicitWidth: 76
-                                    implicitHeight: 32
-                                    radius: 10
-                                    color: hideAssetAction.down
-                                        ? fieldTheme.pressed
-                                        : hideAssetAction.hovered
-                                            ? fieldTheme.hover
-                                            : fieldTheme.dialog
-                                    border.width: 1
-                                    border.color: hideAssetAction.activeFocus
-                                        ? root.cyan : root.line
-                                }
-
-                                contentItem: Text {
-                                    text: hideAssetAction.text
-                                    color: hideAssetAction.enabled
-                                        ? root.secondary : root.secondary
+                                    color: root.primary
                                     font.pixelSize: 13
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    opacity: hideAssetAction.enabled ? 1.0 : 0.5
+                                    font.weight: Font.Medium
                                 }
-                                enabled: root.accountControlsEnabled
-                                onClicked: root.backend.removeTrackedAsset(
-                                    modelData.accountId,
-                                    modelData.zoneId,
-                                    modelData.programId,
-                                    modelData.definitionId)
                             }
+                            onClicked: root.openTokenAsset(modelData.definitionId, false, false, modelData)
                         }
                     }
 
@@ -7973,6 +7997,7 @@ Rectangle {
     Popup {
         id: tokenDialog
         property string pendingDefinition: ""
+        property var trackedRecord: null
         property bool pendingSend: false
         property bool pendingReceive: false
         property bool sendMode: false
@@ -8314,6 +8339,7 @@ Rectangle {
             if (root.backend)
                 root.backend.clearTokenDiscovery()
             tokenDefinitionInput.text = ""
+            trackedRecord = null
             sendMode = false
             receiveMode = false
             tokenDetailsExpanded = false
@@ -9829,11 +9855,24 @@ Rectangle {
             Item { Layout.fillWidth: true }
 
             DialogActionButton {
+                objectName: "hideTrackedTokenButton"
+                text: "Hide from Assets"
+                visible: !!tokenDialog.trackedRecord && !tokenDialog.sendMode && !tokenDialog.receiveMode
+                enabled: visible && root.accountControlsEnabled
+                    && String(tokenDialog.trackedRecord.accountId).toLowerCase() === root.liveAccountId.toLowerCase()
+                onClicked: {
+                    var tracked = tokenDialog.trackedRecord
+                    root.backend.removeTrackedAsset(tracked.accountId, tracked.zoneId, tracked.programId, tracked.definitionId)
+                    tokenDialog.close()
+                }
+            }
+
+            DialogActionButton {
                 id: trackAssetAction
                 objectName: "trackDiscoveredTokenButton"
                 visualRole: "primary"
                 text: "Track in Assets"
-                visible: !tokenDialog.sendMode && tokenDialog.result !== null
+                visible: !tokenDialog.trackedRecord && !tokenDialog.sendMode && tokenDialog.result !== null
                     && tokenDialog.result.state === "ready"
                     && root.hasTokenHolding(tokenDialog.result)
                 enabled: visible
@@ -13069,10 +13108,11 @@ Rectangle {
         }
     }
 
-    function openTokenAsset(definition, send, receive) {
+    function openTokenAsset(definition, send, receive, trackedRecord) {
         if ((liveAccountKind !== "public" && liveAccountKind !== "private") || !accountControlsEnabled) return
         tokenDialog.accountId = liveAccountId
         tokenDialog.pendingDefinition = definition
+        tokenDialog.trackedRecord = trackedRecord || null
         tokenDialog.pendingSend = send
         tokenDialog.pendingReceive = receive === true
         tokenDialog.open()
@@ -14461,7 +14501,7 @@ Rectangle {
                     title: root.walletTokenApproval
                         ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
                         : root.publicProgramApproval ? "Program request" : "Transaction request"
-                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || "Fungible token") + " · " + root.compactNetworkLabel
+                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || root.publishedFungibleSymbol(root.activeApproval.tokenDefinition) || "Fungible token") + " · " + root.compactNetworkLabel
                         : root.activeApproval
                         ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
                             + (!root.publicProgramApproval && root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
@@ -14671,7 +14711,7 @@ Rectangle {
 
                     Rectangle {
                         Layout.fillWidth: true
-
+                        visible: !root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen
                         Layout.preferredHeight: root.publicProgramApproval ? (providerApprovalDialogBox.programAdvancedOpen ? 68 : 32) : 90
                         radius: 15
                         color: fieldTheme.inset
@@ -14715,6 +14755,106 @@ Rectangle {
                                 font.pixelSize: 9
                             }
                         }
+                    }
+
+                        ColumnLayout {
+                            objectName: "genericProgramFeePanel"
+                            Layout.fillWidth: true
+                            spacing: 7
+                            visible: root.programExecutionAvailable
+                            Text {
+                                Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
+                                text: "Fee buffer"
+                                color: root.secondary
+                                font.pixelSize: 11
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
+                                Repeater {
+                                    model: [0, 10, 25]
+                                    DialogActionButton {
+                                        required property int modelData
+                                        Layout.fillWidth: true
+                                        text: modelData + "%"
+                                        visualRole: root.programFeeBuffer === modelData ? "primary" : "secondary"
+                                        enabled: !root.approvalBusy && !root.programSourceVerifying
+                                        onClicked: root.changeProgramFeeBuffer(modelData)
+                                    }
+                                }
+                            }
+                            DialogActionButton {
+                                Layout.fillWidth: true
+                                objectName: "genericProgramCheckFeeButton"
+                                text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
+                                visible: (!root.walletTokenApproval && !root.genericProgramFee) || providerApprovalDialogBox.programAdvancedOpen
+                                enabled: !root.programSourceVerifying && !root.approvalBusy
+                                onClicked: {
+                                    if(root.ownedPrivateTokenApproval)
+                                        root.backend.reviewOwnedPrivateTokenFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                                    else root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !root.walletTokenApproval && !root.genericProgramFee
+                                text: "Nothing is signed or sent."
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !!root.genericProgramFee
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                objectName: "genericProgramFeeSummary"
+                                text: root.genericProgramFee ? "Estimated network fee · " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
+                                    + (root.privateSourceTokenApproval
+                                        ? "\nFee reserve (not a maximum) · " + root.formatBaseUnits(root.genericProgramFee.feeReserve)
+                                            + "\nIncoming native credits · " + root.genericProgramFee.nativeClaimCount + " · " +
+                                              root.formatBaseUnits(root.genericProgramFee.nativeClaimAmount)
+                                            + "\nUp to four eligible credits to your source account; fees and credits may change."
+                                        : "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)) : ""
+                                color: root.primary
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !root.privateSourceTokenApproval && !!root.genericProgramFee && (providerApprovalDialogBox.programAdvancedOpen
+                                    || root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)<0)
+                                wrapMode: Text.WordWrap
+                                text: root.genericProgramFee ? (root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)>=0
+                                    ? "Covers the next block’s maximum fee rise." : "Maximum may not cover the next-block fee rise.") : ""
+                                color: root.secondary
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                objectName: "programAdvancedFeeTerms"
+                                Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen && !!root.genericProgramFee
+                                text: !visible ? "" : root.privateSourceTokenApproval ? "Unused reserve is returned as a native refund to your private source. The network may reprice this reserve." : "Reviewed reserve · " + root.formatBaseUnits(root.genericProgramFee.minimumReserve)
+                                    + "\nMaximum fee · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)
+                                    + "\nNext-block reserve ceiling · " + root.formatBaseUnits(root.genericProgramFee.nextReserve)
+                                    + "\nUnused reserve is refunded."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                color: root.secondary
+                                font.pixelSize: 11
+                            }
+                        }
+
+                    Text {
+                        objectName: "providerApprovalError"
+                        visible: root.approvalError.length > 0
+                            || (root.walletTokenApproval && root.walletFeeAttemptKey === root.providerApprovalKey
+                                && !root.programSourceVerifying && !root.approvalBusy && !root.genericProgramFee)
+                        Layout.fillWidth: true
+
+                        text: root.approvalError.length ? root.approvalError
+                            : "Fee could not be verified. Review fee to try again. Nothing signed or sent."
+                        color: fieldTheme.error
+                        font.pixelSize: 9
+                        wrapMode: Text.Wrap
                     }
 
                         DialogActionButton {
@@ -14798,91 +14938,7 @@ Rectangle {
                             onClicked: root.requestProgramVerification()
                         }
 
-                        ColumnLayout {
-                            objectName: "genericProgramFeePanel"
-                            Layout.fillWidth: true
-                            spacing: 7
-                            visible: root.programExecutionAvailable
-                            Text {
-                                Layout.fillWidth: true
-                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
-                                text: "Fee buffer"
-                                color: root.secondary
-                                font.pixelSize: 11
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                visible: providerApprovalDialogBox.programAdvancedOpen && !root.privateSourceTokenApproval
-                                Repeater {
-                                    model: [0, 10, 25]
-                                    DialogActionButton {
-                                        required property int modelData
-                                        Layout.fillWidth: true
-                                        text: modelData + "%"
-                                        visualRole: root.programFeeBuffer === modelData ? "primary" : "secondary"
-                                        enabled: !root.approvalBusy && !root.programSourceVerifying
-                                        onClicked: root.changeProgramFeeBuffer(modelData)
-                                    }
-                                }
-                            }
-                            DialogActionButton {
-                                Layout.fillWidth: true
-                                objectName: "genericProgramCheckFeeButton"
-                                text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
-                                visible: (!root.walletTokenApproval && !root.genericProgramFee) || providerApprovalDialogBox.programAdvancedOpen
-                                enabled: !root.programSourceVerifying && !root.approvalBusy
-                                onClicked: {
-                                    if(root.ownedPrivateTokenApproval)
-                                        root.backend.reviewOwnedPrivateTokenFee(String(root.activeApproval.requestId),root.programFeeBuffer)
-                                    else root.backend.reviewApprovalProgramFee(String(root.activeApproval.requestId),root.programFeeBuffer)
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: !root.genericProgramFee
-                                text: "Nothing is signed or sent."
-                                color: root.secondary
-                                font.pixelSize: 10
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: !!root.genericProgramFee
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WordWrap
-                                objectName: "genericProgramFeeSummary"
-                                text: root.genericProgramFee ? "Estimated network fee · " + root.formatBaseUnits(root.genericProgramFee.feeEstimate)
-                                    + (root.privateSourceTokenApproval
-                                        ? "\nFee reserve (not a maximum) · " + root.formatBaseUnits(root.genericProgramFee.feeReserve)
-                                            + "\nIncoming native credits · " + root.genericProgramFee.nativeClaimCount + " · " +
-                                              root.formatBaseUnits(root.genericProgramFee.nativeClaimAmount)
-                                            + "\nUp to four eligible credits to your source account; fees and credits may change."
-                                        : "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)) : ""
-                                color: root.primary
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: !root.privateSourceTokenApproval && !!root.genericProgramFee && (providerApprovalDialogBox.programAdvancedOpen
-                                    || root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)<0)
-                                wrapMode: Text.WordWrap
-                                text: root.genericProgramFee ? (root.compareDecimal(root.genericProgramFee.maxCharge,root.genericProgramFee.nextReserve)>=0
-                                    ? "Covers the next block’s maximum fee rise." : "Maximum may not cover the next-block fee rise.") : ""
-                                color: root.secondary
-                                font.pixelSize: 10
-                            }
-                            Text {
-                                objectName: "programAdvancedFeeTerms"
-                                Layout.fillWidth: true
-                                visible: providerApprovalDialogBox.programAdvancedOpen && !!root.genericProgramFee
-                                text: !visible ? "" : root.privateSourceTokenApproval ? "Unused reserve is returned as a native refund to your private source. The network may reprice this reserve." : "Reviewed reserve · " + root.formatBaseUnits(root.genericProgramFee.minimumReserve)
-                                    + "\nMaximum fee · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)
-                                    + "\nNext-block reserve ceiling · " + root.formatBaseUnits(root.genericProgramFee.nextReserve)
-                                    + "\nUnused reserve is refunded."
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WordWrap
-                                color: root.secondary
-                                font.pixelSize: 11
-                            }
-                        }
+
 
                                 // Registry claim: not an execution or rebuild proof.
                                 ColumnLayout {
@@ -15218,16 +15274,7 @@ Rectangle {
                         }
                     }
 
-                    Text {
-                        objectName: "providerApprovalError"
-                        visible: root.approvalError.length > 0
-                        Layout.fillWidth: true
 
-                        text: root.approvalError
-                        color: fieldTheme.error
-                        font.pixelSize: 9
-                        wrapMode: Text.Wrap
-                    }
 
                     }
                 }
@@ -15258,7 +15305,7 @@ Rectangle {
                     DialogActionButton {
                         id: approvalRejectAction
                         objectName: "approvalRejectButton"
-                        Layout.preferredWidth: 100
+                        Layout.preferredWidth: root.walletTokenApproval ? 126 : 100
                         Layout.minimumWidth: 64
                         Layout.fillWidth: providerApprovalDialogBox.narrow
                         Layout.fillHeight: true

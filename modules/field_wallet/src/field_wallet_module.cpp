@@ -5902,7 +5902,12 @@ std::string FieldWalletModule::approval_review_program_call(uint64_t request_id,
         const auto current=[&](){return generation==connection_requests_.generation()&&programApprovalContext(*q)&&review_generation==generic_review_generation_.load();};
         const field::official_lez::AssociatedTokenRequest request{request_id,generation,field::sha256Hex(q->wallet_storage_path),q->program_zone_id,q->caller_key,*call};
         const auto reply=walletRuntime().lez_core.quoteAssociatedToken(request,static_cast<unsigned>(buffer_percent),current);
-        if(!reply.review||!current())return connectionRefusal("associated_token_quote_unavailable");
+        if(!reply.review||!current()){
+            const auto failure=nlohmann::json::parse(reply.operation.payload,nullptr,false);
+            if(failure.is_object()&&failure.value("error",std::string{})=="ata_head_changed")
+                return connectionRefusal("associated_token_head_changed");
+            return connectionRefusal("associated_token_quote_unavailable");
+        }
         auto expected=*q;expected.associated_token_approval=reply.review;
         const auto digest=field::token_review::digest(*reply.review);
         const auto& r=reply.review->root;

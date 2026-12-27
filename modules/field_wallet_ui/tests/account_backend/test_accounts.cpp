@@ -663,6 +663,58 @@ private slots:
             changed.insert(key,key==QString("tokenAmountRaw") ? QString("6") : QString(64,'f'));
             QVERIFY(!acceptsToken(changed,trust));
         }
+        // Real response shape for Create associated holding: the verified
+        // source and unsigned fee must bind the same zero-amount operation.
+        const QString ataProgram="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541";
+        const QString ataImage="0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465";
+        const QString ataIdl="39393cdda18b7e428bedd66007b4242955ef6579d6189465636b650d6361c5f7";
+        const QJsonObject ataTrust{{"program",ataProgram},{"image",ataImage},{"idl",ataIdl},
+            {"header","c452580819d408f68be7657c0fc1d6efa54c666d4bd53bc18426ad5065f9dbea"},
+            {"elf","f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9"},
+            {"registry",QString(64,'c')},{"mutable",true},{"sourceRebuild","matched"},
+            {"declaredSourceCommit","1a549ea9ef0044ca08f8b4926b85b28bdaf93010"},
+            {"artifactStatus","deployment_image_verified"}};
+        const QJsonObject ataRegistry{{"status","not_registered"},{"loaderImmutable",false},
+            {"liveImage",ataImage},{"claimVerified",false},{"claim",QJsonValue::Null}};
+        const QString initBytes="00"+tokenProgram+publicId+definition;
+        auto initPreview=QJsonObject{{"kind","raw_instruction"},{"instructionHex",initBytes},
+            {"instructionBytes",97},{"decodeStatus","decoded"},{"effectScope","public_associated_token_v1"}};
+        const QJsonObject terms{{"tokenRoute","public_associated_token_v1"},{"associatedOperation","initialize"},
+            {"sourceKind","associated"},{"destinationKind",""},{"sourceHolding",QString(64,'7')},
+            {"destinationHolding",definition},{"destinationOwner",""},{"destinationInput",""},
+            {"tokenDefinition",definition},{"tokenProgramId",tokenProgram},{"ataProgramId",ataProgram},
+            {"tokenAmountLe16",""},{"tokenAmountRaw",""},{"mutableProgramRisk",true}};
+        auto request=terms;
+        request.insert("requestId",9);request.insert("type","public_program_proposal");
+        request.insert("walletToken",true);request.insert("accountId",publicId);request.insert("accountKind","public");
+        request.insert("publicProgramId",ataProgram);request.insert("effectPreview",initPreview);
+        st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{request}}});
+        backend.refreshApprovals();
+        auto initSource=terms;
+        for(auto it=request.begin();it!=request.end();++it)initSource.insert(it.key(),it.value());
+        initSource.insert("ok",true);initSource.insert("zoneId",tokenZone);initSource.insert("programId",ataProgram);
+        initSource.insert("executionAuthorized",false);initSource.insert("associatedTokenReviewAvailable",true);
+        initSource.insert("registry",ataRegistry);initSource.insert("tokenTrust",trust);initSource.insert("ataTrust",ataTrust);
+        st.programSourceReply=account_test::encode(initSource);
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        auto initShown=QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        QCOMPARE(initShown.value("associatedTokenReviewAvailable"),QJsonValue(true));
+        auto initQuote=quote;
+        for(auto it=terms.begin();it!=terms.end();++it)initQuote.insert(it.key(),it.value());
+        initQuote.insert("signer",publicId);initQuote.insert("program",ataProgram);initQuote.insert("zone",tokenZone);
+        initQuote.insert("image",ataImage);initQuote.insert("idlSha256",ataIdl);initQuote.insert("instructionHex",initBytes);
+        initQuote.insert("effectScope","public_associated_token_v1");initQuote.insert("tokenTrust",trust);initQuote.insert("ataTrust",ataTrust);
+        st.programQuoteReply=account_test::encode(initQuote);
+        backend.reviewApprovalProgramFee("9",10);
+        auto reviewedInit=QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object();
+        QVERIFY(reviewedInit.contains("feeReview"));
+        QCOMPARE(reviewedInit.value("feeReview").toObject().value("tokenAmountRaw"),QJsonValue(""));
+        st.programQuoteReply=account_test::encode({{"ok",false},{"code","associated_token_head_changed"}});
+        backend.reviewApprovalProgramFee("9",10);
+        QVERIFY(backend.approvalError().contains("network advanced"));
+        QVERIFY(!QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
+        st.approvalListReply.clear();
+
         // Distinct route accepts only a matching owned-private recipient; generic
         // review/confirm cannot consume the separately approved digest.
         const QString privateUnits="05"+QString(30,'0');
