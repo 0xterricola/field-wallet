@@ -1179,6 +1179,44 @@ Rectangle {
     // Dark dialog action, so no button falls back to the platform's light
     // default style. Buttons use DialogActionButton
     // (roles: "primary", "secondary", "danger").
+    component FieldBusyIndicator: BusyIndicator {
+        id: indicator
+        implicitWidth: 36
+        implicitHeight: 36
+        padding: 0
+        contentItem: Item {
+            implicitWidth: 36
+            implicitHeight: 36
+            Item {
+                id: spinnerOrb
+                anchors.centerIn: parent
+                width: Math.min(parent.width,parent.height)
+                height: width
+                Repeater {
+                    model: 8
+                    Rectangle {
+                        required property int index
+                        readonly property real angle: index * Math.PI / 4
+                        width: Math.max(2, spinnerOrb.width * 0.14)
+                        height: width
+                        radius: width / 2
+                        x: spinnerOrb.width / 2 + Math.cos(angle) * spinnerOrb.width * 0.36 - width / 2
+                        y: spinnerOrb.height / 2 + Math.sin(angle) * spinnerOrb.height * 0.36 - height / 2
+                        color: fieldTheme.accent
+                        opacity: 0.34 + 0.66 * index / 7
+                    }
+                }
+                RotationAnimator on rotation {
+                    from: 0
+                    to: 360
+                    duration: 900
+                    loops: Animation.Infinite
+                    running: indicator.running && indicator.visible
+                }
+            }
+        }
+    }
+
     component DialogActionButton: Button {
         id: action
 
@@ -3767,7 +3805,7 @@ Rectangle {
                         ctx.stroke()
                     }
                 }
-                BusyIndicator {
+                FieldBusyIndicator {
                     objectName: "dashboardRefreshSpinner"
                     anchors.verticalCenter: parent.verticalCenter
                     width: 18
@@ -5270,7 +5308,7 @@ Rectangle {
                                   Row {
                                     spacing: 4
                                     anchors.centerIn: parent
-                                    BusyIndicator {
+                                    FieldBusyIndicator {
                                         objectName: "activityCheckSpinner"
                                         width: 14; height: 14; padding: 0
                                         anchors.verticalCenter: parent.verticalCenter
@@ -8565,7 +8603,7 @@ Rectangle {
                         tokenDefinitionInput.text.trim())
                 }
 
-                BusyIndicator {
+                FieldBusyIndicator {
                     objectName: "tokenLoadingProgress"
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 40
@@ -12432,7 +12470,7 @@ Rectangle {
                     }
                 }
 
-                BusyIndicator {
+                FieldBusyIndicator {
                     objectName: "sendProgressIndicator"
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 40
@@ -12964,7 +13002,7 @@ Rectangle {
                 color: root.secondary
                 wrapMode: Text.Wrap
             }
-            BusyIndicator {
+            FieldBusyIndicator {
                 objectName: "privateReceiptSpinner"
                 Layout.alignment: Qt.AlignHCenter
                 running: privateInboxDialog.busy
@@ -14636,7 +14674,7 @@ Rectangle {
             id: providerApprovalDialogBox
             objectName: "providerApprovalDialog"
             readonly property bool narrow: width < 470
-            width: Math.min(root.walletTokenApproval ? 500 : 480, Math.max(0, parent.width - 24))
+            width: Math.min(processing ? 320 : root.walletTokenApproval ? 500 : 480, Math.max(0, parent.width - 24))
             property bool programAdvancedOpen: false
             readonly property bool submitting: root.publicProgramApproval && !!(root.backend && root.backend.approvalSubmitting)
             readonly property bool reviewingProgram: root.publicProgramApproval && !submitting &&
@@ -14653,7 +14691,7 @@ Rectangle {
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
-                             processing ? 230 : Math.max(preferredHeight, approvalHeader.implicitHeight
+                             processing ? 170 : Math.max(preferredHeight, approvalHeader.implicitHeight
                                  + approvalContent.implicitHeight + approvalFooter.implicitHeight
                                  + approvalReadiness.implicitHeight + 100
                                  + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)
@@ -14667,8 +14705,8 @@ Rectangle {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 22
-                spacing: 14
+                anchors.margins: providerApprovalDialogBox.processing ? 16 : 22
+                spacing: providerApprovalDialogBox.processing ? 8 : 14
 
                 DialogHeader {
                     Layout.fillWidth: true
@@ -14676,6 +14714,8 @@ Rectangle {
                     objectName: "providerApprovalHeader"
                     title: providerApprovalDialogBox.reviewingProgram
                         ? (root.programReviewOperation === "fee" ? "Calculating fee…" : "Checking registry…")
+                        : providerApprovalDialogBox.submitting
+                        ? (root.walletTokenInitialization ? "Creating holding…" : "Submitting transaction…")
                         : root.walletTokenApproval
                         ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
                         : root.publicProgramApproval ? "Program request" : "Transaction request"
@@ -15081,6 +15121,7 @@ Rectangle {
                             objectName: "programDecodedFieldsText"
                             Layout.fillWidth: true
                             visible: root.publicProgramApproval && !!root.programDecoded
+                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                             text: visible ? root.programDecodedText(root.programDecoded) : ""
@@ -15093,9 +15134,11 @@ Rectangle {
                             objectName: "programDecodedNote"
                             Layout.fillWidth: true
                             visible: root.publicProgramApproval && !!root.programDecoded
+                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
-                            text: "These inputs use labels from the registered IDL. Decoding does not authorize the call or prove its effects."
+                            text: (root.programMutableToken ? "Decoded using Field's reference IDL." : "These inputs use labels from the registered IDL.")
+                                + " Decoding does not authorize the call or prove its effects."
                             color: root.secondary
                             font.pixelSize: 9
                         }
@@ -15463,7 +15506,7 @@ Rectangle {
                     onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
                 }
 
-                BusyIndicator {
+                FieldBusyIndicator {
                     objectName: "programSubmissionProgress"
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 40
@@ -15472,7 +15515,7 @@ Rectangle {
                     running: visible
                 }
 
-                BusyIndicator {
+                FieldBusyIndicator {
                     objectName: "programFeeCalculationProgress"
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 40
@@ -15642,11 +15685,9 @@ Rectangle {
                         id: approvalReadiness
                         objectName: "programApprovalReadiness"
                         text: providerApprovalDialogBox.submitting
-                            ? (root.walletTokenInitialization ? "Creating token holding…" : "Submitting transaction…")
-                                + " Keep Field Wallet open while the approved terms are checked and the transaction is submitted."
+                            ? "Keep Field Wallet open."
                             : providerApprovalDialogBox.reviewingProgram
-                            ? (root.programReviewOperation === "fee" ? "Calculating network fee." : "Checking program evidence.")
-                                + " Nothing signed or sent."
+                            ? "Nothing signed or sent."
                             : root.approvalError.length > 0
                             ? "Read the result above before proceeding."
                             : root.walletTokenApproval && !root.genericProgramFee

@@ -3647,6 +3647,8 @@ Item {
                 var progress=findChild(view,"programFeeCalculationProgress")
                 tryCompare(progress,"visible",true)
                 compare(findChild(view,"providerApprovalHeader").title,"Calculating fee…")
+                verify(findChild(view,"providerApprovalDialog").width<=320)
+                verify(findChild(view,"providerApprovalDialog").height<=170)
                 verify(!findChild(view,"providerApprovalViewport").visible)
                 verify(!findChild(view,"providerApprovalFooter").visible)
                 verify(!findChild(view,"programMutableRiskAcknowledgment").visible)
@@ -3700,7 +3702,10 @@ Item {
                 tryCompare(findChild(view,"programSubmissionProgress"),"visible",true)
                 verify(!submit.visible && !submit.enabled)
                 verify(!findChild(view,"providerApprovalViewport").visible)
-                verify(findChild(view,"programApprovalReadiness").text.indexOf("Submitting transaction…")===0)
+                compare(findChild(view,"providerApprovalHeader").title,"Submitting transaction…")
+                compare(findChild(view,"programApprovalReadiness").text,"Keep Field Wallet open.")
+                verify(findChild(view,"providerApprovalDialog").width<=320)
+                verify(findChild(view,"providerApprovalDialog").height<=170)
                 fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
                 fakeBackend.approvalError="Outcome not confirmed. Check request status before taking further action."
                 fakeBackend.approvalStatusUncertain=true

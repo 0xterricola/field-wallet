@@ -8300,6 +8300,24 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_quote_invalid")
                     setApprovalError(QStringLiteral("The holding fee did not match the reviewed operation. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_private_sync_needed")
+                    setApprovalError(QStringLiteral("Private state is not current. Choose Later, sync the wallet, then review this draft again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_head_changed")
+                    setApprovalError(QStringLiteral("The network advanced during fee review. Review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_sync_persistence_unverified")
+                    setApprovalError(QStringLiteral("Wallet sync could not be saved safely. Reopen Field Wallet and sync before reviewing again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_fee_state_unavailable")
+                    setApprovalError(QStringLiteral("Current network fee state could not be verified. Review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_account_unverified"||r.value("code")=="token_quote_holding_unverified"||r.value("code")=="token_quote_holding_changed")
+                    setApprovalError(QStringLiteral("The token holding or account could not be verified. Choose Later and sync before reviewing again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_deployment_unverified"||r.value("code")=="token_quote_catalog_unavailable")
+                    setApprovalError(QStringLiteral("Token program evidence could not be verified. Check Registry and review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_balance_unavailable")
+                    setApprovalError(QStringLiteral("The native fee balance could not be verified. Sync and review again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_terms_invalid")
+                    setApprovalError(QStringLiteral("The unsigned fee terms could not be verified. Check available native funds and review again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_nonce_already_attempted")
+                    setApprovalError(QStringLiteral("A transaction for this account remains unresolved. Check Activity before reviewing again."));
                 else setApprovalError(QStringLiteral("Fee unavailable. Check again."));
                 return;
             }

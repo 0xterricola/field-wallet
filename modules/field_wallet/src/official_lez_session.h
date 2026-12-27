@@ -105,6 +105,8 @@ struct OwnedPrivateQuoteReply {
     std::optional<token_review::OwnedPrivateIntent> review;
     token_review::OwnedPrivateFreshQuote fresh;
     std::string next_reserve;
+    // Allowlisted diagnostic; no account data or raw RPC error text.
+    std::string refusal="token_quote_unavailable";
 };
 
 struct OwnedPrivateDispatchReply {
@@ -857,8 +859,10 @@ private:
     }
 
     std::optional<OwnedPrivateObservation> observeOwnedPrivateLocked(
-        const token_review::OwnedPrivateRequest& request,const std::function<bool()>& current) {
+        const token_review::OwnedPrivateRequest& request,const std::function<bool()>& current,
+        std::string& refusal) {
         using namespace marshalling;
+        refusal="token_context_unverified";
         using namespace token_review;
         if(!handle_||poisoned_||restore_allowed_||!leaseOpenLocked()||!current||!current()||
            request.scope_hash!=scope_hash_||request.zone!=zone_||zone_!=kTokenDeployment.zone||
@@ -881,8 +885,11 @@ private:
            !hexToBytes32(std::string(kTokenDeployment.program),&program)||
            !hexToBytes32(request.definition,&definition))return std::nullopt;
         FfiFeeState before{};
-        if(rust::feeState(handle_,&before)!=FfiOperationError_Success||
-           !ownedPrivateSyncLocked(before))return std::nullopt;
+        refusal="token_quote_fee_state_unavailable";
+        if(rust::feeState(handle_,&before)!=FfiOperationError_Success)return std::nullopt;
+        refusal="token_quote_private_sync_needed";
+        if(!ownedPrivateSyncLocked(before))return std::nullopt;
+        refusal="token_quote_account_unverified";
         FfiAccountList list{};
         if(rust::listAccounts(handle_,&list)!=FfiOperationError_Success)return std::nullopt;
         struct Free {FfiAccountList* p;~Free(){rust::freeAccounts(p);}} free{&list};
@@ -910,11 +917,13 @@ private:
         // wallet's actual RPC; neither a caller-provided catalog nor a claimed
         // registry boolean is accepted. Recheck the same chain at execution.
         auto read=[&](std::string_view address){return ownedPrivatePublicReadLocked(address);};
+        refusal="token_deployment_unverified";
         const auto attestation=verifyCanonicalTokenTrust(zone_,kTokenDeployment.program,read,current);
         if(!attestation)return std::nullopt;
         std::vector<uint8_t> elf;
         if(!hexToBytes(attestation->elf_hex,elf,static_cast<int>(kTokenDeployment.user_elf_size))||
            programArtifactSha256(elf)!=kTokenDeployment.user_elf_sha256)return std::nullopt;
+        refusal="token_quote_holding_unverified";
         auto source=ownedPrivateActorLocked(sender,program,!private_source,initialize);
         auto dest=ownedPrivateActorLocked(recipient,program,!private_dest);
         auto def=ownedPrivateActorLocked(definition,program,true);
@@ -928,10 +937,14 @@ private:
             return std::nullopt;
         FfiU128 balance{};
         FfiFeeState after{};
-        if(rust::balance(handle_,&sender,!private_source,&balance.data)!=FfiOperationError_Success||
-           rust::feeState(handle_,&after)!=FfiOperationError_Success||
-           feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after)||!current())
-            return std::nullopt;
+        refusal="token_quote_balance_unavailable";
+        if(rust::balance(handle_,&sender,!private_source,&balance.data)!=FfiOperationError_Success)return std::nullopt;
+        refusal="token_quote_fee_state_unavailable";
+        if(rust::feeState(handle_,&after)!=FfiOperationError_Success)return std::nullopt;
+        refusal="token_quote_head_changed";
+        if(feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after))return std::nullopt;
+        refusal="token_context_unverified";
+        if(!current())return std::nullopt;
         OwnedPrivateObservation out;
         auto& i=out.intent;
         i.root.identity={request.request_id,request.session_generation,request.caller_key,scope_hash_,
@@ -1046,13 +1059,15 @@ private:
         OwnedPrivatePrepared p;
         p.reply.operation=ownedPrivateFailure("token_context_unverified");
         if(!preview_barrier||buffer_percent>1000)return p;
-        auto observed=observeOwnedPrivateLocked(request,current);
+        auto observed=observeOwnedPrivateLocked(request,current,p.reply.refusal);
         if(!observed)return p;
         const bool private_source=token_review::privateSourceRoute(request.route);
         if(!token_review::tokenNonceAvailable(storage_dir_,observed->intent.root.identity,private_source)){
+            p.reply.refusal="token_nonce_already_attempted";
             p.reply.operation=ownedPrivateFailure("token_nonce_already_attempted");return p;
         }
         auto catalog=ownedPrivateCatalogLocked(*observed);
+        p.reply.refusal=catalog?"token_context_unverified":"token_quote_catalog_unavailable";
         if(!catalog||!current())return p;
         p.catalog_binary=std::move(*catalog);p.observed=std::move(*observed);
         p.observed.intent.catalog_sha256=programArtifactSha256(p.catalog_binary);
@@ -1068,15 +1083,28 @@ private:
         p.reply.operation=invokeOwnedPrivateLocked(p,pinned?pinned->root.gas_limit:0,
             pinned?pinned->root.approved_maximum:std::string{},true,
             [&](){return current()&&preview_barrier();});
-        if(!p.reply.operation.attempted||!p.reply.operation.session_usable||
-           p.reply.operation.error!=FfiOperationError_Success)return p;
+        if(!p.reply.operation.attempted){
+            const auto failure=nlohmann::json::parse(p.reply.operation.payload,nullptr,false);
+            if(failure.is_object()&&failure.value("error",std::string{})=="token_quote_head_changed")
+                p.reply.refusal="token_quote_head_changed";
+            return p;
+        }
+        if(!p.reply.operation.session_usable||p.reply.operation.error!=FfiOperationError_Success)return p;
         const auto quote=parseFeeReview(p.reply.operation.payload);
         const auto raw=nlohmann::json::parse(p.reply.operation.payload,nullptr,false);
-        if(!quote.review||!raw.is_object()||!raw.contains("dry_run")||
-           !raw["dry_run"].is_object()||raw["dry_run"].value("fee_state",nlohmann::json{})!=
-                marshalling::feeStateToJson(p.observed.fee_state))return p;
-        auto post=observeOwnedPrivateLocked(request,current);
-        if(!post||!sameOwnedPrivateObservation(p.observed,*post))return p;
+        p.reply.refusal="token_quote_terms_invalid";
+        if(!quote.review||!raw.is_object()||!raw.contains("dry_run")||!raw["dry_run"].is_object())return p;
+        if(raw["dry_run"].value("fee_state",nlohmann::json{})!=marshalling::feeStateToJson(p.observed.fee_state)){
+            p.reply.refusal="token_quote_head_changed";return p;
+        }
+        auto post=observeOwnedPrivateLocked(request,current,p.reply.refusal);
+        if(!post)return p;
+        if(marshalling::feeStateToJson(p.observed.fee_state)!=marshalling::feeStateToJson(post->fee_state)){
+            p.reply.refusal="token_quote_head_changed";return p;
+        }
+        p.reply.refusal="token_quote_holding_changed";
+        if(!sameOwnedPrivateObservation(p.observed,*post))return p;
+        p.reply.refusal="token_quote_terms_invalid";
         auto i=p.observed.intent;
         uint64_t claim_count=0;std::string claim_amount="0";
         if(private_source){
@@ -1091,7 +1119,7 @@ private:
            i.root.wire_bytes>p.observed.fee_state.max_gas_stor)return p;
         auto next=private_source?std::optional<std::string>{i.root.reserve_at_head}:shieldingNextReserveCeiling(*quote.review);
         if(!next)return p;
-        p.reply.next_reserve=*next;p.reply.review=i;
+        p.reply.next_reserve=*next;p.reply.review=i;p.reply.refusal.clear();
         p.reply.fresh={{i.root.identity,i.root.height,std::stoull(quote.review->report.cycles)+kPrivateVerifyGas,
             i.root.wire_bytes,i.root.reserve_at_head,p.observed.balance,true,true,true,true},
             true,true,true,true,true,true,private_source};

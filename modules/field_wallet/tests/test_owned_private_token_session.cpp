@@ -21,7 +21,7 @@ using Bytes=std::vector<uint8_t>;
 std::map<std::string,std::vector<std::pair<std::string,Bytes>>> accounts;
 struct MockSession {};
 MockSession mock;
-bool dry=false,wrong_inventory=false,stale_sync=false,mutate_after_quote=false,consumed=false;
+bool dry=false,wrong_inventory=false,stale_sync=false,mutate_after_quote=false,head_after_quote=false,consumed=false;
 bool bad_result=false,bad_submission=false,bad_hash=false, mutable_program=false;
 bool private_source=false,private_dest=true,initialize=false;uint64_t claim_count=4,claim_amount=15238140;
 uint8_t source_nonce=1;
@@ -117,6 +117,7 @@ FieldSessionStatus field_session_generic_private(const FieldSession*,const Field
         r->dry_run.state=feeState();r->dry_run.cycles=14000;r->dry_run.wire_bytes=235823;
         wide(r->dry_run.fee_at_head,1554997);wide(r->dry_run.reserve_at_head,1561965);
         if(mutate_after_quote)accounts[receiver][0].second=holding(1);
+        if(head_after_quote)++state.height;
         if(bad_result){r->has_hash=true;std::memcpy(r->hash,id(hash).data,32);r->secret_count=1;}
     }else{
         assert(consumed&&params.has_max_fee);
@@ -170,12 +171,19 @@ int main(int argc,char**argv){
         auto current=[](){return true;};
         unsigned barriers=0;
         auto preview=[&](){barriers++;return true;};
-        stale_sync=true;assert(!s.quoteOwnedPrivateToken(request,10,current,preview).review);stale_sync=false;
-        wrong_inventory=true;assert(!s.quoteOwnedPrivateToken(request,10,current,preview).review);wrong_inventory=false;
+        stale_sync=true;auto stale=s.quoteOwnedPrivateToken(request,10,current,preview);
+        assert(!stale.review&&!stale.operation.attempted&&stale.refusal=="token_quote_private_sync_needed");stale_sync=false;
+        wrong_inventory=true;auto wrong=s.quoteOwnedPrivateToken(request,10,current,preview);
+        assert(!wrong.review&&!wrong.operation.attempted&&wrong.refusal=="token_quote_account_unverified");wrong_inventory=false;
         assert(previews==0&&barriers==0&&submits==0);
-        mutate_after_quote=true;assert(!s.quoteOwnedPrivateToken(request,10,current,preview).review);
+        mutate_after_quote=true;auto changed_holding=s.quoteOwnedPrivateToken(request,10,current,preview);
+        assert(!changed_holding.review&&changed_holding.refusal=="token_quote_holding_changed");
         mutate_after_quote=false;accounts[receiver][0].second=holding(0);
         assert(previews==1&&submits==0);
+        head_after_quote=true;auto changed_head=s.quoteOwnedPrivateToken(request,10,current,preview);head_after_quote=false;
+        assert(!changed_head.review&&changed_head.operation.attempted&&changed_head.refusal=="token_quote_head_changed");
+        assert(classifyPreviewOutcome(changed_head.operation.session_usable,changed_head.operation.payload).outcome==RefreshOutcome::Proceed);
+        assert(previews==2&&submits==0);
         bad_result=true;auto unknown=s.quoteOwnedPrivateToken(request,10,current,preview);bad_result=false;
         assert(!unknown.review&&unknown.operation.attempted&&nlohmann::json::parse(unknown.operation.payload)["tx_hash"]==hash);
         // A production caller must quarantine that request. A new synthetic
