@@ -3304,6 +3304,135 @@ private slots:
         drainTokens();
     }
 
+    void associatedTokenDiscoveryAndRecipientAreScopedAndNeverImplicit() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        const QString definition(64,'2'),associated(64,'3'),external(64,'4');
+        readyReply(publicId,testnet);
+        FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();
+        auto& st=account_test::state;
+        auto r=tokenReply(publicId,definition,"conflicting_token",{},true,testnet);
+        r.insert("programId",program);r.insert("programEvidence","published_mutable_artifact");
+        r.insert("associatedTokenReviewAvailable",true);
+        const QJsonObject direct{{"holdingKind","direct"},{"ownerAccountId",publicId},{"holdingAccountId",publicId},{"holdingStatus","conflicting_token"}};
+        QJsonObject ata{{"holdingKind","associated"},{"ownerAccountId",publicId},{"holdingAccountId",associated},{"holdingStatus","not_initialized"}};
+        auto publish=[&](){
+            r.insert("publicHoldings",QJsonArray{ata,direct});st.tokenReplies[definition]=account_test::encode(r);
+            backend.discoverToken(publicId,definition);drainTokens();
+        };
+        publish();
+        QCOMPARE(tokenView(backend).value("associatedTokenReviewAvailable"),QJsonValue(true));
+        backend.trackDiscoveredToken();
+        QCOMPARE(trackedView(backend).size(),0);
+        backend.prepareAssociatedTokenCall("initialize","associated","","","");
+        QCOMPARE(st.associatedPrepareCalls,1);
+        QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({"initialize","associated","","",""}));
+        backend.prepareAssociatedTokenCall("initialize","associated","","","");
+        QCOMPARE(st.associatedPrepareCalls,1);
+        // Only verified chain observation permits tracking; the queued request alone is not evidence.
+        ata.insert("holdingStatus","initialized");ata.insert("balanceRaw","12");
+        publish();
+        backend.trackDiscoveredToken();drainTokens();
+        QCOMPARE(trackedView(backend).size(),1);
+        QCOMPARE(trackedView(backend).at(0).toObject().value("publicHoldings").toArray().size(),2);
+        publish();
+        auto raw=QJsonObject{{"ok",true},{"holdingKind","holding"},{"ownerAccountId",""},{"holdingAccountId",external},
+            {"holdingStatus","initialized"},{"balanceRaw","0"},{"zoneId",testnet},{"programId",program},{"definitionId",definition}};
+        st.associatedRecipientReply=account_test::encode(raw);
+        backend.resolveAssociatedTokenRecipient(external,"auto");
+        QCOMPARE(st.associatedRecipientCalls,1);
+        backend.prepareAssociatedTokenCall("transfer","associated","holding",external,"1");
+        QCOMPARE(st.associatedPrepareCalls,1);
+        auto finish=[&](){auto callback=std::move(st.pendingAssociatedRecipient.front());st.pendingAssociatedRecipient.erase(st.pendingAssociatedRecipient.begin());callback();};
+        finish();
+        QCOMPARE(st.associatedRecipientCalls,1); // actual pasted address takes precedence; never derive its ATA
+        backend.prepareAssociatedTokenCall("transfer","associated","associated",external,"1");
+        QCOMPARE(st.associatedPrepareCalls,1);
+        backend.prepareAssociatedTokenCall("transfer","associated","holding",external,"1");
+        QCOMPARE(st.associatedPrepareCalls,2);
+        QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({"transfer","associated","holding",external,"01000000000000000000000000000000"}));
+        // Stale reply after a new inspection is ignored.
+        publish();backend.resolveAssociatedTokenRecipient(external,"auto");publish();finish();
+        QVERIFY(backend.associatedTokenRecipientJson().isEmpty());
+        backend.prepareAssociatedTokenCall("transfer","associated","holding",external,"1");
+        QCOMPARE(st.associatedPrepareCalls,2);
+        // External owner address which is not itself a holding needs explicit owner semantics.
+        raw.insert("holdingStatus","conflicting_token");raw.remove("balanceRaw");
+        st.associatedRecipientReply=account_test::encode(raw);
+        backend.resolveAssociatedTokenRecipient(external,"auto");
+        const QString derived(64,'8');
+        st.associatedRecipientReply=account_test::encode(QJsonObject{
+            {"ok",true},{"holdingKind","associated"},{"ownerAccountId",external},{"holdingAccountId",derived},
+            {"holdingStatus","initialized"},{"balanceRaw","0"},{"zoneId",testnet},{"programId",program},{"definitionId",definition}});
+        finish();finish();
+        auto resolution=QJsonDocument::fromJson(backend.associatedTokenRecipientJson().toUtf8()).object();
+        QCOMPARE(resolution.value("ownerDerivedRequiresConfirmation"),QJsonValue(true));
+        QCOMPARE(resolution.value("holdings").toArray().at(0).toObject().value("holdingAccountId"),QJsonValue(derived));
+        raw.insert("zoneId",QString(64,'f'));st.associatedRecipientReply=account_test::encode(raw);
+        backend.resolveAssociatedTokenRecipient(external,"auto");finish();
+        QCOMPARE(QJsonDocument::fromJson(backend.associatedTokenRecipientJson().toUtf8()).object().value("state"),QJsonValue("unavailable"));
+        ata.insert("ownerAccountId",external);publish();
+        QCOMPARE(tokenView(backend).value("state"),QJsonValue("unable_to_verify"));
+    }
+
+    void associatedPrivateTokenRouteNeverFallsBackToDirectAndPrivatePublicResolutionIsExact() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        const QString definition(64,'2'),associated(64,'3'),external(64,'4');
+        readyReply(publicId,testnet);
+        FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();
+        auto& st=account_test::state;
+        if(!st.inventories[st.storage].contains(account_test::account(privateId,"private")))
+            st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        backend.refreshWallet();account_test::finishAllReadiness();
+        auto r=tokenReply(publicId,definition,"conflicting_token",{},true,testnet);
+        r.insert("programId",program);r.insert("tokenReviewAvailable",true);r.insert("programEvidence","published_mutable_artifact");
+        r.insert("associatedTokenReviewAvailable",true);
+        QJsonObject direct{{"holdingKind","direct"},{"ownerAccountId",publicId},{"holdingAccountId",publicId},{"holdingStatus","conflicting_token"}};
+        QJsonObject ata{{"holdingKind","associated"},{"ownerAccountId",publicId},{"holdingAccountId",associated},{"holdingStatus","initialized"},{"balanceRaw","12"}};
+        r.insert("publicHoldings",QJsonArray{direct,ata});
+        auto publish=[&](){st.tokenReplies[definition]=account_test::encode(r);backend.discoverToken(publicId,definition);drainTokens();};
+        publish();
+        backend.prepareAssociatedPrivateTokenCall(privateId,"1","public_associated_to_owned_private_token_v1");
+        QCOMPARE(st.associatedPrepareCalls,0);
+        r.insert("associatedPrivateTokenReviewAvailable",true);publish();
+        backend.prepareAssociatedPrivateTokenCall(external,"1","public_associated_to_owned_private_token_v1");
+        QCOMPARE(st.associatedPrepareCalls,0);
+        backend.prepareAssociatedPrivateTokenCall(privateId,"1","public_associated_to_owned_private_token_v1");
+        QCOMPARE(st.associatedPrepareCalls,1);QCOMPARE(st.privateTokenPrepares,0);
+        QCOMPARE(st.associatedPrepareArgs.mid(4),QStringList({privateId,"01000000000000000000000000000000","public_associated_to_owned_private_token_v1"}));
+        publish();
+        const QString link="field-token-receive:v1:"+QString(1994,'a')+"A";
+        backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
+        QCOMPARE(st.associatedPrepareCalls,2);QCOMPARE(st.foreignTokenPrepares,0);
+        publish();
+        st.associatedPrivatePrepareReply=account_test::encode(QJsonObject{{"ok",false},{"code","recipient_verification_in_progress"},{"retryable",true}});
+        backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verification_pending"));
+        QCOMPARE(st.associatedPrepareCalls,3);
+        backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
+        QCOMPARE(st.associatedPrepareCalls,3); // no automatic or repeated prepare while waiting
+        publish(); // user-initiated inspection is read-only
+        QCOMPARE(st.associatedPrepareCalls,3);
+        QVERIFY(!tokenView(backend).contains("requestState"));
+        backend.selectAccount(privateId);account_test::finishAllReadiness();
+        auto p=privateTokenReply(privateId,definition,"initialized","42");
+        p.insert("programId",program);p.insert("zoneId",testnet);p.insert("programEvidence","published_mutable_artifact");
+        p.insert("tokenReviewAvailable",true);p.insert("publicTokenRecipientResolutionAvailable",true);
+        st.tokenReplies[definition]=account_test::encode(p);backend.discoverToken(privateId,definition);drainTokens();
+        QCOMPARE(tokenView(backend).value("publicTokenRecipientResolutionAvailable"),QJsonValue(true));
+        backend.prepareOwnedPrivateTokenTransfer(external,"2");
+        QCOMPARE(st.privateTokenPrepares,0);
+        // Actual pasted public holding is resolved and the same exact address is passed to the existing private-source path.
+        auto raw=QJsonObject{{"ok",true},{"holdingKind","holding"},{"ownerAccountId",""},{"holdingAccountId",external},
+            {"holdingStatus","initialized"},{"balanceRaw","0"},{"zoneId",testnet},{"programId",program},{"definitionId",definition}};
+        st.associatedRecipientReply=account_test::encode(raw);
+        backend.resolveAssociatedTokenRecipient(external,"auto");
+        auto cb=std::move(st.pendingAssociatedRecipient.front());st.pendingAssociatedRecipient.erase(st.pendingAssociatedRecipient.begin());cb();
+        backend.prepareOwnedPrivateTokenTransfer(associated,"2");QCOMPARE(st.privateTokenPrepares,0);
+        backend.prepareOwnedPrivateTokenTransfer(external,"2");QCOMPARE(st.privateTokenPrepares,1);
+    }
+
     void tokenRequestRequiresRegisteredImmutablePublicHoldingContext() {
         readyReply(publicId, zone);
         FieldWalletBackend backend;
@@ -3411,9 +3540,12 @@ private slots:
         QCOMPARE(shown.value("previewSupported").toBool(true), false);
 
         track(backend, publicId, zeroDef, tokenReply(publicId, zeroDef, "initialized", "0"));
-        track(backend, publicId, emptyDef, tokenReply(publicId, emptyDef, "not_initialized"));
+        // Existing records can become unavailable; only verified holdings may be newly tracked.
+        track(backend, publicId, emptyDef, tokenReply(publicId, emptyDef, "initialized", "1"));
         track(backend, publicId, unverifiedDef,
-              tokenReply(publicId, unverifiedDef, "initialized", "5", false));
+              tokenReply(publicId, unverifiedDef, "initialized", "5"));
+        account_test::state.tokenReplies[emptyDef]=account_test::encode(tokenReply(publicId,emptyDef,"not_initialized"));
+        account_test::state.tokenReplies[unverifiedDef]=account_test::encode(tokenReply(publicId,unverifiedDef,"initialized","5",false));
         track(backend, publicId, goneDef, tokenReply(publicId, goneDef, "initialized", "9"));
         account_test::state.tokenReplies.erase(goneDef);  // transport failure
 

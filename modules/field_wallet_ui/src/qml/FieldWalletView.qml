@@ -280,10 +280,75 @@ Rectangle {
 
     property string programVerificationKey: ""
     property int programFeeBuffer: 10
+    readonly property bool associatedPrivateTokenApproval: !!activeApproval &&
+        (activeApproval.tokenRoute === "public_associated_to_owned_private_token_v1" || activeApproval.tokenRoute === "public_associated_to_foreign_private_token_v1")
+    readonly property bool associatedTokenApproval: !!activeApproval && (activeApproval.tokenRoute === "public_associated_token_v1" || associatedPrivateTokenApproval)
+    readonly property var associatedApprovalTerms: {
+        if(!associatedTokenApproval || !backend || !zoneBinding || programVerificationKey!==providerApprovalKey) return null
+        try {
+            var r=JSON.parse(backend.approvalProgramVerificationJson||"{}")
+            if(r.ok!==true||r.associatedTokenReviewAvailable!==true||r.mutableProgramRisk!==true||
+                (associatedPrivateTokenApproval && (r.ownedPrivateReviewAvailable!==true||r.associatedPrivateTokenReviewAvailable!==true||!backend.reviewOwnedPrivateTokenFee||!backend.executeOwnedPrivateToken))||
+                typeof activeApproval.walletToken!=="boolean"||r.requestId!==String(activeApproval.requestId)||
+                r.accountId!==activeApproval.accountId||r.programId!==activeApproval.publicProgramId||
+                r.zoneId!==zoneBinding.zoneId||r.zoneId!=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"||
+                r.executionAuthorized!==false||!r.effectPreview||r.effectPreview.decodeStatus!=="decoded"||
+                r.effectPreview.effectScope!==activeApproval.tokenRoute||!activeApproval.effectPreview||
+                r.effectPreview.instructionHex!==activeApproval.effectPreview.instructionHex||
+                !/^(?:[0-9a-f]{2}){1,2048}$/.test(r.effectPreview.instructionHex||""))return null
+            for(var key of ["associatedOperation","sourceKind","destinationKind","sourceHolding","destinationHolding","destinationOwner",
+                "destinationInput","tokenDefinition","tokenProgramId","ataProgramId","tokenAmountLe16"])
+                if(r[key]!==activeApproval[key])return null
+            var sha=/^[0-9a-f]{64}$/
+            var a=r.ataTrust,t=r.tokenTrust
+            if(!a||!t||r.tokenProgramId!=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"||
+                r.ataProgramId!=="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541"||
+                a.program!==r.ataProgramId||a.image!=="0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465"||
+                a.elf!=="f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9"||
+                a.idl!=="39393cdda18b7e428bedd66007b4242955ef6579d6189465636b650d6361c5f7"||
+                a.header!=="c452580819d408f68be7657c0fc1d6efa54c666d4bd53bc18426ad5065f9dbea"||!sha.test(a.registry||"")||
+                a.mutable!==true||a.sourceRebuild!=="matched"||a.artifactStatus!=="deployment_image_verified"||
+                a.declaredSourceCommit!=="1a549ea9ef0044ca08f8b4926b85b28bdaf93010"||
+                t.program!==r.tokenProgramId||t.zone!==r.zoneId||t.mutable!==true||
+                t.category!=="canonical_testnet_mutable_public_v1"||t.registryStatus!=="not_registered"||
+                t.image!=="f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170"||
+                t.elfSha256!=="543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313"||
+                t.idlSha256!=="11e6c3044095d33bf6d3ad47b215664e9a8a64b4b02a6a6af5ead405cd8c25a4"||
+                t.idlSize!==3888||t.sourceCommit!==a.declaredSourceCommit||
+                t.headerSha256!=="904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce"||
+                !sha.test(t.registrySnapshotSha256||"")||!approvalRegistry||approvalRegistry.loaderImmutable!==false||
+                approvalRegistry.liveImage!==(r.programId===r.ataProgramId?a.image:t.image))return null
+            if(!sha.test(r.tokenDefinition||"")||!sha.test(r.sourceHolding||"")||!sha.test(r.destinationHolding||"")||
+                (r.sourceKind==="associated"?r.programId!==r.ataProgramId||r.sourceHolding===r.accountId:
+                 r.sourceKind!=="direct"||r.programId!==r.tokenProgramId||r.sourceHolding!==r.accountId))return null
+            if(associatedPrivateTokenApproval) {
+                var foreign=activeApproval.tokenRoute==="public_associated_to_foreign_private_token_v1"
+                if(r.associatedOperation!=="transfer"||r.sourceKind!=="associated"||
+                    r.destinationKind!==(foreign?"foreign_private":"owned_private")||r.destinationOwner!==""||
+                    (r.destinationInput!==undefined&&r.destinationInput!==""&&r.destinationInput!==r.destinationHolding)||
+                    r.tokenPrivateRecipient!==r.destinationHolding||r.sourceHolding===r.destinationHolding||
+                    r.ataImageBound!==false||r.tokenImageBound===foreign||typeof r.tokenImageBound!=="boolean"||
+                    r.deliveryMode!==(foreign?"clear":"atomic")||!/^[0-9a-f]{32}$/.test(r.tokenAmountLe16||"")||le16ToDecimal(r.tokenAmountLe16)==="0")return null
+                for(var key of ["tokenPrivateRecipient","ataImageBound","tokenImageBound","deliveryMode"])
+                    if(r[key]!==activeApproval[key])return null
+                if(foreign&&!foreignApprovalTermsValid(r))return null
+                return r
+            }
+            if(r.associatedOperation==="initialize") {
+                if(r.sourceKind!=="associated"||r.destinationKind!==""||r.destinationOwner!==""||r.destinationInput!==""||
+                    r.destinationHolding!==r.tokenDefinition||r.tokenAmountLe16!=="")return null
+            }else if(r.associatedOperation!=="transfer"||r.sourceHolding===r.destinationHolding||!sha.test(r.destinationInput||"")||
+                (r.destinationKind==="holding"?r.destinationOwner!==""||r.destinationHolding!==r.destinationInput:
+                  r.destinationOwner!==r.destinationInput||(r.destinationKind==="direct"?r.destinationHolding!==r.destinationInput:
+                    r.destinationKind!=="associated"||r.destinationHolding===r.destinationInput))||
+                !/^[0-9a-f]{32}$/.test(r.tokenAmountLe16||"")||le16ToDecimal(r.tokenAmountLe16)==="0")return null
+            return r
+        }catch(e){return null}
+    }
     readonly property bool ownedPrivateTokenApproval: !!activeApproval &&
-        (activeApproval.tokenRoute === "public_to_owned_private_token_v1" || privateSourceTokenApproval || foreignTokenApproval || tokenLinkApproval)
+        (activeApproval.tokenRoute === "public_to_owned_private_token_v1" || associatedPrivateTokenApproval || privateSourceTokenApproval || foreignTokenApproval || tokenLinkApproval)
     readonly property bool foreignTokenApproval: !!activeApproval &&
-        (activeApproval.tokenRoute === "public_to_foreign_private_token_v1" || activeApproval.tokenRoute === "private_to_foreign_private_token_v1")
+        (activeApproval.tokenRoute === "public_to_foreign_private_token_v1" || activeApproval.tokenRoute === "private_to_foreign_private_token_v1" || activeApproval.tokenRoute === "public_associated_to_foreign_private_token_v1")
     readonly property bool tokenLinkApproval: !!activeApproval && activeApproval.tokenRoute === "private_token_receive_link_v1"
     readonly property bool privateTokenInitialize: !!activeApproval && activeApproval.tokenRoute === "private_token_initialize_v1"
     readonly property bool privateSourceTokenApproval: !!activeApproval &&
@@ -317,8 +382,8 @@ Rectangle {
         } catch(e) { return null }
     }
     readonly property bool programMutableToken: !!programTokenTrust && programTokenTrust.mutable
-    readonly property bool programRiskRequired: programMutableToken || foreignTokenApproval || tokenLinkApproval
-    readonly property string programApprovalRiskPrefix: foreignTokenApproval ? "async-token-v1/" : tokenLinkApproval ? "token-link-v1/" : programMutableToken ? "mutable-testnet-v1/" : ""
+    readonly property bool programRiskRequired: programMutableToken || foreignTokenApproval || tokenLinkApproval || associatedTokenApproval
+    readonly property string programApprovalRiskPrefix: associatedPrivateTokenApproval ? "mutable-ata-private-v1/" : associatedTokenApproval ? "mutable-ata-v1/" : foreignTokenApproval ? "async-token-v1/" : tokenLinkApproval ? "token-link-v1/" : programMutableToken ? "mutable-testnet-v1/" : ""
     function foreignApprovalTermsValid(r) {
         if (!foreignTokenApproval || !r || r.asyncDeliveryRisk !== true ||
             r.deliveryMode !== (privateSourceTokenApproval ? "sealed" : "clear") ||
@@ -339,6 +404,7 @@ Rectangle {
             return null
         try {
             var r=JSON.parse(backend.approvalProgramVerificationJson || "{}")
+            if(associatedTokenApproval) return associatedApprovalTerms
             if(r.ok !== true || r.executionAuthorized !== false ||
                 (ownedPrivateTokenApproval ? r.ownedPrivateReviewAvailable !== true ||
                      ((privateTokenInitialize || tokenLinkApproval) && activeApproval.walletToken !== true) ||
@@ -365,6 +431,26 @@ Rectangle {
         if(!f || f.unsigned !== true || f.bufferPercent !== programFeeBuffer ||
                 String(f.requestId) !== String(activeApproval.requestId) || !/^[0-9a-f]{64}$/.test(f.approvalDigest || "")) return null
         var definition = activeApproval.tokenDefinition || ""
+        if(associatedTokenApproval) {
+            var r=associatedApprovalTerms
+            if(!r||f.effectScope!==activeApproval.tokenRoute||f.signer!==r.accountId||f.program!==r.programId||f.zone!==r.zoneId||
+                f.image!==approvalRegistry.liveImage||f.idlSha256!==(r.programId===r.ataProgramId?r.ataTrust.idl:r.tokenTrust.idlSha256)||
+                f.mutableProgramRisk!==true||f.instructionHex!==r.effectPreview.instructionHex||
+                JSON.stringify(f.ataTrust)!==JSON.stringify(r.ataTrust)||JSON.stringify(f.tokenTrust)!==JSON.stringify(r.tokenTrust))return null
+            for(var key of ["associatedOperation","sourceKind","destinationKind","sourceHolding","destinationHolding","destinationOwner","destinationInput",
+                "tokenDefinition","tokenProgramId","ataProgramId","tokenAmountLe16"])if(f[key]!==r[key])return null
+            if(associatedPrivateTokenApproval) {
+                if(f.associatedPrivateTokenReviewAvailable!==true||f.payer!==r.accountId||f.payerKind!=="public"||f.publicFeePayerVisible!==true||
+                    f.recipient!==r.destinationHolding||f.recipientKind!==r.destinationKind) return null
+                for(var key of ["tokenPrivateRecipient","ataImageBound","tokenImageBound","deliveryMode"])
+                    if(f[key]!==r[key])return null
+                if(foreignTokenApproval && !foreignApprovalTermsValid(f))return null
+            }
+            if(r.associatedOperation==="initialize"?f.tokenAmountRaw!=="":le16ToDecimal(r.tokenAmountLe16)!==f.tokenAmountRaw)return null
+            if(!isDecimalString(f.feeEstimate)||!isDecimalString(f.minimumReserve)||!isDecimalString(f.maxCharge)||!isDecimalString(f.nextReserve)||
+                compareDecimal(f.feeEstimate,f.minimumReserve)>0||compareDecimal(f.minimumReserve,f.maxCharge)>0)return null
+            return f
+        }
         if (definition && (!programTokenTrust || JSON.stringify(f.tokenTrust) !== JSON.stringify(programTokenTrust))) return null
         if (ownedPrivateTokenApproval) {
             if (f.effectScope !== activeApproval.tokenRoute || f.tokenDefinition !== definition ||
@@ -471,6 +557,8 @@ Rectangle {
             var registry = result.registry
             if (!registry || registry.claimVerified !== false)
                 return "Registry unavailable · Not executable"
+            if (associatedTokenApproval && associatedApprovalTerms)
+                return "Reviewed program images match · Mutable"
             if (programMutableToken)
                 return "Source matched by Field · Mutable · Not registered by deployer"
             if (registry.loaderImmutable === false)
@@ -487,6 +575,16 @@ Rectangle {
     }
 
     function programReadinessText() {
+        try {
+            var status=JSON.parse(backend.approvalProgramVerificationJson||"{}")
+            if(status.publicationBlocker==="recipient_verification_in_progress")
+                return "Recipient verification is still in progress. Check again when ready."
+        } catch(e) {}
+        if(associatedTokenApproval) return programExecutionAvailable
+            ? genericProgramFee ? (associatedPrivateTokenApproval && foreignTokenApproval
+                ? "Confirm sends a pending token payment. The recipient must claim it separately."
+                : "Confirm approves the exact holding operation and maximum native network fee.") : "Check the fee before confirming."
+            : "Check the reviewed holding and program evidence before continuing."
         if (programExecutionAvailable)
             return genericProgramFee
                 ? (tokenLinkApproval ? "Confirm initializes an empty private holding using the selected public fee payer. This creates a public initialization link." : foreignTokenApproval ? "Confirm sends a pending token payment. The recipient must claim it separately." : privateSourceTokenApproval ? (privateTokenInitialize ? "Confirm initializes an empty holding for this token in your private account. The fee reserve is not a maximum; up to four eligible native credits may be claimed into your account." : "Confirm approves this token transfer, private fee reserve (not a maximum), and up to four eligible native credits to your source account. Amounts may change.") : ownedPrivateTokenApproval ? "Confirm approves this exact token transfer and the maximum public fee." : "Confirm signs this exact call; program-specific effects remain unverified.")
@@ -717,6 +815,10 @@ Rectangle {
             activeApproval.publicProgramId,
             activeApproval.instructionBytes,
             activeApproval.tokenRoute, activeApproval.tokenPrivateRecipient, activeApproval.tokenDefinition,
+            activeApproval.associatedOperation,activeApproval.sourceKind,activeApproval.destinationKind,activeApproval.sourceHolding,
+            activeApproval.destinationHolding,activeApproval.destinationOwner,activeApproval.destinationInput,activeApproval.tokenAmountLe16,
+            activeApproval.ataImageBound,activeApproval.tokenImageBound,activeApproval.deliveryMode,
+            activeApproval.asyncDeliveryRisk,activeApproval.tokenReceiveRequestSha256,activeApproval.recipientInitializationTx,activeApproval.recipientInitializationPayer,
             activeApproval.effectPreview ? activeApproval.effectPreview.instructionHex : "",
             zoneBinding ? zoneBinding.zoneId : "",
             zoneBinding ? zoneBinding.pendingReopen : true
@@ -1797,7 +1899,8 @@ Rectangle {
         var valid = /^[0-9a-f]{64}$/
         if (!valid.test(id) || !valid.test(from))
             return "ambiguous"
-        if (entry.tokenAction === "token_transfer" && entry.tokenActor === id) return "involved"
+        if (entry.tokenAction === "token_transfer" && (entry.tokenActor === id ||
+            (entry.tokenRoute==="public_associated_token_v1" && entry.destinationOwner===id))) return "involved"
         if (id === from || (valid.test(payer) && id === payer))
             return "involved"
         if (entry.kind === "private_receipt")
@@ -2029,7 +2132,15 @@ Rectangle {
         var detail = "#" + entry.requestId + " · "
         if (entry.kind === "public_program_call_review") {
             var source = String(entry.moduleName || "")
-            if (entry.tokenAction === "token_transfer")
+            if (entry.tokenRoute==="public_associated_to_foreign_private_token_v1")
+                detail += "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → Another private wallet"
+                    + (entry.outcome==="applied" ? " · Recipient claims separately" : "")
+            else if (entry.tokenRoute==="public_associated_to_owned_private_token_v1")
+                detail += "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → " + root.activityAccountLabel(entry.destinationHolding)
+            else if (entry.tokenRoute==="public_associated_token_v1")
+                detail += entry.tokenAction==="token_initialize" ? "Create token holding · " + root.shortAccount(root.base58FromAccountHex(entry.sourceHolding))
+                    : "Send token · " + root.le16ToDecimal(entry.tokenAmountLe16) + " raw units → " + root.shortAccount(root.base58FromAccountHex(entry.destinationHolding))
+            else if (entry.tokenAction === "token_transfer")
                 detail += root.le16ToDecimal(entry.tokenAmountLe16) + " raw units to " + entry.tokenActor + " · Definition " + entry.tokenDefinition
             else if (entry.tokenAction === "token_initialize")
                 detail += "Initialize holding · " + entry.tokenDefinition
@@ -2115,15 +2226,26 @@ Rectangle {
         property var counters: null
         property bool settled: false
         property var executionLimit: null
+        property string helpTopic: settled ? "receipts" : ""
         readonly property bool limitOnly: !settled && (!counters || counters.execution === undefined)
             && root.gasText(executionLimit) !== "Not available"
         Layout.fillWidth: true
         spacing: 2
-        Text {
-            text: gas.settled ? "Gas used" : gas.limitOnly ? "Gas limit" : "Estimated gas"
-            color: root.primary
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text {
+                text: gas.settled ? "Gas used" : gas.limitOnly ? "Gas limit" : "Estimated gas"
+                color: root.primary
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+            UpstreamHelp {
+                objectName: "gasProposalHelp"
+                topic: gas.helpTopic
+                visible: gas.helpTopic.length > 0
+            }
+            Item { Layout.fillWidth: true }
         }
         Repeater {
             model: ["execution", "storage"]
@@ -2226,6 +2348,105 @@ Rectangle {
         var shownFraction = displayed.slice(-6).replace(/0+$/, "")
         return "≈ " + groupDigits(displayed.slice(0, -6))
             + (shownFraction ? "." + shownFraction : "") + " " + asset.symbol
+    }
+
+    // Published precision belongs to these exact official testnet definitions,
+    // not the mutable token name, a caller's symbol or native TestToken scale.
+    function publishedFungibleSymbol(definition) {
+        if(definition==="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8") return "TKNA"
+        if(definition==="69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c") return "TKNB"
+        return ""
+    }
+
+    function canonicalFungibleDeployment(zone,program) {
+        return zone==="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+            program==="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+    }
+
+    function verifiedFungibleSymbol(asset) {
+        if(!asset||asset.programVerified!==true||asset.decimals!==18||
+            (asset.programEvidence!=="published_mutable_artifact"&&asset.programEvidence!=="published_immutable_artifact")||
+            !canonicalFungibleDeployment(asset.zoneId,asset.programId))return ""
+        var symbol=publishedFungibleSymbol(asset.definitionId)
+        return symbol===asset.symbol?symbol:""
+    }
+
+    function reviewedFungibleSymbol(definition,trust) {
+        // trust is the already validated typed-program review, never raw app metadata.
+        return trust && canonicalFungibleDeployment(trust.zone,trust.program) &&
+            trust.image==="f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170" ? publishedFungibleSymbol(definition) : ""
+    }
+
+    readonly property string approvalFungibleSymbol: activeApproval ? reviewedFungibleSymbol(
+        activeApproval.tokenDefinition,associatedTokenApproval && associatedApprovalTerms ? associatedApprovalTerms.tokenTrust : programTokenTrust) : ""
+
+    function validFungibleRaw(raw) {
+        return isDecimalString(raw)&&raw===stripLeadingZeros(raw)&&raw!=="0"&&
+            compareDecimal(raw,"340282366920938463463374607431768211455")<=0
+    }
+
+    // Convert only human-input amounts; SDK, stored drafts and quotes already
+    // carry raw u128. No floating point, rounding or extra precision.
+    function fungibleInputToRaw(text,symbol) {
+        if(typeof text!=="string")return ""
+        var t=text.trim(), raw=""
+        if(symbol==="TKNA"||symbol==="TKNB") {
+            var m=/^([0-9]*)(?:\.([0-9]*))?$/.exec(t)
+            if(!m||(!m[1].length&&!(m[2]||"").length))return ""
+            var fraction=m[2]||""
+            if(fraction.length>18)return ""
+            raw=stripLeadingZeros((m[1]||"0")+fraction.padEnd(18,"0"))
+        }else {
+            if(!/^[0-9]+$/.test(t))return ""
+            raw=stripLeadingZeros(t)
+        }
+        return validFungibleRaw(raw)?raw:""
+    }
+
+    function fungibleRawToInput(raw,symbol) {
+        if(!validFungibleRaw(raw))return ""
+        if(symbol!=="TKNA"&&symbol!=="TKNB")return raw
+        var digits=raw.padStart(19,"0"),fraction=digits.slice(-18).replace(/0+$/,"")
+        return stripLeadingZeros(digits.slice(0,-18))+(fraction?"."+fraction:"")
+    }
+
+    function fungibleAmountDisplay(raw,symbol) {
+        if(!validFungibleRaw(raw))return "Amount unavailable"
+        var input=fungibleRawToInput(raw,symbol)
+        if(symbol!=="TKNA"&&symbol!=="TKNB")return input+" raw units"
+        var parts=input.split(".")
+        return groupDigits(parts[0])+(parts.length>1?"."+parts[1]:"")+" "+symbol
+    }
+
+    function tokenHoldingLabel(kind) {
+        return kind === "associated" ? "Associated holding" : "Direct holding"
+    }
+
+    function tokenPublicHolding(asset, kind) {
+        if (!asset || !Array.isArray(asset.publicHoldings)) return null
+        var matches = asset.publicHoldings.filter(function(h) {
+            return h.holdingKind === kind && h.ownerAccountId === asset.accountId
+                && /^[0-9a-f]{64}$/.test(h.holdingAccountId || "")
+                && (kind === "direct" ? h.holdingAccountId === h.ownerAccountId : h.holdingAccountId !== h.ownerAccountId)
+        })
+        return matches.length === 1 ? matches[0] : null
+    }
+
+    function tokenHoldingPresentation(asset, kind, exact) {
+        var h=tokenPublicHolding(asset,kind)
+        if(!h) return "Holding unavailable"
+        if(h.holdingStatus === "initialized") {
+            var balance=Object.assign({},asset,{balanceRaw:h.balanceRaw})
+            return exact ? holdingAmount(balance) : compactHoldingAmount(balance)
+        }
+        return h.holdingStatus === "not_initialized" ? "Not initialized" : "Holding unavailable"
+    }
+
+    function hasTokenHolding(asset) {
+        if (!asset || asset.programVerified !== true) return false
+        if (asset.holdingStatus === "initialized") return true
+        var associated=tokenPublicHolding(asset,"associated")
+        return asset.accountKind === "public" && associated && associated.holdingStatus === "initialized"
     }
 
     // Base units -> "1,234.5" (grouped whole part, fraction trimmed), exact.
@@ -3186,6 +3407,191 @@ Rectangle {
         }
     }
 
+    // Static, public upstream references. No network requests or wallet data
+    // are involved in opening this help or copying a link.
+    readonly property var upstreamHelpTopics: ({
+        publicReceive: {
+            title: "Public first credit and LEZ Code",
+            description: "A first credit can require both an address and an initial public key. First-credit support merged into LEZ dev; its Core integration is separate. Experimental LEZ Code v0 proposes a single interoperable receive identifier.",
+            links: [
+                { label: "LEZ Code v0 · LEZ #1208", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1208" },
+                { label: "Core integration · #91", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/91" },
+                { label: "Design discussion · #1197", url: "https://github.com/logos-blockchain/logos-execution-zone/issues/1197" },
+                { label: "First-credit Rust · #1199 (merged)", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1199" },
+                { label: "First-credit Core · #86", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/86" }
+            ]
+        },
+        privateReceive: {
+            title: "Simpler private receive identifiers",
+            description: "External private payments currently require two public receive keys. Field's experimental LEZ Code v1 proposes bundling them into one zone-bound identifier. It does not remove the need to claim private payments.",
+            links: [
+                { label: "LEZ Code v1 · LEZ #1259", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1259" },
+                { label: "Core integration · #102", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/102" }
+            ]
+        },
+        receipts: {
+            title: "Transaction outcomes and receipts",
+            description: "Inclusion alone is not execution success or recipient credit. Field contributes receipt lookup interfaces upstream so wallets can retrieve execution outcomes and actual fees through standard Core APIs.",
+            links: [
+                { label: "LEZ receipt lookup · #1221", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1221" },
+                { label: "Core receipt lookup · #97", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/97" }
+            ]
+        },
+        history: {
+            title: "Discovering wallet history",
+            description: "Field's recorded activity is not a complete network history. The upstream chain-discovery work exposes block and transaction queries with structural validation, a step toward discovering incoming activity.",
+            links: [
+                { label: "LEZ chain discovery · #1223", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1223" },
+                { label: "Core chain discovery · #98", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/98" }
+            ]
+        },
+        privateSync: {
+            title: "Reliable private credit discovery",
+            description: "Private accounts must synchronize before relying on balances. Field's upstream contribution checks complete, ordered block ranges before offering private credits to claim.",
+            links: [
+                { label: "Private block-range checks · #1220", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1220" }
+            ]
+        },
+        inbox: {
+            title: "Private payment Inbox",
+            description: "Incoming private payments must be discovered, reviewed and claimed. Field's upstream Core contribution exposes the existing pending-message discovery and receipt operations to wallet applications.",
+            links: [
+                { label: "Core private message receipt · #101", url: "https://github.com/logos-blockchain/logos-execution-zone-module/pull/101" }
+            ]
+        },
+        privateFees: {
+            title: "Clearer private fee errors",
+            description: "Private fees reserve funds for settlement. Field's upstream contribution distinguishes an insufficient fee reserve from an unrelated internal error; it does not change network fees.",
+            links: [
+                { label: "Private fee errors · #1225", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1225" }
+            ]
+        },
+        simulation: {
+            title: "Review before signing",
+            description: "Fee simulation should not create a signature before approval. Field's upstream contribution returns public dry-run reports without signing, while preserving the normal execution path.",
+            links: [
+                { label: "Unsigned public simulation · #1232", url: "https://github.com/logos-blockchain/logos-execution-zone/pull/1232" }
+            ]
+        }
+    })
+
+    component UpstreamHelp: Button {
+        id: upstreamButton
+        required property string topic
+        readonly property var help: root.upstreamHelpTopics[topic] || null
+        enabled: !!help
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        implicitWidth: 26
+        implicitHeight: 26
+        Layout.preferredWidth: 26
+        Layout.preferredHeight: 26
+        padding: 0
+        text: "?"
+        Accessible.name: help ? "Upstream work: " + help.title : "Upstream work"
+        Accessible.description: "Learn about related contributions and copy public pull request links"
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: Accessible.name
+        contentItem: Text {
+            text: upstreamButton.text
+            color: upstreamButton.enabled ? root.cyan : fieldTheme.disabled
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+        background: Rectangle {
+            radius: width / 2
+            color: upstreamButton.down ? fieldTheme.pressed
+                : upstreamButton.hovered ? fieldTheme.hover : fieldTheme.inset
+            border.color: upstreamButton.activeFocus ? fieldTheme.focus : fieldTheme.borderInteractive
+            border.width: 1
+        }
+        onClicked: {
+            if (!help) return
+            upstreamHelpPopup.topic = topic
+            upstreamHelpPopup.copiedIndex = -1
+            upstreamHelpPopup.open()
+        }
+    }
+
+    Popup {
+        id: upstreamHelpPopup
+        objectName: "upstreamHelpPopup"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        z: 100
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        width: Math.min(440, root.width - 32)
+        padding: 18
+        property string topic: ""
+        property int copiedIndex: -1
+        readonly property var help: root.upstreamHelpTopics[topic] || null
+        onClosed: { copiedIndex = -1; topic = "" }
+        background: Rectangle {
+            color: fieldTheme.dialog
+            radius: 12
+            border.color: fieldTheme.borderInteractive
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                objectName: "upstreamHelpTitle"
+                Layout.fillWidth: true
+                text: upstreamHelpPopup.help ? upstreamHelpPopup.help.title : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.primary
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true
+                text: upstreamHelpPopup.help ? upstreamHelpPopup.help.description : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.secondary
+                font.pixelSize: 12
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "Upstream contributions by terricola. Discussion and feedback welcome; links do not imply adoption."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.secondary
+                font.pixelSize: 11
+            }
+            Repeater {
+                id: upstreamLinks
+                objectName: "upstreamLinkRepeater"
+                model: upstreamHelpPopup.help ? upstreamHelpPopup.help.links : []
+                delegate: DialogActionButton {
+                    required property var modelData
+                    required property int index
+                    objectName: "upstreamCopyLink" + index
+                    Layout.fillWidth: true
+                    text: upstreamHelpPopup.copiedIndex === index ? "Link copied"
+                        : "Copy " + modelData.label + " link"
+                    Accessible.name: "Copy " + modelData.label + " link"
+                    onClicked: {
+                        root.copyToClipboard(modelData.url)
+                        upstreamHelpPopup.copiedIndex = index
+                    }
+                }
+            }
+            DialogActionButton {
+                objectName: "upstreamHelpClose"
+                text: "Close"
+                Layout.alignment: Qt.AlignRight
+                onClicked: upstreamHelpPopup.close()
+            }
+        }
+    }
+
     component DashboardRefreshButton: Button {
         id: refreshAction
         property string actionLabel: "Refresh"
@@ -4131,17 +4537,22 @@ Rectangle {
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
 
-                    Text {
-                        objectName: "privateSyncFreshness"
+                    RowLayout {
                         width: parent.width
                         visible: root.liveAccountKind === "private" && !root.privacyMode
                             && root.privateSyncText.length > 0
-                        wrapMode: Text.WordWrap
-                        textFormat: Text.PlainText
-                        text: root.privateSyncText
-                        color: root.privateBalanceCurrent || root.privateSyncActive
-                            ? root.secondary : fieldTheme.warning
-                        font.pixelSize: 11
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "privateSyncFreshness"
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: root.privateSyncText
+                            color: root.privateBalanceCurrent || root.privateSyncActive
+                                ? root.secondary : fieldTheme.warning
+                            font.pixelSize: 11
+                        }
+                        UpstreamHelp { objectName: "privateSyncProposalHelp"; topic: "privateSync" }
                     }
 
                     Rectangle {
@@ -4235,7 +4646,7 @@ Rectangle {
                         width: parent.width
                         // At most five tracked tokens before it scrolls.
                         // Rows are 48 high with 4 spacing.
-                        height: Math.min(count, 5) * 52
+                        height: Math.min(contentHeight, 5 * 68)
                         clip: true
                         spacing: 4
                         boundsBehavior: Flickable.StopAtBounds
@@ -4262,7 +4673,9 @@ Rectangle {
                         delegate: RowLayout {
                             required property var modelData
                             width: Math.max(0, ListView.view.width - 12)
-                            height: 48
+                            readonly property bool associatedReady: !!root.tokenPublicHolding(modelData,"associated") && root.tokenPublicHolding(modelData,"associated").holdingStatus === "initialized"
+                            readonly property bool directReady: modelData.holdingStatus === "initialized"
+                            height: associatedReady && directReady ? 64 : 48
 
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -4279,10 +4692,16 @@ Rectangle {
 
                                 Text {
                                     Layout.fillWidth: true
+                                    objectName: "trackedAssetHoldingStatus"
                                     text: {
                                         if (modelData.state === "ready") {
+                                            var associated=root.tokenPublicHolding(modelData,"associated")
+                                            if (associated && associated.holdingStatus === "initialized")
+                                                return "Associated · " + root.tokenHoldingPresentation(modelData,"associated",false)
+                                                    + (modelData.holdingStatus === "initialized"
+                                                        ? "\nDirect · " + root.compactHoldingAmount(modelData) : "")
                                             if (modelData.holdingStatus === "initialized")
-                                                return root.holdingAmount(modelData)
+                                                return root.compactHoldingAmount(modelData)
                                             if (modelData.holdingStatus === "not_initialized")
                                                 return "Holding not initialized"
                                             return "Holding unavailable"
@@ -4601,20 +5020,29 @@ Rectangle {
                                 Layout.preferredWidth: 0
                                 spacing: 2
 
-                                Text {
-                                    objectName: "activityStatus"
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    textFormat: Text.PlainText
-                                    text: (modelData.kind === "private_receipt" ? root.privateReceiptActivityLabel(modelData)
-                                        : root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified))
-                                        + (modelData.outcome === "pending" && modelData.feeReviewed
-                                            ? " · fee reviewed" : "")
-                                        + (modelData.feeDiscrepancy
-                                            ? " · fee differs from review" : "")
-                                    color: root.activityColor(modelData.outcome)
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
+                                    spacing: 5
+                                    Text {
+                                        objectName: "activityStatus"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.PlainText
+                                        text: (modelData.kind === "private_receipt" ? root.privateReceiptActivityLabel(modelData)
+                                            : root.activityLabel(modelData.outcome, modelData.initialFeeCheckUnverified))
+                                            + (modelData.outcome === "pending" && modelData.feeReviewed
+                                                ? " · fee reviewed" : "")
+                                            + (modelData.feeDiscrepancy
+                                                ? " · fee differs from review" : "")
+                                        color: root.activityColor(modelData.outcome)
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                    }
+                                    UpstreamHelp {
+                                        objectName: "activityReceiptProposalHelp"
+                                        topic: "receipts"
+                                        visible: modelData.outcome === "included" && !root.privacyMode
+                                    }
                                 }
                                 Text {
                                     objectName: "activityDetail"
@@ -4765,15 +5193,20 @@ Rectangle {
                         }
                     }
 
-                    Text {
-                        objectName: "activityRecordedOnlyNote"
+                    RowLayout {
                         Layout.fillWidth: true
                         visible: !root.remoteActivityDiscoveryAvailable
-                        text: "Showing activity recorded by Field. Full on-chain history is not yet available."
-                        color: root.secondary
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "activityRecordedOnlyNote"
+                            text: "Showing activity recorded by Field. Full on-chain history is not yet available."
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+                        UpstreamHelp { objectName: "activityHistoryProposalHelp"; topic: "history" }
                     }
 
                     Rectangle {
@@ -7503,15 +7936,76 @@ Rectangle {
         id: tokenDialog
         property string pendingDefinition: ""
         property bool pendingSend: false
+        property bool pendingReceive: false
         property bool sendMode: false
+        property bool receiveMode: false
         property bool tokenDetailsExpanded: false
         readonly property bool reviewable: !!result && result.tokenReviewAvailable === true
+        readonly property string transferSymbol: root.verifiedFungibleSymbol(result)
+        readonly property string transferAmountRaw: root.fungibleInputToRaw(tokenTransferAmount.text,transferSymbol)
+
         readonly property bool privateSource: !!result && result.accountKind === "private"
+        readonly property var directHolding: root.tokenPublicHolding(result,"direct")
+        readonly property var associatedHolding: root.tokenPublicHolding(result,"associated")
+        readonly property bool hasAssociatedModel: !!directHolding && !!associatedHolding
+        readonly property bool associatedAvailable: hasAssociatedModel && !privateSource
+            && result.associatedTokenReviewAvailable === true
+            && !!root.backend.resolveAssociatedTokenRecipient && !!root.backend.prepareAssociatedTokenCall
+        readonly property bool directReady: !!result && result.holdingStatus === "initialized"
+        readonly property bool associatedReady: associatedAvailable && associatedHolding.holdingStatus === "initialized"
+        readonly property bool associatedPrivateAvailable: associatedReady && result.associatedPrivateTokenReviewAvailable === true
+            && !!root.backend.prepareAssociatedPrivateTokenCall
+        readonly property bool resolvedPublicRecipient: privateSource && !!result && result.publicTokenRecipientResolutionAvailable === true
+            && !!root.backend.resolveAssociatedTokenRecipient
+        property string sourceHoldingChoice: ""
+        property string destinationHoldingChoice: ""
+        readonly property string selectedSource: associatedReady && directReady ? sourceHoldingChoice
+            : associatedReady ? "associated" : directReady ? "direct" : ""
+        readonly property bool associatedTransfer: (associatedAvailable && selectedSource.length>0 || resolvedPublicRecipient)
+            && !privateTokenDestination && !foreignTokenDestination
+        readonly property var associatedRecipient: {
+            if (!associatedTransfer || !root.backend.associatedTokenRecipientJson) return null
+            try {
+                var r=JSON.parse(root.backend.associatedTokenRecipientJson)
+                if(r.accountId!==result.accountId || r.definitionId!==result.definitionId ||
+                    r.programId!==result.programId || r.zoneId!==result.zoneId ||
+                    r.destinationInput!==root.accountHexFromBase58(tokenTransferRecipient.text.trim())) return null
+                return r
+            } catch(e) {return null}
+        }
+        readonly property var destinationCandidates: !!associatedRecipient && associatedRecipient.state==="ready" && Array.isArray(associatedRecipient.holdings)
+            ? associatedRecipient.holdings.filter(function(h) {return h.holdingStatus==="initialized" &&
+                /^[0-9a-f]{64}$/.test(h.holdingAccountId||"") &&
+                (h.holdingKind==="holding" && h.ownerAccountId==="" && h.holdingAccountId===associatedRecipient.destinationInput ||
+                 h.holdingKind==="associated" && h.ownerAccountId===associatedRecipient.destinationInput && h.holdingAccountId!==h.ownerAccountId)}) : []
+        readonly property bool destinationChoiceRequired: destinationCandidates.length>1 ||
+            (destinationCandidates.length===1 && destinationCandidates[0].holdingKind==="associated" &&
+                associatedRecipient.ownerDerivedRequiresConfirmation===true)
+        readonly property var selectedDestination: destinationCandidates.length===1 && !destinationChoiceRequired
+            ? destinationCandidates[0] : destinationCandidates.length>0
+            ? destinationCandidates.find(function(h){return h.holdingKind===destinationHoldingChoice}) || null : null
+        function resetPublicDestination() {
+            destinationHoldingChoice=""
+            if(root.backend && root.backend.clearAssociatedTokenRecipient) root.backend.clearAssociatedTokenRecipient()
+            if(root.backend) root.backend.clearTokenTransferPreflight()
+            recipientCheckTimer.restart()
+        }
+        Timer {
+            id: recipientCheckTimer
+            interval: 350
+            repeat: false
+            onTriggered: if(tokenDialog.opened && tokenDialog.associatedTransfer && !tokenDialog.requestStatus &&
+                root.accountHexFromBase58(tokenTransferRecipient.text.trim()))
+                root.backend.resolveAssociatedTokenRecipient(tokenTransferRecipient.text.trim(),"auto")
+        }
+        onAssociatedTransferChanged: resetPublicDestination()
+
         property string ownedPrivateTokenRecipient: ""
         property bool privateTokenDestination: false
         property bool foreignTokenDestination: false
         property string tokenLinkPayer: ""
-        readonly property bool foreignTokenAvailable: !!result && result.foreignPrivateTokenReviewAvailable === true &&
+        readonly property bool foreignTokenAvailable: selectedSource==="associated" ? associatedPrivateAvailable :
+            !!result && result.foreignPrivateTokenReviewAvailable === true &&
             result.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
             result.programId === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9" &&
             !!root.backend.prepareForeignPrivateTokenTransfer
@@ -7712,7 +8206,7 @@ Rectangle {
             && result !== null
             && result.state === "ready"
             && result.programVerified === true
-            && result.holdingStatus === "initialized" && (!privateSource || reviewable)
+            && (directReady || associatedReady) && (!privateSource || reviewable)
             && !result.initializationState
             && !executionAttempt
 
@@ -7756,8 +8250,12 @@ Rectangle {
             root.backend.clearTokenDiscovery()
             root.backend.refreshPendingWalletTransactions()
             sendMode = pendingSend
+            receiveMode = pendingReceive
             pendingSend = false
+            pendingReceive = false
             tokenDetailsExpanded = false
+            sourceHoldingChoice = ""
+            resetPublicDestination()
             tokenScroll.contentY = 0
             privateTokenDestination = false
             foreignTokenDestination = false
@@ -7779,6 +8277,7 @@ Rectangle {
                 root.backend.clearTokenDiscovery()
             tokenDefinitionInput.text = ""
             sendMode = false
+            receiveMode = false
             tokenDetailsExpanded = false
         }
 
@@ -7915,7 +8414,17 @@ Rectangle {
                     text: tokenDialog.requestStatus === "queued" ? "Saved. Open Drafts to review the network fee before signing."
                         : tokenDialog.requestStatus === "saving" ? "Saving request…"
                         : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
+                        : tokenDialog.requestStatus === "verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent."
                         : tokenDialog.requestStatus === "refused" ? "Request refused. Check the holding and program again." : ""
+                }
+
+                DialogActionButton {
+                    objectName: "refreshPendingRecipientVerificationButton"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.requestStatus==="verification_pending"
+                    text: "Check again"
+                    enabled: visible && tokenDialog.contextValid && !root.backend.sendExecuteBusy
+                    onClicked: root.backend.discoverToken(tokenDialog.accountId,tokenDialog.result.definitionId)
                 }
 
                 Text {
@@ -7924,7 +8433,10 @@ Rectangle {
                     visible: text.length > 0
                     text: tokenDialog.result && tokenDialog.result.state === "ready"
                         ? (tokenDialog.result.holdingSource === "private_state_synced"
-                            ? "Private holding · Verified sync · Not visible to apps"
+                            ? (tokenDialog.result.programVerified === true
+                                && tokenDialog.result.holdingStatus === "initialized"
+                                ? "Private holding · One token per account · Verified sync · Not visible to apps"
+                                : "Private holding · Verified sync · Not visible to apps")
                             : tokenDialog.result.holdingSource === "public_state"
                             ? "Public holding" : "")
                         : tokenDialog.result && tokenDialog.result.code === "private_sync_stale"
@@ -7972,13 +8484,25 @@ Rectangle {
                                 return ""
                             if (r.programVerified !== true)
                                 return "Balance unavailable for an unverified program"
+                            if (tokenDialog.hasAssociatedModel) {
+                                var associated=tokenDialog.associatedHolding
+                                if(associated.holdingStatus === "initialized")
+                                    return "Associated · " + root.tokenHoldingPresentation(r,"associated",false)
+                                        + (tokenDialog.directReady ? "\nDirect · " + root.compactHoldingAmount(r) : "")
+                                if(tokenDialog.directReady)
+                                    return "Direct · " + root.compactHoldingAmount(r)
+                                        + (associated.holdingStatus === "not_initialized" ? "\nAssociated holding not initialized" : "\nAssociated holding unavailable")
+                                return associated.holdingStatus === "not_initialized" ? "Associated holding not initialized" : "Holding unavailable"
+                            }
                             switch (r.holdingStatus) {
                             case "initialized":
                                 return "Balance · " + root.compactHoldingAmount(r)
                             case "not_initialized":
                                 return "Token holding not initialized"
                             case "conflicting_token":
-                                return "Account already holds another token"
+                                return tokenDialog.privateSource
+                                    ? "This private account is already bound to another token. Create a separate private account to receive this token."
+                                    : "Account already holds another token"
                             default:
                                 return "Unable to verify token holding"
                             }
@@ -8043,17 +8567,75 @@ Rectangle {
                     text: {
                         var r = tokenDialog.result
                         if (!r) return ""
-                        return (r.holdingStatus === "initialized" && r.programVerified === true
-                            ? "Exact balance · " + root.holdingAmount(r) + "\n" : "")
+                        return (tokenDialog.hasAssociatedModel
+                            ? "Associated holding · " + root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId) + "\n"
+                              + "Associated balance · " + root.tokenHoldingPresentation(r,"associated",true) + "\n"
+                              + "Direct holding · " + root.base58FromAccountHex(tokenDialog.directHolding.holdingAccountId) + "\n"
+                              + "Direct balance · " + root.tokenHoldingPresentation(r,"direct",true) + "\n"
+                            : (r.holdingStatus === "initialized" && r.programVerified === true
+                                ? "Exact balance · " + root.holdingAmount(r) + "\n" : ""))
+                            + (tokenDialog.privateSource && r.programVerified === true
+                                && (r.holdingStatus === "initialized" || r.holdingStatus === "conflicting_token")
+                                ? "A private account stays bound to its token, even when the balance is zero. Use a separate private account for another token.\n" : "")
                             + "Account · " + root.base58FromAccountHex(tokenDialog.accountId) + "\n"
                             + "Definition · " + r.definitionId + "\n"
                             + "Program · " + r.programId + "\n"
+                            + (tokenDialog.sendMode && tokenDialog.transferSymbol && tokenDialog.transferAmountRaw
+                                ? "Exact send amount · " + tokenDialog.transferAmountRaw + " raw units\n" : "")
                             + "Total supply (raw units) · " + (r.totalSupplyRaw || "Not available") + "\n"
                             + (r.mintable === null || r.mintable === undefined ? "Mint authority not verified"
                                 : r.mintable ? "Mint authority present" : "No mint authority")
                     }
                 }
 
+                ColumnLayout {
+                    objectName: "publicTokenReceiveControls"
+                    Layout.fillWidth: true
+                    visible: tokenDialog.receiveMode && !tokenDialog.privateSource
+                        && !!tokenDialog.result && tokenDialog.result.programVerified === true
+                        && root.hasTokenHolding(tokenDialog.result) && !root.privacyMode
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Share the address of the token holding you want to receive into."
+                        color: root.secondary
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        objectName: "associatedReceiveAddress"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized"
+                        text: visible ? "Associated token holding · " + root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId) : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                    }
+                    DialogActionButton {
+                        objectName: "copyAssociatedTokenAddress"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized"
+                        text: "Copy associated token holding address"
+                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
+                        onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId))
+                    }
+                    Text {
+                        objectName: "directReceiveAddress"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.directReady
+                        text: visible ? "Direct token holding · " + root.base58FromAccountHex(tokenDialog.result.accountId) : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.primary
+                    }
+                    DialogActionButton {
+                        objectName: "copyDirectTokenAddress"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.directReady
+                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
+                        text: "Copy direct token holding address"
+                        onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.result.accountId))
+                    }
+                }
                 ColumnLayout {
                     objectName: "tokenReceiveLinkControls"
                     Layout.fillWidth: true
@@ -8118,12 +8700,41 @@ Rectangle {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: tokenDialog.canCheckTokenTransfer
+                    visible: tokenDialog.sendMode && tokenDialog.associatedReady && tokenDialog.directReady
+                    spacing: 5
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Choose the holding to send from"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+                    Repeater {
+                        objectName: "tokenSourceHoldingChoices"
+                        model: ["associated","direct"]
+                        OwnedRecipientButton {
+                            required property string modelData
+                            objectName: "tokenSourceHolding_" + modelData
+                            Layout.fillWidth: true
+                            chosen: tokenDialog.sourceHoldingChoice === modelData
+                            text: root.tokenHoldingLabel(modelData) + " · " + root.tokenHoldingPresentation(tokenDialog.result,modelData,false)
+                            enabled: !tokenDialog.requestStatus
+                            onClicked: {
+                                tokenDialog.sourceHoldingChoice=modelData
+                                tokenDialog.privateTokenDestination=false
+                                tokenDialog.foreignTokenDestination=false
+                                tokenDialog.resetPublicDestination()
+                            }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.canCheckTokenTransfer && (tokenDialog.privateSource || tokenDialog.selectedSource.length > 0)
                     spacing: 8
 
                     Text {
                         Layout.fillWidth: true
-                        text: "Token transfer · enter raw units"
+                        text: tokenDialog.transferSymbol ? "Send " + tokenDialog.transferSymbol : "Token transfer · raw units"
                         color: root.secondary
                         font.pixelSize: 12
                     }
@@ -8143,7 +8754,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: tokenDialog.reviewable
+                        visible: tokenDialog.reviewable && (tokenDialog.privateSource || tokenDialog.selectedSource === "direct" || tokenDialog.associatedPrivateAvailable)
                         DialogActionButton {
                             Layout.fillWidth: true
                             text: "Public account"
@@ -8158,10 +8769,11 @@ Rectangle {
                             }
                         }
                         DialogActionButton {
+                            objectName: "ownedPrivateTokenDestinationButton"
                             Layout.fillWidth: true
                             text: "My private account"
                             visualRole: tokenDialog.privateTokenDestination ? "primary" : "secondary"
-                            enabled: !tokenDialog.requestStatus && !!root.backend.prepareOwnedPrivateTokenTransfer
+                            enabled: !tokenDialog.requestStatus && (tokenDialog.selectedSource==="associated" ? tokenDialog.associatedPrivateAvailable : !!root.backend.prepareOwnedPrivateTokenTransfer)
                             onClicked: {
                                 tokenDialog.privateTokenDestination = true
                                 tokenDialog.foreignTokenDestination = false
@@ -8186,6 +8798,7 @@ Rectangle {
                         }
                     }
                     Repeater {
+                        objectName: "ownedPrivateTokenRecipientChoices"
                         model: tokenDialog.privateTokenDestination ? root.accounts.filter(function(a) {
                             return a.accountKind === "private" && /^[0-9a-f]{64}$/.test(a.accountId)
                         }) : []
@@ -8203,7 +8816,8 @@ Rectangle {
                         visible: !tokenDialog.privateTokenDestination
                         objectName: "tokenTransferRecipient"
                         Layout.fillWidth: true
-                        placeholderText: tokenDialog.foreignTokenDestination ? "Paste token receive request" : "Recipient account address"
+                        placeholderText: tokenDialog.foreignTokenDestination ? "Paste token receive request"
+                            : "Recipient public account or token holding address"
                         readOnly: tokenDialog.transferPreflight
                             && (tokenDialog.transferPreflight.state === "preparing"
                                 || tokenDialog.transferPreflight.state === "verifying"
@@ -8223,16 +8837,68 @@ Rectangle {
                         }
 
                         onTextChanged: {
-                            if (tokenDialog.opened && root.backend)
-                                root.backend.clearTokenTransferPreflight()
+                            if (tokenDialog.opened && root.backend) {
+                                tokenDialog.resetPublicDestination()
+                            }
                         }
                     }
 
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.associatedTransfer
+                        spacing: 5
+                        Text {
+                            Layout.fillWidth: true
+                            visible: tokenDialog.destinationChoiceRequired
+                            text: tokenDialog.destinationCandidates.length>1 ? "The recipient has two holdings. Choose where to send."
+                                : "The pasted address is not a holding of this token. Confirm it is the recipient’s owner address."
+                            color: root.secondary
+                            font.pixelSize: 12
+                        }
+                        Repeater {
+                            objectName: "tokenDestinationHoldingChoices"
+                            model: tokenDialog.destinationChoiceRequired ? tokenDialog.destinationCandidates : []
+                            DialogActionButton {
+                                required property var modelData
+                                text: (modelData.holdingKind==="associated" ? "Use associated holding" : "Use pasted holding")
+                                    + " · " + root.shortAccount(root.base58FromAccountHex(modelData.holdingAccountId))
+                                Layout.fillWidth: true
+                                visualRole: tokenDialog.destinationHoldingChoice===modelData.holdingKind ? "primary" : "secondary"
+                                enabled: !tokenDialog.requestStatus
+                                onClicked: tokenDialog.destinationHoldingChoice=modelData.holdingKind
+                            }
+                        }
+                        Text {
+                            objectName: "associatedTokenRecipientStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: root.secondary
+                            visible: !!tokenDialog.associatedRecipient
+                            text: !visible ? "" : tokenDialog.associatedRecipient.state==="checking" ? "Checking recipient…" :
+                                tokenDialog.associatedRecipient.state==="raw_holding_required" ? "Cannot verify this address as a public owner. Ask the recipient for their actual token holding address." :
+                                tokenDialog.associatedRecipient.state==="verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent." :
+                                tokenDialog.associatedRecipient.state!=="ready" ? "Unable to verify a recipient holding. Ask the recipient to initialize this token first." :
+                                tokenDialog.selectedDestination ? (tokenDialog.selectedDestination.holdingKind==="associated"
+                                    ? "Recipient owner · " + root.shortAccount(root.base58FromAccountHex(tokenDialog.selectedDestination.ownerAccountId))
+                                        + "\nAssociated holding · " + root.base58FromAccountHex(tokenDialog.selectedDestination.holdingAccountId)
+                                    : "Pasted holding · " + root.base58FromAccountHex(tokenDialog.selectedDestination.holdingAccountId))
+                                    + (tokenDialog.privateSource && tokenDialog.selectedDestination.holdingKind==="associated" ? " · Control may change if the program upgrades" : "") :
+                                "Choose a recipient holding."
+                        }
+                        DialogActionButton {
+                            objectName: "refreshRecipientVerificationButton"
+                            Layout.fillWidth: true
+                            visible: !!tokenDialog.associatedRecipient && tokenDialog.associatedRecipient.state==="verification_pending"
+                            enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus
+                            text: "Check again"
+                            onClicked: root.backend.resolveAssociatedTokenRecipient(tokenTransferRecipient.text.trim(),"auto")
+                        }
+                    }
                     TextField {
                         id: tokenTransferAmount
                         objectName: "tokenTransferAmount"
                         Layout.fillWidth: true
-                        placeholderText: "Amount (raw integer units)"
+                        placeholderText: tokenDialog.transferSymbol ? "Amount (" + tokenDialog.transferSymbol + ")" : "Amount (raw integer units)"
                         readOnly: tokenDialog.transferPreflight
                             && (tokenDialog.transferPreflight.state === "preparing"
                                 || tokenDialog.transferPreflight.state === "verifying"
@@ -8257,9 +8923,21 @@ Rectangle {
                         }
                     }
 
+                    Text {
+                        objectName: "tokenAmountInputGuidance"
+                        Layout.fillWidth: true
+                        visible: tokenTransferAmount.text.trim().length>0 && !tokenDialog.transferAmountRaw
+                        color: fieldTheme.warning
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        text: tokenDialog.transferSymbol
+                            ? "Enter a positive amount with up to 18 decimal places, within the token amount range."
+                            : "Enter a positive integer amount in raw units, within the token amount range."
+                    }
                     Button {
                         id: tokenPreflightAction
                         visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
+                            && !tokenDialog.associatedAvailable
                         objectName: "tokenPreflightButton"
                         Layout.fillWidth: true
 
@@ -8271,13 +8949,13 @@ Rectangle {
                             && !tokenTransferRecipient.readOnly
                             && !tokenTransferAmount.readOnly
                             && tokenTransferRecipient.text.trim().length > 0
-                            && /^[0-9]{1,39}$/.test(tokenTransferAmount.text)
+                            && tokenDialog.transferAmountRaw.length>0
                             && (!tokenDialog.transferPreflight
                                 || tokenDialog.transferPreflight.state !== "checking")
 
                         onClicked: root.backend.preflightTokenTransfer(
                             tokenTransferRecipient.text.trim(),
-                            tokenTransferAmount.text)
+                            tokenDialog.transferAmountRaw)
 
                         background: Rectangle {
                             radius: 10
@@ -8298,7 +8976,7 @@ Rectangle {
 
                     Text {
                         objectName: "tokenPreflightStatus"
-                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination
+                        visible: !tokenDialog.privateTokenDestination && !tokenDialog.foreignTokenDestination && !tokenDialog.associatedTransfer
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -8308,7 +8986,7 @@ Rectangle {
                             var r = tokenDialog.transferPreflight
 
                             if (!r)
-                                return "Enter exact raw units. The network fee is paid separately in native "
+                                return (tokenDialog.transferSymbol ? "" : "Enter exact raw units. ") + "The network fee is paid separately in native "
                                     + root.tokenSymbol + "."
 
                             switch (r.state) {
@@ -8343,25 +9021,32 @@ Rectangle {
                         visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
                         wrapMode: Text.WordWrap
                         color: root.secondary
-                        text: tokenDialog.privateSource ? "The recipient needs an initialized token holding. Your private source pays the network fee." : "The recipient must have a synchronized holding of this token. Your public account pays the native network fee and is visible on chain."
+                        text: tokenDialog.privateSource ? "The recipient needs an initialized token holding. Your private source pays the network fee." : "The recipient must have a synchronized holding of this token. Your public account pays the native fee. The recipient address and amount are public on-chain; the private balance remains private."
                     }
                     DialogActionButton {
                         objectName: "prepareOwnedPrivateTokenTransferButton"
                         Layout.fillWidth: true
                         visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
                         enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus &&
-                            (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 : !!root.accountHexFromBase58(tokenTransferRecipient.text.trim())) &&
-                            /^[1-9][0-9]{0,38}$/.test(tokenTransferAmount.text)
-                        text: "Prepare token transfer"
-                        onClicked: root.backend.prepareOwnedPrivateTokenTransfer(
-                            tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient : root.accountHexFromBase58(tokenTransferRecipient.text.trim()), tokenTransferAmount.text)
+                            (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 :
+                                tokenDialog.resolvedPublicRecipient ? !!tokenDialog.selectedDestination : !!root.accountHexFromBase58(tokenTransferRecipient.text.trim())) &&
+                            (tokenDialog.selectedSource!=="associated" || tokenDialog.associatedPrivateAvailable) &&
+                            tokenDialog.transferAmountRaw.length>0
+                        text: "Review token payment"
+                        onClicked: {
+                            var recipient=tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient :
+                                tokenDialog.resolvedPublicRecipient ? tokenDialog.selectedDestination.holdingAccountId : root.accountHexFromBase58(tokenTransferRecipient.text.trim())
+                            if(tokenDialog.selectedSource==="associated")
+                                root.backend.prepareAssociatedPrivateTokenCall(recipient,tokenDialog.transferAmountRaw,"public_associated_to_owned_private_token_v1")
+                            else root.backend.prepareOwnedPrivateTokenTransfer(recipient,tokenDialog.transferAmountRaw)
+                        }
                     }
                     Text {
                         objectName: "foreignPrivateTokenDisclosure"
                         Layout.fillWidth: true
                         visible: tokenDialog.foreignTokenDestination
                         text: "Use a token receive request from the recipient. " +
-                            (tokenDialog.privateSource ? "The payment message is encrypted." : "The payment message is public.") +
+                            (tokenDialog.privateSource ? "The payment message is encrypted." : "The recipient address and amount are public in the payment message.") +
                             " They must claim it separately; an upgrade or changed holding may strand the tokens."
                         wrapMode: Text.WordWrap
                         color: fieldTheme.warning
@@ -8371,14 +9056,31 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: tokenDialog.foreignTokenDestination && tokenDialog.foreignTokenAvailable
                         enabled: tokenDialog.contextValid && !root.privacyMode && !tokenDialog.requestStatus &&
-                            tokenDialog.tokenRequestSyntax && /^[1-9][0-9]{0,38}$/.test(tokenTransferAmount.text)
+                            tokenDialog.tokenRequestSyntax && tokenDialog.transferAmountRaw.length>0
                         text: "Review token payment"
-                        onClicked: root.backend.prepareForeignPrivateTokenTransfer(tokenTransferRecipient.text.trim(),tokenTransferAmount.text)
+                        onClicked: {
+                            if(tokenDialog.selectedSource==="associated")
+                                root.backend.prepareAssociatedPrivateTokenCall(tokenTransferRecipient.text.trim(),tokenDialog.transferAmountRaw,"public_associated_to_foreign_private_token_v1")
+                            else root.backend.prepareForeignPrivateTokenTransfer(tokenTransferRecipient.text.trim(),tokenDialog.transferAmountRaw)
+                        }
+                    }
+                    DialogActionButton {
+                        objectName: "prepareAssociatedTokenTransferButton"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.associatedTransfer && !tokenDialog.privateSource
+                        text: "Review token payment"
+                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus
+                            && !!tokenDialog.selectedDestination
+                            && tokenDialog.transferAmountRaw.length>0
+                            && tokenDialog.selectedDestination.holdingAccountId !== (tokenDialog.selectedSource==="direct" ? tokenDialog.directHolding.holdingAccountId : tokenDialog.associatedHolding.holdingAccountId)
+                        onClicked: root.backend.prepareAssociatedTokenCall("transfer",tokenDialog.selectedSource,tokenDialog.selectedDestination.holdingKind,
+                            root.accountHexFromBase58(tokenTransferRecipient.text.trim()),tokenDialog.transferAmountRaw)
                     }
                     DialogActionButton {
                         objectName: "prepareTokenTransferButton"
                         Layout.fillWidth: true
-                        visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource && tokenDialog.transferPreflight !== null
+                        visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
+                            && !tokenDialog.associatedAvailable && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
                         enabled: visible && tokenDialog.contextValid
                             && (root.tokenTransferReleased || tokenDialog.reviewable)
@@ -8474,8 +9176,7 @@ Rectangle {
                         visible: tokenDialog.transferFeeReview !== null
                         text: !visible ? "" :
                             "Action · Send "
-                            + root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex)
-                            + " raw token units"
+                            + root.fungibleAmountDisplay(root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex),tokenDialog.transferSymbol)
                             + "\nToken definition · "
                             + root.publicAddress(tokenDialog.transferPreflight.definitionId)
                             + "\nToken program · "
@@ -8572,8 +9273,8 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Text {
                                     Layout.fillWidth: true
-                                    text: root.le16ToDecimal(modelData.amountLe16Hex)
-                                        + " raw units → "
+                                    text: root.fungibleAmountDisplay(root.le16ToDecimal(modelData.amountLe16Hex),tokenDialog.transferSymbol)
+                                        + " → "
                                         + root.shortAccount(
                                             root.publicAddress(modelData.destinationAccountId))
                                     color: root.secondary
@@ -8589,11 +9290,10 @@ Rectangle {
                                     onClicked: {
                                         tokenTransferRecipient.text =
                                             root.publicAddress(modelData.destinationAccountId)
-                                        tokenTransferAmount.text =
-                                            root.le16ToDecimal(modelData.amountLe16Hex)
-                                        root.backend.preflightTokenTransfer(
-                                            tokenTransferRecipient.text,
-                                            tokenTransferAmount.text)
+                                        var raw=root.le16ToDecimal(modelData.amountLe16Hex)
+                                        tokenTransferAmount.text=root.fungibleRawToInput(raw,tokenDialog.transferSymbol)
+                                        if(tokenDialog.transferAmountRaw===raw)root.backend.preflightTokenTransfer(
+                                            tokenTransferRecipient.text,raw)
                                     }
                                 }
                                 DialogActionButton {
@@ -8621,12 +9321,31 @@ Rectangle {
                     wrapMode: Text.WordWrap
                 }
 
+                DialogActionButton {
+                    objectName: "createAssociatedHoldingButton"
+                    Layout.fillWidth: true
+                    visualRole: "primary"
+                    visible: !tokenDialog.sendMode && tokenDialog.associatedAvailable
+                        && tokenDialog.associatedHolding.holdingStatus==="not_initialized"
+                        && (!tokenDialog.directReady || tokenDialog.tokenDetailsExpanded)
+                    enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && !root.backend.sendExecuteBusy
+                    text: "Create associated holding"
+                    onClicked: root.backend.prepareAssociatedTokenCall("initialize","associated","","","")
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !tokenDialog.sendMode && tokenDialog.hasAssociatedModel
+                        && tokenDialog.associatedHolding.holdingStatus!=="initialized" && !tokenDialog.associatedAvailable
+                    text: "Unable to create an associated holding for this token."
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                }
                 Button {
                     id: initializeTokenAction
                     objectName: "initializeTokenButton"
                     Layout.fillWidth: true
 
-                    visible: !tokenDialog.sendMode && (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
+                    visible: !tokenDialog.sendMode && !tokenDialog.hasAssociatedModel && (!tokenDialog.privateSource || tokenDialog.reviewable) && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                         && tokenDialog.result.holdingStatus === "not_initialized"
 
@@ -8842,6 +9561,8 @@ Rectangle {
                                 + " (native), from the holding account"
                             + "\nFee payer · " + parent.fee.payer
                             + "\nToken amount moved · none (only the network fee is charged)"
+                            + (tokenDialog.privateSource
+                                ? "\nThis private account will permanently hold only this token. To hold a different token privately, create another private account." : "")
                             + "\n" + root.feeBreakdownText(parent.fee, "0", root.liveBalanceRaw)
                         color: root.primary
                         textFormat: Text.PlainText
@@ -9076,6 +9797,7 @@ Rectangle {
                 text: "Track in Assets"
                 visible: !tokenDialog.sendMode && tokenDialog.result !== null
                     && tokenDialog.result.state === "ready"
+                    && root.hasTokenHolding(tokenDialog.result)
                 enabled: visible
                     && tokenDialog.contextValid
                     && !root.backend.sendExecuteBusy
@@ -10611,18 +11333,23 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
 
-                    Text {
-                        objectName: "sendRecipientKeysHelp"
+                    RowLayout {
                         Layout.fillWidth: true
                         visible: sendDialog.foreignKeysMode
-                        textFormat: Text.PlainText
-                        text: "Paste the recipient's public receive keys: the nullifier public key "
-                            + "on the first line, the viewing public key on the second. These are "
-                            + "public keys only; never paste a secret key or recovery phrase. "
-                            + "Their wallet must receive the payment before it is credited."
-                        color: root.secondary
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "sendRecipientKeysHelp"
+                            textFormat: Text.PlainText
+                            text: "Paste the recipient's public receive keys: the nullifier public key "
+                                + "on the first line, the viewing public key on the second. These are "
+                                + "public keys only; never paste a secret key or recovery phrase. "
+                                + "Their wallet must receive the payment before it is credited."
+                            color: root.secondary
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                        UpstreamHelp { objectName: "sendPrivateProposalHelp"; topic: "privateReceive" }
                     }
 
                     ScrollView {
@@ -10723,24 +11450,29 @@ Rectangle {
                     // Optional first-credit evidence: the recipient's canonical
                     // initial public key. The backend verifies it derives the
                     // recipient and never falls back to an address-only send.
-                    TextField {
-                        id: sendInitialKey
-                        objectName: "sendInitialKeyField"
+                    RowLayout {
                         Layout.fillWidth: true
                         visible: (root.externalFirstCreditAvailable &&
                                   !sendDialog.ownedPrivateRecipient &&
                                   sendDialog.accountKind !== "private") ||
                             sendDialog.initialKeyText.length > 0
-                        placeholderText: "Recipient initial public key (optional, for a first credit)"
-                        selectByMouse: true
-                        maximumLength: 66
-                        color: root.primary
-                        placeholderTextColor: root.secondary
-                        background: Rectangle {
-                            color: fieldTheme.inset
-                            radius: 9
-                            border.color: sendInitialKey.activeFocus ? fieldTheme.accentBorder : root.line
+                        spacing: 6
+                        TextField {
+                            id: sendInitialKey
+                            objectName: "sendInitialKeyField"
+                            Layout.fillWidth: true
+                            placeholderText: "Recipient initial public key (optional, for a first credit)"
+                            selectByMouse: true
+                            maximumLength: 66
+                            color: root.primary
+                            placeholderTextColor: root.secondary
+                            background: Rectangle {
+                                color: fieldTheme.inset
+                                radius: 9
+                                border.color: sendInitialKey.activeFocus ? fieldTheme.accentBorder : root.line
+                            }
                         }
+                        UpstreamHelp { objectName: "sendPublicProposalHelp"; topic: "publicReceive" }
                     }
 
                     Text {
@@ -11124,6 +11856,7 @@ Rectangle {
 
                     GasDetails {
                         objectName: "sendGas"
+                        helpTopic: sendDialog.accountKind === "private" ? "privateFees" : "simulation"
                         visible: sendDialog.advancedReviewOpen && !!sendDialog.preparedTransaction
                             && !sendDialog.reviewBlocked && !root.privacyMode
                         readonly property var currentReview: visible && !sendDialog.tipChangedSinceReview
@@ -11828,11 +12561,15 @@ Rectangle {
           ColumnLayout {
             anchors.fill: parent
             spacing: 13
-            DialogHeader {
+            RowLayout {
                 id: inboxHeader
                 Layout.fillWidth: true
-                title: privateInboxDialog.selectedPosition.length
-                    ? (privateInboxDialog.selectedToken ? "Review token claim" : privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
+                DialogHeader {
+                    Layout.fillWidth: true
+                    title: privateInboxDialog.selectedPosition.length
+                        ? (privateInboxDialog.selectedToken ? "Review token claim" : privateInboxDialog.selectedRefund ? "Review fee refund" : "Review private payment") : "Inbox"
+                }
+                UpstreamHelp { objectName: "privateInboxProposalHelp"; topic: "inbox" }
             }
             ScrollView {
                 id: inboxScroll
@@ -12281,11 +13018,12 @@ Rectangle {
         }
     }
 
-    function openTokenAsset(definition, send) {
+    function openTokenAsset(definition, send, receive) {
         if ((liveAccountKind !== "public" && liveAccountKind !== "private") || !accountControlsEnabled) return
         tokenDialog.accountId = liveAccountId
         tokenDialog.pendingDefinition = definition
         tokenDialog.pendingSend = send
+        tokenDialog.pendingReceive = receive === true
         tokenDialog.open()
     }
 
@@ -12318,7 +13056,7 @@ Rectangle {
                     var sending = picker.sending
                     if (sending) sendDialog.close()
                     else receiveDialog.close()
-                    root.openTokenAsset(modelData.definitionId, sending)
+                    root.openTokenAsset(modelData.definitionId, sending, !sending)
                 }
             }
         }
@@ -12715,10 +13453,16 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Text {
-                    text: "Initial public key"
-                    color: root.secondary
-                    font.pixelSize: 13
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        text: "Initial public key"
+                        color: root.secondary
+                        font.pixelSize: 13
+                    }
+                    UpstreamHelp { objectName: "receivePublicProposalHelp"; topic: "publicReceive" }
+                    Item { Layout.fillWidth: true }
                 }
 
                 Text {
@@ -12808,10 +13552,16 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Text {
-                    text: "Receive keys"
-                    color: root.secondary
-                    font.pixelSize: 13
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        text: "Receive keys"
+                        color: root.secondary
+                        font.pixelSize: 13
+                    }
+                    UpstreamHelp { objectName: "receivePrivateProposalHelp"; topic: "privateReceive" }
+                    Item { Layout.fillWidth: true }
                 }
 
                 Text {
@@ -13686,7 +14436,21 @@ Rectangle {
                         color: root.primary
                         font.pixelSize: 12
                         text: visible && root.activeApproval
-                            ? "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
+                            ? root.associatedTokenApproval
+                                ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public")
+                                  + "\nNetwork · " + root.compactNetworkLabel
+                                  + "\n" + (root.activeApproval.associatedOperation==="initialize" ? "Create a token holding. No tokens transferred or minted."
+                                      : "Send · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.tokenAmountLe16),root.approvalFungibleSymbol)
+                                        + "\nTo · " + (root.associatedPrivateTokenApproval
+                                            ? root.transactionAccountLabel(root.activeApproval.destinationHolding,"private")
+                                            : (root.activeApproval.destinationKind==="associated"
+                                                ? "Associated holding " + root.base58FromAccountHex(root.activeApproval.destinationHolding)
+                                                    + "\nRecipient owner · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.destinationOwner))
+                                                : "Public holding " + root.base58FromAccountHex(root.activeApproval.destinationHolding))))
+                                  + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
+                                  + "\nAllowance · None"
+                                  + (root.associatedApprovalTerms ? "\nToken and associated program sources matched by Field." : "\nCheck program evidence and fee.")
+                            : "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
                             + "\nProgram · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
                             + "\nNetwork · " + root.compactNetworkLabel
                             + (root.programMutableToken ? "\nSource · Reviewed image matches rebuilt source" : "\nSource · Field has not verified a rebuild")
@@ -13698,14 +14462,14 @@ Rectangle {
                                     ? "\nDefinition · " + root.genericProgramFee.tokenDefinition + "\nInitialize an empty private holding. No tokens transferred or minted.\nAllowance · None" + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient,"private") : "")
                                     : root.ownedPrivateTokenApproval
                                     ? "\nDefinition · " + root.genericProgramFee.tokenDefinition
-                                      + "\nSend · " + root.genericProgramFee.tokenAmountRaw + " raw units"
+                                      + "\nSend · " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalFungibleSymbol)
                                       + "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient, root.genericProgramFee.recipientKind === "public" ? "public" : "private")
                                       + "\n" + root.transactionDisplayAddress(root.genericProgramFee.recipient)
                                       + "\nAllowance · None"
                                     : root.genericProgramFee.effectScope === "public_token_pair_v1"
                                     ? "\nDefinition  ·  " + root.genericProgramFee.tokenDefinition
                                       + (root.genericProgramFee.tokenAmountRaw
-                                         ? "\nSend  ·  " + root.genericProgramFee.tokenAmountRaw + " raw units"
+                                         ? "\nSend  ·  " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalFungibleSymbol)
                                            + "\nRecipient  ·  " + root.genericProgramFee.tokenActor
                                          : "\nInitialize an empty holding for this signer")
                                       + "\nAllowance  ·  None"
@@ -13715,12 +14479,34 @@ Rectangle {
                                 : root.ownedPrivateTokenApproval && root.activeApproval.effectPreview &&
                                     /^[0-9a-f]{98}$/.test(root.activeApproval.effectPreview.instructionHex) &&
                                     root.activeApproval.effectPreview.instructionHex.slice(0,66) === "02" + root.activeApproval.tokenPrivateRecipient
-                                    ? "\nRequested amount · " + root.le16ToDecimal(root.activeApproval.effectPreview.instructionHex.slice(66)) + " raw units"
+                                    ? "\nRequested amount · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.effectPreview.instructionHex.slice(66)),root.approvalFungibleSymbol)
                                       + "\nDefinition · " + root.activeApproval.tokenDefinition
                                       + "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient, root.activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "private")
                                       + "\n" + root.transactionDisplayAddress(root.activeApproval.tokenPrivateRecipient)
                                       + "\nNot yet verified. Check Registry and fee."
                                     : "\nProgram effects have not been simulated.") : ""
+                    }
+
+                    Text {
+                        objectName: "programTokenRawAmountDetails"
+                        Layout.fillWidth: true
+                        visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
+                            && root.approvalFungibleSymbol.length>0 && !!root.genericProgramFee && root.validFungibleRaw(root.genericProgramFee.tokenAmountRaw)
+                        text: visible ? "Exact token amount · " + root.genericProgramFee.tokenAmountRaw + " raw units" : ""
+                        color: root.secondary
+                        wrapMode: Text.WrapAnywhere
+                        font.pixelSize: 11
+                    }
+
+                    Text {
+                        objectName: "privateTokenInitializationBindingNotice"
+                        Layout.fillWidth: true
+                        visible: root.publicProgramApproval && (root.privateTokenInitialize || root.tokenLinkApproval)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: root.secondary
+                        font.pixelSize: 12
+                        text: "This private account will permanently hold only this token. To hold a different token privately, create another private account."
                     }
 
                     Text {
@@ -13731,15 +14517,21 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: fieldTheme.warning
                         font.pixelSize: 12
-                        text: root.foreignTokenApproval
-                            ? (root.privateSourceTokenApproval ? "Encrypted payment message; recipient claims separately. Fee reserve and native claims may change." : "Public payment message; recipient claims separately. The public fee payer is visible; direct sends do not bind the program image at settlement.") +
+                        text: root.associatedTokenApproval
+                            ? (root.associatedPrivateTokenApproval
+                                ? (root.foreignTokenApproval
+                                    ? "The recipient address and amount are public in the payment message; the recipient claims separately. The request links their public initialization and fee payer. Neither program image is bound at settlement; upgrades or a changed holding may strand tokens without automatic refund."
+                                    : "The recipient address and amount are public on-chain; the private balance remains private. Your public account pays the fee. The proof binds the token image, but the associated holding program can be upgraded before execution.")
+                                : "Both programs are mutable. Deployers may upgrade them before execution; the public transaction does not bind exact code at settlement.")
+                            : root.foreignTokenApproval
+                            ? (root.privateSourceTokenApproval ? "Encrypted payment message; recipient claims separately. Fee reserve and native claims may change." : "The recipient address and amount are public in the payment message; the recipient claims separately. The public fee payer is visible; direct sends do not bind the program image at settlement.") +
                               " The request links the recipient to a public initialization and fee payer. A changed holding or deployer upgrade may strand the tokens, without automatic refund."
                             : root.tokenLinkApproval ? "Initialization publicly links this private holding to the public fee payer and transaction. The deployer can upgrade the program."
                             : root.privateSourceTokenApproval
                             ? "Your selected private account pays the network fee. Eligible native credits may be received into that same account; fees and claims may change."
                               + (root.programMutableToken ? " The deployer can upgrade this program; Field checks the reviewed image before sending." : "")
                             : root.ownedPrivateTokenApproval
-                            ? "Your public account pays the native fee and is visible on chain. Check the token definition and your private recipient."
+                            ? "The recipient address and amount are public on-chain; the private balance remains private. Your public account pays the native fee and is visible on-chain."
                               + (root.programMutableToken ? " The deployer can upgrade this program; Field checks the reviewed image before sending." : "")
                             : root.programMutableToken ? "Deployer can upgrade program; direct public transaction does not bind exact code at settlement. Token holdings could be changed by upgraded code."
                             : root.genericProgramFee && root.genericProgramFee.effectScope === "public_token_pair_v1"
@@ -13747,6 +14539,22 @@ Rectangle {
                             : "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
                     }
 
+                    Text {
+                        objectName: "associatedTokenReviewDetails"
+                        Layout.fillWidth: true
+                        visible: root.associatedTokenApproval && !!root.associatedApprovalTerms && providerApprovalDialogBox.programAdvancedOpen
+                        text: !visible ? "" : "Token definition · " + root.associatedApprovalTerms.tokenDefinition
+                            + "\n" + root.tokenHoldingLabel(root.associatedApprovalTerms.sourceKind) + " · " + root.base58FromAccountHex(root.associatedApprovalTerms.sourceHolding)
+                            + (root.associatedApprovalTerms.associatedOperation==="initialize" ? "" :
+                                "\nRecipient holding · " + root.base58FromAccountHex(root.associatedApprovalTerms.destinationHolding)
+                                + (root.associatedApprovalTerms.destinationKind==="associated"
+                                    ? "\nRecipient owner · " + root.base58FromAccountHex(root.associatedApprovalTerms.destinationOwner) : ""))
+                            + "\nToken program · " + root.associatedApprovalTerms.tokenProgramId
+                            + "\nAssociated token program · " + root.associatedApprovalTerms.ataProgramId
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WrapAnywhere
+                    }
                     Text {
                         objectName: "foreignTokenReadinessDetails"
                         Layout.fillWidth: true
@@ -13767,7 +14575,7 @@ Rectangle {
                         Layout.preferredHeight: 34
                         visible: root.programRiskRequired && !!root.genericProgramFee
                         visualRole: "secondary"
-                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
+                        text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
                         onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
                     }
 
@@ -13839,6 +14647,7 @@ Rectangle {
 
                         GasDetails {
                             objectName: "programGas"
+                            helpTopic: root.activeApproval && root.activeApproval.accountKind === "private" ? "privateFees" : "simulation"
                             visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
                                 && !root.privacyMode
                             executionLimit: visible && root.genericProgramFee && root.genericProgramFee.gasLimit

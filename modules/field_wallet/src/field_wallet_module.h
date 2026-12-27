@@ -150,6 +150,8 @@ public:
     std::string provider_get_public_token_balance(const std::string& account_id,
         const std::string& expected_zone, const std::string& program_id,
         const std::string& definition);
+    std::string provider_get_public_token_holdings(const std::string& account_id,
+        const std::string& expected_zone,const std::string& token_program,const std::string& definition);
     std::string provider_get_balance(const std::string& account_id);
 
     /// Persist one app-origin public program call (the app's exact
@@ -327,6 +329,15 @@ public:
     /// No token transaction is journaled, signed or submitted.
     std::string wallet_discover_token(const std::string& account_id,
                                       const std::string& definition_id);
+    std::string wallet_resolve_associated_token_recipient(const std::string& owner,const std::string& expected_zone,
+        const std::string& token_program,const std::string& definition,const std::string& destination_kind);
+    std::string wallet_prepare_associated_private_token_call(const std::string& owner,const std::string& zone,
+        const std::string& token_program,const std::string& definition,const std::string& recipient_or_link,
+        const std::string& amount_le16,const std::string& route);
+    std::string wallet_prepare_associated_token_call(const std::string& owner,const std::string& expected_zone,
+        const std::string& token_program,const std::string& definition,const std::string& operation,
+        const std::string& source_kind,const std::string& destination_kind,const std::string& destination_owner,
+        const std::string& amount_le16);
     std::string wallet_prepare_token_call(const std::string& account_id,
         const std::string& expected_zone, const std::string& program_id,
         const std::string& definition, const std::string& instruction_hex);
@@ -414,6 +425,17 @@ private:
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
     field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request);
     bool programApprovalContext(const field::TransactionRequest& request) const;
+    std::string prepareAssociatedToken(const field::token_review::AssociatedCall& call,const std::string& zone,
+        const logos::LogosCaller* caller);
+    std::optional<nlohmann::json> associatedRecipient(const std::string& owner,const std::string& zone,
+        const std::string& program,const std::string& definition,const std::string& kind);
+    std::optional<field::token_review::AssociatedIntent> active_associated_token_review_;
+    std::optional<field::token_review::AssociatedPrivateIntent> active_associated_private_review_;
+    std::string prepareAssociatedPrivateToken(const std::string& owner,const std::string& zone,const std::string& definition,
+        const std::string& recipient_or_link,const std::string& amount,const std::string& route,const logos::LogosCaller* caller);
+    bool associatedPrivateContext(const field::TransactionRequest& q,bool allow_preview) const;
+
+
     struct GenericQuoteSnapshot {
         std::optional<field::token_review::Intent> token;
         field::generic_approval::FreshQuote fresh;

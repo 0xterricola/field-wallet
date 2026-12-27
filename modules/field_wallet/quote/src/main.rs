@@ -54,7 +54,25 @@ fn owned_private_catalog(v:&Value)->Result<Value,String>{
     let binary=bin.iter().map(|b|format!("{b:02x}")).collect::<String>();
     Ok(json!({"ok":true,"format":"field-token-private-catalog/1","image":IMAGE,"binary":binary}))
 }
+// ATA-specific deployment packer; distinct from token-only and generic quote formats.
+// Artifact equality is verified independently by C++ against the live deployed segments.
+fn ata_catalog(v:&Value)->Result<Value,String>{
+    use sha2::{Digest,Sha256};
+    const IMAGE:&str="0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465";
+    const ELF_HASH:&str="f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9";
+    const ELF_BYTES:usize=194760;
+    if v.as_object().map(|o|o.len())!=Some(3)||v["image"].as_str()!=Some(IMAGE){return Err("ATA catalog not pinned".into())}
+    let user=hex(&v["user_elf"],ELF_BYTES)?;
+    if user.len()!=ELF_BYTES||Sha256::digest(&user).iter().map(|b|format!("{b:02x}")).collect::<String>()!=ELF_HASH{return Err("ATA ELF mismatch".into())}
+    let bin=risc0_binfmt::ProgramBinary::new(&user,risc0_zkos_v1compat::V1COMPAT_ELF).encode();
+    if bin.is_empty()||bin.len()>512*1024{return Err("ATA catalog size".into())}
+    let program=Program::new(bin.clone().into()).map_err(|_|"ATA catalog decode")?;
+    let image:Vec<u8>=program.id().iter().flat_map(|x|x.to_le_bytes()).collect();
+    if image!=hex(&v["image"],32)?{return Err("ATA catalog image mismatch".into())}
+    Ok(json!({"ok":true,"format":"field-ata-catalog/1","image":IMAGE,"binary":bin.iter().map(|b|format!("{b:02x}")).collect::<String>()}))
+}
 fn quote(v:Value)->Result<Value,String>{
+    if v["format"].as_str()==Some("field-ata-catalog/1"){return ata_catalog(&v)}
     if v["format"].as_str()==Some("field-token-private-catalog/1"){return owned_private_catalog(&v)}
     // Keep these wire formats disjoint. Root-only approvals must never
     // authorize a second actor, even an unsigned one.

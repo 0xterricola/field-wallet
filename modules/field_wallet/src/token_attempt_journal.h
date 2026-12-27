@@ -12,6 +12,8 @@
 // flush or crash deliberately consumes the attempt. No retry or deletion API.
 #include "token_foreign_private_intent.h"
 #include "token_receive_link_intent.h"
+#include "token_associated_intent.h"
+#include "token_associated_private_intent.h"
 #include <concepts>
 #include "durable_file.h"
 
@@ -23,7 +25,7 @@ inline constexpr auto kAttemptDir = "field-token-attempts";
 // A public source nonce is an admission resource, not a route identifier.
 template<class T>
 concept TokenAttemptIntent = std::same_as<T, Intent> || std::same_as<T, OwnedPrivateIntent> ||
-    std::same_as<T, ForeignPrivateIntent> || std::same_as<T, ReceiveLinkIntent>;
+    std::same_as<T, ForeignPrivateIntent> || std::same_as<T, ReceiveLinkIntent> || std::same_as<T, AssociatedIntent> || std::same_as<T, AssociatedPrivateIntent>;
 
 inline std::optional<std::string> attemptNameForIdentity(const generic_approval::Identity& r)
 {

@@ -36,7 +36,8 @@ inline std::optional<FieldTokenReceiveVerify> Session::receiveVerifyLocked(const
     v.link=reinterpret_cast<const uint8_t*>(link.data());v.link_len=link.size();return v;
 }
 inline std::optional<FieldTokenReceiveEvidence> Session::verifyLinkLocked(const std::string& link,
-    const std::string& definition,const token_review::TokenTrust& trust,const token_review::ForeignPrivateIntent* anchor){
+    const std::string& definition,const token_review::TokenTrust& trust,const token_review::ForeignPrivateIntent* anchor,FieldSessionStatus* verification_status){
+    if(verification_status)*verification_status=FIELD_SESSION_INVALID_INPUT;
     auto request=receiveVerifyLocked(link,definition,trust);if(!request)return std::nullopt;
     if(anchor){
         FfiBytes32 head{},history{};
@@ -46,7 +47,9 @@ inline std::optional<FieldTokenReceiveEvidence> Session::verifyLinkLocked(const 
         std::memcpy(request->anchor_head,head.data,32);std::memcpy(request->anchor_history,history.data,32);
     }
     FieldTokenReceiveEvidence out{};
-    if(field_session_token_receive_verify(handle_,&*request,&out)!=FIELD_SESSION_SUCCESS||
+    const auto result=field_session_token_receive_verify(handle_,&*request,&out);
+    if(verification_status)*verification_status=result;
+    if(result!=FIELD_SESSION_SUCCESS||
         marshalling::bytesToHex(out.link_hash,32)!=sha256Hex(link)||!out.init_height||!out.head_height)
         return std::nullopt;
     return out;
@@ -64,7 +67,13 @@ inline std::optional<nlohmann::json> Session::verifyForeignTokenReceiveRequest(c
     std::lock_guard guard(mutex_);
     const auto current=[&]{return leaseUsableLocked();};
     auto trust=tokenCommonLocked(current,false);if(!trust)return std::nullopt;
-    auto e=verifyLinkLocked(link,definition,trust->trust);if(!e)return std::nullopt;
+    FieldSessionStatus verification=FIELD_SESSION_INVALID_INPUT;
+    auto e=verifyLinkLocked(link,definition,trust->trust,nullptr,&verification);
+    if(!e){
+        if(verification==FIELD_SESSION_HISTORY_PENDING)
+            return nlohmann::json{{"code","recipient_verification_in_progress"},{"retryable",true}};
+        return std::nullopt;
+    }
     FfiAccountList accounts{};
     if(rust::listAccounts(handle_,&accounts)!=FfiOperationError_Success)return std::nullopt;
     struct Free{FfiAccountList* a;~Free(){rust::freeAccounts(a);}} free{&accounts};
@@ -168,8 +177,12 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     FfiFeeState before{};if(rust::feeState(handle_,&before)!=FfiOperationError_Success||
         (priv&&!ownedPrivateSyncLocked(before)))return out;
     auto common=tokenCommonLocked(current,true);if(!common||request.accepts_mutable!=(common->trust.category==kMutableTestnet))return out;
-    auto evidence=verifyLinkLocked(request.link,request.definition,common->trust,pinned);
-    if(!evidence||evidence->head_height!=before.height||bytesToHex(evidence->recipient,32)!=request.recipient)return out;
+    FieldSessionStatus verification=FIELD_SESSION_INVALID_INPUT;
+    auto evidence=verifyLinkLocked(request.link,request.definition,common->trust,pinned,&verification);
+    if(!evidence||evidence->head_height!=before.height||bytesToHex(evidence->recipient,32)!=request.recipient){
+        if(verification==FIELD_SESSION_HISTORY_PENDING)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+        return out;
+    }
     FfiAccountList inventory{};if(rust::listAccounts(handle_,&inventory)!=FfiOperationError_Success)return out;
     struct Free{FfiAccountList* a;~Free(){rust::freeAccounts(a);}} free{&inventory};
     if((inventory.count&&!inventory.entries)||inventory.count>100000)return out;
@@ -262,10 +275,8 @@ inline ForeignPrivateDispatchReply Session::submitForeignPrivateToken(const toke
     const auto raw=nlohmann::json::parse(out.submission.payload,nullptr,false);
     const auto hash=raw.is_object()?raw.value("tx_hash",std::string{}):std::string{};
     const bool recorded=isProgramCallId(hash)&&recordSubmissionHash(storage_dir_,review,hash);
-    const auto fee=raw.is_object()&&raw.contains("fee")?detail::parseDeclaredFee(raw["fee"]):std::nullopt;
-    if(!recorded||!fee||!raw.value("success",false)||!out.submission.session_usable||
-        (foreignPrivateSource(review)?fee->kind!=FeeKind::Private||fee->tip!="0"||!fee->refund_to.empty():
-         fee->kind!=FeeKind::Public||fee->max_fee!=review.root.approved_maximum||fee->gas_limit!=std::to_string(review.root.gas_limit))){
+    if(!recorded||!raw.is_object()||!raw.value("success",false)||!out.submission.session_usable||
+       !tokenSubmittedFeeMatchesReview(review.root,raw)){
         out.submission.error=FfiOperationError_InternalError;
         out.submission.payload=nlohmann::json{{"success",false},{"tx_hash",hash},{"error","async_token_result_unverified"},{"is_dry_run",false}}.dump();
     }
@@ -361,9 +372,12 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
     if(pinned){
         FfiBytes32 old_head{};
         auto init=makeReceiveInit(zone_,request.definition,request.holder,request.payer,common->trust,common->packed);
-        if(!init||!hexToBytes32(pinned->verified_head,&old_head)||
-            field_session_token_head_descendant(handle_,&*init,pinned->root.height,&old_head.data,height,&head)!=FIELD_SESSION_SUCCESS)
+        if(!init||!hexToBytes32(pinned->verified_head,&old_head))return out;
+        const auto verification=field_session_token_head_descendant(handle_,&*init,pinned->root.height,&old_head.data,height,&head);
+        if(verification!=FIELD_SESSION_SUCCESS){
+            if(verification==FIELD_SESSION_HISTORY_PENDING)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
             return out;
+        }
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;
         comparison.verified_head=pinned->verified_head;
         if(canonicalTerms(comparison)!=canonicalTerms(*pinned))return out;
@@ -414,9 +428,8 @@ inline ReceiveLinkDispatchReply Session::submitReceiveLink(const token_review::R
     const auto raw=nlohmann::json::parse(out.submission.payload,nullptr,false);
     const auto hash=raw.is_object()?raw.value("tx_hash",std::string{}):std::string{};
     const bool recorded=isProgramCallId(hash)&&recordSubmissionHash(storage_dir_,review,hash);
-    const auto fee=raw.is_object()&&raw.contains("fee")?detail::parseDeclaredFee(raw["fee"]):std::nullopt;
-    if(!recorded||!fee||!raw.value("success",false)||!out.submission.session_usable||
-        fee->kind!=FeeKind::Public||fee->max_fee!=review.root.approved_maximum||fee->gas_limit!=std::to_string(review.root.gas_limit)){
+    if(!recorded||!raw.is_object()||!raw.value("success",false)||!out.submission.session_usable||
+       !tokenSubmittedFeeMatchesReview(review.root,raw)){
         out.submission.error=FfiOperationError_InternalError;
         out.submission.payload=nlohmann::json{{"success",false},{"tx_hash",hash},{"error","receive_link_result_unverified"},{"is_dry_run",false}}.dump();
     }

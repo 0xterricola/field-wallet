@@ -133,6 +133,91 @@ public:
         return PublicTokenBalance{asset,raw};
     }
 
+    // The ordinary balance API above still means the direct holding.
+    // This additive read exposes both public holding identities separately.
+    Result<PublicTokenHoldings> getPublicTokenHoldings(const PublicToken& asset)
+    {
+        if(!validAssociatedAsset(asset))return Error{ErrorKind::InvalidInput,"invalid_associated_token"};
+        if constexpr (!requires {transport_.getPublicTokenHoldings(asset);}) return Error{ErrorKind::WalletRefusal,"associated_token_unavailable"};
+        else {
+            auto wire=transport_.getPublicTokenHoldings(asset);if(!wire)return transportFailure();
+            auto reply=detail::parseResponse(*wire);if(!reply)return detail::invalidResponse();
+            if(auto error=detail::refusal(*reply))return *error;
+            for(const auto& [k,v]:std::initializer_list<std::pair<const char*,std::string>>{
+                {"accountId",asset.accountId},{"zoneId",asset.zoneId},{"programId",asset.programId},{"definitionId",asset.definitionId}})
+                if(!reply->contains(k)||reply->at(k)!=v)return detail::invalidResponse();
+            if(!reply->contains("publicHoldings")||!reply->at("publicHoldings").is_array()||reply->at("publicHoldings").size()!=2||
+               !reply->contains("associatedProgramVerified")||!reply->at("associatedProgramVerified").is_boolean())return detail::invalidResponse();
+            PublicTokenHoldings out{asset,{},reply->at("associatedProgramVerified").template get<bool>()};
+            for(std::size_t n=0;n<2;++n){
+                const auto& h=reply->at("publicHoldings")[n];
+                if(!h.is_object()||!h.contains("holdingKind")||h.at("holdingKind")!=(n?"associated":"direct")||
+                   !h.contains("ownerAccountId")||h.at("ownerAccountId")!=asset.accountId||
+                   !h.contains("holdingAccountId")||!h.at("holdingAccountId").is_string()||
+                   !h.contains("holdingStatus")||!h.at("holdingStatus").is_string())return detail::invalidResponse();
+                auto id=h.at("holdingAccountId").template get<std::string>();auto status=h.at("holdingStatus").template get<std::string>();
+                if(!canonicalProgramId(id)||(n?(id==asset.accountId||id==asset.definitionId||id==asset.programId||id==kAssociatedProgram):(id!=asset.accountId))||
+                   (status!="initialized"&&status!="not_initialized"&&status!="unable_to_verify"&&status!="conflicting_token")||
+                   (n&&!out.associatedProgramVerified&&status!="unable_to_verify"))return detail::invalidResponse();
+                std::optional<std::string> amount;
+                if(status=="initialized"){
+                    if(!h.contains("balanceRaw")||!h.at("balanceRaw").is_string())return detail::invalidResponse();
+                    amount=h.at("balanceRaw").template get<std::string>();
+                    if(!encodeAmountLe16Hex(*amount))return detail::invalidResponse();
+                }else if(h.contains("balanceRaw"))return detail::invalidResponse();
+                out.holdings.push_back({n?PublicTokenHoldingKind::Associated:PublicTokenHoldingKind::Direct,id,status,amount});
+            }
+            return out;
+        }
+    }
+
+    Result<PublicProgramProposal> requestAssociatedTokenInitialization(const PublicToken& asset){
+        if(!validAssociatedAsset(asset))return Error{ErrorKind::InvalidInput,"invalid_associated_token"};
+        return queueAssociatedToken(asset,true,"initialize/associated///");
+    }
+    Result<PublicProgramProposal> requestPublicTokenHoldingTransfer(const PublicToken& asset,PublicTokenHoldingKind source,
+        PublicTokenRecipientKind destination,const std::string& destinationInput,std::string_view rawUnits){
+        const auto amount=encodeTransferAmount(rawUnits);
+        if(!validAssociatedAsset(asset)||!amount||!canonicalProgramId(destinationInput)||
+           destinationInput==asset.programId||destinationInput==asset.definitionId||destinationInput==kAssociatedProgram)
+            return Error{ErrorKind::InvalidInput,"invalid_associated_token_transfer"};
+        switch(source){case PublicTokenHoldingKind::Direct:case PublicTokenHoldingKind::Associated:break;
+            default:return Error{ErrorKind::InvalidInput,"invalid_associated_token_transfer"};}
+        const char* kind=nullptr;
+        switch(destination){case PublicTokenRecipientKind::DirectOwner:kind="direct";break;
+            case PublicTokenRecipientKind::AssociatedOwner:kind="associated";break;
+            case PublicTokenRecipientKind::RawHolding:kind="holding";break;}
+        if(!kind)return Error{ErrorKind::InvalidInput,"invalid_associated_token_transfer"};
+        if(source==PublicTokenHoldingKind::Direct&&destination==PublicTokenRecipientKind::DirectOwner)
+            return requestPublicTokenTransfer(asset,destinationInput,rawUnits);
+        const bool associated=source==PublicTokenHoldingKind::Associated;
+        if(destinationInput==asset.accountId&&((associated&&destination==PublicTokenRecipientKind::AssociatedOwner)||
+            (!associated&&destination==PublicTokenRecipientKind::RawHolding)))return Error{ErrorKind::InvalidInput,"invalid_associated_token_transfer"};
+        return queueAssociatedToken(asset,associated,std::string("transfer/")+(associated?"associated":"direct")+"/"+kind+"/"+destinationInput+"/"+*amount);
+    }
+
+    // Explicit associated public source to genuinely private direct holding.
+    // The owner remains public signer/fee payer; the PDA is never a signer.
+    Result<PublicProgramProposal> requestAssociatedTokenTransferToOwnedPrivate(
+        const PublicToken& asset,const std::string& recipient,std::string_view rawUnits){
+        const auto amount=encodeTransferAmount(rawUnits);
+        if(!validAssociatedAsset(asset)||!amount||!canonicalProgramId(recipient)||recipient==asset.accountId||
+           recipient==asset.definitionId||recipient==asset.programId||recipient==kAssociatedProgram)
+            return Error{ErrorKind::InvalidInput,"invalid_associated_token_transfer"};
+        return queueAssociatedPrivateToken(asset,"token-associated-to-owned-private-v1/",*amount,recipient);
+    }
+    Result<PublicProgramProposal> requestAssociatedTokenTransferToForeignPrivate(
+        const PublicToken& asset,const std::string& request,std::string_view rawUnits){
+        const auto amount=encodeTransferAmount(rawUnits);
+        constexpr std::string_view prefix="field-token-receive:v1:";
+        constexpr std::string_view alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        constexpr std::string_view finalAlphabet="AEIMQUYcgkosw048";
+        if(!validAssociatedAsset(asset)||!amount||request.size()!=2018||!std::string_view(request).starts_with(prefix)||
+           request.find_first_not_of(alphabet,prefix.size())!=std::string::npos||finalAlphabet.find(request.back())==std::string_view::npos)
+            return Error{ErrorKind::InvalidInput,"invalid_associated_token_receive_request"};
+        return queueAssociatedPrivateToken(asset,"token-associated-to-foreign-private-v1/",*amount,request);
+    }
+
     // public_program.propose queues a typed request, never an approval.
     Result<PublicProgramProposal> requestPublicTokenInitialization(const PublicToken& asset)
     {
@@ -185,6 +270,28 @@ public:
     {return requestForeignPrivateToken(PublicToken{asset.accountId,asset.zoneId,asset.programId,asset.definitionId},request,units,true);}
 
 private:
+    static constexpr const char* kAssociatedProgram="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541";
+    static bool validAssociatedAsset(const PublicToken& asset){
+        return validPublicToken(asset)&&asset.zoneId=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"&&
+            asset.programId=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+    }
+    Result<PublicProgramProposal> queueAssociatedPrivateToken(const PublicToken& asset,const std::string& prefix,
+        const std::string& amount,const std::string& recipient){
+        const ProgramIntent wireIntent{asset.accountId,asset.zoneId,kAssociatedProgram,prefix+asset.definitionId+"/"+amount+"/"+recipient};
+        const auto wire=connectionCall([&]{return transport_.proposeProgramCall(wireIntent);});
+        if(!wire)return detail::unknownProposalOutcome();
+        const auto result=decodeProgramCallProposal(*wire);if(const auto* error=std::get_if<Error>(&result))return *error;
+        return PublicProgramProposal{std::get<TransferProposal>(result).requestId};
+    }
+    Result<PublicProgramProposal> queueAssociatedToken(const PublicToken& asset,bool associatedRoot,const std::string& suffix){
+        const ProgramIntent wireIntent{asset.accountId,asset.zoneId,associatedRoot?kAssociatedProgram:asset.programId,
+            "token-associated-public-v1/"+asset.definitionId+"/"+suffix};
+        const auto wire=connectionCall([&]{return transport_.proposeProgramCall(wireIntent);});
+        if(!wire)return detail::unknownProposalOutcome();
+        const auto result=decodeProgramCallProposal(*wire);
+        if(const auto* error=std::get_if<Error>(&result))return *error;
+        return PublicProgramProposal{std::get<TransferProposal>(result).requestId};
+    }
     Result<PublicProgramProposal> requestForeignPrivateToken(const PublicToken& asset,
         const std::string& request,std::string_view rawUnits,bool privateSource)
     {

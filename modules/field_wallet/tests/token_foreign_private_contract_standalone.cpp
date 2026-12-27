@@ -2,6 +2,7 @@
 // Offline standalone model test, no module, FFI, wallet, or chain access.
 #include "token_attempt_journal.h"
 #include "transaction_request_persistence.h"
+#include "receipt_reconciliation.h"
 #include "token_foreign_private_scope.h"
 #include <cassert>
 
@@ -165,6 +166,15 @@ int main() {
     unknown=capture;unknown.canonical_link.clear();assert(!lr->recordReceiveLinkCapture(*lid,tx,receipt,unknown));
     unknown=capture;unknown.verified_encoded_link_matches_capture=false;assert(!lr->recordReceiveLinkCapture(*lid,tx,receipt,unknown));
     auto reverted=receipt;reverted["success"]=false;assert(!lr->recordReceiveLinkCapture(*lid,tx,reverted,capture));
+    auto revertedStore=*lr;
+    assert(!revertedStore.recordSequencerReceipt(*lid,tx,receipt));
+    auto excess=reverted;excess["charged"]="151";excess["fee_base"]="151";
+    assert(!revertedStore.recordSequencerReceipt(*lid,tx,excess));
+    assert(revertedStore.recordSequencerReceipt(*lid,tx,reverted));
+    auto restoredRevert=transactionStoreFromJsonString(transactionStoreToJsonString(revertedStore));
+    assert(restoredRevert&&!restoredRevert->find(*lid)->token_link_metadata);
+    assert(recordedSequencerReceipt(*restoredRevert->find(*lid),id.zone)==reverted);
+    assert(!restoredRevert->recordReceiveLinkCapture(*lid,tx,receipt,capture));
     assert(lr->recordReceiveLinkCapture(*lid,tx,receipt,capture));
     auto done=transactionStoreFromJsonString(transactionStoreToJsonString(*lr));assert(done&&done->find(*lid)->token_link_metadata);
     auto stale=nlohmann::json::parse(transactionStoreToJsonString(*done));stale["requests"][0]["tokenLinkMetadata"]["payer"]=value('f');

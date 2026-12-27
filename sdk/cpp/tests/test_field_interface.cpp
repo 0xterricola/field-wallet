@@ -173,6 +173,57 @@ int main()
     check(std::holds_alternative<sdk::PublicTokenBalance>(client.getPublicTokenBalance(token)),
           "token balance dispatches through the declared interface");
 
+    // Additive public holding discovery is an actual new provider method.
+    // No app may query a wallet_* or approval_* method or sign a PDA.
+    const sdk::PublicToken associatedToken{account,
+        "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+        "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",other};
+    const std::string associatedHolding(64,'c'),rawRecipientHolding(64,'d');
+    recorder.replies["provider_get_public_token_holdings"] = json{
+        {"ok",true},{"accountId",account},{"zoneId",associatedToken.zoneId},
+        {"programId",associatedToken.programId},{"definitionId",other},{"associatedProgramVerified",true},
+        {"publicHoldings",json::array({
+            {{"holdingKind","direct"},{"holdingAccountId",account},{"ownerAccountId",account},
+             {"holdingStatus","initialized"},{"balanceRaw","5"}},
+            {{"holdingKind","associated"},{"holdingAccountId",associatedHolding},{"ownerAccountId",account},
+             {"holdingStatus","initialized"},{"balanceRaw","9"}}
+        })}
+    }.dump();
+    {
+        const auto result=client.getPublicTokenHoldings(associatedToken);
+        const auto* holdings=std::get_if<sdk::PublicTokenHoldings>(&result);
+        check(holdings&&holdings->associatedProgramVerified&&holdings->holdings.size()==2&&
+            holdings->holdings[0].kind==sdk::PublicTokenHoldingKind::Direct&&
+            holdings->holdings[0].rawUnits=="5"&&
+            holdings->holdings[1].kind==sdk::PublicTokenHoldingKind::Associated&&
+            holdings->holdings[1].holdingAccountId==associatedHolding&&holdings->holdings[1].rawUnits=="9",
+            "public and associated balances remain independent");
+        check(recorder.method=="provider_get_public_token_holdings"&&recorder.args==
+            std::vector<std::string>{account,associatedToken.zoneId,associatedToken.programId,other},
+            "holding discovery uses existing public owner grant and exact definition");
+    }
+    {
+        constexpr const char* ata="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541";
+        recorder.replies["provider_propose_program_call"]=json{{"ok",true},{"requestId",76}}.dump();
+        const auto proposal=client.requestAssociatedTokenInitialization(associatedToken);
+        check(std::holds_alternative<sdk::PublicProgramProposal>(proposal)&&
+            recorder.method=="provider_propose_program_call"&&recorder.args==std::vector<std::string>{
+                account,associatedToken.zoneId,ata,"token-associated-public-v1/"+other+"/initialize/associated///"},
+            "initialization queues the public owner, never the derived holding as signer");
+        const auto transfer=client.requestPublicTokenHoldingTransfer(associatedToken,
+            sdk::PublicTokenHoldingKind::Associated,sdk::PublicTokenRecipientKind::RawHolding,rawRecipientHolding,"1");
+        check(std::holds_alternative<sdk::PublicProgramProposal>(transfer)&&recorder.args==std::vector<std::string>{
+            account,associatedToken.zoneId,ata,"token-associated-public-v1/"+other+"/transfer/associated/holding/"+
+                rawRecipientHolding+"/01"+std::string(30,'0')},
+            "raw holding destination stays exact and no nested derivation");
+        const auto derived=client.requestPublicTokenHoldingTransfer(associatedToken,
+            sdk::PublicTokenHoldingKind::Direct,sdk::PublicTokenRecipientKind::AssociatedOwner,account,"1");
+        check(std::holds_alternative<sdk::PublicProgramProposal>(derived)&&recorder.args==std::vector<std::string>{
+            account,associatedToken.zoneId,associatedToken.programId,"token-associated-public-v1/"+other+"/transfer/direct/associated/"+
+                account+"/01"+std::string(30,'0')},
+            "direct to selected owner's associated holding stays explicit");
+    }
+
     // provider_propose_program_call: an app's exact bytes for any public
     // program, persisted for review, never executed here. Two unrelated programs
     // use the same call; the SDK names neither.

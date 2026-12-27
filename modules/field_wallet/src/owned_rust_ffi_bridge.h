@@ -19,7 +19,7 @@ inline FfiOperationError status(FieldSessionStatus s) {
         case FIELD_SESSION_UNSAFE_PATH:case FIELD_SESSION_INVALID_INPUT:return FfiOperationError_InvalidArgument;
         case FIELD_SESSION_WRONG_PASSWORD:return FfiOperationError_WrongPassword;
         case FIELD_SESSION_RESTORE:return FfiOperationError_StorageError;
-        case FIELD_SESSION_NETWORK:return FfiOperationError_NetworkError;
+        case FIELD_SESSION_NETWORK:case FIELD_SESSION_HISTORY_PENDING:return FfiOperationError_NetworkError;
         case FIELD_SESSION_CLOSED:return FfiOperationError_WalletNotInitialized;
         case FIELD_SESSION_ACCOUNT_NOT_FOUND:return FfiOperationError_AccountNotFound;
         case FIELD_SESSION_KEY_NOT_FOUND:return FfiOperationError_KeyNotFound;

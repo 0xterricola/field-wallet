@@ -77,6 +77,16 @@ public:
         return std::nullopt;
     }
 
+    std::optional<std::string> getPublicTokenHoldings(const PublicToken& asset)
+    {
+        if constexpr (requires { modules_.field_wallet.provider_get_public_token_holdings(
+                asset.accountId,asset.zoneId,asset.programId,asset.definitionId,nullptr); }) {
+            return call([&](auto* error){return modules_.field_wallet.provider_get_public_token_holdings(
+                asset.accountId,asset.zoneId,asset.programId,asset.definitionId,error);});
+        }
+        return std::nullopt;
+    }
+
     std::optional<std::string> proposeProgramCall(const ProgramIntent& intent)
     {
         return call([&](auto* error) {

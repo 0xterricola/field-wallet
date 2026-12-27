@@ -93,21 +93,27 @@ struct ReceiveLinkCapture {
     std::string canonical_link;
     bool verified_encoded_link_matches_capture=false;
 };
+// Exact hash, pinned zone, receipt arithmetic and reviewed public payer fee
+// limits apply to both success and revert. Link capture is success-only.
+inline bool receiveLinkReceiptWithinReview(const ReceiveLinkIntent& i,
+    const std::string& expected_hash,const nlohmann::json& receipt) {
+    if(!canonicalTerms(i)||!validSequencerReceipt(receipt,expected_hash,i.root.identity.zone))return false;
+    const auto charged=detail::parseU128Decimal(receipt["charged"].get<std::string>());
+    const auto refund=detail::parseU128Decimal(receipt["refund"].get<std::string>());
+    const auto max=detail::parseU128Decimal(i.root.approved_maximum);
+    return charged&&refund&&max&&*charged&&*charged<=*max&&*refund<=*max-*charged&&receipt["tip"]=="0"&&
+       std::stoull(receipt["gas_exec"].get<std::string>())>=kPrivateVerifyGas&&
+       std::stoull(receipt["gas_exec"].get<std::string>())<=i.root.gas_limit&&
+       std::stoull(receipt["gas_stor"].get<std::string>())==i.root.wire_bytes;
+ }
 inline std::optional<nlohmann::json> initializedReceiveLinkMetadata(const ReceiveLinkIntent& i,
     const std::string& expected_hash,const nlohmann::json& receipt,const ReceiveLinkCapture& c) {
-    if(!canonicalTerms(i)||!validSequencerReceipt(receipt,expected_hash,i.root.identity.zone)||
+    if(!receiveLinkReceiptWithinReview(i,expected_hash,receipt)||
        receipt["success"]!=true||c.tx_hash!=expected_hash||!c.verified_exact_private_poststate||
        !c.verified_payer_and_receipt||!c.verified_encoded_link_matches_capture||
        !foreignTokenReceiveRequestSyntax(c.canonical_link)||!isProgramCallId(c.block_hash)||!isProgramCallId(c.initial_commitment)||
        !generic_approval::canonicalDecimal(c.initial_nonce)||!c.block_height||
        receipt["block"]!=std::to_string(c.block_height))return std::nullopt;
-    const auto charged=detail::parseU128Decimal(receipt["charged"].get<std::string>());
-    const auto refund=detail::parseU128Decimal(receipt["refund"].get<std::string>());
-    const auto max=detail::parseU128Decimal(i.root.approved_maximum);
-    if(!charged||!refund||!max||!*charged||*charged>*max||*refund>*max-*charged||receipt["tip"]!="0"||
-       std::stoull(receipt["gas_exec"].get<std::string>())<kPrivateVerifyGas||
-       std::stoull(receipt["gas_exec"].get<std::string>())>i.root.gas_limit||
-       std::stoull(receipt["gas_stor"].get<std::string>())!=i.root.wire_bytes)return std::nullopt;
     return nlohmann::json{{"version",1},{"approvalDigest",*digest(i)},{"holder",i.holder},
         {"payer",i.root.identity.signer},{"zone",i.root.identity.zone},
         {"program",i.root.identity.program},{"image",i.root.identity.image},{"definition",i.definition},

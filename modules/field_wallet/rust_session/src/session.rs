@@ -27,7 +27,7 @@ fn quiet<T>(f:impl FnOnce()->T)->T{
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionError { Busy, UnsafePath, Storage, WrongPassword, Restore, Network, Poisoned, Closed, AccountNotFound, KeyNotFound, Serialization, Sync }
+pub(crate) enum SessionError { Busy, UnsafePath, Storage, WrongPassword, Restore, Network, Poisoned, Closed, AccountNotFound, KeyNotFound, Serialization, Sync, HistoryPending }
 
 struct ProcessLease;
 impl ProcessLease {
@@ -109,6 +109,7 @@ impl VaultLease {
 struct State { core: Option<WalletCore<SequencerClient>>, restore_allowed: bool, poisoned: bool }
 pub(crate) struct FieldSession {
     state: Mutex<State>, pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) receive_history: crate::token_receive::VerificationCache,
     lease: VaultLease, config: PathBuf, storage: PathBuf,
 }
 
@@ -139,7 +140,7 @@ impl FieldSession {
             WalletCore::<SequencerClient>::new_update_chain(config.clone(),storage.clone(),None,&password)
                 .map_err(|e| if e.is::<WrongPassword>() {SessionError::WrongPassword} else {SessionError::Storage})?
         };
-        Ok(Self {state:Mutex::new(State {core:Some(core),restore_allowed:false,poisoned:false}),runtime,lease,config,storage})
+        Ok(Self {state:Mutex::new(State {core:Some(core),restore_allowed:false,poisoned:false}),runtime,receive_history:Default::default(),lease,config,storage})
     }
     pub(crate) fn create(config: PathBuf, storage: PathBuf, password: Zeroizing<String>, restore: bool)
         -> Result<(Self,Zeroizing<String>),SessionError> {
@@ -163,7 +164,7 @@ impl FieldSession {
         }
         let phrase = Zeroizing::new(mnemonic.to_string());
         Ok((Self {state:Mutex::new(State {core:Some(core),restore_allowed:restore,poisoned:false}),
-            runtime,lease,config,storage},phrase))
+            runtime,receive_history:Default::default(),lease,config,storage},phrase))
     }
     pub(crate) fn use_core<T>(&self,f: impl FnOnce(&mut WalletCore<SequencerClient>)->Result<T,SessionError>)
         -> Result<T,SessionError> {

@@ -22,6 +22,11 @@
 #include "token_foreign_private_intent.h"
 #include "token_receive_link_intent.h"
 #include <token_receive_abi.h>
+#include <ata_abi.h>
+#include "token_associated_proposal.h"
+#include "token_associated_private_intent.h"
+#include "token_submission_fee.h"
+#include <ata_private_abi.h>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -90,6 +95,28 @@ struct OwnedPrivateDispatchReply {
     OwnedPrivateQuoteReply recheck;
     TransferReply submission;
 };
+
+struct AssociatedTokenRequest {
+    uint64_t request_id=0,session_generation=0;
+    std::string scope_hash,zone,caller_key;
+    token_review::AssociatedCall call;
+};
+struct AssociatedTokenQuoteReply {
+    TransferReply operation;std::optional<token_review::AssociatedIntent> review;
+    generic_approval::FreshQuote fresh;std::string next_reserve;
+};
+struct AssociatedTokenDispatchReply {AssociatedTokenQuoteReply recheck;TransferReply submission;};
+
+struct AssociatedPrivateRequest {
+    uint64_t request_id=0,session_generation=0;
+    std::string scope_hash,zone,caller_key,owner,definition,recipient,amount_le16,link;
+    bool foreign=false,accepts_mutable=false,accepts_async=false;
+};
+struct AssociatedPrivateQuoteReply {
+    TransferReply operation;std::optional<token_review::AssociatedPrivateIntent> review;
+    token_review::AssociatedPrivateFreshQuote fresh;std::string next_reserve;
+};
+struct AssociatedPrivateDispatchReply {AssociatedPrivateQuoteReply recheck;TransferReply submission;};
 
 struct ForeignTokenRequest {
     uint64_t request_id=0,session_generation=0;
@@ -599,22 +626,32 @@ public:
         auto reply=nlohmann::json::parse(out.submission.payload,nullptr,false);
         const auto hash=reply.is_object()?reply.value("tx_hash",std::string{}):std::string{};
         const bool recorded=isProgramCallId(hash)&&token_review::recordSubmissionHash(storage_dir_,reviewed,hash);
-        const bool private_source=token_review::privateSourceRoute(reviewed.route);
-        const auto declared=reply.is_object()&&reply.contains("fee")?
-            detail::parseDeclaredFee(reply["fee"]):std::nullopt;
-        if(!recorded||!declared||
-           !reply.value("success",false)||
-           (private_source?(declared->kind!=FeeKind::Private||declared->tip!="0"||
-                !declared->refund_to.empty()||!detail::parseU128Decimal(declared->reserve)):
-                (declared->kind!=FeeKind::Public||declared->max_fee!=reviewed.root.approved_maximum||
-                 declared->gas_limit!=std::to_string(reviewed.root.gas_limit)))||
-           !out.submission.session_usable) {
+        if(!recorded||!reply.is_object()||!reply.value("success",false)||!out.submission.session_usable||
+           !token_review::tokenSubmittedFeeMatchesReview(reviewed.root,reply)) {
             out.submission.error=FfiOperationError_InternalError;
             out.submission.payload=nlohmann::json{{"success",false},{"tx_hash",hash},
                 {"error","token_result_unverified"},{"is_dry_run",false}}.dump();
         }
         return out;
     }
+
+    bool associatedTokenRuntimeAvailable() {
+        std::lock_guard guard(mutex_);return leaseUsableLocked()&&!restore_allowed_&&
+            zone_==kTokenDeployment.zone&&generic_approval::packagedQuoteHelper().has_value();
+    }
+    std::optional<std::string> getAssociatedPublicHolding(const std::string& owner,const std::string& definition);
+    std::optional<token_review::AssociatedOwnerAuthority> getAssociatedOwnerAuthority(const std::string& owner);
+    AssociatedTokenQuoteReply quoteAssociatedToken(const AssociatedTokenRequest&,unsigned,const std::function<bool()>& current);
+    AssociatedTokenDispatchReply submitAssociatedToken(const token_review::AssociatedIntent&,const std::string& approved,
+        const std::function<bool()>& current,
+        const std::function<bool(const token_review::AssociatedIntent&,const generic_approval::FreshQuote&)>& consume,bool mutable_ack=false);
+
+    bool associatedPrivateTokenRuntimeAvailable(){return associatedTokenRuntimeAvailable();}
+    AssociatedPrivateQuoteReply quoteAssociatedPrivateToken(const AssociatedPrivateRequest&,unsigned,
+        const std::function<bool()>& current,const std::function<bool()>& preview);
+    AssociatedPrivateDispatchReply submitAssociatedPrivateToken(const token_review::AssociatedPrivateIntent&,const std::string& link,
+        const std::string& approved,const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::AssociatedPrivateIntent&,const token_review::AssociatedPrivateFreshQuote&)>& consume,bool mutable_ack=false);
 
     bool foreignTokenRuntimeAvailable() {
         std::lock_guard guard(mutex_);return leaseUsableLocked()&&generic_approval::packagedQuoteHelper().has_value();
@@ -639,12 +676,28 @@ public:
     }
 
 private:
+    struct AssociatedPrepared {
+        AssociatedTokenQuoteReply reply;std::vector<uint8_t> ata_packed,token_packed;
+        std::string balance;FfiFeeState state{};uint64_t height=0;uint8_t head[32]{};
+    };
+    std::optional<std::string> associatedPublicHoldingLocked(const std::string&,const std::string&);
+    std::optional<token_review::AssociatedOwnerAuthority> associatedOwnerAuthorityLocked(const std::string& owner);
+    AssociatedPrepared associatedQuoteLocked(const AssociatedTokenRequest&,unsigned,const token_review::AssociatedIntent*,const std::function<bool()>&);
+    TransferReply associatedInvokeLocked(const AssociatedPrepared&,bool,uint64_t,const std::string&,const std::function<bool()>&);
+    std::optional<std::vector<uint8_t>> ataCatalogLocked(const std::vector<uint8_t>&);
+    struct AssociatedPrivatePrepared {
+        AssociatedPrivateQuoteReply reply;std::vector<uint8_t> ata_packed,token_packed;
+        FieldTokenReceiveEvidence evidence{};std::string balance;FfiFeeState state{};uint64_t height=0;uint8_t head[32]{};
+    };
+    AssociatedPrivatePrepared associatedPrivateQuoteLocked(const AssociatedPrivateRequest&,unsigned,const token_review::AssociatedPrivateIntent*,
+        const std::function<bool()>&,const std::function<bool()>&);
+    TransferReply associatedPrivateInvokeLocked(const AssociatedPrivatePrepared&,const AssociatedPrivateRequest&,bool,uint64_t,const std::string&,const std::function<bool()>&);
     struct TokenCommonObservation {token_review::TokenTrust trust;std::vector<uint8_t> packed;};
     struct ForeignPrepared {ForeignPrivateQuoteReply reply;FieldTokenReceiveEvidence evidence{};std::vector<uint8_t> packed;std::string balance;FfiFeeState state{};};
     struct LinkPrepared {ReceiveLinkQuoteReply reply;std::vector<uint8_t> packed;std::string balance;FfiFeeState state{};};
     std::optional<TokenCommonObservation> tokenCommonLocked(const std::function<bool()>& current,bool need_packed);
     std::optional<FieldTokenReceiveVerify> receiveVerifyLocked(const std::string& link,const std::string& definition,const token_review::TokenTrust& trust);
-    std::optional<FieldTokenReceiveEvidence> verifyLinkLocked(const std::string& link,const std::string& definition,const token_review::TokenTrust& trust,const token_review::ForeignPrivateIntent* anchor=nullptr);
+    std::optional<FieldTokenReceiveEvidence> verifyLinkLocked(const std::string& link,const std::string& definition,const token_review::TokenTrust& trust,const token_review::ForeignPrivateIntent* anchor=nullptr,FieldSessionStatus* verification_status=nullptr);
     ForeignPrepared foreignQuoteLocked(const ForeignTokenRequest&,unsigned,const token_review::ForeignPrivateIntent*,const std::function<bool()>&,const std::function<bool()>&);
     TransferReply foreignInvokeLocked(const ForeignPrepared&,const ForeignTokenRequest&,bool,uint64_t,const std::string&,const std::function<bool()>&);
     LinkPrepared linkQuoteLocked(const ReceiveLinkRequest&,unsigned,const token_review::ReceiveLinkIntent*,const std::function<bool()>&,const std::function<bool()>&);
@@ -1346,9 +1399,13 @@ private:
     std::filesystem::path storage_dir_;
 };
 #include "official_lez_token_receive_session_impl.h"
+#include "official_lez_associated_session_impl.h"
+#include "official_lez_associated_private_session_impl.h"
 } // namespace field::official_lez
 
 namespace field::token_review {
+using AssociatedTokenRequest=field::official_lez::AssociatedTokenRequest;
+using AssociatedPrivateRequest=field::official_lez::AssociatedPrivateRequest;
 using ForeignTokenRequest=field::official_lez::ForeignTokenRequest;
 using ReceiveLinkRequest=field::official_lez::ReceiveLinkRequest;
 }

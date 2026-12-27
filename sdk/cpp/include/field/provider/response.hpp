@@ -514,6 +514,11 @@ decodeProgramCallProposal(std::string_view wire)
     if (!response)
         return detail::unknownProposalOutcome();
     if (auto error = detail::refusal(*response)) {
+        // Only an explicit pre-proposal verification refusal with no
+        // request ID is retryable by the caller; never auto-resubmit.
+        if(response->size()==3&&response->contains("code")&&response->at("code")=="recipient_verification_in_progress"&&
+           response->contains("retryable")&&response->at("retryable")==true&&!response->contains("requestId"))
+            return Error{ErrorKind::WalletRefusal,"recipient_verification_in_progress"};
         static const std::set<std::string> programCallRefusals{
             "program_zone_mismatch",
             "program_proposal_pending",

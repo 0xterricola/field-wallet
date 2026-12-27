@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only receipt lookup using the exact official pinned LEZ RPC client.
 //! No wallet files, key material, signing or submission. Only a local journal hash.
+mod ata_receipt;
 use std::{io::{self, Read}, time::Duration};
 use common::{HashType, block::{Block, FeeReceipt, TransactionReceipt}, transaction::LeeTransaction};
 use lee_core::ProgramImageClaim;
@@ -258,6 +259,7 @@ async fn lookup(v: Value) -> Result<Value, &'static str> {
     if v["format"] != FORMAT || v["endpoint"] != ENDPOINT || v["zone"] != ZONE {
         return Err("unapproved endpoint or zone");
     }
+    if ["tokenReceipt","foreignTokenSender","associatedToken","associatedPrivateToken"].iter().filter(|k|v.get(**k).is_some()).count()>1{return Err("ambiguous receipt type");}
     let hash = canonical_hash(v["hash"].as_str().ok_or("hash missing")?)?;
     let client = SequencerClientBuilder::default()
         .request_timeout(Duration::from_secs(8))
@@ -300,11 +302,21 @@ async fn lookup(v: Value) -> Result<Value, &'static str> {
         }
         result["foreignTokenSender"]=checked_foreign_token_sender(&tx,request,&f)?;
     }
+    if let Some((key,request))=["associatedToken","associatedPrivateToken"].iter().find_map(|k|v.get(*k).map(|r|(*k,r))){
+        let block_data=client.get_block(block).await.map_err(|_|"associated block query failed")?.ok_or("associated block missing")?;
+        if !sender_block_matches(&block_data,block,hash,&tx,&receipt){return Err("associated block receipt mismatch")}
+        let reread=client.get_transaction(hash).await.map_err(|_|"associated transaction recheck failed")?;
+        let receipt_again=client.get_transaction_receipt(hash).await.map_err(|_|"associated receipt recheck failed")?;
+        if reread.as_ref()!=Some(&(tx.clone(),block))||receipt_again.as_ref()!=Some(&receipt)||
+            client.get_zone_id().await.map_err(|_|"associated zone recheck failed")?.0!=zone{return Err("associated chain changed")}
+        result[key]=if key=="associatedToken"{ata_receipt::validate(request,&tx,&receipt,&block_data,hash,block)?}
+            else{ata_receipt::validate_private(request,&tx,&receipt,&block_data,hash,block)?};
+    }
     Ok(result)
 }
 fn main() {
-    let result = (|| { let mut input = Vec::new(); io::stdin().take(1025).read_to_end(&mut input).map_err(|_| "input failed")?;
-        if input.len() > 1024 {return Err("input too large");}
+    let result = (|| { let mut input = Vec::new(); io::stdin().take(8193).read_to_end(&mut input).map_err(|_| "input failed")?;
+        if input.len() > 8192 {return Err("input too large");}
         let v: Value = serde_json::from_slice(&input).map_err(|_| "invalid JSON")?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "runtime unavailable")?;
         rt.block_on(lookup(v))

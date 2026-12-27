@@ -57,7 +57,7 @@ ${lib.concatMapStringsSep "\n" (dep: " \"${dep}\",") sessionDeps}
       mkdir -p "$out/field-wallet-session"
       cp ${../rust_session/Cargo.toml} "$out/field-wallet-session/Cargo.toml"
       cp -r ${../rust_session/src} "$out/field-wallet-session/src"
-      cp ${../rust_session/field_session.h} ${../rust_session/token_receive_abi.h} "$out/field-wallet-session/"
+      cp ${../rust_session/field_session.h} ${../rust_session/token_receive_abi.h} ${../rust_session/ata_abi.h} ${../rust_session/ata_private_abi.h} "$out/field-wallet-session/"
     ''}
     cp ${manifest} "$out/Cargo.toml"
     cp ${locked} "$out/Cargo.lock"
@@ -104,6 +104,8 @@ craneLib.buildPackage {
     mkdir -p "$out/include"
     cp ${../rust_session/field_session.h} "$out/include/field_session.h"
     cp ${../rust_session/token_receive_abi.h} "$out/include/token_receive_abi.h"
+    cp ${../rust_session/ata_abi.h} "$out/include/ata_abi.h"
+    cp ${../rust_session/ata_private_abi.h} "$out/include/ata_private_abi.h"
     test -f "$out/lib/${if pkgs.stdenv.isDarwin then "libfield_wallet_session.dylib" else "libfield_wallet_session.so"}"
   '' + lib.optionalString (withSession && pkgs.stdenv.isDarwin) ''
     install_name_tool -id @rpath/libfield_wallet_session.dylib "$out/lib/libfield_wallet_session.dylib"

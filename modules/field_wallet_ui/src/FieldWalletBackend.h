@@ -140,6 +140,10 @@ public slots:
     void cancelPendingTokenInitialization(qulonglong requestId) override;
     void resumePendingTokenInitialization(qulonglong requestId) override;
     void prepareTokenTransfer() override;
+    void resolveAssociatedTokenRecipient(QString owner, QString destinationKind) override;
+    void clearAssociatedTokenRecipient() override;
+    void prepareAssociatedTokenCall(QString operation, QString sourceKind, QString destinationKind, QString destinationOwner, QString units) override;
+    void prepareAssociatedPrivateTokenCall(QString recipientOrLink, QString units, QString route) override;
     void prepareOwnedPrivateTokenTransfer(QString recipient, QString units) override;
     void prepareForeignPrivateTokenTransfer(QString receiveRequest, QString units) override;
     void prepareTokenReceiveLink(QString payerId) override;
@@ -250,6 +254,7 @@ private:
     // Tokens: each discovery, refresh and invalidation advances its
     // generation, so a late reply never restores an old view.
     quint64 m_tokenDiscoveryGeneration = 0;
+    quint64 m_associatedTokenRecipientGeneration = 0;
 
     // Readiness and Receive keys (candidate): each request and invalidation
     // advances its generation, so a late reply never restores old state.

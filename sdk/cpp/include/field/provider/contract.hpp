@@ -115,6 +115,20 @@ struct PublicTokenBalance {
     PublicToken asset;
     std::string rawUnits;
 };
+// Public assets may coexist at the owner and a public associated holding.
+// Neither balance replaces the other. Recipient input semantics are explicit.
+enum class PublicTokenHoldingKind { Direct, Associated };
+enum class PublicTokenRecipientKind { DirectOwner, AssociatedOwner, RawHolding };
+struct PublicTokenHolding {
+    PublicTokenHoldingKind kind;
+    std::string holdingAccountId, status;
+    std::optional<std::string> rawUnits;
+};
+struct PublicTokenHoldings {
+    PublicToken asset;
+    std::vector<PublicTokenHolding> holdings;
+    bool associatedProgramVerified=false;
+};
 struct ProgramIntent {
     std::string selectedAccount;
     std::string zoneId;

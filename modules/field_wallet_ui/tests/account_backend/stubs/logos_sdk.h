@@ -208,6 +208,11 @@ struct State {
     // Token discovery: replies by definition id, held until delivered.
     std::map<QString, QString> tokenReplies;
     int tokenDiscoveryCalls = 0;
+    int associatedRecipientCalls = 0, associatedPrepareCalls = 0;
+    QString associatedRecipientReply;
+    QString associatedPrivatePrepareReply;
+    QStringList associatedPrepareArgs;
+    std::vector<std::function<void()>> pendingAssociatedRecipient;
     int foreignTokenPrepares=0,tokenLinkPrepares=0,tokenLinkReads=0;
     QStringList lastForeignToken;
     QString linkReply;
@@ -564,6 +569,33 @@ struct TestFieldWallet {
         cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":88})"), {}});
     }
 
+    template<class Callback>
+    void wallet_resolve_associated_token_recipientAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,const QString&,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedRecipientCalls;
+        const auto reply=st.associatedRecipientReply;
+        st.pendingAssociatedRecipient.push_back([cb,reply](){cb(logos::AsyncResult<QString>{reply,{}});});
+    }
+    template<class Callback>
+    void wallet_prepare_associated_token_callAsyncResult(const QString& owner,const QString& zone,const QString& program,
+        const QString& definition,const QString& operation,const QString& sourceKind,const QString& destinationKind,
+        const QString& destinationOwner,const QString& amount,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedPrepareCalls;st.associatedPrepareArgs={owner,zone,program,definition,operation,sourceKind,destinationKind,destinationOwner,amount};
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":99})"),{}});
+    }
+
+    template<class Callback>
+    void wallet_prepare_associated_private_token_callAsyncResult(const QString& owner,const QString& zone,const QString& program,
+        const QString& definition,const QString& recipient,const QString& amount,const QString& route,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedPrepareCalls;st.associatedPrepareArgs={owner,zone,program,definition,recipient,amount,route};
+        cb(logos::AsyncResult<QString>{st.associatedPrivatePrepareReply.isEmpty()?QStringLiteral(R"({"ok":true,"requestId":100})"):st.associatedPrivatePrepareReply,{}});
+    }
     template<class Callback>
     void wallet_prepare_owned_private_token_callAsyncResult(const QString&, const QString&, const QString&,
         const QString&, const QString&, const QString&, Callback cb, Timeout)

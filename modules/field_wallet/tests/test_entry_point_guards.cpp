@@ -25,12 +25,14 @@ std::vector<EntryPoint> publicEntryPoints()
         const std::size_t name_start = at + marker.size();
         const std::size_t name_end = kModuleSource.find('(', name_start);
         const std::string name = kModuleSource.substr(name_start, name_end - name_start);
-        const std::size_t body = kModuleSource.find("\n{\n", name_end);
+        const std::size_t body = kModuleSource.find('{', name_end);
+        if (body == std::string::npos) break;
         at = name_end;
         if (name.rfind("wallet_", 0) != 0 && name.rfind("provider_", 0) != 0 &&
             name.rfind("approval_", 0) != 0)
             continue;
-        found.push_back({name, kModuleSource.substr(body + 3, 200)});
+        const auto first = kModuleSource.find_first_not_of(" \t\r\n", body + 1);
+        found.push_back({name, first == std::string::npos ? std::string{} : kModuleSource.substr(first, 200)});
     }
     return found;
 }
@@ -50,10 +52,14 @@ LOGOS_TEST(every_entry_point_refuses_when_the_process_may_not_operate)
         // the function body; no arbitrary search past another operation.
         const std::string compact =
             "if(auto r=refuseIfNotOperational(\"" + entry.name + "\"))return *r;";
+        const std::string compact_refused =
+            "if(auto refused=refuseIfNotOperational(\"" + entry.name + "\"))return *refused;";
         if (entry.body_start.find(expected) != 0 &&
             entry.body_start.find("    " + expected) != 0 &&
             entry.body_start.find(compact) != 0 &&
-            entry.body_start.find("    " + compact) != 0) {
+            entry.body_start.find("    " + compact) != 0 &&
+            entry.body_start.find(compact_refused) != 0 &&
+            entry.body_start.find("    " + compact_refused) != 0) {
             std::fprintf(stderr, "entry point without the operational guard: %s\n",
                          entry.name.c_str());
             LOGOS_ASSERT_TRUE(false);

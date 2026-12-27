@@ -182,10 +182,12 @@ inline std::string transactionStoreToJsonString(
     // An older V8 reader refuses the journal rather than treating that route
     // as an ordinary public program request.
     const auto all=store.all();
-    const bool v11=std::any_of(all.begin(),all.end(),[](const auto& q){return receiveLinkTokenRequest(q);});
+    const bool v13=std::any_of(all.begin(),all.end(),[](const auto& q){return associatedPrivateTokenRequest(q);});
+    const bool v12=v13||std::any_of(all.begin(),all.end(),[](const auto& q){return associatedTokenRequest(q);});
+    const bool v11=v12||std::any_of(all.begin(),all.end(),[](const auto& q){return receiveLinkTokenRequest(q);});
     const bool v10=v11||std::any_of(all.begin(),all.end(),[](const auto& q){return foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q);});
     const bool v9=v10||std::any_of(all.begin(),all.end(),[](const auto& q){return ownedPrivateTokenRequest(q);});
-    root["version"] = v11?11:(v10?10:(v9?9:8));
+    root["version"] = v13?13:(v12?12:(v11?11:(v10?10:(v9?9:8))));
     root["requests"] = nlohmann::json::array();
 
     for (const auto& request : all) {
@@ -250,6 +252,11 @@ inline std::string transactionStoreToJsonString(
                 if(v11){
                     row["tokenLinkApproval"]=request.token_link_approval?*token_review::canonicalTerms(*request.token_link_approval):nlohmann::json(nullptr);
                     row["tokenLinkMetadata"]=request.token_link_metadata?*request.token_link_metadata:nlohmann::json(nullptr);
+                    if(v12){
+                        row["associatedTokenPayload"]=request.associated_token_payload;
+                        row["associatedTokenApproval"]=request.associated_token_approval?*token_review::canonicalTerms(*request.associated_token_approval):nlohmann::json(nullptr);
+                        if(v13)row["associatedPrivateApproval"]=request.associated_private_approval?*token_review::canonicalTerms(*request.associated_private_approval):nlohmann::json(nullptr);
+                    }
                 }
             }
         }
@@ -283,7 +290,7 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 5 &&
          root["version"].get<int>() != 6 &&
          root["version"].get<int>() != 8 &&
-         root["version"].get<int>() != 9 && root["version"].get<int>() != 10 && root["version"].get<int>() != 11) ||
+         root["version"].get<int>() != 9 && root["version"].get<int>() != 10 && root["version"].get<int>() != 11 && root["version"].get<int>() != 12 && root["version"].get<int>() != 13) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
@@ -502,7 +509,7 @@ transactionStoreFromJsonString(
             }
         }else for(const char* key:{"tokenReceiveRequest","tokenReceiveRequestSha256","foreignTokenApproval"})
             if(value.contains(key))return std::nullopt;
-        if(version==11){
+        if(version>=11){
             if(!value.contains("tokenLinkApproval")||!value.contains("tokenLinkMetadata"))return std::nullopt;
             if(!value["tokenLinkApproval"].is_null()){
                 request.token_link_approval=token_review::parseReceiveLinkTerms(value["tokenLinkApproval"]);
@@ -513,6 +520,21 @@ transactionStoreFromJsonString(
                 request.token_link_metadata=value["tokenLinkMetadata"];
             }
         }else if(value.contains("tokenLinkApproval")||value.contains("tokenLinkMetadata"))return std::nullopt;
+        if(version>=12){
+            if(!value.contains("associatedTokenPayload")||!value["associatedTokenPayload"].is_string()||!value.contains("associatedTokenApproval"))return std::nullopt;
+            request.associated_token_payload=value["associatedTokenPayload"].get<std::string>();
+            if(!value["associatedTokenApproval"].is_null()){
+                request.associated_token_approval=token_review::parseAssociatedTerms(value["associatedTokenApproval"]);
+                if(!request.associated_token_approval)return std::nullopt;
+            }
+        }else if(value.contains("associatedTokenPayload")||value.contains("associatedTokenApproval"))return std::nullopt;
+        if(version>=13){
+            if(!value.contains("associatedPrivateApproval"))return std::nullopt;
+            if(!value["associatedPrivateApproval"].is_null()){
+                request.associated_private_approval=token_review::parseAssociatedPrivateTerms(value["associatedPrivateApproval"]);
+                if(!request.associated_private_approval)return std::nullopt;
+            }
+        }else if(value.contains("associatedPrivateApproval"))return std::nullopt;
         if (version >= 8) {
             if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||
                 !value.contains("sourceRequestId") ||

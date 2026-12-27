@@ -62,7 +62,18 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
     if(request.kind==TransactionRequestKind::PublicProgramCallReview) {
         summary["moduleName"]=request.module_name;
         summary["programId"]=request.program_id;
-        if (typedPrivateDeliveryRequest(request)) {
+        if (const auto a=associatedTokenCall(request)){
+            const auto plan=token_review::associatedPlan(*a);
+            summary["tokenRoute"]=request.token_route;summary["tokenDefinition"]=a->definition;
+            summary["tokenActor"]=plan->destination_holding;summary["tokenAction"]=a->operation=="initialize"?"token_initialize":"token_transfer";
+            summary["tokenAmountLe16"]=a->amount_le16;summary["sourceKind"]=a->source_kind;summary["destinationKind"]=a->destination_kind;
+            summary["sourceHolding"]=plan->source_holding;summary["destinationHolding"]=plan->destination_holding;
+            summary["destinationOwner"]=a->destination_kind=="holding"?"":a->destination_owner;summary["destinationInput"]=a->destination_owner;
+        } else if(associatedPrivateTokenRequest(request)){
+            auto presentation=token_review::associatedPrivatePresentation(request.token_route,request.account_id,request.token_private_recipient,
+                request.token_definition,request.program_instruction_hex.substr(194));
+            summary.update(presentation);summary["tokenActor"]=request.token_private_recipient;summary["tokenAction"]="token_transfer";
+        } else if (typedPrivateDeliveryRequest(request)) {
             summary["tokenRoute"]=request.token_route;
             summary["tokenDefinition"]=request.token_definition;
             summary["tokenActor"]=request.token_private_recipient;

@@ -5,6 +5,7 @@
 //! Caller must independently check canonical artifact and registry policy,
 //! disclose link/async risks, bind exact link in review and persist attempt
 //! before dispatch. No wallet secrets, network writes or output logging here.
+use std::{collections::VecDeque,sync::Mutex,time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use lee::{Account, AccountId, Actor};
@@ -28,7 +29,7 @@ const SEGMENTS: [&str; 3] = [FIRST_SEGMENT,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiveError { Format, Keys, Policy, WrongZone, WrongDefinition, Network, MissingHistory,
     InvalidHistory, ProgramChanged, InvalidInitialization, MissingCommitment, HeadChanged,
-    NotFresh, NotOwned, Amount, Delivery }
+    NotFresh, NotOwned, Amount, Delivery, HistoryPending }
 type Result<T> = std::result::Result<T, ReceiveError>;
 fn bytes32(hexstr:&str)->[u8;32] { hex::decode(hexstr).expect("constant hex").try_into().expect("constant length") }
 fn digest(data:&[u8])->[u8;32] { Sha256::new().chain_update(DOMAIN).chain_update(data).finalize().into() }
@@ -176,102 +177,220 @@ async fn header<C:WalletSequencerClient>(client:&C,policy:&TokenReceivePolicy)->
     let b=a.data.actor_state(PROGRAM_LOADER_ACCOUNT_ID).to_vec();
     if b!=policy.header {return Err(ReceiveError::ProgramChanged)} Ok(b)
 }
-/// Full contiguous scan from the exact disclosed initialization block to
-/// coherent trusted sequencer head. Do not confuse with trustless finality
-/// evidence. Reject any loader contact from the init block onward (including
-/// segment contacts and system upgrades); a mutable deployer can still replace
-/// the program AFTER dispatch/before receiver claim.
-pub async fn verify<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,definition:AccountId)->Result<VerifiedReadiness> {
+// Bounded, memory-only prefix checkpoints. The owner of this cache is the
+// exact open FieldSession, never a persisted or caller-supplied cache. Each
+// entry is keyed by the complete policy and exact link (or creation anchor).
+// A checkpoint is only a contiguous verified prefix, NOT readiness; every
+// resumed verification checks its block against the current trusted RPC,
+// verifies the initialization again, then scans every remaining block.
+pub(crate) const HISTORY_BUDGET:Duration=Duration::from_secs(20);
+const MAX_CHECKPOINTS:usize=8;
+const MAX_REVIEW_ANCHORS:usize=16;
+type Anchor=(u64,HashType,[u8;32]);
+#[derive(Clone)]
+struct HistoryProgress {
+    key:[u8;32],height:u64,block:HashType,history:Option<Sha256>,anchors:VecDeque<Anchor>,
+}
+impl HistoryProgress {
+    fn digest(&self)->Option<[u8;32]>{self.history.as_ref().map(|h|h.clone().finalize().into())}
+    fn remember_anchor(&mut self){
+        let Some(digest)=self.digest() else{return};
+        let a=(self.height,self.block,digest);
+        if !self.anchors.contains(&a){self.anchors.push_back(a);}
+        while self.anchors.len()>MAX_REVIEW_ANCHORS{self.anchors.pop_front();}
+    }
+}
+#[derive(Default)]
+pub(crate) struct VerificationCache {
+    entries:Mutex<VecDeque<HistoryProgress>>,
+    #[cfg(test)] pause_once:std::sync::atomic::AtomicBool,
+}
+impl VerificationCache {
+    #[cfg(test)]
+    pub(crate) fn pause_after_prefix_for_test(&self){self.pause_once.store(true,std::sync::atomic::Ordering::SeqCst);}
+    #[cfg(test)]
+    pub(crate) fn corrupt_checkpoint_for_test(&self){
+        if let Ok(mut entries)=self.entries.lock(){if let Some(p)=entries.back_mut(){p.block=HashType([0;32]);}}
+    }
+    #[cfg(test)]
+    fn take_pause(&self)->bool{self.pause_once.swap(false,std::sync::atomic::Ordering::SeqCst)}
+    fn read(&self,key:[u8;32])->Option<HistoryProgress>{
+        self.entries.lock().ok()?.iter().find(|p|p.key==key).cloned()
+    }
+    fn forget(&self,key:[u8;32]){
+        if let Ok(mut entries)=self.entries.lock(){entries.retain(|p|p.key!=key);}
+    }
+    fn store(&self,p:&HistoryProgress){
+        if let Ok(mut entries)=self.entries.lock(){
+            entries.retain(|old|old.key!=p.key);
+            entries.push_back(p.clone());
+            while entries.len()>MAX_CHECKPOINTS{entries.pop_front();}
+        }
+    }
+}
+fn policy_key(policy:&TokenReceivePolicy)->[u8;32]{
+    let mut h=Sha256::new().chain_update(b"field/token-history-policy/v1\0").chain_update(policy.zone)
+        .chain_update(policy.program.value()).chain_update(policy.image)
+        .chain_update((policy.header.len() as u64).to_le_bytes()).chain_update(&policy.header)
+        .chain_update((policy.segments.len() as u64).to_le_bytes());
+    for segment in &policy.segments{h.update(segment.value());}h.finalize().into()
+}
+async fn resume<C:WalletSequencerClient>(client:&C,cache:&VerificationCache,key:[u8;32],min:u64,max:u64,
+    anchor:Option<Anchor>,has_history:bool)->Result<Option<HistoryProgress>>{
+    let Some(p)=cache.read(key) else{return Ok(None)};
+    // If the caller asks about a reviewed anchor older than the checkpoint
+    // that this small cache no longer remembers, re-scan rather than infer.
+    if p.height<min||p.height>max||p.history.is_some()!=has_history||
+        anchor.is_some_and(|a|a.0<=p.height&&!p.anchors.contains(&a)){
+        cache.forget(key);return Ok(None)
+    }
+    let actual=client.get_block(p.height).await.map_err(|_|ReceiveError::Network)?;
+    if actual.as_ref().is_none_or(|b|block_integrity(b,p.height,None).is_err()||b.header.hash!=p.block){
+        // Fork or unknown checkpoint: this prefix cannot be skipped.
+        cache.forget(key);return Ok(None)
+    }
+    Ok(Some(p))
+}
+async fn bounded_for<T>(budget:Duration,work:impl std::future::Future<Output=Result<T>>)->Result<T>{
+    tokio::time::timeout(budget,work).await.map_err(|_|ReceiveError::HistoryPending)?
+}
+async fn bounded<T>(work:impl std::future::Future<Output=Result<T>>)->Result<T>{
+    bounded_for(HISTORY_BUDGET,work).await
+}
+/// Full contiguous verification against the coherent, trusted sequencer head.
+/// Pinned LEZ BlockHeader contains no commitment root; the membership RPC
+/// supplies an internally consistent path/root, not independent state-root
+/// authentication. The exact init commitment, receipt and disclosed image
+/// are additionally bound to a checked block hash and contiguous history.
+/// This is not trustless finality or proof of present balance/unspent state.
+pub async fn verify<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,definition:AccountId)->Result<VerifiedReadiness>{
     verify_anchored(client,r,policy,definition,None).await
 }
-/// Full current history scan, with an optional exact prefix from the user's
-/// reviewed snapshot. This authenticates descent without trusting a cache.
 pub async fn verify_anchored<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,
-    definition:AccountId,anchor:Option<(u64,HashType,[u8;32])>)->Result<VerifiedReadiness> {
-
+    definition:AccountId,anchor:Option<Anchor>)->Result<VerifiedReadiness>{
+    // Standalone callers/tests have no shared session cache.
+    verify_anchored_cached(client,r,policy,definition,anchor,&VerificationCache::default()).await
+}
+pub(crate) async fn verify_anchored_cached<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,
+    definition:AccountId,anchor:Option<Anchor>,cache:&VerificationCache)->Result<VerifiedReadiness>{
+    bounded(verify_history(client,r,policy,definition,anchor,cache)).await
+}
+async fn verify_history<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,
+    definition:AccountId,anchor:Option<Anchor>,cache:&VerificationCache)->Result<VerifiedReadiness>{
     policy.check(r,definition)?;
     let recipient=r.recipient()?;
-    if client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone {return Err(ReceiveError::WrongZone)}
+    if client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::WrongZone)}
     let (height,head_hash)=head(client).await?;
     let first_header=header(client,policy).await?;
-    if r.init_height==0 || r.init_height>height {return Err(ReceiveError::MissingHistory)}
+    if r.init_height==0||r.init_height>height{return Err(ReceiveError::MissingHistory)}
     if anchor.is_some_and(|(n,_,_)|n<r.init_height||n>height){return Err(ReceiveError::InvalidHistory)}
-    let mut prefix_verified=anchor.is_none();
     let def=client.get_account_view(Actor::new(definition,r.program)).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::WrongDefinition)?;
-    let defbytes=def.data.actor_state(r.program);
-    if !valid_definition(defbytes) {return Err(ReceiveError::WrongDefinition)}
+    if !valid_definition(def.data.actor_state(r.program)){return Err(ReceiveError::WrongDefinition)}
     let commitment=Commitment::new(&recipient,&r.known_state());
-    let (paths,messages,root)=client.get_proofs_and_root(vec![commitment],vec![]).await.map_err(|_|ReceiveError::Network)?;
-    if paths.len()!=1 || !messages.is_empty() {return Err(ReceiveError::MissingCommitment)}
-    let (pos,path)=paths[0].as_ref().ok_or(ReceiveError::MissingCommitment)?;
-    if lee_core::compute_digest_for_path(&commitment,*pos,path).map_err(|_|ReceiveError::MissingCommitment)?!=root {return Err(ReceiveError::MissingCommitment)}
-    let (tx,tx_height)=client.get_transaction(r.init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
+    let(paths,messages,root)=client.get_proofs_and_root(vec![commitment],vec![]).await.map_err(|_|ReceiveError::Network)?;
+    if paths.len()!=1||!messages.is_empty(){return Err(ReceiveError::MissingCommitment)}
+    let(pos,path)=paths[0].as_ref().ok_or(ReceiveError::MissingCommitment)?;
+    if lee_core::compute_digest_for_path(&commitment,*pos,path).map_err(|_|ReceiveError::MissingCommitment)?!=root{return Err(ReceiveError::MissingCommitment)}
+    let(tx,tx_height)=client.get_transaction(r.init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
     let receipt=client.get_transaction_receipt(r.init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
-    if tx_height!=r.init_height {return Err(ReceiveError::InvalidInitialization)}
+    if tx_height!=r.init_height{return Err(ReceiveError::InvalidInitialization)}
     check_init(&tx,receipt,r,commitment)?;
-    let mut seen=false;let mut previous=None;let mut next=r.init_height;
-    let mut history=Sha256::new().chain_update(b"field/token-private-history/v1\0").chain_update(r.zone).chain_update(r.program.value()).chain_update(r.init_height.to_le_bytes());
-    loop {
-        // Small batches cap individual response size; fail closed on missing
-        // blocks and never trust an unverified cached suffix across restarts.
+    // Always fetch and bind the exact init transaction and receipt even if a
+    // previous read-only scan has a later reusable checkpoint.
+    let first=client.get_block(r.init_height).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::MissingHistory)?;
+    block_integrity(&first,r.init_height,None)?;
+    if first.header.hash!=r.init_block{return Err(ReceiveError::InvalidInitialization)}
+    let mut seen=false;
+    for(i,t)in first.body.transactions.iter().enumerate(){
+        if loader_contact(t,policy){return Err(ReceiveError::ProgramChanged)}
+        if t.hash()==r.init_tx{
+            if seen||first.body.receipts.get(i)!=Some(&receipt){return Err(ReceiveError::InvalidInitialization)}
+            seen=true;
+        }
+    }
+    if !seen{return Err(ReceiveError::InvalidInitialization)}
+    let key=Sha256::new().chain_update(b"field/token-link-scan/v1\0").chain_update(policy_key(policy))
+        .chain_update(r.fingerprint()).finalize().into();
+    let initial_history=Sha256::new().chain_update(b"field/token-private-history/v1\0").chain_update(r.zone)
+        .chain_update(r.program.value()).chain_update(r.init_height.to_le_bytes()).chain_update(first.header.hash.0);
+    let mut initial=HistoryProgress{key,height:r.init_height,block:first.header.hash,history:Some(initial_history),anchors:VecDeque::new()};
+    initial.remember_anchor();
+    if anchor.is_some_and(|a|a.0==initial.height&&!initial.anchors.contains(&a)){return Err(ReceiveError::InvalidHistory)}
+    let mut p=resume(client,cache,key,r.init_height,height,anchor,true).await?.unwrap_or(initial);
+    let mut prefix_verified=anchor.is_none_or(|a|p.anchors.contains(&a));
+    cache.store(&p);
+    #[cfg(test)]
+    if cache.take_pause(){return Err(ReceiveError::HistoryPending)}
+    while p.height<height{
+        let next=p.height.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
         let end=next.saturating_add(7).min(height);
         let blocks=client.get_block_range(next,end).await.map_err(|_|ReceiveError::Network)?;
-        if blocks.len()!=usize::try_from(end-next+1).map_err(|_|ReceiveError::InvalidHistory)? {return Err(ReceiveError::MissingHistory)}
-        for (index,block) in blocks.iter().enumerate(){
+        if blocks.len()!=usize::try_from(end-next+1).map_err(|_|ReceiveError::InvalidHistory)?{return Err(ReceiveError::MissingHistory)}
+        for(index,block)in blocks.iter().enumerate(){
             let n=next+index as u64;
-            block_integrity(block,n,previous)?;
-            if n==r.init_height && block.header.hash!=r.init_block {return Err(ReceiveError::InvalidInitialization)}
-            for (i,t) in block.body.transactions.iter().enumerate(){
-                if loader_contact(t,policy) {return Err(ReceiveError::ProgramChanged)}
-                if t.hash()==r.init_tx {
-                    if seen || n!=r.init_height || block.body.receipts.get(i)!=Some(&receipt) {return Err(ReceiveError::InvalidInitialization)}
-                    seen=true;
-                }
+            block_integrity(block,n,Some(p.block))?;
+            for t in &block.body.transactions{
+                if loader_contact(t,policy){return Err(ReceiveError::ProgramChanged)}
+                if t.hash()==r.init_tx{return Err(ReceiveError::InvalidInitialization)}
             }
-            history.update(block.header.hash.0);
-            if let Some((old_height,old_hash,old_digest))=anchor
-                && n==old_height {
-                if block.header.hash!=old_hash || <[u8;32]>::from(history.clone().finalize())!=old_digest {
-                    return Err(ReceiveError::InvalidHistory)
-                }
-                prefix_verified=true;
+            p.history.as_mut().ok_or(ReceiveError::InvalidHistory)?.update(block.header.hash.0);
+            p.height=n;p.block=block.header.hash;
+            if let Some(a)=anchor&&n==a.0{
+                if p.block!=a.1||p.digest()!=Some(a.2){return Err(ReceiveError::InvalidHistory)}
+                prefix_verified=true;p.remember_anchor();
             }
-            previous=Some(block.header.hash);
         }
-        if end==height {break}
-        next=end.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
+        // A timeout may discard an in-flight request, never its fully checked
+        // prior prefix. Yield between bounded RPC batches for deadline fairness.
+        cache.store(&p);
+        tokio::task::yield_now().await;
     }
-    if !seen || !prefix_verified || previous!=Some(head_hash) {return Err(ReceiveError::InvalidHistory)}
-    if header(client,policy).await?!=first_header || head(client).await?!=(height,head_hash) ||
-        client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone {return Err(ReceiveError::HeadChanged)}
-    Ok(VerifiedReadiness{link_digest:r.fingerprint(),height,head:head_hash,history:history.finalize().into(),header:first_header})
+    if !prefix_verified||p.block!=head_hash{return Err(ReceiveError::InvalidHistory)}
+    if header(client,policy).await?!=first_header||head(client).await?!=(height,head_hash)||
+        client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
+    p.remember_anchor();cache.store(&p);
+    Ok(VerifiedReadiness{link_digest:r.fingerprint(),height,head:head_hash,history:p.digest().ok_or(ReceiveError::InvalidHistory)?,header:first_header})
 }
-/// Verify a contiguous descendant of a reviewed creation head, rejecting
-/// any loader contact in the suffix. The new initialization still binds its
-/// actual image at settlement. The caller separately verifies exact fresh
-/// holder/definition/payer and fee terms and same-head before dispatch.
+/// Verify that the current coherent head descends from a reviewed creation
+/// head. No old-age cutoff: interrupted verification can resume a checked
+/// prefix in the same open Field session, never approve a partial scan.
 pub async fn verify_descendant_head<C:WalletSequencerClient>(client:&C,policy:&TokenReceivePolicy,
     old_height:u64,old_hash:HashType,new_height:u64,new_hash:HashType)->Result<()>{
+    verify_descendant_cached(client,policy,old_height,old_hash,new_height,new_hash,[0;32],&VerificationCache::default()).await
+}
+pub(crate) async fn verify_descendant_cached<C:WalletSequencerClient>(client:&C,policy:&TokenReceivePolicy,
+    old_height:u64,old_hash:HashType,new_height:u64,new_hash:HashType,creation_context:[u8;32],cache:&VerificationCache)->Result<()>{
+    bounded(descendant_history(client,policy,old_height,old_hash,new_height,new_hash,creation_context,cache)).await
+}
+async fn descendant_history<C:WalletSequencerClient>(client:&C,policy:&TokenReceivePolicy,
+    old_height:u64,old_hash:HashType,new_height:u64,new_hash:HashType,creation_context:[u8;32],cache:&VerificationCache)->Result<()>{
     if old_height==0||old_height>new_height||head(client).await?!=(new_height,new_hash)||
         client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=policy.zone{return Err(ReceiveError::HeadChanged)}
-    let _=header(client,policy).await?;
+    header(client,policy).await?;
     let old=client.get_block(old_height).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::MissingHistory)?;
     block_integrity(&old,old_height,None)?;
     if old.header.hash!=old_hash{return Err(ReceiveError::InvalidHistory)}
-    let mut previous=old_hash;let mut next=old_height.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
-    while next<=new_height {
+    let key=Sha256::new().chain_update(b"field/token-descendant-scan/v1\0").chain_update(policy_key(policy))
+        .chain_update(creation_context).chain_update(old_height.to_le_bytes()).chain_update(old_hash.0).finalize().into();
+    let initial=HistoryProgress{key,height:old_height,block:old_hash,history:None,anchors:VecDeque::new()};
+    let mut p=resume(client,cache,key,old_height,new_height,None,false).await?.unwrap_or(initial);
+    cache.store(&p);
+    #[cfg(test)]
+    if cache.take_pause(){return Err(ReceiveError::HistoryPending)}
+    while p.height<new_height{
+        let next=p.height.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
         let end=next.saturating_add(7).min(new_height);
         let blocks=client.get_block_range(next,end).await.map_err(|_|ReceiveError::Network)?;
         if blocks.len()!=usize::try_from(end-next+1).map_err(|_|ReceiveError::InvalidHistory)?{return Err(ReceiveError::MissingHistory)}
-        for (index,block) in blocks.iter().enumerate(){
-            block_integrity(block,next+index as u64,Some(previous))?;
+        for(index,block)in blocks.iter().enumerate(){
+            block_integrity(block,next+index as u64,Some(p.block))?;
             if block.body.transactions.iter().any(|t|loader_contact(t,policy)){return Err(ReceiveError::ProgramChanged)}
-            previous=block.header.hash;
+            p.height=next+index as u64;p.block=block.header.hash;
         }
-        if end==new_height{break}
-        next=end.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
+        cache.store(&p);tokio::task::yield_now().await;
     }
-    if previous!=new_hash||head(client).await?!=(new_height,new_hash)||header(client,policy).await?!=policy.header{
+    if p.block!=new_hash||header(client,policy).await?!=policy.header||
+        head(client).await?!=(new_height,new_hash)||client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=policy.zone{
         return Err(ReceiveError::HeadChanged)
     }
     Ok(())
@@ -281,10 +400,13 @@ pub async fn verify_descendant_head<C:WalletSequencerClient>(client:&C,policy:&T
 /// silently dispatch based on stale proof. A polling gap cannot bind a mutable
 /// public root at settlement.
 pub async fn recheck<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,verified:&VerifiedReadiness)->Result<()> {
-    policy.check(r,r.definition)?;
-    if verified.link_digest!=r.fingerprint() || client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone
-        || header(client,policy).await?!=verified.header || head(client).await?!=(verified.height,verified.head) {return Err(ReceiveError::HeadChanged)}
-    Ok(())
+    bounded(async{
+        policy.check(r,r.definition)?;
+        if verified.link_digest!=r.fingerprint() || client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone
+            || header(client,policy).await?!=verified.header || head(client).await?!=(verified.height,verified.head)
+            || client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
+        Ok(())
+    }).await
 }
 
 /// Caller syncs the same Rust wallet owner, builds normal reviewed public-payer
@@ -305,7 +427,7 @@ pub async fn initialization<C:WalletSequencerClient>(wallet:&WalletCore<C>,polic
     header(wallet.client(),policy).await?;
     let def=wallet.client().get_account_view(Actor::new(definition,policy.program)).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::WrongDefinition)?;
     if !valid_definition(def.data.actor_state(policy.program)) {return Err(ReceiveError::WrongDefinition)}
-    if head(wallet.client()).await?!=h {return Err(ReceiveError::HeadChanged)}
+    if head(wallet.client()).await?!=h || wallet.client().get_zone_id().await.map_err(|_|ReceiveError::Network)?!=policy.zone {return Err(ReceiveError::HeadChanged)}
     if wallet.get_account_initial_key(public_payer).is_none() || recipient==public_payer {return Err(ReceiveError::NotOwned)}
     let mut msg=vec![1];msg.extend_from_slice(definition.value());
     Ok((vec![AccountIdentity::PrivateOwned(recipient).select_program_actor_state(policy.program),
@@ -317,6 +439,12 @@ pub async fn initialization<C:WalletSequencerClient>(wallet:&WalletCore<C>,polic
 /// any subsequent state changes. Older holdings cannot safely infer the old
 /// nonce from their current state; if metadata absent, create a fresh holding.
 pub async fn capture_initialization<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,public_payer:AccountId,init_tx:HashType)->Result<TokenReceiveRequest> {
+    capture_initialization_cached(wallet,policy,definition,recipient,public_payer,init_tx,&VerificationCache::default()).await
+}
+pub(crate) async fn capture_initialization_cached<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,public_payer:AccountId,init_tx:HashType,cache:&VerificationCache)->Result<TokenReceiveRequest>{
+    bounded(capture_history(wallet,policy,definition,recipient,public_payer,init_tx,cache)).await
+}
+async fn capture_history<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,public_payer:AccountId,init_tx:HashType,cache:&VerificationCache)->Result<TokenReceiveRequest>{
     let entry=wallet.storage().key_chain().private_account(recipient).ok_or(ReceiveError::NotOwned)?;
     if *entry.kind!=PrivateAccountKind::Regular || wallet.get_account_initial_key(public_payer).is_none() {return Err(ReceiveError::NotOwned)}
     let (_,init_height)=wallet.client().get_transaction(init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
@@ -326,7 +454,7 @@ pub async fn capture_initialization<C:WalletSequencerClient>(wallet:&WalletCore<
         nonce:entry.account.nonce.0,init_tx,init_height,init_block,public_payer};
     if r.recipient()!=Ok(recipient) || *entry.account!=r.known_state() ||
         wallet.get_private_account_commitment(recipient)!=Some(Commitment::new(&recipient,&r.known_state())) {return Err(ReceiveError::NotFresh)}
-    verify(wallet.client(),&r,policy,definition).await?;
+    verify_anchored_cached(wallet.client(),&r,policy,definition,None,cache).await?;
     Ok(r)
 }
 /// Build exact outbound actor set and stock AsyncDelivery, not a signature or
@@ -354,4 +482,35 @@ pub fn outbound<C:WalletSequencerClient>(wallet:&WalletCore<C>,r:&TokenReceiveRe
     delivery.promotions.listed_only=true;
     let mut msg=vec![2];msg.extend_from_slice(recipient.value());msg.extend_from_slice(&amount.to_le_bytes());
     Ok((mentions,msg,delivery))
+}
+
+
+// Resource and isolation regressions without any wallet or network.
+#[cfg(test)]
+mod history_cache_tests {
+    use super::*;
+    #[test]
+    fn cache_bounded_and_scoped(){
+        let first=VerificationCache::default();let second=VerificationCache::default();
+        for n in 0..MAX_CHECKPOINTS+1{
+            let p=HistoryProgress{key:[n as u8;32],height:1,block:HashType([n as u8;32]),history:None,anchors:VecDeque::new()};
+            first.store(&p);
+        }
+        assert!(first.read([0;32]).is_none());assert!(first.read([MAX_CHECKPOINTS as u8;32]).is_some());
+        assert!(second.read([MAX_CHECKPOINTS as u8;32]).is_none());
+        assert_ne!(policy_key(&TokenReceivePolicy::canonical_testnet(false)),policy_key(&TokenReceivePolicy::canonical_testnet(true)));
+        let mut p=HistoryProgress{key:[42;32],height:1,block:HashType([1;32]),history:Some(Sha256::new()),anchors:VecDeque::new()};
+        for n in 1..=MAX_REVIEW_ANCHORS+1{p.height=n as u64;p.block=HashType([n as u8;32]);p.remember_anchor();}
+        assert_eq!(p.anchors.len(),MAX_REVIEW_ANCHORS);assert_eq!(p.anchors.front().unwrap().0,2);
+    }
+    #[test]
+    fn deadline_is_retryable_not_readiness(){
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async{
+            let expired=bounded_for(Duration::from_millis(1),async{
+                tokio::time::sleep(Duration::from_millis(50)).await;Ok(())
+            }).await;
+            assert_eq!(expired,Err(ReceiveError::HistoryPending));
+            assert_eq!(bounded_for(Duration::from_secs(1),async{Ok(7)}).await,Ok(7));
+        });
+    }
 }

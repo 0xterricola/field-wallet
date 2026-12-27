@@ -6,13 +6,20 @@ using unchanged official LEZ 0.4.1 WalletCore (`3478211`). These are distinct fr
 
 ## Using tokens
 
-1. Select an owned account in Assets and choose **Add token**. Enter the token
-   definition address; Field reads the definition, program and account holding
-   in the verified zone. Tracked tokens are scoped to wallet, account and zone.
+1. Select an owned account using the account-name dropdown above the
+   dashboard. In the **Assets** panel choose **+ Add token**. Paste the token
+   definition address (Base58 or 64 hexadecimal characters), then **Inspect**.
+   Field reads the definition, program and relevant holdings in the verified
+   zone. Tracking an initialized holding is local and has no network fee.
 2. When no holding exists, initialize it through explicit wallet review.
-   Initialization creates an empty holding, not a mint or a transfer.
+   Initialization creates an empty holding, not a mint or a transfer. Public
+   accounts use a token-specific associated holding; private accounts use a
+   direct private holding. A private account can initialize only one token
+   definition permanently, even if its balance later becomes zero. Create a
+   separate private account to hold another token privately. Declining before
+   submission does not bind the account.
 3. For initialized holdings, select Send and choose a public or private
-   recipient. The six typed execution paths cover seven user journeys:
+   recipient. The user-facing flow covers seven journeys, independent of the public holding type:
    public→public, public→owned-private, private→owned-private, private→owned-public,
    private→foreign-public, public→foreign-private and private→foreign-private.
    Public and owned-private destinations require an initialized matching holding;
@@ -29,6 +36,48 @@ Private holdings require synchronized state checked before and after the read.
 An initialized, verified zero is different from a missing or unverifiable
 holding. A failed or stale read must not become a displayed zero.
 
+## Public multi-token holdings
+
+The official associated token account (ATA) program derives a separate public
+holding for each `(token program, public owner, token definition)` tuple.
+Existing direct public holdings remain accessible without migration or a
+signature from a derived holding. New public token holdings are initialized
+through the ATA program and explicitly approved by the public owner/fee payer.
+Holding creation is not funding. A verified initialized zero is different
+from an unavailable holding. Inspection and tracking do not initialize one.
+
+Use the same Send and Receive flow as for direct holdings. The recipient can
+provide the actual public token holding address; another wallet can pay into
+that address using the ordinary token program. If a public owner address is
+provided, Field can resolve the token-specific associated holding only after
+verifying ordinary public signing authority for that owner (wallet-owned
+initial key or protected authenticated signing history on the configured
+chain). If owner authority cannot be established, ask the recipient to share
+the actual initialized holding address instead. Field never derives a nested
+holding from an already supplied exact holding address. Owner and recipient
+holding are distinguished in review. An
+existing direct holding is not automatically moved, merged or replaced. When
+more than one holding is available, choose the relevant one in Send; exact
+holding addresses and amounts remain available in Advanced details. Receive
+copies the actual chosen holding address for the token rather than an address
+that could receive the wrong definition. Both owner and derived holding can
+be public; ATA is not used for genuinely private holdings.
+
+Both the canonical token and ATA programs are mutable on official Testnet.
+The ATA program is the deployed `CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ`
+with image `0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465`.
+The exact deployed artifact was read and matched to the recorded image at
+block 31469. Independent builds from `1a549ea9` reproduced the exact live
+ELF (194,760 bytes, SHA-256
+`f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9`) and
+image; a clean second build was byte-identical. Source matching is not
+publisher registration or a code audit. Mutable code may change after review. For ATA-funded private
+proof operations only the token image can be settlement-bound; the public
+ATA root is not. Foreign-private receipt delivery remains asynchronous and
+may become unclaimable after an upgrade. Explicit review of the relevant risk
+and actual holding, amount and fee is required. No automatic resubmission or
+mainnet mutable exception. Final packaged proof-enabled acceptance is pending.
+
 ## Receiving fungible tokens in another private wallet
 
 For the exact canonical testnet token deployment, a regular private account
@@ -41,7 +90,9 @@ without captured initialization evidence need a new eligible private holding
 rather than fabricating metadata from a current balance.
 
 The request contains public receive keys and historical initialization
-evidence, not secret keys or the current balance. Sharing it links the
+evidence, not secret keys or the current balance. Public-source token transfer
+messages disclose the recipient account ID and amount on-chain, including an
+owned-private recipient; the private balance itself is not exposed. Sharing it links the
 recipient account to its initialization commitment, transaction and public
 fee payer. Share only with the intended payer; it is not an anonymous invoice.
 The sender verifies the zone/program/image/definition, exact key-derived
@@ -49,7 +100,13 @@ account, committed zero-token initialization, receipt, coherent block history
 and current header before review and dispatch. A historical commitment proves
 initialization, not that its note is currently unspent. The program's
 unchanged holding-definition invariant and verified history are the basis
-for this narrow readiness check.
+for this narrow readiness check. The configured sequencer is trusted: the
+pinned LEZ block header does not expose an authenticated commitment root
+or independent finality proof. Field verifies exact initialization transaction
+and receipt, contiguous observed history and the current same-head state;
+it does not claim trustless membership. Long checks are bounded per call
+and resume from a revalidated, wallet-session-scoped checkpoint. A partial
+check never authorizes a send.
 
 Public-source delivery is clear; private-source delivery is sealed and binds
 the disclosed program image during sender settlement. Both are asynchronous:

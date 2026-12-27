@@ -1821,6 +1821,15 @@ LOGOS_TEST(private_source_token_reserve_journal_replay_and_actual_refund)
         {"hash",hash},{"zone",q.program_zone_id},{"endpoint","https://testnet.lez.logos.co"},{"success",true},
         {"block","11"},{"gas_exec","423751"},{"gas_stor","235823"},{"fee_base","5291064"},
         {"tip","0"},{"refund","3708936"},{"charged","5291064"}};
+    for(const auto& dust: {std::string("1000000"),std::string("1000001")}){
+        auto boundary=receipt;
+        boundary["fee_base"]="8000000";boundary["tip"]=dust;boundary["refund"]="0";
+        boundary["charged"]=dust=="1000000"?"9000000":"9000001";
+        LOGOS_ASSERT_EQ(field::token_review::ownedPrivateReceiptWithinReview(i,hash,boundary),dust=="1000000");
+        if(dust=="1000000") LOGOS_ASSERT_TRUE(field::token_review::privateSourceReceiptMatchesDispatch(i,dispatch,boundary));
+        boundary["tip"]="0";boundary["charged"]="8000000";boundary["refund"]=dust;
+        LOGOS_ASSERT_EQ(field::token_review::ownedPrivateReceiptWithinReview(i,hash,boundary),dust=="1000001");
+    }
     auto bad=receipt;bad["refund"]="1";
     LOGOS_ASSERT_FALSE(restart.recordSequencerReceipt(*id,hash,bad));
     LOGOS_ASSERT_TRUE(restart.recordSequencerReceipt(*id,hash,receipt));

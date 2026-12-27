@@ -39,6 +39,9 @@ logos_test(
         test_token_definition_codec.cpp
         test_token_discovery.cpp
         test_token_offline_layer.cpp
+        token_associated_contract_standalone.cpp
+        token_associated_private_contract_standalone.cpp
+        token_receive_verification_status_standalone.cpp
         test_owned_account.cpp
         test_public_initial_key.cpp
         test_account_readiness.cpp
@@ -94,6 +97,8 @@ logos_test(
     EXTRA_INCLUDES
         ../src
 )
+
+target_compile_definitions(field_wallet_tests PRIVATE FIELD_ATA_EMBEDDED_TESTS=1)
 
 target_include_directories(
     field_wallet_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)

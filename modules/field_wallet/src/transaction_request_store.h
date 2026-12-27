@@ -10,6 +10,8 @@
 #include "generic_approval_intent.h"
 #include "token_foreign_private_intent.h"
 #include "token_receive_link_intent.h"
+#include "token_associated_proposal.h"
+#include "token_associated_private_intent.h"
 #include "private_recipient_keys.h"
 
 #include <cstdint>
@@ -128,6 +130,9 @@ struct TransactionRequest {
     std::optional<token_review::ForeignPrivateIntent> foreign_token_approval;
     std::optional<token_review::ReceiveLinkIntent> token_link_approval;
     std::optional<nlohmann::json> token_link_metadata;
+    std::string associated_token_payload;
+    std::optional<token_review::AssociatedIntent> associated_token_approval;
+    std::optional<token_review::AssociatedPrivateIntent> associated_private_approval;
     // Set atomically only immediately before a generic submission attempt.
     // A pending app proposal or fee quote is never an execution approval.
     std::optional<generic_approval::Review> program_approval;
@@ -196,8 +201,38 @@ inline bool receiveLinkTokenRequest(const TransactionRequest& q) {
         plan&&loaderBytesHex(plan->message)==q.program_instruction_hex;
 }
 
+inline std::optional<token_review::AssociatedCall> associatedTokenCall(const TransactionRequest& q){
+    if(q.token_route!=token_review::kAtaRoute||q.kind!=TransactionRequestKind::PublicProgramCallReview||
+       q.account_kind!=AccountKind::Public||q.signing_source!=SigningSource::Software||
+       q.program_zone_id!=token_review::kAtaDeployment.zone||!token_review::validOwnedPrivateCallerKey(q.caller_key)||
+       !(q.origin==TransactionOrigin::Wallet?q.caller_key=="wallet:token"&&q.module_name=="Field Wallet"&&q.module_instance.empty():
+          q.caller_key!="wallet:token"&&q.caller_key=="module|"+std::to_string(q.module_name.size())+":"+q.module_name+
+          "|"+std::to_string(q.module_instance.size())+":"+q.module_instance))return std::nullopt;
+    auto c=token_review::parseAssociatedProposal(q.account_id,q.program_id,q.associated_token_payload);
+    auto p=c?token_review::associatedPlan(*c):std::nullopt;
+    if(!c||!p||c->definition!=q.token_definition||loaderBytesHex(p->call.message)!=q.program_instruction_hex)return std::nullopt;
+    return c;
+}
+inline bool associatedTokenRequest(const TransactionRequest& q){return associatedTokenCall(q).has_value();}
+
+inline bool associatedPrivateTokenRequest(const TransactionRequest& q){
+    const bool foreign=q.token_route==token_review::kAssociatedForeignPrivateRoute;
+    if(!foreign&&q.token_route!=token_review::kAssociatedOwnedPrivateRoute)return false;
+    if(q.kind!=TransactionRequestKind::PublicProgramCallReview||q.account_kind!=AccountKind::Public||
+       q.signing_source!=SigningSource::Software||q.program_zone_id!=token_review::kAtaDeployment.zone||
+       q.program_id!=token_review::kAtaDeployment.program||!token_review::validOwnedPrivateCallerKey(q.caller_key)||
+       !(q.origin==TransactionOrigin::Wallet?q.caller_key=="wallet:token"&&q.module_name=="Field Wallet"&&q.module_instance.empty():
+          q.caller_key!="wallet:token"&&q.caller_key=="module|"+std::to_string(q.module_name.size())+":"+q.module_name+
+          "|"+std::to_string(q.module_instance.size())+":"+q.module_instance))return false;
+    const auto instruction=token_review::associatedPrivateInstruction(q.account_id,q.token_private_recipient,q.token_definition,
+         q.program_instruction_hex.size()==226?q.program_instruction_hex.substr(194):std::string{});
+    if(!instruction||*instruction!=q.program_instruction_hex)return false;
+    return foreign?(token_review::foreignTokenReceiveRequestSyntax(q.token_receive_request)&&sha256Hex(q.token_receive_request)==q.token_receive_request_sha256):
+         q.token_receive_request.empty()&&q.token_receive_request_sha256.empty();
+}
+
 inline bool typedPrivateDeliveryRequest(const TransactionRequest& q) {
-    return ownedPrivateTokenRequest(q)||foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q);
+    return ownedPrivateTokenRequest(q)||foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q)||associatedPrivateTokenRequest(q);
 }
 
 // The durable review must be bound to the exact app proposal and storage
@@ -207,7 +242,21 @@ inline bool programApprovalMatches(const TransactionRequest& q,
 {
     const auto& i=review.identity;
     std::optional<std::string> calculated;
-    if(receiveLinkTokenRequest(q)){
+    if(associatedPrivateTokenRequest(q)){
+        if(q.token_approval||q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.associated_token_approval||
+           q.private_token_preview||!q.associated_private_approval)return false;
+        const auto& a=*q.associated_private_approval;
+        if(a.route!=q.token_route||a.recipient!=q.token_private_recipient||a.definition!=q.token_definition||
+           a.request_hash!=q.token_receive_request_sha256||generic_approval::canonicalTerms(a.root)!=generic_approval::canonicalTerms(review))return false;
+        calculated=token_review::digest(a);
+    } else if(q.associated_private_approval)return false;
+    else if(associatedTokenRequest(q)){
+        if(q.token_approval||q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.private_token_preview||!q.associated_token_approval)return false;
+        const auto& a=*q.associated_token_approval;
+        if(associatedTokenCall(q)!=a.call||generic_approval::canonicalTerms(a.root)!=generic_approval::canonicalTerms(review))return false;
+        calculated=token_review::digest(a);
+    } else if(q.associated_token_approval||!q.associated_token_payload.empty())return false;
+    else if(receiveLinkTokenRequest(q)){
         if(q.token_approval||q.private_token_approval||q.foreign_token_approval||q.private_token_preview||!q.token_link_approval)return false;
         const auto& i=*q.token_link_approval;
         if(i.holder!=q.token_private_recipient||i.definition!=q.token_definition||
@@ -610,6 +659,82 @@ inline bool foreignSenderReceiptMatches(const token_review::ForeignPrivateIntent
         }
     return true;
 } catch(const std::exception&) { return false; }
+
+// Read-only helper input is derived from the persisted review, never from
+// caller-provided transaction fields. Both programs are mutable; the public
+// transaction does not cryptographically bind their images at settlement.
+inline std::optional<nlohmann::json> associatedReceiptQuery(const token_review::AssociatedIntent& i){
+    const auto p=token_review::associatedPlan(i.call);
+    if(!p||!token_review::canonicalTerms(i))return std::nullopt;
+    return nlohmann::json{{"route",token_review::kAtaRoute},{"operation",i.call.operation},
+        {"sourceKind",i.call.source_kind},{"destinationKind",i.call.destination_kind},{"owner",i.call.owner},
+        {"sourceHolding",p->source_holding},{"destinationHolding",p->destination_holding},{"definition",i.call.definition},
+        {"tokenProgram",kTokenDeployment.program},{"ataProgram",token_review::kAtaDeployment.program},
+        {"destinationInput",i.call.destination_owner},{"amountLe16",i.call.amount_le16},
+        {"instructionHex",i.root.identity.instruction_hex},{"gasLimit",std::to_string(i.root.gas_limit)},{"maxFee",i.root.approved_maximum}};
+}
+inline bool associatedReceiptMatches(const token_review::AssociatedIntent& i,const std::string& hash,
+    const nlohmann::json& d,const nlohmann::json& receipt,const nlohmann::json& evidence)try{
+    auto expected=associatedReceiptQuery(i);
+    const auto p=token_review::associatedPlan(i.call);
+    if(!expected||!p||!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=hash||
+       !validSequencerReceipt(receipt,hash,i.root.identity.zone)||
+       (d.contains("field_receipt_v1")&&d["field_receipt_v1"]!=receipt))return false;
+    nlohmann::json actors=nlohmann::json::array();
+    for(size_t n=0;n<p->call.account_ids.size();++n)actors.push_back({
+        {"account",p->call.account_ids[n]},{"program",p->call.actor_program_ids[n]},{"authorizes",p->call.signing_requirements[n]}});
+    expected->update(nlohmann::json{{"transactionKind","public"},{"rootMention",p->call.root_mention},{"actors",actors},
+        {"feePayer",i.call.owner},{"tip","0"},{"imageBound",false},{"recipientCreditVerified",false}});
+    if(*expected!=evidence)return false;
+    const auto cap=detail::parseU128Decimal(i.root.approved_maximum);
+    const auto charge=detail::parseU128Decimal(receipt.at("charged").get<std::string>());
+    const auto refund=detail::parseU128Decimal(receipt.at("refund").get<std::string>());
+    const auto tip=detail::parseU128Decimal(receipt.at("tip").get<std::string>());
+    if(!cap||!charge||!refund||!tip||*tip!=0||!*charge||*charge>~detail::u128(0)-*refund||
+       *charge+*refund>*cap||std::stoull(receipt.at("gas_exec").get<std::string>())>i.root.gas_limit||
+       std::stoull(receipt.at("gas_stor").get<std::string>())!=i.root.wire_bytes)return false;
+    // If dispatch journal carries fee declaration, it must agree. Recovered
+    // hash-only journals rely on the independently checked tx declaration.
+    if(d.contains("fee")){
+        auto f=detail::parseDeclaredFee(d["fee"]);auto payer=detail::base58AccountId(i.call.owner);
+        if(!f||!payer||f->kind!=FeeKind::Public||f->payer!=*payer||f->tip!="0"||
+           f->gas_limit!=std::to_string(i.root.gas_limit)||f->max_fee!=i.root.approved_maximum)return false;
+    }
+    return true;
+}catch(...){return false;}
+
+inline std::optional<nlohmann::json> associatedPrivateReceiptQuery(const token_review::AssociatedPrivateIntent& i){
+    if(!token_review::canonicalTerms(i))return std::nullopt;
+    return nlohmann::json{{"route",i.route},{"owner",i.root.identity.signer},{"sourceHolding",i.source_holding},
+        {"recipient",i.recipient},{"definition",i.definition},{"tokenProgram",kTokenDeployment.program},
+        {"ataProgram",token_review::kAtaDeployment.program},{"amountLe16",i.amount_le16},{"instructionHex",i.root.identity.instruction_hex},
+        {"recoveryBound",i.recovery_bound},{"gasLimit",std::to_string(i.root.gas_limit)},{"maxFee",i.root.approved_maximum}};
+}
+inline bool associatedPrivateReceiptMatches(const token_review::AssociatedPrivateIntent& i,const std::string& hash,
+    const nlohmann::json& d,const nlohmann::json& receipt,const nlohmann::json& evidence)try{
+    auto expected=associatedPrivateReceiptQuery(i);const auto owner=i.root.identity.signer;
+    if(!expected||!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=hash||!validSequencerReceipt(receipt,hash,i.root.identity.zone)||
+       (d.contains("field_receipt_v1")&&d["field_receipt_v1"]!=receipt))return false;
+    const bool owned=!token_review::associatedPrivateForeign(i),proof=owned||!i.recovery_bound;
+    nlohmann::json actors=nlohmann::json::array({
+        {{"account",owner},{"program",token_review::kAtaDeployment.program},{"authorizes",true}},
+        {{"account",i.source_holding},{"program",kTokenDeployment.program},{"authorizes",false}}});
+    if(proof)actors.push_back({{"account",owner},{"program",std::string(64,'0')},{"authorizes",false}});
+    expected->update(nlohmann::json{{"transactionKind",proof?"privacy_preserving":"public"},{"rootMention",0},{"actors",actors},
+        {"feePayer",owner},{"tip","0"},{"ataImageBound",false},{"tokenImageBound",owned},{"recipientCreditVerified",false},
+        {"deliveryEvidence",owned?"atomic_private_proof":i.recovery_bound?"public_root_applied":"public_root_recovery_bound"}});
+    if(*expected!=evidence)return false;
+    const auto cap=detail::parseU128Decimal(i.root.approved_maximum),charge=detail::parseU128Decimal(receipt.at("charged").get<std::string>()),
+        refund=detail::parseU128Decimal(receipt.at("refund").get<std::string>()),tip=detail::parseU128Decimal(receipt.at("tip").get<std::string>());
+    const auto exec=std::stoull(receipt.at("gas_exec").get<std::string>());
+    if(!cap||!charge||!refund||!tip||*tip!=0||!*charge||*charge>~detail::u128(0)-*refund||*charge+*refund>*cap||
+       exec>i.root.gas_limit||(proof&&exec<kPrivateVerifyGas)||std::stoull(receipt.at("gas_stor").get<std::string>())!=i.root.wire_bytes)return false;
+    if(d.contains("fee")){
+        auto f=detail::parseDeclaredFee(d["fee"]);auto payer=detail::base58AccountId(owner);
+        if(!f||!payer||f->kind!=FeeKind::Public||f->payer!=*payer||f->tip!="0"||f->gas_limit!=std::to_string(i.root.gas_limit)||f->max_fee!=i.root.approved_maximum)return false;
+    }
+    return true;
+}catch(...){return false;}
 
 class TransactionRequestStore {
 public:
@@ -1204,7 +1329,7 @@ public:
         if(it==requests_.end())return false;
         auto& q=it->second;
         if(!typedPrivateDeliveryRequest(q)||q.status!=TransactionRequestStatus::Pending||
-           q.private_token_preview||q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.program_approval)return false;
+           q.private_token_preview||q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.associated_private_approval||q.program_approval)return false;
         for(const auto& [other_id,other]:requests_) {
             if(other_id==id||other.kind!=q.kind||other.wallet_storage_path!=q.wallet_storage_path||
                other.account_id!=q.account_id||other.program_zone_id!=q.program_zone_id||
@@ -1227,7 +1352,7 @@ public:
         auto& q=it->second;
         if(!typedPrivateDeliveryRequest(q)||!q.private_token_preview||
            q.status!=TransactionRequestStatus::Executing||q.program_approval||
-           q.private_token_approval||q.foreign_token_approval||q.token_link_approval)return false;
+           q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.associated_private_approval)return false;
         q.private_token_preview=false;q.status=TransactionRequestStatus::Pending;
         return true;
     }
@@ -1242,7 +1367,7 @@ public:
         auto q=it->second;
         if(!typedPrivateDeliveryRequest(q)||!q.private_token_preview||
            q.status!=TransactionRequestStatus::Executing||q.program_approval||
-           q.private_token_approval||q.foreign_token_approval||q.token_link_approval)return false;
+           q.private_token_approval||q.foreign_token_approval||q.token_link_approval||q.associated_private_approval)return false;
         q.private_token_preview=false;q.private_token_approval=review;
         if(!programApprovalMatches(q,review.root,digest))return false;
         q.program_approval=review.root;q.program_approval_digest=digest;
@@ -1281,6 +1406,36 @@ public:
         for(const auto& [other_id,other]:requests_) {
             if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.program_zone_id!=q.program_zone_id)continue;
             if(other.account_id!=q.account_id&&other.token_private_recipient!=q.token_private_recipient)continue;
+            if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
+               other.status==TransactionRequestStatus::Succeeded)return false;
+        }
+        q.program_approval=review.root;q.program_approval_digest=digest;q.status=TransactionRequestStatus::Executing;
+        it->second=std::move(q);return true;
+    }
+
+    bool beginAssociatedPrivateExecution(uint64_t id,const token_review::AssociatedPrivateIntent& review,const std::string& digest){
+        auto it=requests_.find(id);if(it==requests_.end())return false;
+        auto q=it->second;
+        if(!associatedPrivateTokenRequest(q)||q.status!=TransactionRequestStatus::Executing||!q.private_token_preview||q.program_approval||q.associated_private_approval)return false;
+        q.private_token_preview=false;q.associated_private_approval=review;
+        if(!programApprovalMatches(q,review.root,digest))return false;
+        for(const auto& [other_id,other]:requests_){
+            if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.program_zone_id!=q.program_zone_id||
+               other.account_id!=q.account_id)continue;
+            if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
+               other.status==TransactionRequestStatus::Succeeded)return false;
+        }
+        q.program_approval=review.root;q.program_approval_digest=digest;it->second=std::move(q);return true;
+    }
+
+    bool beginAssociatedExecution(uint64_t id,const token_review::AssociatedIntent& review,const std::string& digest){
+        auto it=requests_.find(id);if(it==requests_.end())return false;
+        auto q=it->second;q.associated_token_approval=review;
+        if(!associatedTokenRequest(q)||q.status!=TransactionRequestStatus::Pending||q.program_approval||
+           !programApprovalMatches(q,review.root,digest))return false;
+        for(const auto& [other_id,other]:requests_){
+            if(other_id==id||other.wallet_storage_path!=q.wallet_storage_path||other.program_zone_id!=q.program_zone_id||
+               other.account_id!=q.account_id)continue;
             if(other.status==TransactionRequestStatus::Executing||other.status==TransactionRequestStatus::Indeterminate||
                other.status==TransactionRequestStatus::Succeeded)return false;
         }
@@ -1468,7 +1623,9 @@ public:
         if(!d.is_object()||!d.contains("tx_hash")||d["tx_hash"]!=expected_hash||
            !receipt.is_object()||!receipt.contains("zone")||!receipt["zone"].is_string()||
            !validSequencerReceipt(receipt,expected_hash,receipt["zone"].get<std::string>()))return false;
-        if(foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q))return false; // separate async receipt contract required
+        if(foreignPrivateTokenRequest(q)||associatedTokenRequest(q)||associatedPrivateTokenRequest(q))return false;
+        if(receiveLinkTokenRequest(q)&&(!q.token_link_approval||q.token_link_metadata||receipt["success"]!=false||
+           !token_review::receiveLinkReceiptWithinReview(*q.token_link_approval,expected_hash,receipt)))return false; // separate async receipt contract required
         if(ownedPrivateTokenRequest(q)&&(!q.private_token_approval||
            !token_review::ownedPrivateReceiptWithinReview(*q.private_token_approval,expected_hash,receipt)||
            !token_review::privateSourceReceiptMatchesDispatch(*q.private_token_approval,d,receipt)))return false;
@@ -1483,6 +1640,26 @@ public:
     // Sender receipt only; no recipient claim or balance inference. The
     // trusted runtime must establish the reviewed sender route/publication
     // independently of the generic sequencer fee receipt.
+    bool recordAssociatedPrivateReceipt(uint64_t id,const std::string& expected_hash,const nlohmann::json& receipt,const nlohmann::json& evidence){
+        auto it=requests_.find(id);if(it==requests_.end())return false;
+        auto& q=it->second;if(!associatedPrivateTokenRequest(q)||!q.associated_private_approval||(q.status!=TransactionRequestStatus::Included&&!pollableTxHash(q)))return false;
+        auto d=nlohmann::json::parse(q.result,nullptr,false);
+        if(!associatedPrivateReceiptMatches(*q.associated_private_approval,expected_hash,d,receipt,evidence)||
+           (d.contains("field_associated_private_v1")&&d["field_associated_private_v1"]!=evidence))return false;
+        d["field_associated_private_v1"]=evidence;d["field_receipt_v1"]=receipt;q.result=d.dump();
+        q.status=TransactionRequestStatus::Included;q.initial_fee_check_unverified=false;return true;
+    }
+    bool recordAssociatedReceipt(uint64_t id,const std::string& expected_hash,const nlohmann::json& receipt,const nlohmann::json& evidence){
+        auto it=requests_.find(id);if(it==requests_.end())return false;
+        auto& q=it->second;
+        if(!associatedTokenRequest(q)||!q.associated_token_approval||(q.status!=TransactionRequestStatus::Included&&!pollableTxHash(q)))return false;
+        auto d=nlohmann::json::parse(q.result,nullptr,false);
+        if(!associatedReceiptMatches(*q.associated_token_approval,expected_hash,d,receipt,evidence)||
+           (d.contains("field_associated_token_v1")&&d["field_associated_token_v1"]!=evidence))return false;
+        d["field_associated_token_v1"]=evidence;d["field_receipt_v1"]=receipt;q.result=d.dump();
+        q.status=TransactionRequestStatus::Included;q.initial_fee_check_unverified=false;return true;
+    }
+
     bool recordForeignPrivateSenderReceipt(uint64_t id,const std::string& expected_hash,
         const nlohmann::json& receipt,const nlohmann::json& evidence) {
         const auto it=requests_.find(id);if(it==requests_.end())return false;
@@ -1602,19 +1779,29 @@ public:
         const bool owned_private=ownedPrivateTokenRequest(request);
         const bool foreign_private=foreignPrivateTokenRequest(request);
         const bool link=receiveLinkTokenRequest(request);
+        const bool associated=associatedTokenRequest(request);
+        const bool associated_private=associatedPrivateTokenRequest(request);
+        if(request.associated_private_approval&&!associated_private)return false;
+        if(associated_private&&(request.token_approval||request.private_token_approval||request.foreign_token_approval||
+           request.token_link_approval||request.associated_token_approval||request.token_link_metadata||
+           !request.associated_token_payload.empty()))return false;
+        if((!request.associated_token_payload.empty()||request.associated_token_approval)&&!associated)return false;
+        if(associated&&(request.token_approval||request.private_token_approval||request.foreign_token_approval||request.token_link_approval||
+                       request.private_token_preview||!request.token_private_recipient.empty()||request.token_link_metadata||
+                       !request.token_receive_request.empty()||!request.token_receive_request_sha256.empty()))return false;
         if((request.token_link_approval||request.token_link_metadata)&&!link)return false;
         if(link&&(request.private_token_approval||request.token_approval))return false;
         if((!request.token_receive_request.empty()||!request.token_receive_request_sha256.empty()||
-            request.foreign_token_approval)&&!foreign_private)return false;
+            request.foreign_token_approval)&&!foreign_private&&!associated_private)return false;
         if(foreign_private&&(request.private_token_approval||request.token_approval))return false;
         if ((!request.token_route.empty()||!request.token_private_recipient.empty()||
-             request.private_token_approval||request.private_token_preview)&&!owned_private&&!foreign_private&&!link)
+             request.private_token_approval||request.private_token_preview)&&!owned_private&&!foreign_private&&!link&&!associated&&!associated_private)
             return false;
         if (!program_call && (request.token_approval || !request.token_definition.empty()))
             return false;
         if (program_call) {
             if (owned_private && request.token_approval) return false;
-            if (!owned_private && !foreign_private && !link && !request.token_definition.empty() && !token_review::parsePublicCall(
+            if (!owned_private && !foreign_private && !link && !associated && !associated_private && !request.token_definition.empty() && !token_review::parsePublicCall(
                 request.account_id, request.program_id, request.token_definition, request.program_instruction_hex))
                 return false;
             if ((request.origin != TransactionOrigin::Provider && !walletTokenRequest(request)) ||
@@ -1636,15 +1823,33 @@ public:
             if (request.id == 0) return false;
             if(request.private_token_preview) {
                 if(!typedPrivateDeliveryRequest(request)||request.token_approval||request.private_token_approval||
-                   request.foreign_token_approval||request.token_link_approval||request.program_approval||!request.program_approval_digest.empty()||
+                   request.foreign_token_approval||request.token_link_approval||request.associated_private_approval||request.program_approval||!request.program_approval_digest.empty()||
                    (request.status!=TransactionRequestStatus::Executing&&
                     request.status!=TransactionRequestStatus::Indeterminate&&
                     request.status!=TransactionRequestStatus::Included))return false;
-            } else if ((undecided && (request.token_approval||request.private_token_approval||request.foreign_token_approval||request.token_link_approval||
+            } else if ((undecided && (request.token_approval||request.private_token_approval||request.foreign_token_approval||request.token_link_approval||request.associated_token_approval||request.associated_private_approval||
                       request.program_approval||!request.program_approval_digest.empty()||!request.result.empty())) ||
                 (!undecided && (!request.program_approval||
                     !programApprovalMatches(request,*request.program_approval,request.program_approval_digest))))
                 return false;
+            if(associated_private&&!undecided){
+                auto d=nlohmann::json::parse(request.result,nullptr,false);
+                if(d.is_object()&&(d.contains("field_receipt_v1")||d.contains("field_associated_private_v1"))){
+                    if(request.status!=TransactionRequestStatus::Included||!request.associated_private_approval||
+                       !d.contains("field_receipt_v1")||!d.contains("field_associated_private_v1")||!d.contains("tx_hash")||!d["tx_hash"].is_string()||
+                       !associatedPrivateReceiptMatches(*request.associated_private_approval,d["tx_hash"].get<std::string>(),d,d["field_receipt_v1"],d["field_associated_private_v1"]))return false;
+                }
+            }
+            if(associated&&!undecided){
+                auto d=nlohmann::json::parse(request.result,nullptr,false);
+                if(d.is_object()&&(d.contains("field_receipt_v1")||d.contains("field_associated_token_v1"))){
+                    if(request.status!=TransactionRequestStatus::Included||!request.associated_token_approval||
+                       !d.contains("field_receipt_v1")||!d.contains("field_associated_token_v1")||
+                       !d.contains("tx_hash")||!d["tx_hash"].is_string()||
+                       !associatedReceiptMatches(*request.associated_token_approval,d["tx_hash"].get<std::string>(),d,d["field_receipt_v1"],d["field_associated_token_v1"]))
+                        return false;
+                }
+            }
             if(foreign_private&&!undecided){
                 const auto d=nlohmann::json::parse(request.result,nullptr,false);
                 if(d.is_object()&&(d.contains("field_receipt_v1")||d.contains("field_foreign_sender_v1"))){
@@ -1653,6 +1858,16 @@ public:
                        !d.contains("tx_hash")||!d["tx_hash"].is_string()||
                        !foreignSenderReceiptMatches(*request.foreign_token_approval,d["tx_hash"].get<std::string>(),
                             d,d["field_receipt_v1"],d["field_foreign_sender_v1"]))return false;
+                }
+            }
+            if(link&&!undecided){
+                const auto d=nlohmann::json::parse(request.result,nullptr,false);
+                if(d.is_object()&&d.contains("field_receipt_v1")){
+                    if(request.status!=TransactionRequestStatus::Included||!request.token_link_approval||
+                       !d.contains("tx_hash")||!d["tx_hash"].is_string()||
+                       !token_review::receiveLinkReceiptWithinReview(*request.token_link_approval,
+                           d["tx_hash"].get<std::string>(),d["field_receipt_v1"])||
+                       (d["field_receipt_v1"]["success"]==true)!=request.token_link_metadata.has_value())return false;
                 }
             }
             if(request.token_link_metadata){

@@ -38,6 +38,7 @@ pub struct TokenReceiveLink {bytes:[u8;LINK_LEN]}
 impl Default for TokenReceiveLink {fn default()->Self{Self{bytes:[0;LINK_LEN]}}}
 fn map_error(e:ReceiveError)->SessionError{
     match e {ReceiveError::Network|ReceiveError::HeadChanged|ReceiveError::MissingHistory=>SessionError::Network,
+        ReceiveError::HistoryPending=>SessionError::HistoryPending,
         ReceiveError::NotOwned=>SessionError::AccountNotFound, _=>SessionError::Serialization}
 }
 fn canonical_context(zone:[u8;32],program:[u8;32],image:[u8;32])->bool{
@@ -58,8 +59,9 @@ unsafe fn catalog(program:[u8;32],image:[u8;32],bytes:*const u8,len:usize)->Resu
     if !prog.id().iter().flat_map(|w|w.to_le_bytes()).eq(image){return Err(Status::InvalidInput)}
     Ok(ProgramCatalog::from_iter([(AccountId::new(program),prog)]))
 }
-async fn verify<C:WalletSequencerClient>(w:&WalletCore<C>,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,anchor:Option<(u64,common::HashType,[u8;32])>)->Result<(VerifiedReadiness,TokenReceiveEvidence),SessionError>{
-    let readiness=token_receive::verify_anchored(w.client(),r,policy,r.definition,anchor).await.map_err(map_error)?;
+pub(crate) async fn verify<C:WalletSequencerClient>(w:&WalletCore<C>,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,anchor:Option<(u64,common::HashType,[u8;32])>,cache:&token_receive::VerificationCache)->Result<(VerifiedReadiness,TokenReceiveEvidence),SessionError>{
+    tokio::time::timeout(token_receive::HISTORY_BUDGET,async {
+    let readiness=token_receive::verify_anchored_cached(w.client(),r,policy,r.definition,anchor,cache).await.map_err(map_error)?;
     let recipient=r.recipient().map_err(map_error)?;
     let bound=w.client().get_recovery_binding(recipient).await.map_err(|_|SessionError::Network)?.is_some();
     token_receive::recheck(w.client(),r,policy,&readiness).await.map_err(map_error)?;
@@ -67,6 +69,7 @@ async fn verify<C:WalletSequencerClient>(w:&WalletCore<C>,r:&TokenReceiveRequest
         init_payer:*r.public_payer.value(),commitment:r.historical_commitment().map_err(map_error)?.to_byte_array(),
         init_nonce:r.nonce.to_le_bytes(),init_block:r.init_block.0,head_hash:readiness.head_hash().0,history_hash:readiness.history_hash(),init_height:r.init_height,head_height:readiness.head_height(),recovery_bound:bound};
     Ok((readiness,evidence))
+    }).await.map_err(|_|SessionError::HistoryPending)?
 }
 fn strict_init(v:&TokenReceiveInit)->Result<TokenReceivePolicy,Status>{
     if !canonical_context(v.zone,v.program,v.image)||v.payer==v.recipient{return Err(Status::InvalidInput)}
@@ -105,7 +108,7 @@ pub unsafe extern "C" fn field_session_token_receive_verify(p:*const FieldSessio
         let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=TokenReceiveEvidence::default();
         let v=v.as_ref().ok_or(Status::InvalidInput)?;let (r,policy)=decode(v)?;let fs=session(p)?;
         let anchor=v.has_anchor.then_some((v.anchor_height,common::HashType(v.anchor_head),v.anchor_history));
-        *out=fs.use_core(|w|fs.runtime.block_on(verify(w,&r,&policy,anchor)).map(|(_,e)|e))?;Ok(())
+        *out=fs.use_core(|w|fs.runtime.block_on(verify(w,&r,&policy,anchor,&fs.receive_history)).map(|(_,e)|e))?;Ok(())
     })
 }
 #[unsafe(no_mangle)]
@@ -141,8 +144,8 @@ pub unsafe extern "C" fn field_session_token_receive_capture(p:*const FieldSessi
         let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=TokenReceiveLink::default();
         let v=v.as_ref().ok_or(Status::InvalidInput)?;let policy=strict_init(&v.init)?;let fs=session(p)?;
         *out=fs.use_core(|w| {
-            let r=fs.runtime.block_on(token_receive::capture_initialization(w,&policy,AccountId::new(v.init.definition),AccountId::new(v.init.recipient),
-                AccountId::new(v.init.payer),common::HashType(v.tx_hash))).map_err(map_error)?;
+            let r=fs.runtime.block_on(token_receive::capture_initialization_cached(w,&policy,AccountId::new(v.init.definition),AccountId::new(v.init.recipient),
+                AccountId::new(v.init.payer),common::HashType(v.tx_hash),&fs.receive_history)).map_err(map_error)?;
             // Owner-only C++ journal persists this metadata before sharing; this
             // call does not itself mark the link available or mutate the wallet.
             link(&r)
@@ -159,7 +162,7 @@ pub unsafe extern "C" fn field_session_token_receive_get(p:*const FieldSession,v
             let found=w.storage().key_chain().private_account(owner).ok_or(SessionError::AccountNotFound)?;
             if r.recipient().map_err(map_error)?!=owner||r.npk!=found.key_chain.nullifier_public_key.0||
                 r.vpk.as_slice()!=found.key_chain.viewing_public_key.to_bytes()||*found.kind!=lee_core::PrivateAccountKind::Regular{return Err(SessionError::Serialization)}
-            fs.runtime.block_on(verify(w,&r,&policy,None))?;
+            fs.runtime.block_on(verify(w,&r,&policy,None,&fs.receive_history))?;
             link(&r)
         })?;Ok(())
     })
@@ -176,7 +179,7 @@ pub unsafe extern "C" fn field_session_token_foreign_send(p:*const FieldSession,
             (v.source_public&&!opts.dry_run&&(fees.gas_limit.is_none()||fees.max_fee.is_none())){return Err(Status::InvalidInput)}
         let programs=catalog(v.request.program,v.request.image,v.packed_program,v.packed_program_len)?;
         let fs=session(p)?;*out=fs.use_core(|w|{
-            let (ready,evidence)=fs.runtime.block_on(verify(w,&r,&policy,None))?;
+            let (ready,evidence)=fs.runtime.block_on(verify(w,&r,&policy,None,&fs.receive_history))?;
             if evidence!=v.evidence||(!v.source_public&&w.storage().last_synced_block()!=ready.head_height()){return Ok(SendOutcome::Refused(3))}
             let (mut mentions,msg,delivery)=token_receive::outbound(w,&r,&policy,&ready,source,!v.source_public,amount).map_err(map_error)?;
             // NEVER call stock send_tx dry run for a public source. Public
@@ -220,11 +223,16 @@ mod tests {
 pub unsafe extern "C" fn field_session_token_head_descendant(p:*const FieldSession,v:*const TokenReceiveInit,old_height:u64,
     old_hash:*const [u8;32],new_height:u64,new_hash:*const [u8;32])->Status{
     boundary(||unsafe{
-        let policy=strict_init(v.as_ref().ok_or(Status::InvalidInput)?)?;
+        let v=v.as_ref().ok_or(Status::InvalidInput)?;let policy=strict_init(v)?;
+        // A creation-scan prefix is scoped to its exact reviewed definition,
+        // private holder, public payer and policy, within this FieldSession.
+        let creation_context=Sha256::new().chain_update(b"field/token-link-create-scan/v1\0")
+            .chain_update(v.zone).chain_update(v.program).chain_update(v.image).chain_update(v.definition)
+            .chain_update(v.recipient).chain_update(v.payer).chain_update([u8::from(v.immutable)]).finalize().into();
         let old=common::HashType(*old_hash.as_ref().ok_or(Status::InvalidInput)?);
         let new=common::HashType(*new_hash.as_ref().ok_or(Status::InvalidInput)?);
         let fs=session(p)?;
-        fs.use_core(|w|fs.runtime.block_on(token_receive::verify_descendant_head(w.client(),&policy,old_height,old,new_height,new)).map_err(map_error))?;
+        fs.use_core(|w|fs.runtime.block_on(token_receive::verify_descendant_cached(w.client(),&policy,old_height,old,new_height,new,creation_context,&fs.receive_history)).map_err(map_error))?;
         Ok(())
     })
 }

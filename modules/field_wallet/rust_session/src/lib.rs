@@ -13,3 +13,8 @@ mod send_abi;
 pub mod token_receive;
 mod token_receive_abi;
 mod token_public_quote;
+
+mod ata_public;
+mod ata_abi;
+mod ata_private;
+mod ata_private_abi;

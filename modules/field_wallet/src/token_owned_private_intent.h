@@ -306,7 +306,12 @@ inline bool ownedPrivateReceiptWithinReview(const OwnedPrivateIntent& review,
         const auto refund=detail::parseU128Decimal(receipt["refund"].get<std::string>());
         // Actual reserve may be repriced by the native API after consent.
         // Never reject a valid receipt merely because actual charge exceeded estimate.
-        return charged&&refund&&*charged&&receipt["tip"]=="0"&&
+        const auto tip=detail::parseU128Decimal(receipt["tip"].get<std::string>());
+        // LEZ 0.4.1 retains reserve dust of <= 1,000,000 as a settlement tip.
+        constexpr detail::u128 minimum_private_refund=1000000;
+        return charged&&refund&&tip&&*charged&&
+            ((*refund>minimum_private_refund&&*tip==0)||
+             (*refund==0&&*tip<=minimum_private_refund))&&
             *charged<=~detail::u128(0)-*refund&&
             std::stoull(receipt["gas_exec"].get<std::string>())>=kPrivateVerifyGas&&
             std::stoull(receipt["gas_stor"].get<std::string>())>0;

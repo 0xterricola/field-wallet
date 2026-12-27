@@ -4479,6 +4479,8 @@ bool isHex64(const QString& value)
     return true;
 }
 
+bool associatedTerms(const QJsonObject& r,const QString& owner,const QString& program);
+
 // Validated copy of wallet_list_transactions, or an empty optional if any
 // entry is malformed (nothing is shown partially).
 std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
@@ -4541,6 +4543,32 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                     return std::nullopt;
                 for (const auto key : {"tokenAction","tokenActor","tokenDefinition","tokenAmountLe16"})
                     shown.insert(key,r.value(key));
+                if(r.value("tokenRoute")=="public_associated_to_owned_private_token_v1" ||
+                   r.value("tokenRoute")=="public_associated_to_foreign_private_token_v1"){
+                    const bool foreign=r.value("tokenRoute")=="public_associated_to_foreign_private_token_v1";
+                    if(action!="token_transfer"||r.value("sourceKind")!="associated"||
+                       programId!="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541"||
+                       !isHex64(r.value("sourceHolding").toString())||r.value("sourceHolding")==r.value("accountId")||
+                       r.value("sourceHolding")==actor||r.value("destinationHolding")!=actor||
+                       r.value("tokenPrivateRecipient")!=actor||r.value("destinationInput")!=actor||
+                       r.value("destinationKind")!=(foreign?"foreign_private":"owned_private")||
+                       r.value("destinationOwner")!=""||r.value("ataImageBound")!=false||
+                       r.value("tokenImageBound")!=!foreign||r.value("asyncDeliveryRisk")!=foreign||
+                       r.value("deliveryMode")!=(foreign?"clear":"atomic"))return std::nullopt;
+                    for(const auto* key:{"tokenRoute","sourceKind","destinationKind","sourceHolding","destinationHolding","destinationOwner","destinationInput","asyncDeliveryRisk","deliveryMode"})
+                        shown.insert(key,r.value(key));
+                }
+                if(r.value("tokenRoute")=="public_associated_token_v1"){
+                    auto terms=r;
+                    terms.insert("associatedOperation",action=="token_initialize"?"initialize":"transfer");
+                    terms.insert("tokenProgramId","d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9");
+                    terms.insert("ataProgramId","b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541");
+                    if(r.value("destinationHolding")!=actor||!associatedTerms(terms,r.value("accountId").toString(),programId))
+                        return std::nullopt;
+                    for(const auto* key:{"tokenRoute","sourceKind","destinationKind","sourceHolding","destinationHolding","destinationOwner","destinationInput"})
+                        shown.insert(key,r.value(key));
+                }
+
             }
         }
         // New outcomes require positive, hash-matched execution evidence.
@@ -5509,6 +5537,39 @@ std::optional<TrackedEntry> parseTrackedEntry(const QString& entry)
 // Validated, normalized core discovery. Refuses anything inconsistent: an
 // unknown holding status, a balance outside "initialized", or execution
 // claimed without a verified program and preview.
+// The owner and exact holding account are different identities for an ATA.
+std::optional<QJsonObject> verifiedPublicHolding(const QJsonObject& h,
+        const QString& owner, const QString& kind)
+{
+    const auto holding=h.value("holdingAccountId").toString();
+    const auto status=h.value("holdingStatus").toString();
+    if (!validTokenIdentity(owner) || !validTokenIdentity(holding) || h.value("holdingKind")!=kind ||
+        (kind=="holding" ? (h.value("ownerAccountId")!="" || holding!=owner)
+         : (h.value("ownerAccountId")!=owner ||
+            (kind=="direct" ? holding!=owner : kind!="associated" || holding==owner)))) return std::nullopt;
+    if (status=="initialized") {
+        const auto amount=h.value("balanceRaw");
+        if(!amount.isString() || !isCanonicalU128(amount.toString())) return std::nullopt;
+    } else if ((status!="not_initialized" && status!="unable_to_verify" && status!="conflicting_token")
+               || h.contains("balanceRaw")) return std::nullopt;
+    QJsonObject clean{{"holdingKind",kind},{"holdingAccountId",holding},{"ownerAccountId",kind=="holding"?QString():owner},{"holdingStatus",status}};
+    if(status=="initialized")clean.insert("balanceRaw",h.value("balanceRaw"));
+    return clean;
+}
+QJsonObject publicHoldingFor(const QJsonObject& token, const QString& kind)
+{
+    for(const auto& value : token.value("publicHoldings").toArray())
+        if(value.toObject().value("holdingKind")==kind) return value.toObject();
+    return {};
+}
+bool hasVerifiedTokenHolding(const QJsonObject& token)
+{
+    if(token.value("programVerified")!=true) return false;
+    if(token.value("holdingStatus")=="initialized") return true;
+    return token.value("accountKind")=="public" &&
+        publicHoldingFor(token,"associated").value("holdingStatus")=="initialized";
+}
+
 std::optional<QJsonObject> verifiedTokenDiscovery(
     const QJsonObject& r, const QString& account, const QString& definition,
     const QString& accountKind)
@@ -5588,6 +5649,36 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
     }
     if (holding == QStringLiteral("initialized") && r.value("programVerified").toBool())
         shown.insert(QStringLiteral("balanceRaw"), r.value(QStringLiteral("balanceRaw")));
+    if (accountKind=="public" && r.contains("publicHoldings")) {
+        const auto rows=r.value("publicHoldings").toArray();
+        if(rows.size()!=2) return std::nullopt;
+        QJsonObject direct, associated;
+        for (const auto& row : rows) {
+            const auto kind=row.toObject().value("holdingKind").toString();
+            const auto h=verifiedPublicHolding(row.toObject(),account,kind);
+            if(!h) return std::nullopt;
+            if(kind=="direct" && direct.isEmpty())direct=*h;
+            else if(kind=="associated" && associated.isEmpty())associated=*h;
+            else return std::nullopt;
+        }
+        if(direct.isEmpty()||associated.isEmpty()||direct.value("holdingStatus")!=holding||
+           direct.value("balanceRaw")!=r.value("balanceRaw"))return std::nullopt;
+        if(r.value("programVerified")==true) {
+            shown.insert("publicHoldings",QJsonArray{associated,direct});
+            if(r.value("associatedTokenReviewAvailable")==true &&
+               shown.value("zoneId")=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+               shown.value("programId")=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9")
+                shown.insert("associatedTokenReviewAvailable",true);
+            if(shown.value("associatedTokenReviewAvailable")==true && associated.value("holdingStatus")=="initialized"
+                && r.value("associatedPrivateTokenReviewAvailable")==true)
+                shown.insert("associatedPrivateTokenReviewAvailable",true);
+        }
+    }
+    if(accountKind=="private" && shown.value("tokenReviewAvailable")==true &&
+        holding=="initialized" && r.value("publicTokenRecipientResolutionAvailable")==true &&
+        shown.value("zoneId")=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
+        shown.value("programId")=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9")
+        shown.insert("publicTokenRecipientResolutionAvailable",true);
     shown.insert(QStringLiteral("previewSupported"), false);
     shown.insert(QStringLiteral("executionSupported"), false);
     shown.insert(QStringLiteral("state"), QStringLiteral("ready"));
@@ -5619,6 +5710,7 @@ const QStringList& knownTokenRefusals()
 void FieldWalletBackend::clearTokenViews()
 {
     ++m_tokenDiscoveryGeneration;
+    clearAssociatedTokenRecipient();
     ++m_assetRefreshGeneration;
     setTokenDiscoveryJson(QString());
     setTrackedAssetsJson(QStringLiteral("[]"));
@@ -5628,6 +5720,7 @@ void FieldWalletBackend::clearTokenViews()
 void FieldWalletBackend::clearTokenDiscovery()
 {
     ++m_tokenDiscoveryGeneration;
+    clearAssociatedTokenRecipient();
     setTokenDiscoveryJson(QString());
 }
 
@@ -5710,7 +5803,7 @@ void FieldWalletBackend::trackDiscoveredToken()
     const QString program = token.value(QStringLiteral("programId")).toString();
     const QString definition = token.value(QStringLiteral("definitionId")).toString();
 
-    if (token.value(QStringLiteral("state")).toString() != QStringLiteral("ready") ||
+    if (!hasVerifiedTokenHolding(token) || token.value(QStringLiteral("state")).toString() != QStringLiteral("ready") ||
         walletState() != QStringLiteral("open") || !accountsLoaded() ||
         walletBusy() || walletSwitchBusy() || accountBusy() ||
         !isSendingAccountKind(accountKind()) || storagePath().isEmpty() ||
@@ -5873,7 +5966,7 @@ void FieldWalletBackend::resolveTrackedAsset(
                                        shown->value(QStringLiteral("holdingStatus")));
                         if (shown->value(QStringLiteral("programVerified")) == QJsonValue(true)) {
                             updated.insert(QStringLiteral("state"), QStringLiteral("ready"));
-                            for (const auto* key : {"symbol", "decimals", "programEvidence"})
+                            for (const auto* key : {"symbol", "decimals", "programEvidence", "publicHoldings", "associatedTokenReviewAvailable"})
                                 if (shown->contains(key))
                                     updated.insert(key, shown->value(key));
                             if (shown->contains(QStringLiteral("balanceRaw")))
@@ -7378,6 +7471,143 @@ void FieldWalletBackend::executeTokenInitialization(QString) {}
 void FieldWalletBackend::cancelPendingTokenInitialization(qulonglong) {}
 void FieldWalletBackend::resumePendingTokenInitialization(qulonglong) {}
 void FieldWalletBackend::prepareTokenTransfer() { queueTokenRequest(true); }
+void FieldWalletBackend::clearAssociatedTokenRecipient()
+{
+    ++m_associatedTokenRecipientGeneration;
+    setAssociatedTokenRecipientJson(QString());
+}
+namespace {
+bool recipientVerificationPending(const QJsonObject& r) {
+    return r.value("ok")==false && r.value("code")=="recipient_verification_in_progress" && r.value("retryable")==true;
+}
+}
+void FieldWalletBackend::resolveAssociatedTokenRecipient(QString owner, QString destinationKind)
+{
+    clearAssociatedTokenRecipient();
+    const auto normalized=field_wallet_ui::accountIdHexFromAddress(owner);
+    QJsonObject token;
+    if(!normalized || destinationKind!="auto" || !m_logos || walletState()!="open" || !accountsLoaded() ||
+       walletBusy() || walletSwitchBusy() || accountBusy() ||
+       m_autoSyncInFlight || m_autoSyncAwaitingStatus ||
+       !parseObject(tokenDiscoveryJson(),token) || token.value("state")!="ready" ||
+       (accountKind()=="public" ? token.value("associatedTokenReviewAvailable")!=true :
+          accountKind()=="private" ? token.value("publicTokenRecipientResolutionAvailable")!=true : true) ||
+       token.value("accountKind")!=accountKind() || token.value("accountId")!=accountId().toLower() ||
+       token.value("zoneId")!=m_readinessZone || token.contains("requestState"))return;
+    owner=*normalized;
+    const auto wallet=storagePath(), snapshot=tokenDiscoveryJson();
+    const auto generation=m_associatedTokenRecipientGeneration;
+    const auto discovery=m_tokenDiscoveryGeneration;
+    const bool owned=ownedAccountKind(accountsJson(),owner)=="public";
+    const auto current=[this,wallet,snapshot,generation,discovery](){
+        return wallet==storagePath()&&snapshot==tokenDiscoveryJson()&&generation==m_associatedTokenRecipientGeneration&&discovery==m_tokenDiscoveryGeneration;
+    };
+    auto publish=[this,token,owner](QJsonObject r){
+        r.insert("destinationInput",owner);
+        for(const auto* key:{"accountId","zoneId","programId","definitionId"})r.insert(key,token.value(key));
+        setAssociatedTokenRecipientJson(compactJson(r));
+    };
+    auto parse=[token,owner](logos::AsyncResult<QString> reply,const QString& kind) -> std::optional<QJsonObject> {
+        QJsonObject r;
+        if(!reply.ok()||!parseObject(reply.value,r)||r.value("ok")!=true)return std::nullopt;
+        for(const auto* key:{"zoneId","programId","definitionId"})
+            if(r.value(key)!=token.value(key))return std::nullopt;
+        return verifiedPublicHolding(r,owner,kind);
+    };
+    publish({{"state","checking"}});
+    const auto zone=token.value("zoneId").toString(),program=token.value("programId").toString(),definition=token.value("definitionId").toString();
+    m_logos->field_wallet.wallet_resolve_associated_token_recipientAsyncResult(owner,zone,program,definition,"holding",
+        [this,current,publish,parse,owner,zone,program,definition,owned](logos::AsyncResult<QString> reply){
+            if(!current())return;
+            const auto raw=parse(reply,"holding");
+            if(!raw || raw->value("holdingStatus")=="unable_to_verify") {
+                QJsonObject status;
+                publish({{"state",reply.ok()&&parseObject(reply.value,status)&&recipientVerificationPending(status)?"verification_pending":"unavailable"}});
+                return;
+            }
+            const bool rawReady=raw->value("holdingStatus")=="initialized";
+            if(rawReady&&!owned){publish({{"state","ready"},{"holdings",QJsonArray{*raw}}});return;}
+            m_logos->field_wallet.wallet_resolve_associated_token_recipientAsyncResult(owner,zone,program,definition,"associated",
+                [current,publish,parse,raw,rawReady,owned](logos::AsyncResult<QString> associatedReply){
+                    if(!current())return;
+                    const auto associated=parse(associatedReply,"associated");
+                    if(!associated || associated->value("holdingStatus")=="unable_to_verify"){
+                        if(rawReady)publish({{"state","ready"},{"holdings",QJsonArray{*raw}}});
+                        else {
+                            QJsonObject status;
+                            const bool known=associatedReply.ok()&&parseObject(associatedReply.value,status)&&status.value("ok")==false;
+                            const bool rawRequired=known&&(status.value("code")=="recipient_owner_authority_unverified"||
+                                status.value("code")=="recipient_holding_not_owner");
+                            publish({{"state",rawRequired?"raw_holding_required":known&&recipientVerificationPending(status)?"verification_pending":"unavailable"}});
+                        }
+                        return;
+                    }
+                    QJsonArray holders;
+                    if(rawReady) holders.append(*raw);
+                    if(associated->value("holdingStatus")=="initialized")holders.append(*associated);
+                    if(holders.isEmpty())publish({{"state","unavailable"}});
+                    else publish({{"state","ready"},{"holdings",holders},
+                        {"ownerDerivedRequiresConfirmation",!owned&&!rawReady}});
+                },Timeout(30000));
+        },Timeout(30000));
+}
+void FieldWalletBackend::prepareAssociatedTokenCall(QString operation,QString sourceKind,
+        QString destinationKind,QString destinationOwner,QString units)
+{
+    QJsonObject token, recipient;
+    if(!m_logos||walletState()!="open"||!accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+       m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+       !parseObject(tokenDiscoveryJson(),token)||token.value("state")!="ready"||
+       token.value("associatedTokenReviewAvailable")!=true||token.value("accountKind")!="public"||
+       accountKind()!="public"||token.value("accountId")!=accountId().toLower()||
+       token.value("zoneId")!=m_readinessZone||token.contains("requestState"))return;
+    const auto source=publicHoldingFor(token,sourceKind);
+    QString bytes;
+    if(operation=="initialize"){
+        if(sourceKind!="associated"||!destinationKind.isEmpty()||!destinationOwner.isEmpty()||!units.isEmpty()||
+           source.value("holdingStatus")!="not_initialized") return;
+    }else if(operation=="transfer"){
+        const auto normalized=field_wallet_ui::accountIdHexFromAddress(destinationOwner);
+        const auto amount=field_wallet_ui::decimalToLe16Hex(units);
+        if(!normalized||!amount||!isCanonicalU128(units)||units=="0"||
+           source.value("holdingStatus")!="initialized"||
+           (sourceKind!="associated"&&destinationKind!="associated"&&destinationKind!="holding")||
+           !parseObject(associatedTokenRecipientJson(),recipient)||recipient.value("state")!="ready"||
+           recipient.value("destinationInput")!=*normalized)return;
+        for(const auto* key:{"accountId","zoneId","programId","definitionId"})
+            if(recipient.value(key)!=token.value(key))return;
+        QJsonObject destination;
+        for(const auto& candidate:recipient.value("holdings").toArray()) {
+            const auto h=verifiedPublicHolding(candidate.toObject(),*normalized,destinationKind);
+            if(h && h->value("holdingStatus")=="initialized"){
+                if(!destination.isEmpty())return; destination=*h;
+            }
+        }
+        if(destination.isEmpty()||destination.value("holdingAccountId")==source.value("holdingAccountId"))return;
+        destinationOwner=*normalized;bytes=*amount;
+    }else return;
+    token.insert("requestState","saving");
+    const auto snapshot=compactJson(token),wallet=storagePath();
+    const auto generation=m_requestContextGeneration;
+    setTokenDiscoveryJson(snapshot);
+    clearAssociatedTokenRecipient();
+    m_logos->field_wallet.wallet_prepare_associated_token_callAsyncResult(
+        token.value("accountId").toString(),token.value("zoneId").toString(),
+        token.value("programId").toString(),token.value("definitionId").toString(),
+        operation,sourceKind,destinationKind,destinationOwner,bytes,
+        [this,wallet,generation,snapshot,token](logos::AsyncResult<QString> reply) mutable {
+            if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
+            QJsonObject r;
+            const bool known=reply.ok()&&parseObject(reply.value,r)&&r.value("ok").isBool();
+            const bool saved=known&&r.value("ok")==true&&r.value("requestId").toVariant().toULongLong()>0;
+            if(snapshot==tokenDiscoveryJson()){
+                token.insert("requestState",saved?"queued":recipientVerificationPending(r)?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
+                setTokenDiscoveryJson(compactJson(token));
+            }
+            refreshApprovals();
+        },Timeout(60000));
+}
+
 void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QString units)
 {
     QJsonObject token;
@@ -7389,6 +7619,18 @@ void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QSt
        token.value("tokenReviewAvailable")!=true || token.value("holdingStatus")!="initialized" ||
        (token.value("accountKind")=="public"&&ownedAccountKind(accountsJson(),recipient)!="private") || !isHex64(recipient) ||
        !amount || !isCanonicalU128(units) || units=="0")return;
+    if(accountKind()=="private" && ownedAccountKind(accountsJson(),recipient)!="private"
+       && token.value("publicTokenRecipientResolutionAvailable")==true){
+        QJsonObject resolution;
+        if(!parseObject(associatedTokenRecipientJson(),resolution)||resolution.value("state")!="ready")return;
+        for(const auto* key:{"accountId","zoneId","programId","definitionId"})
+            if(resolution.value(key)!=token.value(key))return;
+        bool matched=false;
+        for(const auto& candidate:resolution.value("holdings").toArray())
+            matched |= candidate.toObject().value("holdingStatus")=="initialized" &&
+                       candidate.toObject().value("holdingAccountId")==recipient;
+        if(!matched)return;
+    }
     token.insert("requestState","saving");
     const auto snapshot=compactJson(token),wallet=storagePath();
     const auto generation=m_requestContextGeneration;
@@ -7399,7 +7641,7 @@ void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QSt
         const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
         if(snapshot==tokenDiscoveryJson()){
-            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -7410,14 +7652,72 @@ void FieldWalletBackend::prepareOwnedPrivateTokenTransfer(QString recipient, QSt
 }
 
 namespace {
+bool associatedPrivateTokenRoute(const QString& route)
+{return route=="public_associated_to_owned_private_token_v1"||route=="public_associated_to_foreign_private_token_v1";}
+bool associatedTokenRoute(const QString& route){return route=="public_associated_token_v1"||associatedPrivateTokenRoute(route);}
+const QString kAssociatedProgram="b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541";
+const QString kTokenProgram="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+const QString kTokenZone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+bool associatedTerms(const QJsonObject& r,const QString& owner,const QString& program)
+{
+    const auto op=r.value("associatedOperation").toString(), source=r.value("sourceKind").toString(),
+        dest=r.value("destinationKind").toString(), destinationOwner=r.value("destinationOwner").toString(),
+        input=r.value("destinationInput").toString(), from=r.value("sourceHolding").toString(),
+        to=r.value("destinationHolding").toString(), definition=r.value("tokenDefinition").toString(),
+        amount=r.value("tokenAmountLe16").toString();
+    if(!isHex64(owner)||!isHex64(from)||!isHex64(to)||!isHex64(definition)||
+       r.value("tokenProgramId")!=kTokenProgram||r.value("ataProgramId")!=kAssociatedProgram||
+       (source=="direct"?from!=owner||program!=kTokenProgram:source!="associated"||from==owner||program!=kAssociatedProgram))return false;
+    const auto route=r.value("tokenRoute").toString();
+    if(associatedPrivateTokenRoute(route)) {
+        const bool foreign=route=="public_associated_to_foreign_private_token_v1";
+        if(op!="transfer"||source!="associated"||dest!=(foreign?"foreign_private":"owned_private")||
+           !destinationOwner.isEmpty()||(!input.isEmpty()&&input!=to)||r.value("tokenPrivateRecipient")!=to||
+           from==to||amount.size()!=32||!isHex64(amount+amount)||amount==QString(32,'0')||
+           r.value("ataImageBound")!=false||r.value("tokenImageBound")!=!foreign||
+           r.value("deliveryMode")!=(foreign?"clear":"atomic"))return false;
+        return !foreign || (r.value("asyncDeliveryRisk")==true &&
+            isHex64(r.value("tokenReceiveRequestSha256").toString())&&isHex64(r.value("recipientInitializationTx").toString())&&
+            isHex64(r.value("recipientInitializationPayer").toString()));
+    }
+    if(op=="initialize")
+        return source=="associated"&&dest.isEmpty()&&destinationOwner.isEmpty()&&input.isEmpty()&&to==definition&&amount.isEmpty();
+    return op=="transfer"&&isHex64(input)&&from!=to&&
+        (dest=="holding"?destinationOwner.isEmpty()&&to==input:
+         (destinationOwner==input&&(dest=="direct"?to==input:dest=="associated"&&to!=input)))&&
+        (source=="associated"||dest=="associated"||dest=="holding")&&
+        amount.size()==32&&isHex64(amount+amount)&&amount!=QString(32,'0');
+}
+bool associatedTrust(const QJsonObject& r,const QJsonObject& registry,const QString& zone,const QString& root)
+{
+    if(zone!=kTokenZone||r.value("mutableProgramRisk")!=true) return false;
+    const auto t=r.value("tokenTrust").toObject(), a=r.value("ataTrust").toObject();
+    QJsonObject tokenRegistry{{"claimVerified",false},{"liveImage",t.value("image")},{"status","not_registered"},
+        {"loaderImmutable",false},{"claim",QJsonValue(QJsonValue::Null)}};
+    if(!canonicalTokenTrust(t,tokenRegistry,zone,kTokenProgram)||
+       a.value("program")!=kAssociatedProgram||a.value("image")!="0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465"||
+       a.value("elf")!="f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9"||
+       a.value("idl")!="39393cdda18b7e428bedd66007b4242955ef6579d6189465636b650d6361c5f7"||
+       a.value("header")!="c452580819d408f68be7657c0fc1d6efa54c666d4bd53bc18426ad5065f9dbea"||
+       !isHex64(a.value("registry").toString())||a.value("mutable")!=true||
+       a.value("sourceRebuild")!="matched"||a.value("artifactStatus")!="deployment_image_verified"||
+       a.value("declaredSourceCommit")!="1a549ea9ef0044ca08f8b4926b85b28bdaf93010"||
+       registry.value("claimVerified")!=false||registry.value("loaderImmutable")!=false)return false;
+    return root==kTokenProgram?canonicalTokenTrust(t,registry,zone,root):
+        root==kAssociatedProgram&&registry.value("liveImage")==a.value("image");
+}
+const QStringList kAssociatedTerms={"associatedOperation","sourceKind","destinationKind","sourceHolding","destinationHolding",
+    "destinationOwner","destinationInput","tokenDefinition","tokenProgramId","ataProgramId","tokenAmountLe16"};
+const QStringList kAssociatedPrivateTerms={"tokenPrivateRecipient","ataImageBound","tokenImageBound","deliveryMode"};
+const QStringList kAssociatedForeignTerms={"asyncDeliveryRisk","tokenReceiveRequestSha256","recipientInitializationTx","recipientInitializationPayer"};
 bool foreignTokenRoute(const QString& route)
-{return route=="public_to_foreign_private_token_v1"||route=="private_to_foreign_private_token_v1";}
+{return route=="public_to_foreign_private_token_v1"||route=="private_to_foreign_private_token_v1"||route=="public_associated_to_foreign_private_token_v1";}
 bool privateTokenSource(const QString& route)
 {return route=="private_token_initialize_v1"||route=="private_to_public_token_v1"||
     route=="private_to_owned_private_token_v1"||route=="private_to_foreign_private_token_v1";}
 bool tokenLinkRoute(const QString& route){return route=="private_token_receive_link_v1";}
 bool reviewedPrivateTokenRoute(const QString& route)
-{return privateTokenSource(route)||foreignTokenRoute(route)||tokenLinkRoute(route)||route=="public_to_owned_private_token_v1";}
+{return privateTokenSource(route)||foreignTokenRoute(route)||tokenLinkRoute(route)||route=="public_to_owned_private_token_v1"||associatedPrivateTokenRoute(route);}
 bool foreignTokenTerms(const QJsonObject& r,const QString& route)
 {
     return foreignTokenRoute(route)&&r.value("asyncDeliveryRisk")==true&&
@@ -7461,6 +7761,40 @@ bool getTokenLink(Core& core,QJsonObject token,Callback callback)
     }return false;
 }
 }
+void FieldWalletBackend::prepareAssociatedPrivateTokenCall(QString recipientOrLink,QString units,QString route)
+{
+    QJsonObject token;
+    const auto amount=field_wallet_ui::decimalToLe16Hex(units);
+    const bool foreign=route=="public_associated_to_foreign_private_token_v1";
+    if(!m_logos||walletState()!="open"||!accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+       m_autoSyncInFlight||m_autoSyncAwaitingStatus||!parseObject(tokenDiscoveryJson(),token)||token.value("state")!="ready"||
+       token.value("associatedPrivateTokenReviewAvailable")!=true||token.value("accountKind")!="public"||
+       accountKind()!="public"||token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       token.contains("requestState")||publicHoldingFor(token,"associated").value("holdingStatus")!="initialized"||
+       !amount||!isCanonicalU128(units)||units=="0"||
+       (foreign ? !tokenReceiveRequestSyntax(recipientOrLink) :
+         route!="public_associated_to_owned_private_token_v1"||!isHex64(recipientOrLink)||ownedAccountKind(accountsJson(),recipientOrLink)!="private"))return;
+    token.insert("requestState","saving");
+    const auto snapshot=compactJson(token),wallet=storagePath();
+    const auto generation=m_requestContextGeneration;
+    setTokenDiscoveryJson(snapshot);
+    clearAssociatedTokenRecipient();
+    m_logos->field_wallet.wallet_prepare_associated_private_token_callAsyncResult(
+        token.value("accountId").toString(),token.value("zoneId").toString(),
+        token.value("programId").toString(),token.value("definitionId").toString(),recipientOrLink,*amount,route,
+        [this,wallet,generation,snapshot,token](logos::AsyncResult<QString> reply) mutable {
+            if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
+            QJsonObject r;
+            const bool known=reply.ok()&&parseObject(reply.value,r)&&r.value("ok").isBool();
+            const bool saved=known&&r.value("ok")==true&&r.value("requestId").toVariant().toULongLong()>0;
+            if(snapshot==tokenDiscoveryJson()){
+                token.insert("requestState",saved?"queued":recipientVerificationPending(r)?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
+                setTokenDiscoveryJson(compactJson(token));
+            }
+            refreshApprovals();
+        },Timeout(60000));
+}
+
 void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveRequest,QString units)
 {
     QJsonObject token;
@@ -7481,7 +7815,7 @@ void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveReque
         const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
         if(snapshot==tokenDiscoveryJson()){
-            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -7509,7 +7843,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
         const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
         const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
         if(snapshot==tokenDiscoveryJson()){
-            token.insert("requestState",saved?"queued":known&&!result.value("ok").toBool()?"refused":"unknown");
+            token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -7602,6 +7936,7 @@ void FieldWalletBackend::verifyApprovalProgramSource(
     const auto generation = ++m_programVerificationGeneration;
     const QString wallet = storagePath();
     setApprovalProgramVerificationJson(QString());
+    setApprovalError(QString());
     setApprovalProgramVerificationBusy(true);
     m_logos->field_wallet.approval_verify_program_sourceAsyncResult(
         requestId,
@@ -7655,6 +7990,47 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 const auto verifiedRegistry = shown.value(QStringLiteral("registry")).toObject();
                 const auto route=result.value("tokenRoute").toString();
                 if (!route.isEmpty()) shown.insert("tokenRoute",route);
+                if(associatedTokenRoute(route) && (associatedPrivateTokenRoute(route)?result.value("ownedPrivateReviewAvailable")==true&&result.value("associatedPrivateTokenReviewAvailable")==true:result.value("associatedTokenReviewAvailable")==true) &&
+                   associatedTrust(result,verifiedRegistry,zoneId,programId) &&
+                   associatedTerms(result,shown.value("accountId").toString(),programId) &&
+                   ownedAccountKind(accountsJson(),shown.value("accountId").toString())=="public" &&
+                   (!associatedPrivateTokenRoute(route) ||
+                    (foreignTokenRoute(route)?ownedAccountKind(accountsJson(),result.value("destinationHolding").toString()).isEmpty():
+                     ownedAccountKind(accountsJson(),result.value("destinationHolding").toString())=="private"))) {
+                    const auto preview=result.value("effectPreview").toObject();
+                    const auto bytes=preview.value("instructionHex").toString();
+                    static const QRegularExpression rawHex("^(?:[0-9a-f]{2}){1,2048}$");
+                    if(preview.value("decodeStatus")=="decoded" && preview.value("effectScope")==route &&
+                       rawHex.match(bytes).hasMatch()) {
+                        bool requestMatches=false;
+                        for(const auto& v:QJsonDocument::fromJson(approvalTransactionsJson().toUtf8()).array()) {
+                            const auto pending=v.toObject();
+                            if(pending.value("requestId")!=requestText || !pending.value("walletToken").isBool() ||
+                               pending.value("tokenRoute")!=route || pending.value("accountId")!=shown.value("accountId")||
+                               pending.value("publicProgramId")!=programId ||
+                               pending.value("effectPreview").toObject().value("instructionHex")!=bytes)continue;
+                            requestMatches=true;
+                            for(const auto& key:kAssociatedTerms)
+                                requestMatches &= pending.value(key)==result.value(key);
+                            if(associatedPrivateTokenRoute(route))for(const auto& key:kAssociatedPrivateTerms)
+                                requestMatches &= pending.value(key)==result.value(key);
+                            if(associatedPrivateTokenRoute(route)&&foreignTokenRoute(route))for(const auto& key:kAssociatedForeignTerms)
+                                requestMatches &= pending.value(key)==result.value(key);
+                        }
+                        if(requestMatches){
+                            for(const auto& key:kAssociatedTerms) shown.insert(key,result.value(key));
+                            for(const auto* key:{"tokenTrust","ataTrust","mutableProgramRisk"})shown.insert(key,result.value(key));
+                            shown.insert("associatedTokenReviewAvailable",true);
+                            if(associatedPrivateTokenRoute(route)){
+                                shown.insert("ownedPrivateReviewAvailable",true);
+                                shown.insert("associatedPrivateTokenReviewAvailable",true);
+                                for(const auto& key:kAssociatedPrivateTerms)shown.insert(key,result.value(key));
+                                if(foreignTokenRoute(route))for(const auto& key:kAssociatedForeignTerms)shown.insert(key,result.value(key));
+                            }
+                            shown.insert("effectPreview",preview);
+                        }
+                    }
+                }
                 const bool link=tokenLinkRoute(route);
                 const bool foreign=foreignTokenRoute(route);
                 const bool initialize=route=="private_token_initialize_v1"||link;
@@ -7662,7 +8038,7 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                 const bool destPrivate=route!="private_to_public_token_v1"&&(!initialize||link);
                 const bool canonicalTestnet=zoneId=="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"&&
                     programId=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
-                if(reviewedPrivateTokenRoute(route)){
+                if(reviewedPrivateTokenRoute(route)&&!associatedPrivateTokenRoute(route)){
                     const auto recipient=result.value("tokenPrivateRecipient").toString();
                     const auto units=result.value("tokenAmountLe16").toString();
                     if(result.value("ownedPrivateReviewAvailable")==true &&
@@ -7696,6 +8072,10 @@ void FieldWalletBackend::verifyApprovalProgramSource(
             } else {
                 shown.insert(QStringLiteral("ok"), false);
                 shown.insert(QStringLiteral("artifactStatus"), QStringLiteral("verification_unavailable"));
+                if(outcome.ok()&&recipientVerificationPending(result)){
+                    shown.insert("publicationBlocker","recipient_verification_in_progress");
+                    setApprovalError(QStringLiteral("Recipient verification is still in progress. Nothing has been signed or sent. Check again when ready."));
+                }
             }
             setApprovalProgramVerificationJson(QString::fromUtf8(
                 QJsonDocument(shown).toJson(QJsonDocument::Compact)));
@@ -7765,6 +8145,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
        shown.value(QStringLiteral("requestId")).toString()!=requestText||
        (privateRoute ? !reviewedPrivateTokenRoute(shown.value("tokenRoute").toString()) ||
                       shown.value("ownedPrivateReviewAvailable")!=true
+                    : associatedTokenRoute(shown.value("tokenRoute").toString()) ? shown.value("associatedTokenReviewAvailable")!=true
                     : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true))return;
     forgetApprovalProgramFee();auto generation=m_programVerificationGeneration;auto wallet=storagePath();
     shown.remove(QStringLiteral("feeReview"));setApprovalProgramVerificationBusy(true);setApprovalError(QString());
@@ -7774,7 +8155,9 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
             if(!outcome.ok()||!parseObject(outcome.value,r)||r.value("ok")!=QJsonValue(true)||
                 QString::number(r.value("requestId").toVariant().toULongLong())!=requestText||
                 !isHex64(r.value("approvalDigest").toString())||r.value("unsigned")!=QJsonValue(true)){
-                if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
+                if(outcome.ok()&&recipientVerificationPending(r)){
+                    setApprovalError(QStringLiteral("Recipient verification is still in progress. Nothing has been signed or sent. Check the fee again when ready."));
+                }else if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
                     setApprovalError(QStringLiteral("Fee check unverified. Check Activity; do not retry."));
                     refreshApprovals();
                 }else setApprovalError(QStringLiteral("Fee unavailable. Check again."));
@@ -7808,17 +8191,32 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                 r.value("publicFeePayerVisible")==QJsonValue(!sourcePrivate) && r.value("payer")==shown.value("accountId") &&
                 (initialize?(raw.isEmpty()&&(link||privateRecipient==definition)&&shown.value("tokenAmountLe16").toString().isEmpty()):
                     (amount && *amount==shown.value("tokenAmountLe16").toString() && isCanonicalU128(raw) && raw!="0"));
-            const bool scopeMatches = privateRoute ? privateMatches : definition.isEmpty()
+            const bool associated=associatedTokenRoute(route);
+            bool associatedMatches=associated && r.value("effectScope")==route &&
+                associatedTerms(r,shown.value("accountId").toString(),shown.value("programId").toString())&&
+                associatedTrust(r,registry,shown.value("zoneId").toString(),shown.value("programId").toString())&&
+                r.value("ataTrust")==shown.value("ataTrust")&&r.value("tokenTrust")==shown.value("tokenTrust")&&
+                (r.value("associatedOperation")=="initialize"?raw.isEmpty():
+                    amount&&isCanonicalU128(raw)&&raw!="0"&&*amount==r.value("tokenAmountLe16").toString());
+            if(associatedMatches)for(const auto& key:kAssociatedTerms)associatedMatches &= r.value(key)==shown.value(key);
+            if(associatedMatches&&associatedPrivateTokenRoute(route)) {
+                for(const auto& key:kAssociatedPrivateTerms)associatedMatches &= r.value(key)==shown.value(key);
+                if(foreignTokenRoute(route))for(const auto& key:kAssociatedForeignTerms)associatedMatches &= r.value(key)==shown.value(key);
+                associatedMatches &= privateRoute && r.value("associatedPrivateTokenReviewAvailable")==true && r.value("payer")==shown.value("accountId") && r.value("payerKind")=="public" &&
+                    r.value("publicFeePayerVisible")==true && r.value("recipient")==shown.value("destinationHolding") &&
+                    r.value("recipientKind")==shown.value("destinationKind");
+            }
+            const bool scopeMatches = associated ? associatedMatches : privateRoute ? privateMatches : definition.isEmpty()
                 ? r.value("effectScope") == QJsonValue("single_public_actor_v1")
                 : r.value("effectScope") == QJsonValue("public_token_pair_v1") &&
                   r.value("tokenDefinition").toString() == definition && isHex64(actor) &&
                   ((bytes == "01" + definition && actor == definition && raw.isEmpty()) ||
                    (amount && isCanonicalU128(raw) && raw != "0" && bytes == "02" + actor + *amount));
-            if ((!definition.isEmpty() ? (!canonicalTokenTrust(shown.value("tokenTrust").toObject(),registry,shown.value("zoneId").toString(),shown.value("programId").toString())||r.value("tokenTrust")!=shown.value("tokenTrust")) : registry.value("loaderImmutable") != QJsonValue(true)) ||
+            if ((associated ? !associatedMatches : !definition.isEmpty() ? (!canonicalTokenTrust(shown.value("tokenTrust").toObject(),registry,shown.value("zoneId").toString(),shown.value("programId").toString())||r.value("tokenTrust")!=shown.value("tokenTrust")) : registry.value("loaderImmutable") != QJsonValue(true)) ||
                 !scopeMatches ||
                 !isHex64(r.value("image").toString()) || r.value("image") != registry.value("liveImage") ||
-                !isHex64(r.value("idlSha256").toString()) || r.value("idlSha256") != (privateRoute ? shown.value("tokenTrust").toObject().value("idlSha256") : preview.value("idlSha256")) ||
-                (!privateRoute && r.value("instructionHex") != preview.value("instructionHex")) ||
+                !isHex64(r.value("idlSha256").toString()) || r.value("idlSha256") != (associated ? (shown.value("programId")==kAssociatedProgram ? shown.value("ataTrust").toObject().value("idl") : shown.value("tokenTrust").toObject().value("idlSha256")) : privateRoute ? shown.value("tokenTrust").toObject().value("idlSha256") : preview.value("idlSha256")) ||
+                ((!privateRoute || associated) && r.value("instructionHex") != preview.value("instructionHex")) ||
                 !isHex64(r.value("signer").toString()) || r.value("signer") != shown.value("accountId") ||
                 !isHex64(r.value("zone").toString()) || r.value("zone") != shown.value("zoneId") ||
                 r.value("program") != shown.value("programId")) {
@@ -7865,12 +8263,15 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
        (privateRoute ? !reviewedPrivateTokenRoute(shown.value("tokenRoute").toString()) ||
             shown.value("ownedPrivateReviewAvailable")!=true ||
             shown.value("feeReview").toObject().value("effectScope")!=shown.value("tokenRoute")
-        : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true)||
+        : associatedTokenRoute(shown.value("tokenRoute").toString())
+            ? shown.value("associatedTokenReviewAvailable")!=true || shown.value("feeReview").toObject().value("effectScope")!=shown.value("tokenRoute")
+            : shown.contains("tokenRoute") || shown.value("publicationAvailable")!=true)||
        !shown.value("feeReview").isObject())return;
     const auto approved=shown.value("feeReview").toObject().value("approvalDigest").toString();
     const bool risk=shown.value("tokenTrust").toObject().value("category")==QJsonValue("canonical_testnet_mutable_public_v1");
     const auto route=shown.value("tokenRoute").toString();
-    const QString prefix=foreignTokenRoute(route)?QStringLiteral("async-token-v1/"):
+    const QString prefix=associatedPrivateTokenRoute(route)?QStringLiteral("mutable-ata-private-v1/"):
+        associatedTokenRoute(route)?QStringLiteral("mutable-ata-v1/"):foreignTokenRoute(route)?QStringLiteral("async-token-v1/"):
         tokenLinkRoute(route)?QStringLiteral("token-link-v1/"):
         risk?QStringLiteral("mutable-testnet-v1/"):QString();
     if(!isHex64(approved)||digest!=prefix+approved)return;
@@ -7886,9 +8287,12 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             QString::number(r.value("requestId").toVariant().toULongLong())==requestText&&
             r.value("status").toString()==QStringLiteral("submitted")&&isHex64(r.value("txHash").toString())){
             setApprovalResult(outcome.value);
+        } else if(outcome.ok()&&recipientVerificationPending(r)){
+            setApprovalError(QStringLiteral("Not sent. Recipient verification is still in progress. Review the fee again before confirming."));
         } else if(outcome.ok()&&parseObject(outcome.value,r)&&
             QStringList{"generic_not_sent_review_again","token_context_changed","generic_review_unavailable",
-                        "generic_approval_mismatch","token_mutable_risk_not_acknowledged","token_review_again"}.contains(r.value("code").toString())){
+                        "generic_approval_mismatch","token_mutable_risk_not_acknowledged","token_review_again",
+                        "associated_token_review_again","associated_token_approval_mismatch","associated_token_context_unverified"}.contains(r.value("code").toString())){
             setApprovalError(QStringLiteral("Not sent. Check fee again."));
         } else {
             setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));

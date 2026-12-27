@@ -116,6 +116,20 @@ private state is current.
 **Save for later** keeps a reviewed request; **Requests** on the dashboard lists saved requests
 and app requests. **Cancel request** closes one durably; it is never sent afterwards.
 
+### Fungible tokens in the same wallet
+
+Select an account using the dropdown in the balance card at the top of the
+dashboard. Under **Assets**, choose **+ Add token**, paste the definition address,
+and choose **Inspect**. An existing initialized holding can be tracked locally
+at no fee. A new holding requires an explicit reviewed initialization transaction.
+For a public owner, associated holdings allow separate token definitions in the
+same account. Existing direct holdings remain accessible. For private assets,
+each private account can permanently initialize one token definition; create a
+separate private account for a different private token. Use **Send** to transfer
+and **Receive** for the actual holding address or private token receive request.
+See [Fungible tokens](TOKENS.md) for fees, verification and receiving restrictions.
+Final proof-enabled token acceptance of the ordinary packages is pending.
+
 ## Quest 5 · Connect the Testimonial app and publish a post
 
 The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and registered on the

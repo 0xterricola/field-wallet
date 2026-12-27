@@ -163,6 +163,74 @@ actual receipt gas when available, and the signed UI displays Gas used,
 Estimated gas and Gas limit separately; final manual Testimonial/gas/UI
 acceptance is pending. The examples' status text preserves this distinction.
 
+### Public direct and associated token holdings
+
+A public account can hold the same fungible token directly **and** through an
+associated token holding. These are separate on-chain holdings, not two names
+for one balance. The existing `PublicToken`, `getPublicTokenBalance`,
+`requestPublicTokenInitialization` and `requestPublicTokenTransfer` APIs still
+refer to the direct holding.
+
+For the canonical LEZ Testnet token program, use `getPublicTokenHoldings(asset)`
+to read both holding identities and their separately verified raw balances.
+Each entry reports its `kind`, `holdingAccountId` and `status`:
+`initialized`, `not_initialized`, `unable_to_verify` or `conflicting_token`.
+Only `initialized` includes `rawUnits`; a missing balance is not zero.
+`associatedProgramVerified` states whether Field verified the pinned associated
+program deployment. Discovery uses the public owner's existing balance-read grant.
+
+To create an associated holding or propose a transfer:
+
+```cpp
+// asset is the selected, authorized public owner's PublicToken.
+auto holdings = client.getPublicTokenHoldings(asset);
+auto init = client.requestAssociatedTokenInitialization(asset);
+auto transfer = client.requestPublicTokenHoldingTransfer(
+    asset, PublicTokenHoldingKind::Associated,
+    PublicTokenRecipientKind::AssociatedOwner, recipientPublicAccountId, "100");
+```
+
+Choose the source holding explicitly (`Direct` or `Associated`). Choose the
+recipient semantics explicitly: `DirectOwner` targets a public account's direct
+holding, `AssociatedOwner` derives the recipient's associated holding from the
+public account and selected definition, and `RawHolding` targets an exact
+already-initialized public holding ID without derivation. Never pass an
+associated holding ID as an owner for `AssociatedOwner`, which would derive a
+different address. The wallet independently verifies ordinary public owner
+authority before any owner-derived transfer. If authority is not verified,
+use the receiver’s actual initialized holding ID with `RawHolding`. Transfer
+quantities are positive exact integer base units.
+
+The app proposes from the authorized public **owner**, not the associated
+holding (a PDA, not a wallet signer). Initialization and transfer require the
+existing public program proposal grant and wallet review; the wallet chooses
+and displays the fee, independently validates both program deployments and
+actor states and requires fresh, explicit approval before a single submission.
+The app acquires no new ability to sign, spend, execute, or override fees, and a
+successful proposal only means the request was queued. Existing private-token
+APIs and their separate permission checks are unchanged: an already initialized
+raw public holding can be the public recipient of a private-source proposal.
+To propose a transfer from an associated public holding to a genuinely
+private direct holding, use `requestAssociatedTokenTransferToOwnedPrivate`
+with the explicitly authorized private recipient, or
+`requestAssociatedTokenTransferToForeignPrivate` with the token-specific
+receive request. Both queue only, using the public owner's proposal grant,
+never a PDA signer. Private-source transfers may target an exact initialized
+public associated holding through the existing private-to-public proposal.
+No automatic migration, public fallback for private assets, or recipient
+claim permission is granted. Public-source transfer messages disclose the
+recipient and amount; the recipient private balance is still private. The
+foreign-private recipient separately reviews and claims the pending delivery.
+
+Both the canonical token and associated programs currently use mutable
+official-testnet deployments. Field binds the reviewed image, deployed artifact
+and registry observation, and discloses upgrade risk before approval. Exact ATA
+deployed bytecode/image are verified; an independent clean rebuild from the
+published ATA source matched the exact deployed ELF hash and image. This does not prove immutable settlement, nor does the disposable
+DEV MODE acceptance establish proof-enabled official-testnet publication.
+Do not retry after an unknown proposal or transaction outcome; use request
+status and verified receipt evidence.
+
 ### External private fungible-token proposals (runtime-dependent)
 
 The typed `requestPublicTokenTransferToForeignPrivate` and

@@ -61,6 +61,10 @@ struct MockWallet {
         return invoke("token_balance", error);
     }
 
+    std::string provider_get_public_token_holdings(const std::string&,const std::string&,const std::string&,const std::string&,MockCallError* error){
+        return invoke("token_holdings",error);
+    }
+
     std::string provider_get_balance(
         const std::string& accountId, MockCallError* error)
     {
@@ -515,6 +519,53 @@ int main()
             auto bad=reply;bad[k]=to;wallet.response=bad.dump();
             check(hasError(client.getPublicTokenBalance(t),ErrorKind::InvalidResponse),"unbound token read");
         }
+    }
+
+    {
+        const PublicToken t{std::string(64,'1'),"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+            "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",std::string(64,'2')};
+        const std::string raw(64,'3'),ata("b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541");
+        wallet.response=R"({"ok":true,"requestId":77})";
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenInitialization(t))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-public-v1/"+t.definitionId+"/initialize/associated///","ATA initialization owner fee proposal");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Associated,PublicTokenRecipientKind::RawHolding,raw,"1"))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-public-v1/"+t.definitionId+"/transfer/associated/holding/"+raw+"/01"+std::string(30,'0'),"ATA raw holding no nested derivation");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Direct,PublicTokenRecipientKind::AssociatedOwner,t.accountId,"1"))&&
+            wallet.observedProgramCall.programId==t.programId,"legacy direct to associated own owner explicit");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenTransferToOwnedPrivate(t,raw,"1"))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-to-owned-private-v1/"+t.definitionId+"/01"+std::string(30,'0')+"/"+raw,
+            "ATA owned private exact recipient proposal");
+        const std::string link="field-token-receive:v1:"+std::string(1995,'A');
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"))&&
+            wallet.observedProgramCall.instructionHex=="token-associated-to-foreign-private-v1/"+t.definitionId+"/01"+std::string(30,'0')+"/"+link,
+            "ATA foreign private exact canonical link proposal");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":true})";
+        auto pendingCalls=wallet.calls;auto pending=client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1");
+        auto pendingError=std::get_if<Error>(&pending);
+        check(pendingError&&pendingError->kind==ErrorKind::WalletRefusal&&pendingError->code=="recipient_verification_in_progress"&&wallet.calls==pendingCalls+1,
+            "explicit receiver history wait is named pre-proposal refusal, no resend");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":true,"requestId":77})";
+        check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"),ErrorKind::UnknownOutcome)&&wallet.calls==pendingCalls+2,
+            "contradictory history status with request ID remains unknown");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":false})";
+        check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"),ErrorKind::UnknownOutcome)&&wallet.calls==pendingCalls+3,
+            "nonretryable history status remains unknown");
+        wallet.response=R"({"ok":true,"requestId":77})";
+        auto beforeBad=wallet.calls;check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link+"/","1"),ErrorKind::InvalidInput)&&
+            hasError(client.requestAssociatedTokenTransferToOwnedPrivate(t,raw,"0"),ErrorKind::InvalidInput)&&wallet.calls==beforeBad,
+            "invalid ATA private proposals never dispatched");
+        auto count=wallet.calls;check(hasError(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Associated,PublicTokenRecipientKind::AssociatedOwner,t.accountId,"1"),ErrorKind::InvalidInput)&&wallet.calls==count,"same holding rejected");
+        nlohmann::json response={{"ok",true},{"accountId",t.accountId},{"zoneId",t.zoneId},{"programId",t.programId},{"definitionId",t.definitionId},{"associatedProgramVerified",true},
+            {"publicHoldings",nlohmann::json::array({{{"holdingKind","direct"},{"holdingAccountId",t.accountId},{"ownerAccountId",t.accountId},{"holdingStatus","initialized"},{"balanceRaw","10"}},
+               {{"holdingKind","associated"},{"holdingAccountId",raw},{"ownerAccountId",t.accountId},{"holdingStatus","initialized"},{"balanceRaw","20"}}})}};
+        wallet.response=response.dump();
+        auto result=client.getPublicTokenHoldings(t);
+        auto holdings=std::get_if<PublicTokenHoldings>(&result);
+        check(holdings&&holdings->holdings.size()==2&&holdings->holdings[0].rawUnits=="10"&&holdings->holdings[1].rawUnits=="20","direct and ATA balances distinct");
+        response["publicHoldings"][1]["holdingAccountId"]=t.definitionId;wallet.response=response.dump();
+        check(hasError(client.getPublicTokenHoldings(t),ErrorKind::InvalidResponse),"reserved definition not a holding");
+        response["publicHoldings"][1]["holdingAccountId"]=t.accountId;wallet.response=response.dump();
+        check(hasError(client.getPublicTokenHoldings(t),ErrorKind::InvalidResponse),"same holding identity rejected");
     }
 
     std::cout << "PASS: " << passed << '/'

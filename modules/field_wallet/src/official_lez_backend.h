@@ -50,6 +50,30 @@ public:
     TransferReply receivePrivateCredit(const NativePendingCredit& credit,const std::string& payer,const std::string& params,bool dry,const nlohmann::json& context={}){
         return session_.receivePrivateCredit(credit,payer,params,dry,context);
     }
+    bool associatedTokenRuntimeAvailable(){return session_.associatedTokenRuntimeAvailable();}
+    std::optional<token_review::AssociatedOwnerAuthority> getAssociatedOwnerAuthority(const std::string& owner){
+        return session_.getAssociatedOwnerAuthority(owner);
+    }
+    std::optional<std::string> getAssociatedPublicHolding(const std::string& owner,const std::string& definition){
+        return session_.getAssociatedPublicHolding(owner,definition);
+    }
+    AssociatedTokenQuoteReply quoteAssociatedToken(const AssociatedTokenRequest& request,unsigned buffer,const std::function<bool()>& current){
+        return session_.quoteAssociatedToken(request,buffer,current);
+    }
+    AssociatedTokenDispatchReply submitAssociatedToken(const token_review::AssociatedIntent& review,const std::string& approved,
+        const std::function<bool()>& current,const std::function<bool(const token_review::AssociatedIntent&,const generic_approval::FreshQuote&)>& consume,bool mutable_ack=false){
+        return session_.submitAssociatedToken(review,approved,current,consume,mutable_ack);
+    }
+    bool associatedPrivateTokenRuntimeAvailable(){return session_.associatedPrivateTokenRuntimeAvailable();}
+    AssociatedPrivateQuoteReply quoteAssociatedPrivateToken(const AssociatedPrivateRequest& request,unsigned buffer,
+        const std::function<bool()>& current,const std::function<bool()>& preview){
+        return session_.quoteAssociatedPrivateToken(request,buffer,current,preview);
+    }
+    AssociatedPrivateDispatchReply submitAssociatedPrivateToken(const token_review::AssociatedPrivateIntent& review,const std::string& link,
+        const std::string& approved,const std::function<bool()>& current,const std::function<bool()>& preview,
+        const std::function<bool(const token_review::AssociatedPrivateIntent&,const token_review::AssociatedPrivateFreshQuote&)>& consume,bool mutable_ack=false){
+        return session_.submitAssociatedPrivateToken(review,link,approved,current,preview,consume,mutable_ack);
+    }
     bool foreignTokenRuntimeAvailable(){return session_.foreignTokenRuntimeAvailable();}
     std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition){
         return session_.verifyForeignTokenReceiveRequest(link,definition);
