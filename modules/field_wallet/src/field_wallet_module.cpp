@@ -5439,16 +5439,38 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
         const field::official_lez::AssociatedPrivateRequest request{request_id,generation,sha256Hex(q->wallet_storage_path),q->program_zone_id,
             q->caller_key,q->account_id,q->token_definition,q->token_private_recipient,q->program_instruction_hex.substr(194),q->token_receive_request,
             foreign,true,foreign};
-        const auto reply=walletRuntime().lez_core.quoteAssociatedPrivateToken(request,static_cast<unsigned>(buffer_percent),current,preview);
-        if(!reply.operation.attempted){
+        field::official_lez::AssociatedPrivateQuoteReply reply;
+        const auto retry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+        for(unsigned attempt=0;attempt<3;++attempt){
+            if(attempt&&std::chrono::steady_clock::now()>=retry_deadline)break;
+            if(!foreign){
+                SyncProgress progress;
+                const bool synced=syncWalletToChainTipInBatches(walletRuntime(),15000,&progress,true);
+                if(progress.start>=0&&progress.reached>progress.start){
+                    logos::CallError save_error;
+                    const auto saved=walletRuntime().lez_core.save(&save_error,15000);
+                    if(!save_error.ok()||saved!=kWalletFfiSuccess||!syncSavedWalletStorage(walletRuntime(),q->wallet_storage_path))
+                        return connectionRefusal("token_quote_sync_persistence_unverified");
+                    if(synced)sync_freshness_.recordSuccess(q->wallet_storage_path,q->program_zone_id,
+                        static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+                }
+                if(!synced)return connectionRefusal("token_quote_private_sync_needed");
+            }
+            if(!current())return connectionRefusal("token_context_unverified");
+            reply=walletRuntime().lez_core.quoteAssociatedPrivateToken(request,static_cast<unsigned>(buffer_percent),current,preview);
+            if(reply.operation.attempted&&!finishOwnedPrivatePreview(request_id,reply.operation))
+                return connectionRefusal("token_fee_check_unverified");
+            if(reply.review&&current())break;
             const auto now=transaction_state_.find(request_id);
             if(now&&now->status==TransactionRequestStatus::Pending&&current()&&reply.operation.error==FfiOperationError_InvalidArgument&&
                token_review::recipientVerificationPendingOperation(reply.operation.attempted,reply.operation.session_usable,reply.operation.payload))
                 return token_review::recipientVerificationPendingResponse();
-            return connectionRefusal("associated_private_token_quote_unavailable");
+            if(!now||now->status!=TransactionRequestStatus::Pending||!current()||!reply.operation.session_usable||
+               (reply.refusal!="token_quote_head_changed"&&reply.refusal!="token_quote_private_sync_needed"))
+                return connectionRefusal(reply.refusal.empty()?"associated_private_token_quote_unavailable":reply.refusal.c_str());
         }
-        if(!finishOwnedPrivatePreview(request_id,reply.operation))return connectionRefusal("token_fee_check_unverified");
-        if(!reply.review||!current())return connectionRefusal("associated_private_token_quote_unavailable");
+        if(!reply.review||!current())return connectionRefusal(reply.refusal.empty()?"associated_private_token_quote_unavailable":reply.refusal.c_str());
         auto expected=*q;expected.associated_private_approval=reply.review;
         const auto digest=token_review::digest(*reply.review);const auto& i=*reply.review;const auto& r=i.root;
         if(!digest||!programApprovalMatches(expected,r,*digest))return connectionRefusal("associated_private_token_quote_invalid");
@@ -5639,6 +5661,21 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
         const auto preview=[&](){return current()&&transaction_state_.beginOwnedPrivatePreview(request_id);};
         const auto consume=[&](const auto& fresh,const auto& evidence){return current()&&transaction_state_.beginAssociatedPrivateExecution(
             request_id,*review,command,fresh,evidence,true,true,async_q->origin==TransactionOrigin::Provider?&provider_state_.permissions():nullptr);};
+        if(!token_review::associatedPrivateForeign(*review)){
+            SyncProgress progress;
+            const bool synced=syncWalletToChainTipInBatches(walletRuntime(),15000,&progress,true);
+            if(progress.start>=0&&progress.reached>progress.start){
+                logos::CallError save_error;
+                const auto saved=walletRuntime().lez_core.save(&save_error,15000);
+                if(!save_error.ok()||saved!=kWalletFfiSuccess||!syncSavedWalletStorage(walletRuntime(),async_q->wallet_storage_path))
+                    return connectionRefusal("token_quote_sync_persistence_unverified");
+                if(synced)sync_freshness_.recordSuccess(async_q->wallet_storage_path,async_q->program_zone_id,
+                    static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+            }
+            if(!synced)return connectionRefusal("token_quote_private_sync_needed");
+        }
+        if(!current())return connectionRefusal("token_context_unverified");
         const auto reply=walletRuntime().lez_core.submitAssociatedPrivateToken(*review,async_q->token_receive_request,digest,current,preview,consume,true);
         const auto& result=reply.submission;
         if(!result.attempted){

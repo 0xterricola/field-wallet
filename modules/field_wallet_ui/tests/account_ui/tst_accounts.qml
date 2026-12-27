@@ -115,6 +115,7 @@ Item {
         property string accountReadinessJson: ""
         property string recipientReadinessJson: ""
         property string trackedAssetsJson: "[]"
+        property bool trackedAssetsLoaded: true
         property string tokenDiscoveryJson: ""
         property string tokenTransferPreflightJson: ""
         property int tokenPreflightCalls: 0
@@ -319,6 +320,7 @@ Item {
         function refreshZoneBinding() { zoneRefreshes++ }
         function bindWalletZone(z) { boundZone = z; zoneBindingResult = "zone_bound" }
         property string walletTransactionsJson: "[]"
+        property bool walletActivityLoaded: true
         property string privateSyncState: ""
         property string privateScanProgressJson: ""
         property bool privateScanInFlight: false
@@ -1529,6 +1531,49 @@ Item {
                 fakeBackend.trackedAssetsJson=previousAssets
                 fakeBackend.tokenDiscoveryJson=previousState
                 fakeBackend.accountKind=previousKind
+            }
+        }
+
+        function test_dashboardEntryWaitsForExplicitDataOutcomesAndBoundsDelay() {
+            var home=view.walletHomeVisible
+            var activity=fakeBackend.walletActivityLoaded, assets=fakeBackend.trackedAssetsLoaded
+            var overlay=findChild(view,"dashboardEntryOverlay")
+            var deadline=findChild(view,"dashboardLoadDeadline")
+            try {
+                view.walletHomeVisible=true
+                fakeBackend.walletActivityLoaded=false
+                fakeBackend.trackedAssetsLoaded=false
+                view.walletHomeVisible=false
+                tryCompare(overlay,"visible",true)
+                compare(view.dashboardEntryHolding,true)
+                compare(overlay.opacity,1)
+                verify(!findChild(view,"walletScroll").enabled)
+                compare(deadline.interval,8000)
+                verify(deadline.running)
+                fakeBackend.walletActivityLoaded=true
+                wait(350)
+                verify(overlay.visible) // legitimate empty activity alone isn't enough
+                fakeBackend.trackedAssetsLoaded=true
+                tryCompare(overlay,"visible",false,2000)
+                verify(findChild(view,"walletScroll").enabled)
+                compare(view.dashboardEntryOpacity,0)
+                // A slow/failing endpoint cannot block the dashboard forever.
+                view.walletHomeVisible=true
+                fakeBackend.walletActivityLoaded=false
+                fakeBackend.trackedAssetsLoaded=false
+                view.walletHomeVisible=false
+                tryCompare(overlay,"visible",true)
+                deadline.triggered()
+                tryCompare(overlay,"visible",false,2000)
+                verify(findChild(view,"walletScroll").enabled)
+                compare(findChild(view,"activityEmpty").text,"Loading activity…")
+                verify(findChild(view,"trackedAssetsLoading").visible)
+            } finally {
+                fakeBackend.walletActivityLoaded=activity
+                fakeBackend.trackedAssetsLoaded=assets
+                view.walletHomeVisible=home
+                if(view.dashboardEntryHolding)view.revealDashboard()
+                tryCompare(overlay,"visible",false,2000)
             }
         }
 
@@ -6940,6 +6985,9 @@ Item {
                 token.requestState="saving"
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryCompare(findChild(dialog,"tokenLoadingProgress"),"visible",true)
+                tryCompare(findChild(dialog,"tokenDialogScroll"),"visible",false)
+                tryCompare(findChild(dialog,"tokenFooter"),"visible",false)
+                verify(dialog.height <= 184)
                 token.requestState="queued";token.queuedRequestId="61"
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 fakeBackend.approvalTransactionsJson=JSON.stringify([other,wrongAccount])

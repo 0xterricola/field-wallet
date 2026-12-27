@@ -69,6 +69,8 @@ class FieldWalletBackend
     PROP(QString sendFeeReviewJson READONLY)
     PROP(QString walletTransactionsJson READONLY)
     PROP(QString walletTransactionsError READONLY)
+    // True after the scoped initial Activity read resolves, including failure.
+    PROP(bool walletActivityLoaded READONLY)
     // Correlated snapshot for headless journal inspection; separate from the UI cache.
     PROP(QString walletHistoryInspection READONLY)
     PROP(bool walletPollBusy READONLY)
@@ -159,6 +161,8 @@ class FieldWalletBackend
     PROP(QString tokenDiscoveryJson READONLY)
     PROP(QString trackedAssetsJson READONLY)
     PROP(QString trackedAssetsError READONLY)
+    // True after the scoped tracked holdings read resolves, including empty/error.
+    PROP(bool trackedAssetsLoaded READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)

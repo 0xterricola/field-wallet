@@ -1368,6 +1368,66 @@ Rectangle {
     }
 
 
+    // Dashboard entry uses the same Field landscape as startup. Wait
+    // for the two explicit, scoped data outcomes (empty can be valid).
+    // A bounded deadline releases the screen even if the network is slow.
+    readonly property bool dashboardEntry: startupViewReady && walletState === "open"
+        && !walletHomeVisible && !showKeycardDetails && recoveryPhrase.length === 0
+    readonly property bool dashboardDataReady: !!backend && hasAccount && !!backend.accountsLoaded
+        && backend.walletActivityLoaded === true && backend.trackedAssetsLoaded === true
+        && !backend.walletBusy && !backend.accountBusy && !backgroundSyncBusy
+    property bool dashboardEntryHolding: false
+    property real dashboardEntryOpacity: 0
+    onDashboardEntryChanged: {
+        if (dashboardEntry) {
+            if (!dashboardDataReady) {
+                dashboardEntryHolding = true
+                dashboardEntryOpacity = 1
+                dashboardLoadDeadline.restart()
+                dashboardMinimumHold.restart()
+            }
+        } else {
+            dashboardLoadDeadline.stop()
+            dashboardMinimumHold.stop()
+            dashboardEntryFade.stop()
+            dashboardEntryHolding = false
+            dashboardEntryOpacity = 0
+        }
+    }
+    onDashboardDataReadyChanged: Qt.callLater(maybeRevealDashboard)
+    function maybeRevealDashboard() {
+        if (dashboardEntryHolding && dashboardDataReady && !dashboardMinimumHold.running)
+            revealDashboard()
+    }
+    function revealDashboard() {
+        if (!dashboardEntryHolding || dashboardEntryFade.running) return
+        dashboardLoadDeadline.stop()
+        dashboardMinimumHold.stop()
+        dashboardEntryFade.restart()
+    }
+    Timer {
+        id: dashboardMinimumHold
+        interval: 300
+        onTriggered: root.maybeRevealDashboard()
+    }
+    Timer {
+        id: dashboardLoadDeadline
+        objectName: "dashboardLoadDeadline"
+        interval: 8000
+        onTriggered: root.revealDashboard()
+    }
+    SequentialAnimation {
+        id: dashboardEntryFade
+        NumberAnimation {
+            target: root
+            property: "dashboardEntryOpacity"
+            to: 0
+            duration: 650
+            easing.type: Easing.InOutCubic
+        }
+        ScriptAction { script: root.dashboardEntryHolding = false }
+    }
+
     Shortcut {
         sequences: [
             "Meta+L",
@@ -3946,6 +4006,7 @@ Rectangle {
     ScrollView {
         id: walletScroll
         objectName: "walletScroll"
+        enabled: !root.dashboardEntryHolding
 
         visible:
             root.recoveryPhrase.length === 0
@@ -4776,6 +4837,15 @@ Rectangle {
                         font.pixelSize: 11
                     }
 
+                    Text {
+                        objectName: "trackedAssetsLoading"
+                        width: parent.width
+                        visible: !!root.backend && root.backend.trackedAssetsLoaded === false
+                        text: "Loading token holdings…"
+                        color: root.secondary
+                        font.pixelSize: 11
+                    }
+
                     ListView {
                         objectName: "trackedAssetsList"
                         width: parent.width
@@ -5113,9 +5183,11 @@ Rectangle {
                         objectName: "activityEmpty"
                         visible: root.visibleActivityEntries.length === 0
                             && !(root.backend && root.backend.walletTransactionsError)
-                        text: root.activityEntries.length === 0 || root.activityAllAccounts
-                            ? "No wallet transactions yet."
-                            : "No requests for this account. Select All accounts to see the whole wallet."
+                        text: root.backend && root.backend.walletActivityLoaded === false
+                            ? "Loading activity…"
+                            : root.activityEntries.length === 0 || root.activityAllAccounts
+                                ? "No wallet transactions yet."
+                                : "No requests for this account. Select All accounts to see the whole wallet."
                         color: root.secondary
                         font.pixelSize: 11
                     }
@@ -5560,6 +5632,39 @@ Rectangle {
         }
     }
         }
+    }
+
+    Rectangle {
+        objectName: "dashboardEntryOverlay"
+        anchors.fill: parent
+        z: 19
+        visible: root.dashboardEntryHolding
+        opacity: root.dashboardEntryOpacity
+        color: root.color
+        Image {
+            anchors.fill: parent
+            source: Qt.resolvedUrl("assets/branding/field-hero.png")
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: true
+            smooth: true
+            mipmap: true
+        }
+        Rectangle { anchors.fill: parent; color: fieldTheme.scrim; opacity: 0.30 }
+        Column {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 54
+            spacing: 10
+            FieldBusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; width: 30; height: 30; running: root.dashboardEntryHolding }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Loading wallet…"
+                color: root.primary
+                font.pixelSize: 13
+            }
+        }
+        MouseArea { anchors.fill: parent; hoverEnabled: true }
     }
 
     Rectangle {
@@ -8176,6 +8281,7 @@ Rectangle {
         property bool reviewHandoffTimedOut: false
         readonly property bool openingQueuedReview: requestStatus === "queued"
             && !!queuedRequestId && !reviewHandoffTimedOut
+        readonly property bool compactLoading: tokenLoading || openingQueuedReview || requestStatus === "saving"
         readonly property bool tokenLoading: (sendMode || receiveMode)
             && (!result || result.state === "checking") && !root.backgroundSyncBusy
         function maybeOpenQueuedReview() {
@@ -8214,11 +8320,11 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         height: Math.min(
-            tokenHeader.implicitHeight + tokenForm.implicitHeight
+            compactLoading ? 184 : tokenHeader.implicitHeight + tokenForm.implicitHeight
                 + tokenFooter.implicitHeight + 32 + topPadding + bottomPadding,
             Math.max(0, root.height - 40))
         padding: 24
-        closePolicy: root.backend && root.backend.sendExecuteBusy
+        closePolicy: compactLoading || (root.backend && root.backend.sendExecuteBusy)
             ? Popup.NoAutoClose : Popup.CloseOnEscape
 
         background: Rectangle {
@@ -8492,19 +8598,40 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
+            title: tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
           }
 
           Text {
               Layout.fillWidth: true
-              visible: root.backgroundSyncBusy
+              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading
               text: "Waiting for private state sync. Wallet operations resume when it finishes."
               color: root.secondary
               wrapMode: Text.Wrap
           }
+          Item {
+              Layout.fillHeight: true
+              Layout.fillWidth: true
+              visible: tokenDialog.compactLoading
+              FieldBusyIndicator {
+                  objectName: "tokenLoadingProgress"
+                  anchors.centerIn: parent
+                  width: 40
+                  height: 40
+                  running: tokenDialog.compactLoading
+              }
+          }
+          Text {
+              Layout.fillWidth: true
+              visible: tokenDialog.compactLoading
+              horizontalAlignment: Text.AlignHCenter
+              text: "Nothing signed or sent."
+              color: root.secondary
+              font.pixelSize: 11
+          }
           Flickable {
             id: tokenScroll
+            visible: !tokenDialog.compactLoading
             enabled: !root.backgroundSyncBusy
             objectName: "tokenDialogScroll"
             Layout.fillWidth: true
@@ -8603,25 +8730,6 @@ Rectangle {
                     onClicked: root.backend.discoverToken(
                         tokenDialog.accountId,
                         tokenDefinitionInput.text.trim())
-                }
-
-                FieldBusyIndicator {
-                    objectName: "tokenLoadingProgress"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 40
-                    visible: tokenDialog.tokenLoading || tokenDialog.openingQueuedReview
-                        || tokenDialog.requestStatus === "saving"
-                    running: visible
-                }
-                Text {
-                    objectName: "tokenLoadingMessage"
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    visible: tokenDialog.tokenLoading || tokenDialog.openingQueuedReview
-                    text: tokenDialog.openingQueuedReview ? "Opening saved review…" : "Loading token holding…"
-                    color: root.secondary
-                    wrapMode: Text.Wrap
                 }
 
                 Text {
@@ -10049,6 +10157,7 @@ Rectangle {
           // Footer: Close left, Track in Assets right; always visible.
           RowLayout {
             id: tokenFooter
+            visible: !tokenDialog.compactLoading
             objectName: "tokenFooter"
             Layout.fillWidth: true
             spacing: 10

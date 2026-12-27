@@ -132,7 +132,7 @@ struct AssociatedPrivateRequest {
 };
 struct AssociatedPrivateQuoteReply {
     TransferReply operation;std::optional<token_review::AssociatedPrivateIntent> review;
-    token_review::AssociatedPrivateFreshQuote fresh;std::string next_reserve;
+    token_review::AssociatedPrivateFreshQuote fresh;std::string next_reserve,refusal;
 };
 struct AssociatedPrivateDispatchReply {AssociatedPrivateQuoteReply recheck;TransferReply submission;};
 

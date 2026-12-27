@@ -3542,6 +3542,7 @@ private slots:
         };
         // There was no UI queue response or pending display marker.
         history();QCOMPARE(trackedView(backend).size(),0);
+        QVERIFY(backend.walletActivityLoaded());
         activity.insert("outcome","applied");activity.insert("pollable",false);
         QJsonObject receipt{{"format","field-sequencer-receipt/1"},{"status","found"},{"hash",hash},
             {"zone",QString(64,'a')},{"success",true},{"charged","5305736"},{"refund","3316085"}};
@@ -3552,6 +3553,7 @@ private slots:
         st.tokenReplies[definition]=account_test::encode(reply);
         // A later refreshed synchronized holding resolves the recovered intent.
         backend.refreshTrackedAssets();drainTokens();
+        QVERIFY(backend.trackedAssetsLoaded());
         QCOMPARE(trackedView(backend).size(),1);
         QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw"),QJsonValue("0"));
         backend.removeTrackedAsset(privateId,testnet,program,definition);drainTokens();

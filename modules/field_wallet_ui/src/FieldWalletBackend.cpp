@@ -2946,6 +2946,7 @@ void FieldWalletBackend::invalidateSendPreparation()
     setWalletHistoryInspection(QString());
     setWalletTransactionsJson(QStringLiteral("[]"));
     setWalletTransactionsError(QString());
+    setWalletActivityLoaded(false);
     setWalletExecutionUnsafe(false);
     setWalletUnmatchedQuarantine(0);
     setZoneBindingJson(QString());
@@ -4988,6 +4989,7 @@ void FieldWalletBackend::refreshWalletTransactions()
                     !result.value(QStringLiteral("ok")).toBool()) {
                     setWalletTransactionsError(QStringLiteral(
                         "Transaction history unavailable."));
+                    setWalletActivityLoaded(true);
                     return;
                 }
 
@@ -5016,6 +5018,7 @@ void FieldWalletBackend::refreshWalletTransactions()
                     setWalletTransactionsJson(QStringLiteral("[]"));
                     setWalletTransactionsError(QStringLiteral(
                         "Transaction history failed verification."));
+                    setWalletActivityLoaded(true);
                     return;
                 }
 
@@ -5026,6 +5029,7 @@ void FieldWalletBackend::refreshWalletTransactions()
                 setWalletTransactionsJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
                 autoTrackCreatedHoldings(*verified);
+                setWalletActivityLoaded(true);
             },
             Timeout(30000));
 }
@@ -5749,6 +5753,7 @@ void FieldWalletBackend::clearTokenViews()
     setTokenDiscoveryJson(QString());
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
+    setTrackedAssetsLoaded(false);
 }
 
 void FieldWalletBackend::clearTokenDiscovery()
@@ -5938,6 +5943,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
         // Only a hash-matched successful receipt plus a current verified
         // holding permits adding it; absent/stale state never becomes zero.
         m_autoTrackInFlight=true;
+        setTrackedAssetsLoaded(false);
         const auto generation=++m_autoTrackGeneration;
         m_logos->field_wallet.wallet_discover_tokenAsyncResult(account,identity->definition,
             [this,generation,wallet,account,kind,entry,identity,mode,applied](logos::AsyncResult<QString> reply){
@@ -5945,6 +5951,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                 m_autoTrackInFlight=false;
                 if(wallet!=storagePath()||account!=accountId().toLower()||kind!=accountKind()||
                    walletState()!="open"||m_readinessZone!=identity->zone)return;
+                setTrackedAssetsLoaded(true);
                 const auto settingsNow=openDisplaySettings();
                 if(!settingsNow)return;
                 // Hide/Track may have been used while the read was pending.
@@ -6050,6 +6057,7 @@ void FieldWalletBackend::refreshTrackedAssets()
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
     const quint64 generation = ++m_assetRefreshGeneration;
+    setTrackedAssetsLoaded(false);
     setTrackedAssetsJson(QStringLiteral("[]"));
     setTrackedAssetsError(QString());
 
@@ -6063,11 +6071,13 @@ void FieldWalletBackend::refreshTrackedAssets()
     const auto settings = openDisplaySettings();
     if (!settings) {
         setTrackedAssetsError(QStringLiteral("Token list storage is unavailable."));
+        setTrackedAssetsLoaded(true);
         return;
     }
     const QStringList entries = settings->value(trackedAssetKey(storagePath(), account)).toStringList();
     if (settings->status() != QSettings::NoError || entries.size() > 128) {
         setTrackedAssetsError(QStringLiteral("The saved token list is unavailable."));
+        setTrackedAssetsLoaded(true);
         return;
     }
 
@@ -6077,6 +6087,7 @@ void FieldWalletBackend::refreshTrackedAssets()
         const auto parsed = parseTrackedEntry(entry);
         if (!parsed || seen.contains(entry)) {
             setTrackedAssetsError(QStringLiteral("The saved token list failed validation."));
+            setTrackedAssetsLoaded(true);
             return;
         }
         seen.insert(entry);
@@ -6090,7 +6101,10 @@ void FieldWalletBackend::refreshTrackedAssets()
     setTrackedAssetsJson(compactJson(assets));
     if (!assets.isEmpty())
         resolveTrackedAsset(generation, storagePath(), account, 0);
-    else autoTrackCreatedHoldings(QJsonDocument::fromJson(walletTransactionsJson().toUtf8()).array());
+    else {
+        autoTrackCreatedHoldings(QJsonDocument::fromJson(walletTransactionsJson().toUtf8()).array());
+        if(!m_autoTrackInFlight)setTrackedAssetsLoaded(true);
+    }
 }
 
 // Tracked tokens resolve one at a time: the core runs one exclusive
@@ -6111,6 +6125,7 @@ void FieldWalletBackend::resolveTrackedAsset(
     const QJsonArray assets = QJsonDocument::fromJson(trackedAssetsJson().toUtf8()).array();
     if (index < 0 || index >= assets.size()) {
         autoTrackCreatedHoldings(QJsonDocument::fromJson(walletTransactionsJson().toUtf8()).array());
+        if(!m_autoTrackInFlight)setTrackedAssetsLoaded(true);
         return;
     }
     const QJsonObject asset = assets.at(index).toObject();
@@ -8360,7 +8375,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("This account has an unresolved transaction. Check its status in Activity before reviewing this holding. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_head_changed")
                     setApprovalError(QStringLiteral("The network advanced during fee calculation. Review fee again. Nothing was signed or sent."));
-                else if(r.value("code")=="associated_token_quote_unavailable")
+                else if((r.value("code")=="associated_token_quote_unavailable"||r.value("code")=="associated_private_token_quote_unavailable"))
                     setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_quote_invalid")
                     setApprovalError(QStringLiteral("The holding fee did not match the reviewed operation. Nothing was signed or sent."));

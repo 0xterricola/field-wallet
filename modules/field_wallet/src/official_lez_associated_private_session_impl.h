@@ -80,9 +80,10 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     if(!hexToBytes32(request.owner,&owner)||!hexToBytes32(request.recipient,&recipient)||!hexToBytes32(*source,&source_id)||
         !hexToBytes32(std::string(kTokenDeployment.program),&program)||!hexToBytes32(std::string(kAtaDeployment.program),&ata_program)||
         !hexToBytes32(request.definition,&definition)||!hexToU128(request.amount_le16,&amount)||
-        rust::feeState(handle_,&before)!=FfiOperationError_Success||
-        (!request.foreign&&!ownedPrivateSyncLocked(before))||
-        field_session_head_identity(handle_,&out.height,&out.head)!=FIELD_SESSION_SUCCESS||!out.height||before.height!=out.height)return out;
+        rust::feeState(handle_,&before)!=FfiOperationError_Success)return out;
+    if(!request.foreign&&!ownedPrivateSyncLocked(before)){out.reply.refusal="token_quote_private_sync_needed";return out;}
+    if(field_session_head_identity(handle_,&out.height,&out.head)!=FIELD_SESSION_SUCCESS||!out.height)return out;
+    if(before.height!=out.height){out.reply.refusal="token_quote_head_changed";return out;}
     auto common=tokenCommonLocked(current,true);if(!common||common->trust.category!=kMutableTestnet)return out;
     auto read=[&](std::string_view id){return ownedPrivatePublicReadLocked(id);};
     std::vector<uint8_t> ata_elf;auto ata=verifyAtaTrust(read,current,&ata_elf);if(!ata)return out;
@@ -141,9 +142,12 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     }
     FfiU128 funds{};uint64_t now=0;uint8_t head[32]{};
     if(rust::balance(handle_,&owner,true,&funds.data)!=FfiOperationError_Success||
-        rust::feeState(handle_,&after)!=FfiOperationError_Success||feeStateToJson(before)!=feeStateToJson(after)||
-        (!request.foreign&&!ownedPrivateSyncLocked(after))||field_session_head_identity(handle_,&now,&head)!=FIELD_SESSION_SUCCESS||
-        now!=out.height||std::memcmp(head,out.head,32)||!current())return out;
+        rust::feeState(handle_,&after)!=FfiOperationError_Success||
+        field_session_head_identity(handle_,&now,&head)!=FIELD_SESSION_SUCCESS||!current())return out;
+    if(feeStateToJson(before)!=feeStateToJson(after)||now!=out.height||std::memcmp(head,out.head,32)){
+        out.reply.refusal="token_quote_head_changed";return out;
+    }
+    if(!request.foreign&&!ownedPrivateSyncLocked(after)){out.reply.refusal="token_quote_private_sync_needed";return out;}
     if(pinned){
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;
         // Exact reviewed prefix was independently verified against this head.
@@ -155,15 +159,24 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     out.reply.operation=associatedPrivateInvokeLocked(out,request,true,pinned?pinned->root.gas_limit:0,
         pinned?pinned->root.approved_maximum:"",[&]{return current()&&preview();});
     out.reply.review.reset();
-    if(!out.reply.operation.attempted||!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success)return out;
+    if(!out.reply.operation.attempted||!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success){
+        const auto failure=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
+        if(!out.reply.operation.attempted&&out.reply.operation.session_usable&&failure.is_object()&&
+           failure.value("error",std::string{})=="ata_private_context_changed")
+            out.reply.refusal="token_quote_head_changed";
+        return out;
+    }
     auto q=parseFeeReview(out.reply.operation.payload);auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
     // Reject a quote which finished after the reviewed snapshot changed.
     FfiFeeState post{};now=0;std::memset(head,0,sizeof(head));
     if(!q.review||!raw.is_object()||!raw.contains("dry_run")||
-        raw["dry_run"].value("fee_state",nlohmann::json{})!=feeStateToJson(after)||
-        rust::feeState(handle_,&post)!=FfiOperationError_Success||feeStateToJson(post)!=feeStateToJson(after)||
-        field_session_head_identity(handle_,&now,&head)!=FIELD_SESSION_SUCCESS||now!=out.height||
-        std::memcmp(head,out.head,32)||(!request.foreign&&!ownedPrivateSyncLocked(post)))return out;
+        rust::feeState(handle_,&post)!=FfiOperationError_Success||
+        field_session_head_identity(handle_,&now,&head)!=FIELD_SESSION_SUCCESS)return out;
+    if(raw["dry_run"].value("fee_state",nlohmann::json{})!=feeStateToJson(after)||
+       feeStateToJson(post)!=feeStateToJson(after)||now!=out.height||std::memcmp(head,out.head,32)){
+        out.reply.refusal="token_quote_head_changed";return out;
+    }
+    if(!request.foreign&&!ownedPrivateSyncLocked(post)){out.reply.refusal="token_quote_private_sync_needed";return out;}
     const bool proof=!request.foreign||!i.recovery_bound;
     if(!fillAsyncRootQuote(i.root,*q.review,after,out.balance,buffer,false,proof,pinned?&pinned->root:nullptr,0,"0",out.reply.next_reserve))return out;
     if(!canonicalTerms(i)||!current())return out;
