@@ -98,8 +98,14 @@ public:
     std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx){
         return session_.captureReceiveLink(review,tx);
     }
-    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& link){
-        return session_.getReceiveLink(holder,definition,link);
+    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& link,FieldSessionStatus* status=nullptr){
+        return session_.getReceiveLink(holder,definition,link,status);
+    }
+    std::optional<std::string> recoverReceiveLink(const std::string& holder,const std::string& definition,FieldSessionStatus* status){
+        return session_.recoverReceiveLink(holder,definition,status);
+    }
+    bool recoveredReceiveLinkSaved(const std::string& holder,const std::string& definition){
+        return session_.recoveredReceiveLinkSaved(holder,definition);
     }
     bool hasWalletLock() { return session_.isOpen(); }
     std::string version(logos::CallError* err=nullptr,int=0) {

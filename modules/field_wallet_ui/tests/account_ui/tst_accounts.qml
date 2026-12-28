@@ -1597,6 +1597,17 @@ Item {
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryVerify(function(){return prepare.visible && unavailable.visible && !copy.visible && !status.visible})
                 compare(prepare.text,"Retry preparation");verify(unavailable.text.indexOf("sync")>=0)
+                token.tokenReceiveLinkEvidence="search_history";delete token.receiveLinkState;delete token.receiveLinkCode
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(prepare,"text","Find receive evidence")
+                verify(findChild(dialog,"tokenReceiveEvidenceSearchNotice").visible)
+                token.receiveLinkState="unavailable";token.receiveLinkCode="token_receive_history_pending"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(prepare,"text","Continue history check")
+                verify(prepare.enabled && !copy.visible && unavailable.text.indexOf("Continue checking")>=0)
+                token.receiveLinkCode="token_receive_history_unsupported";fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryCompare(prepare,"enabled",false)
+                verify(unavailable.text.indexOf("No compatible")>=0 && !copy.visible)
                 token.receiveLinkState="ready";token.receiveRequest="invalid";delete token.receiveLinkCode
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryVerify(function(){return !copy.visible && !status.visible && prepare.visible && unavailable.visible})

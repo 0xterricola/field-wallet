@@ -5970,8 +5970,11 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
             // Existing receipt-backed requests can be retrieved even though the
             // initialized holder is no longer pristine. Creation must carry a
             // separate affirmative setup-state check from the current Core.
-            if(holding=="initialized" && r.value("tokenReceiveLinkAvailable")==true)
+            if(holding=="initialized" && r.value("tokenReceiveLinkAvailable")==true) {
                 shown.insert("tokenReceiveLinkAvailable",true);
+                const auto evidence=r.value("tokenReceiveLinkEvidence").toString();
+                if(evidence=="saved"||evidence=="search_history")shown.insert("tokenReceiveLinkEvidence",evidence);
+            }
             if(holding=="not_initialized") {
                 const auto setup=r.value("tokenReceiveLinkSetupState").toString();
                 if(setup=="eligible" && r.value("tokenReceiveLinkAvailable")==true){
@@ -8490,11 +8493,16 @@ void FieldWalletBackend::loadTokenReceiveLink()
         for(auto key:{"accountId","zoneId","programId","definitionId"})valid&=result.value(key)==token.value(key);
         valid&=tokenReceiveRequestSyntax(result.value("receiveRequest").toString());
         token.insert("receiveLinkState",valid?"ready":"unavailable");
-        if(valid)token.insert("receiveRequest",result.value("receiveRequest"));
+        if(valid){
+            token.insert("receiveRequest",result.value("receiveRequest"));
+            token.insert("tokenReceiveLinkEvidence","saved");
+        }
         else {
             const auto code=result.value("code").toString();
             static const QStringList known={"token_receive_link_unavailable","token_context_unverified",
-                "private_sync_stale","operation_in_progress","permission_denied","approval_not_authorized"};
+                "private_sync_stale","operation_in_progress","permission_denied","approval_not_authorized",
+                "token_receive_history_pending","token_receive_history_unsupported","token_receive_history_storage_unverified",
+                "token_receive_history_unavailable","token_receive_link_holder_unverified"};
             token.insert("receiveLinkCode",reply.ok()&&result.value("ok")==false&&known.contains(code)
                 ?code:QStringLiteral("receive_request_unverified"));
         }

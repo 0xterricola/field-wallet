@@ -29,7 +29,7 @@ const SEGMENTS: [&str; 3] = [FIRST_SEGMENT,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiveError { Format, Keys, Policy, WrongZone, WrongDefinition, Network, MissingHistory,
     InvalidHistory, ProgramChanged, InvalidInitialization, MissingCommitment, HeadChanged,
-    NotFresh, NotOwned, Amount, Delivery, HistoryPending }
+    NotFresh, NotOwned, Amount, Delivery, HistoryPending, NoCompatibleHistory }
 type Result<T> = std::result::Result<T, ReceiveError>;
 fn bytes32(hexstr:&str)->[u8;32] { hex::decode(hexstr).expect("constant hex").try_into().expect("constant length") }
 fn digest(data:&[u8])->[u8;32] { Sha256::new().chain_update(DOMAIN).chain_update(data).finalize().into() }
@@ -200,9 +200,15 @@ impl HistoryProgress {
         while self.anchors.len()>MAX_REVIEW_ANCHORS{self.anchors.pop_front();}
     }
 }
+#[derive(Clone)]
+struct RecoveryProgress {
+    key:[u8;32], anchor_height:u64, anchor_hash:HashType,
+    next:u64, next_hash:HashType, candidate:Option<TokenReceiveRequest>,
+}
 #[derive(Default)]
 pub(crate) struct VerificationCache {
     entries:Mutex<VecDeque<HistoryProgress>>,
+    recoveries:Mutex<VecDeque<RecoveryProgress>>,
     #[cfg(test)] pause_once:std::sync::atomic::AtomicBool,
 }
 impl VerificationCache {
@@ -219,6 +225,18 @@ impl VerificationCache {
     }
     fn forget(&self,key:[u8;32]){
         if let Ok(mut entries)=self.entries.lock(){entries.retain(|p|p.key!=key);}
+    }
+    fn recovery(&self,key:[u8;32])->Option<RecoveryProgress>{
+        self.recoveries.lock().ok()?.iter().find(|p|p.key==key).cloned()
+    }
+    fn store_recovery(&self,p:&RecoveryProgress){
+        if let Ok(mut entries)=self.recoveries.lock(){
+            entries.retain(|r|r.key!=p.key);entries.push_back(p.clone());
+            while entries.len()>MAX_CHECKPOINTS{entries.pop_front();}
+        }
+    }
+    fn forget_recovery(&self,key:[u8;32]){
+        if let Ok(mut entries)=self.recoveries.lock(){entries.retain(|r|r.key!=key);}
     }
     fn store(&self,p:&HistoryProgress){
         if let Ok(mut entries)=self.entries.lock(){
@@ -434,10 +452,65 @@ pub async fn initialization<C:WalletSequencerClient>(wallet:&WalletCore<C>,polic
         AccountIdentity::PublicNoSign(definition).select_program_actor_state(policy.program).without_authorization(),
         AccountIdentity::Public(public_payer).balance()],msg))
 }
-/// Generate metadata immediately after verified, locally synced successful
-/// initialization. Persist encoded request in owner-only vault journal before
-/// any subsequent state changes. Older holdings cannot safely infer the old
-/// nonce from their current state; if metadata absent, create a fresh holding.
+/// The current local holding must still be bound to the requested definition.
+/// It need not have zero balance or the historical nonce.
+pub(crate) fn current_token_holding(account:&Account,program:AccountId,definition:AccountId)->bool {
+    let b=account.data.actor_state(program);
+    b.len()==49 && b[0]==1 && &b[1..33]==definition.value()
+}
+
+/// Recover a canonical public-fee initialization candidate from one settled
+/// transaction. All decryption and commitment matching is local. Neither
+/// tentative commitments nor private keys are sent to RPC. The same exact
+/// check_init used by senders remains mandatory for every candidate.
+fn historical_candidate(entry:&wallet::storage::key_chain::FoundPrivateAccount<'_>,
+    policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,
+    tx:&LeeTransaction,receipt:TransactionReceipt,block:&Block,reviewed_init:bool)->Option<TokenReceiveRequest>{
+    let LeeTransaction::PrivacyPreserving(pp)=tx else{return None};
+    let m=pp.message();let e=&m.execution;let payer=m.fee.as_ref()?.payer;
+    if !receipt.success || receipt.fee.tip!=0 || e.public_root.is_some() || e.proven_fee.is_some()
+        || e.program_image_claims.len()!=1 || !e.async_messages.is_empty()
+        || pp.witness_set().entries().len()!=1 || m.nonces.len()!=1 || !m.nonces.contains_key(&payer)
+        || payer==recipient || m.fee.as_ref()?.tip!=0 {return None}
+    if !matches!(&e.program_image_claims[0],lee_core::ProgramImageClaim::Disclosed{account_id,image_id}
+        if *account_id==policy.program && image_id.iter().flat_map(|w|w.to_le_bytes()).eq(policy.image)){return None}
+    let vpk=entry.key_chain.viewing_public_key.to_bytes().try_into().ok()?;
+    let mut r=TokenReceiveRequest{zone:policy.zone,program:policy.program,image:policy.image,definition,
+        npk:entry.key_chain.nullifier_public_key.0,vpk,nonce:0,init_tx:tx.hash(),
+        init_height:block.header.block_id,init_block:block.header.hash,public_payer:payer};
+    if r.recipient().ok()!=Some(recipient){return None}
+    // The canonical first nonce is cheap to derive using the pinned stock
+    // function. This is a local hypothesis, never a network witness request.
+    let nsk=entry.key_chain.private_key_holder.nullifier_secret_key();
+    r.nonce=Nonce::default().private_account_nonce_increment(&nsk).0;
+    if r.nonce!=0 {
+        let commitment=r.historical_commitment().ok()?;
+        if check_init(tx,receipt,&r,commitment).is_ok(){return Some(r)}
+    }
+    // Free-form history search must identify the first transition, not a
+    // subsequent spend-to-zero. A later nonce is acceptable only when the
+    // caller supplied the exact previously reviewed initialization hash.
+    if !reviewed_init{return None}
+    // Learn that actual historical nonce from the stock note, matching the
+    // shuffled commitment exactly, not the latest state.
+    let commitments=e.commitments();
+    for action in &e.private_actions {
+        let Some(secret)=entry.key_chain.calculate_shared_secret_receiver(&action.encrypted_post_state.epk) else{continue};
+        for commitment in &commitments {
+            let Some((kind,account))=lee_core::EncryptionScheme::decrypt(
+                &action.encrypted_post_state.ciphertext,&secret,commitment) else{continue};
+            if kind!=PrivateAccountKind::Regular||account.nonce.0==0||
+                Commitment::new(&recipient,&account)!=*commitment {continue}
+            r.nonce=account.nonce.0;
+            if account==r.known_state()&&check_init(tx,receipt,&r,*commitment).is_ok(){return Some(r)}
+        }
+    }
+    None
+}
+
+/// Capture the exact reviewed init transaction even if the balance/nonce
+/// changed before the first receipt check. Still require owned matching
+/// token state and the original reviewed public fee payer.
 pub async fn capture_initialization<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,public_payer:AccountId,init_tx:HashType)->Result<TokenReceiveRequest> {
     capture_initialization_cached(wallet,policy,definition,recipient,public_payer,init_tx,&VerificationCache::default()).await
 }
@@ -447,14 +520,76 @@ pub(crate) async fn capture_initialization_cached<C:WalletSequencerClient>(walle
 async fn capture_history<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,definition:AccountId,recipient:AccountId,public_payer:AccountId,init_tx:HashType,cache:&VerificationCache)->Result<TokenReceiveRequest>{
     let entry=wallet.storage().key_chain().private_account(recipient).ok_or(ReceiveError::NotOwned)?;
     if *entry.kind!=PrivateAccountKind::Regular || wallet.get_account_initial_key(public_payer).is_none() {return Err(ReceiveError::NotOwned)}
-    let (_,init_height)=wallet.client().get_transaction(init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
-    let init_block=wallet.client().get_block(init_height).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::MissingHistory)?.header.hash;
-    let r=TokenReceiveRequest{zone:policy.zone,program:policy.program,image:policy.image,definition,
-        npk:entry.key_chain.nullifier_public_key.0,vpk:entry.key_chain.viewing_public_key.to_bytes().try_into().map_err(|_|ReceiveError::Keys)?,
-        nonce:entry.account.nonce.0,init_tx,init_height,init_block,public_payer};
-    if r.recipient()!=Ok(recipient) || *entry.account!=r.known_state() ||
-        wallet.get_private_account_commitment(recipient)!=Some(Commitment::new(&recipient,&r.known_state())) {return Err(ReceiveError::NotFresh)}
+    if !current_token_holding(entry.account,policy.program,definition){return Err(ReceiveError::WrongDefinition)}
+    let (tx,init_height)=wallet.client().get_transaction(init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
+    if tx.hash()!=init_tx||init_height>wallet.storage().last_synced_block(){return Err(ReceiveError::InvalidInitialization)}
+    let block=wallet.client().get_block(init_height).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::MissingHistory)?;
+    block_integrity(&block,init_height,None)?;
+    let receipt=wallet.client().get_transaction_receipt(init_tx).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::InvalidInitialization)?;
+    let r=historical_candidate(&entry,policy,definition,recipient,&tx,receipt,&block,true).ok_or(ReceiveError::InvalidInitialization)?;
+    if r.public_payer!=public_payer{return Err(ReceiveError::InvalidInitialization)}
     verify_anchored_cached(wallet.client(),&r,policy,definition,None,cache).await?;
+    Ok(r)
+}
+
+/// Explicit receive preparation may recover evidence from old holdings with
+/// no Field journal. Read bounded ordinary public block ranges only, newest
+/// to oldest. A session-local checkpoint resumes after a deadline, never
+/// asserts readiness from a partial scan, and is invalidated on reorg.
+pub(crate) async fn locate_initialization_cached<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,
+    definition:AccountId,recipient:AccountId,cache:&VerificationCache)->Result<TokenReceiveRequest>{
+    bounded(recover_history(wallet,policy,definition,recipient,cache)).await
+}
+async fn recover_history<C:WalletSequencerClient>(wallet:&WalletCore<C>,policy:&TokenReceivePolicy,
+    definition:AccountId,recipient:AccountId,cache:&VerificationCache)->Result<TokenReceiveRequest>{
+    let entry=wallet.storage().key_chain().private_account(recipient).ok_or(ReceiveError::NotOwned)?;
+    if *entry.kind!=PrivateAccountKind::Regular{return Err(ReceiveError::NotOwned)}
+    if !current_token_holding(entry.account,policy.program,definition){return Err(ReceiveError::WrongDefinition)}
+    let client=wallet.client();
+    if client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=policy.zone{return Err(ReceiveError::WrongZone)}
+    header(client,policy).await?;
+    let (height,hash)=head(client).await?;
+    let key=Sha256::new().chain_update(b"field/token-recover-history/v1\0").chain_update(policy_key(policy))
+        .chain_update(recipient.value()).chain_update(definition.value()).finalize().into();
+    let saved=cache.recovery(key);
+    let mut p=RecoveryProgress{key,anchor_height:height,anchor_hash:hash,next:height,next_hash:hash,candidate:None};
+    if let Some(old)=saved {
+        let anchor=client.get_block(old.anchor_height).await.map_err(|_|ReceiveError::Network)?;
+        if old.anchor_height<=height&&anchor.as_ref().is_some_and(|b|block_integrity(b,old.anchor_height,None).is_ok()&&b.header.hash==old.anchor_hash){
+            // If a full search ended before a new block, scan the new suffix
+            // rather than permanently cache absence. Successful candidates
+            // are reverified against the fresh full chain below.
+            if old.next>0 || old.candidate.is_some() || old.anchor_height==height{p=old}
+        }else{cache.forget_recovery(key);}
+    }
+    while p.candidate.is_none()&&p.next>0 {
+        let lo=p.next.saturating_sub(7).max(1);
+        let blocks=client.get_block_range(lo,p.next).await.map_err(|_|ReceiveError::Network)?;
+        if blocks.len()!=usize::try_from(p.next-lo+1).map_err(|_|ReceiveError::InvalidHistory)?{return Err(ReceiveError::MissingHistory)}
+        for (offset,b) in blocks.iter().enumerate().rev(){
+            let n=lo+offset as u64;
+            block_integrity(b,n,None)?;
+            if b.header.hash!=p.next_hash{return Err(ReceiveError::InvalidHistory)}
+            if b.header.block_id<=wallet.storage().last_synced_block() {
+                for (i,tx) in b.body.transactions.iter().enumerate().rev(){
+                    let Some(receipt)=b.body.receipts.get(i).copied() else{continue};
+                    if let Some(r)=historical_candidate(&entry,policy,definition,recipient,tx,receipt,b,false){
+                        p.candidate=Some(r);break
+                    }
+                }
+            }
+            p.next=n-1;p.next_hash=b.header.prev_block_hash;
+            if p.candidate.is_some(){break}
+        }
+        cache.store_recovery(&p);
+        #[cfg(test)]
+        if cache.take_pause(){return Err(ReceiveError::HistoryPending)}
+        tokio::task::yield_now().await;
+    }
+    cache.store_recovery(&p);
+    let r=p.candidate.ok_or(ReceiveError::NoCompatibleHistory)?;
+    // Internal candidate only. The sole ABI caller immediately invokes the
+    // complete existing verifier before returning any encoded request.
     Ok(r)
 }
 /// Build exact outbound actor set and stock AsyncDelivery, not a signature or
@@ -502,6 +637,28 @@ mod history_cache_tests {
         let mut p=HistoryProgress{key:[42;32],height:1,block:HashType([1;32]),history:Some(Sha256::new()),anchors:VecDeque::new()};
         for n in 1..=MAX_REVIEW_ANCHORS+1{p.height=n as u64;p.block=HashType([n as u8;32]);p.remember_anchor();}
         assert_eq!(p.anchors.len(),MAX_REVIEW_ANCHORS);assert_eq!(p.anchors.front().unwrap().0,2);
+    }
+    #[test]
+    fn recovery_cache_and_present_holding_are_scoped(){
+        let first=VerificationCache::default();let other=VerificationCache::default();
+        for n in 0..MAX_CHECKPOINTS+1 {
+            first.store_recovery(&RecoveryProgress{key:[n as u8;32],anchor_height:5,
+                anchor_hash:HashType([1;32]),next:2,next_hash:HashType([2;32]),candidate:None});
+        }
+        assert!(first.recovery([0;32]).is_none());
+        assert!(first.recovery([MAX_CHECKPOINTS as u8;32]).is_some());
+        assert!(other.recovery([MAX_CHECKPOINTS as u8;32]).is_none());
+        first.forget_recovery([MAX_CHECKPOINTS as u8;32]);
+        assert!(first.recovery([MAX_CHECKPOINTS as u8;32]).is_none());
+        let program=AccountId::new([3;32]);let definition=AccountId::new([4;32]);
+        for amount in [0u128,1,u128::MAX] {
+            let mut state=vec![1];state.extend_from_slice(definition.value());state.extend_from_slice(&amount.to_le_bytes());
+            let account=Account{nonce:Nonce(42),..Account::default()}.with_actor_state(program,state.into());
+            assert!(current_token_holding(&account,program,definition));
+            assert!(!current_token_holding(&account,program,AccountId::new([5;32])));
+            assert!(!current_token_holding(&account,AccountId::new([6;32]),definition));
+        }
+        assert!(!current_token_holding(&Account::default(),program,definition));
     }
     #[test]
     fn deadline_is_retryable_not_readiness(){

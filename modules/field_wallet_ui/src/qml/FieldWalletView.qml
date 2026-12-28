@@ -8824,8 +8824,18 @@ Rectangle {
             case "permission_denied":
             case "approval_not_authorized":
                 return "This wallet action is not authorized."
+            case "token_receive_history_pending":
+                return "History verification is still in progress. Continue checking to resume the same local search. Nothing has been sent."
+            case "token_receive_history_unsupported":
+                return "No compatible public-fee initialization was found for this holding. You can keep using it; external receiving requires compatible initialization evidence."
+            case "token_receive_history_storage_unverified":
+                return "Recovered evidence could not be saved safely. No receive request was shared."
+            case "token_receive_history_unavailable":
+                return "The initialization history could not be verified. Try again when the network is available."
+            case "token_receive_link_holder_unverified":
+                return "The current token holding could not be verified. Sync and inspect again."
             case "token_receive_link_unavailable":
-                return "No verified receive request is available for this holding. Retry after syncing. A holding initialized only for your own transfers needs a fresh private account for external receipt."
+                return "No verified receive request is available for this holding. Existing funds remain available. Retry after syncing."
             default:
                 return "The receive request could not be verified. Try again."
             }
@@ -9670,13 +9680,28 @@ Rectangle {
                         text: "Review holding initialization"
                         onClicked: root.backend.prepareTokenReceiveLink(tokenDialog.tokenLinkPayer)
                     }
+                    Text {
+                        objectName: "tokenReceiveEvidenceSearchNotice"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady && !tokenDialog.receiveLinkPreparing
+                            && tokenDialog.result.tokenReceiveLinkEvidence === "search_history"
+                            && !tokenDialog.result.receiveLinkCode
+                        text: "Find compatible initialization evidence in public history. No transaction or fee is required."
+                        color: root.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
                     DialogActionButton {
                         objectName: "loadTokenReceiveLinkButton"
                         Layout.fillWidth: true
                         visualRole: "primary"
                         visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady && !tokenDialog.receiveLinkPreparing
                         enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy && !root.privacyMode
-                        text: tokenDialog.result && tokenDialog.result.receiveLinkState === "unavailable" ? "Retry preparation" : "Prepare receive request"
+                            && tokenDialog.result.receiveLinkCode !== "token_receive_history_unsupported"
+                        text: tokenDialog.result && tokenDialog.result.receiveLinkCode === "token_receive_history_pending" ? "Continue history check"
+                            : tokenDialog.result && tokenDialog.result.receiveLinkState === "unavailable" ? "Retry preparation"
+                            : tokenDialog.result && tokenDialog.result.tokenReceiveLinkEvidence === "search_history" ? "Find receive evidence"
+                            : "Prepare receive request"
                         onClicked: {
                             tokenDialog.receiveLinkCopied = false
                             root.backend.loadTokenReceiveLink()

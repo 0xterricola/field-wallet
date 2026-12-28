@@ -459,15 +459,62 @@ inline std::optional<ReceiveLinkCaptureReply> Session::captureReceiveLink(
         bytesToHex(e->commitment,32),u128LeToDecimal(e->init_nonce),e->init_height,true,true,link,true};
     return ReceiveLinkCaptureReply{std::move(link),std::move(capture)};
 }
-inline std::optional<std::string> Session::getReceiveLink(const std::string& holder,const std::string& definition,const std::string& storedLink){
+inline std::optional<std::string> Session::getReceiveLink(const std::string& holder,const std::string& definition,const std::string& storedLink,FieldSessionStatus* status){
     using namespace marshalling;
     std::lock_guard guard(mutex_);
     const auto current=[&]{return leaseUsableLocked();};
+    if(status)*status=FIELD_SESSION_SERIALIZATION;
     auto trust=tokenCommonLocked(current,false);if(!trust)return std::nullopt;
     auto v=receiveVerifyLocked(storedLink,definition,trust->trust);FfiBytes32 h{};
     if(!v||!hexToBytes32(holder,&h))return std::nullopt;
     FieldTokenReceiveLink encoded{};
-    if(field_session_token_receive_get(handle_,&*v,&h.data,&encoded)!=FIELD_SESSION_SUCCESS)return std::nullopt;
+    const auto result=field_session_token_receive_get(handle_,&*v,&h.data,&encoded);
+    if(status)*status=result;
+    if(result!=FIELD_SESSION_SUCCESS)return std::nullopt;
     std::string link(reinterpret_cast<const char*>(encoded.bytes),sizeof(encoded.bytes));
     return link==storedLink?std::optional(link):std::nullopt;
+}
+
+
+inline bool Session::recoveredReceiveLinkSaved(const std::string& holder,const std::string& definition){
+    std::lock_guard guard(mutex_);
+    if(!leaseUsableLocked()||poisoned_||restore_allowed_)return false;
+    const auto record=token_review::readRecoveredReceiveLink(storage_dir_,scope_hash_,zone_,holder,definition);
+    return record.safe&&record.link.has_value();
+}
+
+inline std::optional<std::string> Session::recoverReceiveLink(const std::string& holder,
+    const std::string& definition,FieldSessionStatus* status){
+    using namespace marshalling;using namespace token_review;
+    std::lock_guard guard(mutex_);
+    if(status)*status=FIELD_SESSION_SERIALIZATION;
+    const auto current=[&]{return leaseUsableLocked();};
+    auto trust=tokenCommonLocked(current,false);if(!trust)return std::nullopt;
+    auto cached=readRecoveredReceiveLink(storage_dir_,scope_hash_,zone_,holder,definition);
+    if(!cached.safe){if(status)*status=FIELD_SESSION_STORAGE;return std::nullopt;}
+    FfiBytes32 h{},d{},z{},p{},image{};
+    if(!hexToBytes32(holder,&h)||!hexToBytes32(definition,&d)||!hexToBytes32(zone_,&z)||
+        !hexToBytes32(std::string(kTokenDeployment.program),&p)||!hexToBytes32(std::string(kTokenDeployment.image),&image))return std::nullopt;
+    FieldTokenReceiveLink out{};
+    FieldSessionStatus result=FIELD_SESSION_SERIALIZATION;
+    if(cached.link){
+        auto v=receiveVerifyLocked(*cached.link,definition,trust->trust);if(!v)return std::nullopt;
+        result=field_session_token_receive_get(handle_,&*v,&h.data,&out);
+    }else{
+        FieldTokenReceiveRecover req{};
+        std::memcpy(req.zone,z.data,32);std::memcpy(req.program,p.data,32);std::memcpy(req.image,image.data,32);
+        std::memcpy(req.definition,d.data,32);std::memcpy(req.recipient,h.data,32);
+        req.immutable=trust->trust.category==kRegisteredImmutable;
+        result=field_session_token_receive_recover(handle_,&req,&out);
+    }
+    if(status)*status=result;
+    if(result!=FIELD_SESSION_SUCCESS||!current())return std::nullopt;
+    std::string link(reinterpret_cast<const char*>(out.bytes),sizeof(out.bytes));
+    if(!foreignTokenReceiveRequestSyntax(link)||(cached.link&&*cached.link!=link)){
+        if(status)*status=FIELD_SESSION_SERIALIZATION;return std::nullopt;
+    }
+    if(!cached.link&&!persistRecoveredReceiveLink(storage_dir_,scope_hash_,zone_,holder,definition,link)){
+        if(status)*status=FIELD_SESSION_STORAGE;return std::nullopt;
+    }
+    return link;
 }

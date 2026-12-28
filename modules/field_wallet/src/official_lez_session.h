@@ -7,6 +7,7 @@
 #include "process_lock.h"
 #include "generic_approval_intent.h"
 #include "token_attempt_journal.h"
+#include "token_receive_recovery_store.h"
 #include "owned_private_token_session_contract.h"
 #include "generic_quote_process.h"
 #include "token_transfer_preflight.h"
@@ -732,7 +733,9 @@ public:
         const std::function<bool()>& current,const std::function<bool()>& preview,
         const std::function<bool(const token_review::ReceiveLinkIntent&,const token_review::ReceiveLinkFreshQuote&)>& consume,bool mutable_ack=false);
     std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx_hash);
-    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& storedLink);
+    std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& storedLink,FieldSessionStatus* status=nullptr);
+    std::optional<std::string> recoverReceiveLink(const std::string& holder,const std::string& definition,FieldSessionStatus* status);
+    bool recoveredReceiveLinkSaved(const std::string& holder,const std::string& definition);
     TransferReply submitGeneric(const generic_approval::Review& review,
         const std::string& approved_digest,const generic_approval::FreshQuote& fresh,
         bool approval_consumed,bool pending,const std::function<bool()>& begin_attempt) {

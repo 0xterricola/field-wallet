@@ -5345,16 +5345,39 @@ std::string FieldWalletModule::wallet_get_token_receive_link(const std::string& 
         return connectionRefusal("token_context_unverified");
     const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
     if(!h||*h!=field::SigningSource::Software)return connectionRefusal("permission_denied");
+    // Same exact currently synchronized token definition, not merely an
+    // owned receive key. A positive or zero token balance is equally valid.
+    logos::CallError holding_error;
+    const auto raw=walletRuntime().lez_core.get_account_private(holder,&holding_error);
+    if(!holding_error.ok()||field::inspectTokenHolding(raw,definition,program).status!="initialized")
+        return connectionRefusal("token_receive_link_holder_unverified");
+    const auto current=[&]{return scope==activeWalletScope()&&zone==providerGrantZone()&&wallet_open_&&
+        !sync_incomplete_&&!zone_bound_pending_reopen_;};
+    auto refusal=[&](FieldSessionStatus status){
+        return connectionRefusal(status==FIELD_SESSION_HISTORY_PENDING?"token_receive_history_pending":
+            status==FIELD_SESSION_NO_COMPATIBLE_HISTORY?"token_receive_history_unsupported":
+            status==FIELD_SESSION_STORAGE?"token_receive_history_storage_unverified":
+            status==FIELD_SESSION_NETWORK?"token_receive_history_unavailable":"token_receive_link_unavailable");
+    };
     for(const auto& q:transaction_state_.all()){
         if(!field::receiveLinkTokenRequest(q)||q.wallet_storage_path!=scope||q.program_zone_id!=zone||
            q.program_id!=program||q.token_private_recipient!=holder||q.token_definition!=definition||!q.token_link_metadata)continue;
-        auto link=walletRuntime().lez_core.getReceiveLink(holder,definition,q.token_link_metadata->value("tokenReceiveLink",std::string{}));
-        if(link&&scope==activeWalletScope()&&zone==providerGrantZone()&&
-           field::sha256Hex(*link)==q.token_link_metadata->value("tokenReceiveLinkSha256",std::string{}))
+        FieldSessionStatus status=FIELD_SESSION_SERIALIZATION;
+        auto link=walletRuntime().lez_core.getReceiveLink(holder,definition,q.token_link_metadata->value("tokenReceiveLink",std::string{}),&status);
+        if(!current())return connectionRefusal("token_context_unverified");
+        if(link&&field::sha256Hex(*link)==q.token_link_metadata->value("tokenReceiveLinkSha256",std::string{}))
             return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
-                {"definitionId",definition},{"receiveRequest",*link}}.dump();
+                {"definitionId",definition},{"receiveRequest",*link},{"receiveLinkSource","saved"}}.dump();
+        // Do not silently swap known persisted evidence for a different link.
+        return refusal(status);
     }
-    return connectionRefusal("token_receive_link_unavailable");
+    const bool saved=walletRuntime().lez_core.recoveredReceiveLinkSaved(holder,definition);
+    FieldSessionStatus status=FIELD_SESSION_SERIALIZATION;
+    auto link=walletRuntime().lez_core.recoverReceiveLink(holder,definition,&status);
+    if(!current())return connectionRefusal("token_context_unverified");
+    if(!link)return refusal(status);
+    return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
+        {"definitionId",definition},{"receiveRequest",*link},{"receiveLinkSource",saved?"saved":"recovered"}}.dump();
 }
 
 bool FieldWalletModule::asyncTokenContext(const field::TransactionRequest& q,bool allow_preview)
@@ -9230,6 +9253,18 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         ? field::privateTokenReceiveLinkSetupState(holding_error.ok()?holding_raw:std::string{})
         : "unavailable";
 
+    // A saved link is still verified on demand; otherwise the wallet can
+    // explicitly search public history for exact qualifying evidence.
+    std::string link_evidence="unavailable";
+    if(link_runtime&&holding.status=="initialized"){
+        bool saved=walletRuntime().lez_core.recoveredReceiveLinkSaved(lower_account,lower_id);
+        if(!saved)for(const auto& q:transaction_state_.all()){
+            if(field::receiveLinkTokenRequest(q)&&q.wallet_storage_path==scope&&q.program_zone_id==zone&&
+                q.program_id==program_id&&q.token_private_recipient==lower_account&&q.token_definition==lower_id&&
+                q.token_link_metadata){saved=true;break;}
+        }
+        link_evidence=saved?"saved":"search_history";
+    }
     nlohmann::json out = {
         {"ok", true},
         {"accountId", lower_account},
@@ -9243,6 +9278,7 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
             (registered||reviewed_mutable)&&holding.status=="initialized"&&same_context()},
         {"tokenReceiveLinkAvailable",link_runtime&&(holding.status=="initialized"||link_setup=="eligible")},
         {"tokenReceiveLinkSetupState",link_setup},
+        {"tokenReceiveLinkEvidence",link_evidence},
         {"programEvidence", !program_verified ? "unverified" :
             registered && !published ? "registered_immutable_artifact" :
             published ? (published_immutable ? "published_immutable_artifact" :

@@ -34,11 +34,14 @@ pub struct TokenReceiveInit {
 #[repr(C)]
 pub struct TokenReceiveCapture {init:TokenReceiveInit,tx_hash:[u8;32]}
 #[repr(C)]
+pub struct TokenReceiveRecover {zone:[u8;32],program:[u8;32],image:[u8;32],definition:[u8;32],recipient:[u8;32],immutable:bool}
+#[repr(C)]
 pub struct TokenReceiveLink {bytes:[u8;LINK_LEN]}
 impl Default for TokenReceiveLink {fn default()->Self{Self{bytes:[0;LINK_LEN]}}}
 fn map_error(e:ReceiveError)->SessionError{
     match e {ReceiveError::Network|ReceiveError::HeadChanged|ReceiveError::MissingHistory=>SessionError::Network,
         ReceiveError::HistoryPending=>SessionError::HistoryPending,
+        ReceiveError::NoCompatibleHistory=>SessionError::NoCompatibleHistory,
         ReceiveError::NotOwned=>SessionError::AccountNotFound, _=>SessionError::Serialization}
 }
 fn canonical_context(zone:[u8;32],program:[u8;32],image:[u8;32])->bool{
@@ -161,10 +164,30 @@ pub unsafe extern "C" fn field_session_token_receive_get(p:*const FieldSession,v
         *out=fs.use_core(|w|{
             let found=w.storage().key_chain().private_account(owner).ok_or(SessionError::AccountNotFound)?;
             if r.recipient().map_err(map_error)?!=owner||r.npk!=found.key_chain.nullifier_public_key.0||
-                r.vpk.as_slice()!=found.key_chain.viewing_public_key.to_bytes()||*found.kind!=lee_core::PrivateAccountKind::Regular{return Err(SessionError::Serialization)}
+                r.vpk.as_slice()!=found.key_chain.viewing_public_key.to_bytes()||*found.kind!=lee_core::PrivateAccountKind::Regular||
+                !token_receive::current_token_holding(found.account,r.program,r.definition){return Err(SessionError::Serialization)}
             fs.runtime.block_on(verify(w,&r,&policy,None,&fs.receive_history))?;
             link(&r)
         })?;Ok(())
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn field_session_token_receive_recover(p:*const FieldSession,v:*const TokenReceiveRecover,out:*mut TokenReceiveLink)->Status{
+    boundary(||unsafe{
+        let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=TokenReceiveLink::default();
+        let v=v.as_ref().ok_or(Status::InvalidInput)?;
+        if !canonical_context(v.zone,v.program,v.image){return Err(Status::InvalidInput)}
+        let policy=TokenReceivePolicy::canonical_testnet(v.immutable);
+        let owner=AccountId::new(v.recipient);let definition=AccountId::new(v.definition);let fs=session(p)?;
+        *out=fs.use_core(|w|fs.runtime.block_on(async{
+            tokio::time::timeout(token_receive::HISTORY_BUDGET,async{
+                let r=token_receive::locate_initialization_cached(w,&policy,definition,owner,&fs.receive_history).await.map_err(map_error)?;
+                // No candidate leaves the session before the entire existing
+                // sender verifier (including recovery binding and head recheck).
+                verify(w,&r,&policy,None,&fs.receive_history).await?;
+                link(&r)
+            }).await.map_err(|_|SessionError::HistoryPending)?
+        }))?;Ok(())
     })
 }
 #[unsafe(no_mangle)]
@@ -214,6 +237,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<TokenForeignSend>(),632);
         assert_eq!(std::mem::size_of::<TokenReceiveInit>(),216);
         assert_eq!(std::mem::size_of::<TokenReceiveCapture>(),248);
+        assert_eq!(std::mem::size_of::<TokenReceiveRecover>(),161);
         assert_eq!(std::mem::size_of::<TokenReceiveLink>(),2018);
         assert!(!canonical_context([0;32],[0;32],[0;32]));
     }

@@ -362,3 +362,34 @@ LOGOS_TEST(token_receive_link_setup_requires_entire_default_private_state)
     for(const auto& raw:{std::string{},std::string("{}"),state("00",empty),state("0",nlohmann::json::object())})
         LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(raw)),std::string("unable_to_verify"));
 }
+
+
+#include "token_receive_recovery_store.h"
+LOGOS_TEST(recovered_link_cache_is_scope_bound_owner_only_and_never_overwrites)
+{
+    const auto holder=std::string(64,'a'),definition=std::string(64,'b'),scope=std::string(64,'c');
+    const std::string zone(field::kTokenDeployment.zone),link="field-token-receive:v1:"+std::string(1995,'A');
+    auto dirs=(std::filesystem::temp_directory_path()/"field-link-cache-XXXXXX").string();
+    char* directory=::mkdtemp(dirs.data());LOGOS_ASSERT_TRUE(directory!=nullptr);
+    const auto dir=std::filesystem::canonical(directory);
+    struct Clean{std::filesystem::path p;~Clean(){std::error_code ec;std::filesystem::remove_all(p,ec);}}clean{dir};
+    using namespace field::token_review;
+    auto absent=readRecoveredReceiveLink(dir,scope,zone,holder,definition);
+    LOGOS_ASSERT_TRUE(absent.safe&&!absent.link);
+    LOGOS_ASSERT_TRUE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+    const auto saved=readRecoveredReceiveLink(dir,scope,zone,holder,definition);
+    LOGOS_ASSERT_TRUE(saved.safe&&saved.link&&*saved.link==link);
+    LOGOS_ASSERT_TRUE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+    std::string different=link;different[24]='B';
+    LOGOS_ASSERT_FALSE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,different));
+    LOGOS_ASSERT_TRUE(!readRecoveredReceiveLink(dir,std::string(64,'d'),zone,holder,definition).link);
+    LOGOS_ASSERT_TRUE(!readRecoveredReceiveLink(dir,scope,zone,std::string(64,'d'),definition).link);
+    auto name=recoveredReceiveLinkFilename(scope,zone,holder,definition);LOGOS_ASSERT_TRUE(name.has_value());
+    const auto file=dir/(*name);LOGOS_ASSERT_EQ(::chmod(file.c_str(),0644),0);
+    LOGOS_ASSERT_FALSE(readRecoveredReceiveLink(dir,scope,zone,holder,definition).safe);
+    LOGOS_ASSERT_EQ(::chmod(file.c_str(),0600),0);
+    LOGOS_ASSERT_TRUE(std::filesystem::remove(file));
+    std::filesystem::create_symlink("/dev/null",file);
+    LOGOS_ASSERT_FALSE(readRecoveredReceiveLink(dir,scope,zone,holder,definition).safe);
+    LOGOS_ASSERT_FALSE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+}

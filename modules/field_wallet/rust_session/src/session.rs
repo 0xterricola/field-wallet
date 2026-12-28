@@ -27,7 +27,7 @@ fn quiet<T>(f:impl FnOnce()->T)->T{
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionError { Busy, UnsafePath, Storage, WrongPassword, Restore, Network, Poisoned, Closed, AccountNotFound, KeyNotFound, Serialization, Sync, HistoryPending }
+pub(crate) enum SessionError { Busy, UnsafePath, Storage, WrongPassword, Restore, Network, Poisoned, Closed, AccountNotFound, KeyNotFound, Serialization, Sync, HistoryPending, NoCompatibleHistory }
 
 struct ProcessLease;
 impl ProcessLease {

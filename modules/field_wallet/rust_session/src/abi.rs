@@ -10,7 +10,7 @@ use crate::session::{FieldSession,SessionError};
 #[repr(u32)]
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Status { Success=0, Busy=1, UnsafePath=2, Storage=3, WrongPassword=4, Restore=5,
-    Network=6, Poisoned=7, Closed=8, InvalidInput=9, AccountNotFound=10, KeyNotFound=11, Serialization=12, Sync=13, HistoryPending=14 }
+    Network=6, Poisoned=7, Closed=8, InvalidInput=9, AccountNotFound=10, KeyNotFound=11, Serialization=12, Sync=13, HistoryPending=14, NoCompatibleHistory=15 }
 impl From<SessionError> for Status {
     fn from(e:SessionError)->Self { match e {
         SessionError::Busy=>Self::Busy,SessionError::UnsafePath=>Self::UnsafePath,
@@ -20,6 +20,7 @@ impl From<SessionError> for Status {
         SessionError::AccountNotFound=>Self::AccountNotFound,SessionError::KeyNotFound=>Self::KeyNotFound,
         SessionError::Serialization=>Self::Serialization,SessionError::Sync=>Self::Sync,
         SessionError::HistoryPending=>Self::HistoryPending,
+        SessionError::NoCompatibleHistory=>Self::NoCompatibleHistory,
     }}
 }
 pub(crate) fn boundary(f:impl FnOnce()->Result<(),Status>)->Status {

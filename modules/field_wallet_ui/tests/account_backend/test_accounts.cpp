@@ -3860,14 +3860,22 @@ private slots:
         // Loading previously captured evidence is independent from setup.
         reply.insert("holdingStatus","initialized");reply.insert("balanceRaw","0");
         reply.insert("tokenReceiveLinkSetupState","unavailable");
+        reply.insert("tokenReceiveLinkEvidence","search_history");
         discover();
+        QCOMPARE(tokenView(backend).value("tokenReceiveLinkEvidence"),QJsonValue("search_history"));
+        st.linkReply=QStringLiteral(R"({"ok":false,"code":"token_receive_history_pending"})");
+        backend.loadTokenReceiveLink();st.pendingTokenLink();
+        QCOMPARE(tokenView(backend).value("receiveLinkCode"),QJsonValue("token_receive_history_pending"));
+        QVERIFY(!tokenView(backend).contains("receiveRequest"));
+        QCOMPARE(st.tokenLinkPrepares,3); // no paid initialization for an existing holding
         QJsonObject link{{"ok",true},{"accountId",privateId},{"zoneId",testnet},{"programId",program},
             {"definitionId",definition},{"receiveRequest",request}};
         st.linkReply=account_test::encode(link);
         backend.loadTokenReceiveLink();
-        QCOMPARE(st.tokenLinkReads,1);
+        QCOMPARE(st.tokenLinkReads,2);
         st.pendingTokenLink();
         QCOMPARE(tokenView(backend).value("receiveRequest"),QJsonValue(request));
+        QCOMPARE(tokenView(backend).value("tokenReceiveLinkEvidence"),QJsonValue("saved"));
         QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("ready"));
         st.linkReply=QStringLiteral(R"({"ok":false,"code":"token_context_unverified"})");
         backend.loadTokenReceiveLink();st.pendingTokenLink();
