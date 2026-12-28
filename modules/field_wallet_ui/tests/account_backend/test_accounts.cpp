@@ -2357,6 +2357,13 @@ private slots:
                     {"status", "submitted"}, {"txHash", QString(64, 'e')}})
             << false << "indeterminate" << "execution_response_mismatch";
 
+        QTest::newRow("submitted-without-hash")
+            << enc({{"ok",true},{"status","submitted"},{"requestId",42}})
+            << false << "indeterminate" << "execution_indeterminate";
+        QTest::newRow("submitted-malformed-hash")
+            << enc({{"ok",true},{"status","submitted"},{"requestId",42},{"txHash","bad"}})
+            << false << "indeterminate" << "execution_indeterminate";
+
         QTest::newRow("submitted-missing-id")
             << enc({{"ok", true}, {"status", "submitted"}})
             << false << "indeterminate" << "execution_response_mismatch";

@@ -233,7 +233,7 @@ Item {
         property var receiptChecks: []
         function refreshPrivateInbox(id) { inboxReads = inboxReads.concat([id]) }
         function reviewPrivateReceipt(id,position,payer,buffer) { receiptReviews = receiptReviews.concat([[id,position,payer,buffer]]) }
-        function claimPrivateReceipt(id,position,digest) { receiptClaims = receiptClaims.concat([[id,position,digest]]) }
+        function claimPrivateReceipt(id,position,digest) { receiptClaims = receiptClaims.concat([[id,position,digest]]); privateReceiptBusy=true }
         function checkPrivateReceipt(id,position) { receiptChecks = receiptChecks.concat([[id,position]]) }
         function clearPrivateReceiptReview() { privateReceiptReviewJson = ""; privateReceiptOutcomeJson = "" }
         property bool foregroundActive: false
@@ -288,7 +288,7 @@ Item {
             if (state !== "refused")
                 sendPreparedJson = ""
             sendExecuteOutcome = JSON.stringify({attempt: attempt, requestId: "42",
-                state: state, code: code || "", reason: "", txHash: ""})
+                state: state, code: code || "", reason: "", txHash: state === "submitted" ? "e".repeat(64) : ""})
         }
         property int sharedCreates: 0
         property bool sharedCreatePasswordForwarded: false
@@ -2352,6 +2352,20 @@ Item {
             review.amountBaseUnits="5";review.publicationCommitment="bc".repeat(32)
             fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
             tryCompare(confirm,"visible",false)
+            review.publicationCommitment=credit.publicationCommitment
+            fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            tryVerify(function(){return confirm.visible && confirm.enabled})
+            confirm.clicked();tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+            verify(!popup.modal && popup.opacity===0 && !view.accountControlsEnabled)
+            verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · 5 raw token units")>=0)
+            var tx="ef".repeat(32)
+            fakeBackend.privateReceiptBusy=false;fakeBackend.privateReceiptReviewJson=""
+            fakeBackend.privateReceiptOutcomeJson=JSON.stringify({accountId:zerosId,position:"57",state:"included",txHash:tx})
+            fakeBackend.walletTransactionsJson=JSON.stringify([{requestId:"receipt:57",kind:"private_receipt",outcome:"applied",
+                accountId:zerosId,destinationAccountId:zerosId,feePayerId:sevensId,creditKind:"token",tokenDefinition:def,tokenProgram:program,
+                amountBaseUnits:"5",actualFee:"1",reportedRefund:"0",txHash:tx,pollable:false}])
+            tryCompare(popup,"opened",false);tryCompare(findChild(view,"pendingProgramActivity"),"visible",false)
+            fakeBackend.walletTransactionsJson="[]"
             popup.close()
             fakeBackend.releaseRoutesJson=savedRoutes
         }
@@ -2412,6 +2426,10 @@ Item {
             wait(100)
             mouseClick(confirm)
             compare(fakeBackend.receiptClaims,[[zerosId,"9007199254740993","test"]])
+            tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+            verify(!popup.modal && popup.opacity===0 && !view.accountControlsEnabled)
+            verify(findChild(view,"pendingProgramDetail").text.indexOf("Private payment claim")>=0)
+            fakeBackend.privateReceiptBusy=false
             fakeBackend.privateReceiptReviewJson = ""
             fakeBackend.privateReceiptOutcomeJson = JSON.stringify({accountId:zerosId,position:"9007199254740993",state:"indeterminate"})
             var status = findChild(view,"privateReceiptCheckStatus")
@@ -3784,6 +3802,11 @@ Item {
                 tryCompare(ack,"visible",true)
                 ack.clicked()
                 tryCompare(confirm,"enabled",true)
+                confirm.clicked()
+                fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
+                tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+                verify(findChild(view,"pendingProgramDetail").text.indexOf("5 raw token units")>=0)
+                fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
                 r.registry.status="stale"
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 tryCompare(confirm,"enabled",false)
@@ -3907,6 +3930,12 @@ Item {
                 var feeSummary=findChild(view,"genericProgramFeeSummary")
                 verify(feeSummary.visible && feeSummary.text.indexOf("Maximum debit") >= 0)
                 verify(risk.visible && confirm.enabled)
+                confirm.clicked()
+                fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
+                tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+                verify(findChild(view,"pendingProgramDetail").text.indexOf("Program call")>=0)
+                verify(!findChild(view,"providerApprovalDialog").visible && !view.accountControlsEnabled)
+                fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
                 var readiness = findChild(view, "programApprovalReadiness")
                 var unavailable = JSON.parse(JSON.stringify(reviewed))
                 unavailable.publicationAvailable = false
@@ -4214,7 +4243,14 @@ Item {
                 confirm.clicked()
                 compare(fakeBackend.privateTokenExecuteCalls,1)
                 compare(fakeBackend.privateTokenExecuteDigest,(foreign?"async-token-v1/":link?"token-link-v1/":"mutable-testnet-v1/")+r.feeReview.approvalDigest)
+                fakeBackend.approvalSubmitting=true;fakeBackend.approvalBusy=true
+                tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+                verify(!view.accountControlsEnabled && !findChild(view,"providerApprovalDialog").visible)
+                var detail=findChild(view,"pendingProgramDetail").text
+                verify(detail.indexOf(initializing?"Initialize":"5 raw token units")>=0,detail)
+                if(foreign)verify(detail.indexOf("Another private wallet")>=0,detail)
             } finally {
+                fakeBackend.approvalSubmitting=false;fakeBackend.approvalBusy=false
                 fakeBackend.approvalTransactionsJson="[]"
                 fakeBackend.clearApprovalProgramVerification()
                 fakeBackend.zoneBindingJson=previousZone
@@ -6281,12 +6317,86 @@ Item {
             verify(!send.canConfirm)
             compare(fakeBackend.walletExecutes, 0)
         }
+        function test_nativeSubmissionUsesPendingActivity_data() {
+            return [
+                {tag:"public_owned",source:"public",privacy:"public",owner:"mine",kind:"public_native_transfer"},
+                {tag:"public_external",source:"public",privacy:"public",owner:"other",kind:"public_native_transfer"},
+                {tag:"shield",source:"public",privacy:"private",owner:"mine",kind:"public_to_owned_private_native_transfer"},
+                {tag:"public_foreign_private",source:"public",privacy:"private",owner:"other",kind:"public_to_foreign_private_native_transfer"},
+                {tag:"private_owned_public",source:"private",privacy:"public",owner:"mine",kind:"private_to_public_native_transfer"},
+                {tag:"private_external_public",source:"private",privacy:"public",owner:"other",kind:"private_to_foreign_public_native_transfer"},
+                {tag:"private_owned_private",source:"private",privacy:"private",owner:"mine",kind:"private_to_owned_private_native_transfer"},
+                {tag:"private_foreign_private",source:"private",privacy:"private",owner:"other",kind:"private_to_foreign_private_native_transfer"}
+            ]
+        }
+        function test_nativeSubmissionUsesPendingActivity(data) {
+            var beforeKind=fakeBackend.accountKind,beforeAccount=fakeBackend.accountId,beforeAccounts=fakeBackend.accountsJson
+            var source="11".repeat(32),destination="22".repeat(32),hash="e".repeat(64)
+            fakeBackend.accountId=source;fakeBackend.accountKind=data.source
+            var inventory=[{accountId:source,accountKind:data.source,name:"Sender"}]
+            if(data.owner==="mine")inventory.push({accountId:destination,accountKind:data.privacy,name:"Receiver"})
+            fakeBackend.accountsJson=JSON.stringify(inventory)
+            fakeBackend.walletExecutionAvailable=true;fakeBackend.walletExecutionBlocker=""
+            fakeBackend.walletShieldingAvailable=true;fakeBackend.walletPrivateTransferAvailable=true
+            fakeBackend.walletDeshieldingAvailable=true;fakeBackend.walletForeignPrivateSendAvailable=true;fakeBackend.walletForeignDeshieldingAvailable=true
+            fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:"ab".repeat(32)})
+            var send=findChild(view,"sendDialog"), pending=findChild(view,"pendingProgramActivity")
+            try {
+                send.accountId=source;send.accountKind=data.source;send.open();tryCompare(send,"opened",true)
+                send.setRecipientChoice(data.privacy,data.owner)
+                var foreign=data.privacy==="private"&&data.owner==="other"
+                if(foreign)findChild(view,"sendRecipientKeysField").text=destination+"\n"+validVpkHex()
+                else findChild(view,"sendRecipientField").text=destination
+                findChild(view,"sendAmountField").text="0.000000256"
+                send.reviewing=true;send.preparationRequested=true
+                compare(send.expectedTransferKind,data.kind)
+                var req={requestId:"42",kind:data.kind,accountId:source,destinationAccountId:destination,
+                    amountLe16Hex:"00010000000000000000000000000000",signingSource:"software",status:"pending"}
+                if(foreign){req.recipientKeysFingerprint="0123456789abcdef";req.recipientReceipt={recipient:"foreign_private",receipt:"pending_recipient_receive",senderCanConfirmCredit:false}}
+                fakeBackend.sendPreparedJson=JSON.stringify(req)
+                if(data.kind==="public_native_transfer"){
+                    findChild(view,"sendMaxFeeField").text="0.0000012";fakeBackend.sendFeeReviewJson=publicReview("1200")
+                }else if(data.source==="private")fakeBackend.sendFeeReviewJson=JSON.stringify({requestId:"42",kind:"private",maxCharge:"5000",tip:"0",feeAtHead:"4000",payer:"P",height:"5"})
+                else fakeBackend.sendFeeReviewJson=JSON.stringify({requestId:"42",kind:"public",maxCharge:"1200",bufferPercent:"10",reserveAtHead:"1090",tip:"0",feeAtHead:"900",payer:"P",height:"5"})
+                tryVerify(function(){return send.canConfirm})
+                verify(!pending.visible && send.modal)
+                var before=fakeBackend.walletExecutes
+                send.confirmExecution();compare(fakeBackend.walletExecutes,before+1)
+                tryCompare(pending,"visible",true);verify(!send.modal && send.opacity===0 && !view.accountControlsEnabled)
+                var detail=findChild(view,"pendingProgramDetail").text
+                verify(detail.indexOf("TestToken")>=0 && detail.indexOf("Sender")>=0,detail)
+                if(foreign)verify(detail.indexOf("Another private wallet")>=0 && detail.indexOf(validVpkHex())<0)
+                if(data.owner==="mine")verify(detail.indexOf("Receiver")>=0,detail)
+                // The same request is not duplicated if an executing row has
+                // already landed in the real journal's current view.
+                fakeBackend.walletTransactionsJson=JSON.stringify([{requestId:"42",kind:data.kind,accountId:source,
+                    destinationAccountId:destination,amountLe16Hex:req.amountLe16Hex,outcome:"executing",txHash:"",pollable:false}])
+                tryCompare(view,"visibleActivityEntries",[])
+                var attempt=send.executeAttempt
+                fakeBackend.finishExecute(attempt,"submitted")
+                verify(send.dashboardDetached);verify(!view.accountControlsEnabled)
+                // Only a matching hash-bearing Activity row closes the result.
+                fakeBackend.walletTransactionsJson=JSON.stringify([{requestId:"42",kind:data.kind,accountId:source,
+                    destinationAccountId:destination,amountLe16Hex:req.amountLe16Hex,outcome:"submitted",txHash:hash,pollable:true}])
+                tryCompare(send,"opened",false);tryCompare(pending,"visible",false)
+                tryCompare(view,"accountControlsEnabled",true)
+                compare(view.visibleActivityEntries.length,1)
+            } finally {
+                fakeBackend.sendExecuteBusy=false;fakeBackend.walletTransactionsJson="[]";fakeBackend.sendExecuteOutcome=""
+                send.close();tryCompare(send,"opened",false)
+                fakeBackend.accountKind=beforeKind;fakeBackend.accountId=beforeAccount;fakeBackend.accountsJson=beforeAccounts
+            }
+        }
+
         function test_outcomesAreCorrelatedAndInclusionIsNotSuccess() {
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletExecutionBlocker = ""
             var send = openReviewedSend()
             clickSendAction(findChild(view, "sendConfirmButton"))
             var attempt = send.executeAttempt
+            tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+            verify(!send.modal && send.opacity===0 && !view.accountControlsEnabled)
+            verify(findChild(view,"pendingProgramDetail").text.indexOf("TestToken")>=0)
             // Another attempt's outcome is ignored.
             fakeBackend.finishExecute("other-attempt", "submitted")
             wait(20)

@@ -958,6 +958,7 @@ Rectangle {
 
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
+            if (!pendingProgramSubmission) { programPendingRequestId=""; programPendingTerms="" }
             walletFeeAutoPendingKey = ""
             walletFeeAttemptKey = ""
             clearProgramVerification()
@@ -1140,6 +1141,31 @@ Rectangle {
     // A confirmed program submission stays visible on the dashboard while
     // the existing backend execution lock remains in force.
     readonly property bool pendingProgramSubmission: !!(backend && backend.approvalSubmitting)
+    readonly property bool pendingNativeSubmission: sendDialog.opened && sendDialog.dashboardDetached
+    readonly property bool pendingClaimSubmission: privateInboxDialog.opened && privateInboxDialog.dashboardDetached
+    readonly property bool pendingDashboardSubmission: pendingProgramSubmission || pendingNativeSubmission || pendingClaimSubmission
+    readonly property string pendingDashboardRequestId: pendingNativeSubmission ? sendDialog.submissionRequestId
+        : pendingClaimSubmission ? "receipt:" + privateInboxDialog.selectedPosition
+        : pendingProgramSubmission ? (activeApproval ? String(activeApproval.requestId) : programPendingRequestId) : ""
+    property string programPendingRequestId: ""
+    property string programPendingTerms: ""
+    onPendingProgramSubmissionChanged: if (!pendingProgramSubmission) { programPendingRequestId=""; programPendingTerms="" }
+    function programPendingDescription(a, fee) {
+        if (!a) return ""
+        var source=activityNamedAccount(a.accountId)
+        if (!/^[0-9a-f]{64}$/.test(a.tokenDefinition || "")) return "Program call · " + safeAppIdentity(a.moduleName || "App") + " · By " + source
+        var token=activityFungibleSymbol({kind:"public_program_call_review",tokenAction:walletTokenIsInitialization(a)?"token_initialize":"token_transfer",programId:a.publicProgramId,tokenRoute:a.tokenRoute,tokenDefinition:a.tokenDefinition}) || "Token"
+        if(walletTokenIsInitialization(a)) {
+            if(a.tokenRoute === "private_token_receive_link_v1")
+                return "Initialize " + token + " · Holding · " + transactionAccountLabel(a.tokenPrivateRecipient,"private") + " · Fee payer · " + transactionAccountLabel(a.accountId,"public")
+            return "Initialize " + token + " · For " + source
+        }
+        var raw=fee && validFungibleRaw(fee.tokenAmountRaw) ? fee.tokenAmountRaw : le16ToDecimal(a.tokenAmountLe16 || "")
+        var amount=raw ? (token === "Token" ? raw + " raw token units" : fungibleAmountDisplay(raw,token)) : token
+        var destination=/_foreign_private_token_v1$/.test(a.tokenRoute || "") ? "Another private wallet"
+            : activityNamedAccount(a.destinationOwner || a.tokenPrivateRecipient || a.destinationHolding || a.destinationInput || (fee && (fee.tokenActor || fee.recipient)))
+        return amount + " · From " + source + " → " + destination
+    }
     readonly property bool approvalStatusUncertain: !!(backend && backend.approvalStatusUncertain)
 
     readonly property string approvalError:
@@ -1630,7 +1656,7 @@ Rectangle {
     readonly property var accounts:
         parseSavedWallets(backend && backend.accountsJson ? backend.accountsJson : "[]")
     readonly property bool accountControlsEnabled:
-        walletState === "open" && backend && !operationPending && !pendingProgramSubmission
+        walletState === "open" && backend && !operationPending && !pendingDashboardSubmission
         && !backend.walletBusy && !backend.accountBusy
 
     // A restored wallet whose chain sync is not proven: balances may be stale
@@ -2073,14 +2099,14 @@ Rectangle {
     }
 
     function refreshWallet() {
-        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
+        if (backgroundSyncBusy || pendingDashboardSubmission || (backend && backend.privateReceiptBusy))
             return
         if (backend)
             backend.refreshWallet()
     }
 
     function refreshApprovals() {
-        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
+        if (backgroundSyncBusy || pendingDashboardSubmission || (backend && backend.privateReceiptBusy))
             return
         if (backend && root.walletState === "open" && !root.privacyMode)
             backend.refreshConnections()
@@ -2099,7 +2125,7 @@ Rectangle {
     }
 
     function runOperation(label, action, detail) {
-        if (operationPending || backgroundSyncBusy)
+        if (operationPending || backgroundSyncBusy || pendingDashboardSubmission)
             return
 
         root.forceActiveFocus()
@@ -2201,9 +2227,11 @@ Rectangle {
         return "ambiguous"
     }
     readonly property var visibleActivityEntries: {
-        if (activityAllAccounts || !liveAccountId)
-            return activityEntries
-        return activityEntries.filter(function(e) { return activityAccountScope(e) === "involved" })
+        // A pending presentation is the same logical transaction, not another
+        // journal record. Do not duplicate it in Recent activity during work.
+        var entries=activityEntries.filter(function(e){return !pendingDashboardRequestId || String(e.requestId)!==pendingDashboardRequestId})
+        if (activityAllAccounts || !liveAccountId) return entries
+        return entries.filter(function(e) { return activityAccountScope(e) === "involved" })
     }
     // Transaction hashes: exactly 64 lowercase hex, never a 0x prefix.
     function isTxHash(value) {
@@ -3042,7 +3070,7 @@ Rectangle {
     }
 
     function refreshActivity() {
-        if (backgroundSyncBusy || (backend && backend.privateReceiptBusy))
+        if (backgroundSyncBusy || pendingDashboardSubmission || (backend && backend.privateReceiptBusy))
             return
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -4198,7 +4226,7 @@ Rectangle {
     ScrollView {
         id: walletScroll
         objectName: "walletScroll"
-        enabled: !root.dashboardEntryHolding && !root.pendingProgramSubmission
+        enabled: !root.dashboardEntryHolding && !root.pendingDashboardSubmission
 
         visible:
             root.recoveryPhrase.length === 0
@@ -5366,7 +5394,7 @@ Rectangle {
                         objectName: "pendingProgramActivity"
                         Layout.fillWidth: true
                         Layout.preferredHeight: pendingProgramColumn.implicitHeight + 18
-                        visible: root.pendingProgramSubmission && !root.privacyMode
+                        visible: root.pendingDashboardSubmission && !root.privacyMode
                         radius: 10
                         color: fieldTheme.surfaceTranslucent
                         border.width: 1
@@ -5387,7 +5415,9 @@ Rectangle {
                                 spacing: 3
                                 Text {
                                     objectName: "pendingProgramTitle"
-                                    text: "Pending · preparing / submitting"
+                                    text: root.pendingNativeSubmission && sendDialog.executionSubmittedExact
+                                        || root.pendingClaimSubmission && privateInboxDialog.claimAppliedExact
+                                        ? "Verifying Activity update…" : "Pending · preparing / submitting"
                                     color: root.cyan
                                     font.pixelSize: 12
                                     font.weight: Font.DemiBold
@@ -5395,10 +5425,15 @@ Rectangle {
                                 Text {
                                     Layout.fillWidth: true
                                     objectName: "pendingProgramDetail"
-                                    text: (root.tokenLinkApproval && root.activeApproval
-                                        ? "Holding · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private")
-                                            + "\nFee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public") + "\n"
-                                        : "") + "Awaiting submission confirmation. Keep Field Wallet open."
+                                    text: (root.pendingNativeSubmission ? sendDialog.submissionTerms
+                                        : root.pendingClaimSubmission ? privateInboxDialog.submissionTerms
+                                        : root.programPendingTerms && (!root.activeApproval || root.programPendingRequestId===String(root.activeApproval.requestId))
+                                            ? root.programPendingTerms : root.programPendingDescription(root.activeApproval))
+                                        + "\n" + (root.pendingNativeSubmission && sendDialog.executionSubmittedExact
+                                            ? "Submitted · waiting for Activity."
+                                            : root.pendingClaimSubmission && privateInboxDialog.claimAppliedExact
+                                            ? "Claim verified · waiting for Activity."
+                                            : "Awaiting submission confirmation. Keep Field Wallet open.")
                                     wrapMode: Text.WordWrap
                                     color: root.secondary
                                     font.pixelSize: 11
@@ -10679,8 +10714,11 @@ Rectangle {
         id: sendDialog
         objectName: "sendDialog"
 
-        modal: true
-        focus: true
+        modal: !dashboardDetached
+        dim: !dashboardDetached
+        focus: !dashboardDetached
+        opacity: dashboardDetached ? 0 : 1
+        enabled: !dashboardDetached
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         height: Math.min(sendHeader.implicitHeight + sendContent.implicitHeight
@@ -10688,7 +10726,7 @@ Rectangle {
                          Math.max(100, root.height - 40))
         padding: 24
         // Never dismissed while a confirmation is waiting for its outcome.
-        closePolicy: executePending ? Popup.NoAutoClose : Popup.CloseOnEscape
+        closePolicy: dashboardDetached ? Popup.NoAutoClose : Popup.CloseOnEscape
 
         // Recipient named by public receive keys (another user's private
         // account) instead of an address.
@@ -10905,7 +10943,11 @@ Rectangle {
                 return null
             try {
                 var outcome = JSON.parse(root.backend.sendExecuteOutcome)
-                return outcome && outcome.attempt === executeAttempt ? outcome : null
+                if(!outcome || outcome.attempt!==executeAttempt || String(outcome.requestId)!==submissionRequestId)return null
+                if(outcome.state==="submitted"&&!root.isTxHash(outcome.txHash || "")){
+                    outcome.state="indeterminate";outcome.code="execution_indeterminate"
+                }
+                return outcome
             } catch (error) {
                 return null
             }
@@ -10913,6 +10955,33 @@ Rectangle {
 
         readonly property bool executePending:
             executeAttempt.length > 0 && executeOutcome === null
+
+        // Preserve the reviewed attempt until its response and journal entry
+        // arrive. Only the visual dialog detaches; errors can return to review.
+        property string submissionTerms: ""
+        property string submissionRequestId: ""
+        property bool submissionHandoffTimedOut: false
+        readonly property bool executionSubmittedExact: !!executeOutcome && executeOutcome.state === "submitted"
+            && String(executeOutcome.requestId) === submissionRequestId && root.isTxHash(executeOutcome.txHash || "")
+            && !executeOutcome.code
+        readonly property bool dashboardDetached: executePending || (executionSubmittedExact && !submissionHandoffTimedOut)
+        function maybeFinishSubmissionHandoff() {
+            if (!opened || !executionSubmittedExact || submissionHandoffTimedOut) return
+            if (root.activityEntries.some(function(e){return String(e.requestId)===submissionRequestId
+                    && e.txHash===executeOutcome.txHash && ["submitted","included","applied","reverted"].indexOf(e.outcome)>=0})) {
+                close()
+            }
+        }
+        onExecutionSubmittedExactChanged: if (executionSubmittedExact) Qt.callLater(maybeFinishSubmissionHandoff)
+        Connections {
+            target: root
+            function onActivityEntriesChanged() { Qt.callLater(sendDialog.maybeFinishSubmissionHandoff) }
+        }
+        Timer {
+            interval: 6000
+            running: sendDialog.opened && sendDialog.executionSubmittedExact && !sendDialog.submissionHandoffTimedOut
+            onTriggered: sendDialog.submissionHandoffTimedOut=true
+        }
 
         // Submitted, rejected or unknown: the request is finished here and
         // can never be confirmed again from this dialog.
@@ -11417,6 +11486,11 @@ Rectangle {
             var id = Number(preparedTransaction.requestId)
             if (!Number.isSafeInteger(id) || id <= 0)
                 return
+            submissionHandoffTimedOut=false
+            submissionRequestId=String(id)
+            submissionTerms=routeTitle + " · " + root.formatBaseUnits(root.le16ToDecimal(preparedTransaction.amountLe16Hex))
+                + " · From " + root.transactionAccountLabel(accountId,accountKind) + " → "
+                + (foreignKeysMode ? "Another private wallet" : root.transactionAccountLabel(preparedTransaction.destinationAccountId,recipientPrivacy))
             executeCounter += 1
             executeAttempt = "send-" + Date.now() + "-" + executeCounter
             // The prepared JSON is cleared once the request is attempted; the
@@ -11670,6 +11744,9 @@ Rectangle {
             feeReviewedRequestId = ""
             preparedKindAtExecution = ""
             executeAttempt = ""
+            submissionTerms = ""
+            submissionRequestId = ""
+            submissionHandoffTimedOut = false
             adoptedFromRequest = ""
             adoptedFromApp = ""
             foreignKeysMode = false
@@ -13342,14 +13419,17 @@ Rectangle {
         id: privateInboxDialog
         objectName: "privateInboxDialog"
         anchors.centerIn: parent
-        modal: true
-        focus: true
+        modal: !dashboardDetached
+        dim: !dashboardDetached
+        focus: !dashboardDetached
+        opacity: dashboardDetached ? 0 : 1
+        enabled: !dashboardDetached
         width: Math.min(530, root.width - 40)
         height: Math.min(inboxHeader.implicitHeight + inboxContent.implicitHeight
                             + inboxFooter.implicitHeight + 26 + topPadding + bottomPadding,
                          Math.max(100, root.height - 40))
         padding: 24
-        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        closePolicy: busy || dashboardDetached ? Popup.NoAutoClose : Popup.CloseOnEscape
         property string expectedAccount: ""
         property string expectedStorage: ""
         property string selectedPosition: ""
@@ -13361,6 +13441,25 @@ Rectangle {
                 receiptBufferField.text = bufferPercent
         }
         property bool submitting: false
+        property string submissionTerms: ""
+        property bool submissionHandoffTimedOut: false
+        readonly property bool claimAppliedExact: !!outcome && outcome.state === "included" && root.isTxHash(outcome.txHash || "")
+        readonly property bool dashboardDetached: submitting && (busy || (!outcome || claimAppliedExact && !submissionHandoffTimedOut))
+        function maybeFinishClaimHandoff() {
+            if(!opened || !claimAppliedExact || submissionHandoffTimedOut)return
+            if(root.activityEntries.some(function(e){return e.requestId === "receipt:"+selectedPosition && e.kind==="private_receipt"
+                && e.destinationAccountId===expectedAccount && e.txHash===outcome.txHash && e.outcome==="applied"}))close()
+        }
+        onClaimAppliedExactChanged: if(claimAppliedExact)Qt.callLater(maybeFinishClaimHandoff)
+        Connections {
+            target: root
+            function onActivityEntriesChanged() { Qt.callLater(privateInboxDialog.maybeFinishClaimHandoff) }
+        }
+        Timer {
+            interval: 6000
+            running: privateInboxDialog.opened && privateInboxDialog.claimAppliedExact && !privateInboxDialog.submissionHandoffTimedOut
+            onTriggered: privateInboxDialog.submissionHandoffTimedOut=true
+        }
         readonly property bool matching: root.liveAccountId.toLowerCase() === expectedAccount
             && root.storagePath === expectedStorage && root.liveAccountKind === "private"
             && root.walletState === "open" && !root.privacyMode && root.foreignPrivateTransferReleased
@@ -13396,10 +13495,13 @@ Rectangle {
         })
         onMatchingChanged: if (!matching && visible && !busy) close()
         onBusyChanged: {
-            if (!busy) {
-                submitting = false
+            // Backend clears busy just before publishing the correlated result.
+            // Never close/cancel its review in that signal's synchronous stack.
+            if (!busy) Qt.callLater(function(){
+                if (busy) return
                 if (!matching && visible) close()
-            }
+                else if (!claimAppliedExact) submitting=false
+            })
         }
         onOpened: {
             selectedPosition = ""
@@ -13407,10 +13509,15 @@ Rectangle {
             bufferPercent = "10"
             receiptGasToggle.checked = false
             submitting = false
+            submissionTerms = ""
+            submissionHandoffTimedOut = false
             if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
             root.refreshPrivateInbox()
         }
         onClosed: {
+            submitting=false
+            submissionTerms=""
+            submissionHandoffTimedOut=false
             if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
         }
         function chooseEntry(position) {
@@ -13879,9 +13986,15 @@ Rectangle {
                         && privateInboxDialog.currentReceiptReview
                         && !(root.backend && root.backend.privateInboxBusy)
                     onClicked: {
+                        privateInboxDialog.submissionHandoffTimedOut=false
+                        privateInboxDialog.submissionTerms=(privateInboxDialog.selectedToken?"Token claim":privateInboxDialog.selectedRefund?"Fee refund claim":"Private payment claim")
+                            + " · " + root.receiptAmount(privateInboxDialog.review)
+                            + " · To " + root.activityNamedAccount(privateInboxDialog.expectedAccount)
+                            + " · Fee payer " + root.activityNamedAccount(privateInboxDialog.payerId)
                         privateInboxDialog.submitting = true
                         root.backend.claimPrivateReceipt(privateInboxDialog.expectedAccount,
                             privateInboxDialog.selectedPosition,privateInboxDialog.review.approvalDigest)
+                        if(!privateInboxDialog.busy && !privateInboxDialog.outcome)privateInboxDialog.submitting=false
                     }
                 }
                 DialogActionButton {
@@ -16257,6 +16370,8 @@ Rectangle {
                                 (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
                                 if(root.genericProgramFee && root.activeApproval) {
+                                    root.programPendingRequestId=String(root.activeApproval.requestId)
+                                    root.programPendingTerms=root.programPendingDescription(root.activeApproval,root.genericProgramFee)
                                     if(root.ownedPrivateTokenApproval)
                                         root.backend.executeOwnedPrivateToken(String(root.activeApproval.requestId),root.programApprovalRiskPrefix+root.genericProgramFee.approvalDigest)
                                     else root.backend.executeApprovalProgram(String(root.activeApproval.requestId),root.programApprovalRiskPrefix+root.genericProgramFee.approvalDigest)

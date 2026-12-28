@@ -30,6 +30,8 @@
 
 namespace {
 
+bool isHex64(const QString& value);
+
 // Field Core refused the recipient's receive keys (recipient_keys_invalid)
 // or they did not parse: say what to do, at the input.
 const QString kRecipientKeysInvalidMessage = QStringLiteral(
@@ -742,7 +744,7 @@ bool FieldWalletBackend::applyExternalWalletRefusal(
 
 void FieldWalletBackend::refreshWallet()
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || sendExecuteBusy() || privateReceiptBusy() || approvalSubmitting())
         return;
     invalidateSendPreparation();
     if (accountBusy())
@@ -4356,7 +4358,8 @@ void FieldWalletBackend::executeWalletSendImpl(QString attemptId, qulonglong req
 
                     // Never associate another or unidentified request's hash
                     // with this execution attempt.
-                    if (correlated && hash.size() <= 128)
+                    const bool exactHash=isHex64(hash)&&hash==hash.toLower();
+                    if (correlated && exactHash)
                         txHash = hash;
 
                     if ((!id.isUndefined() || terminal) && !correlated) {
@@ -4364,7 +4367,8 @@ void FieldWalletBackend::executeWalletSendImpl(QString attemptId, qulonglong req
                         code = QStringLiteral("execution_response_mismatch");
                         reason.clear();
                     } else if (status == QStringLiteral("submitted") && ok.isBool()) {
-                        state = QStringLiteral("submitted");
+                        state = exactHash?QStringLiteral("submitted"):QStringLiteral("indeterminate");
+                        if(!exactHash)code=QStringLiteral("execution_indeterminate");
                     } else if (status == QStringLiteral("failed") &&
                                ok == QJsonValue(false)) {
                         state = QStringLiteral("rejected");
@@ -4398,7 +4402,12 @@ void FieldWalletBackend::executeWalletSendImpl(QString attemptId, qulonglong req
                 if (generation == m_sendContextGeneration &&
                     storagePath() == expectedStorage &&
                     walletState() == QStringLiteral("open")) {
-                    refreshWalletTransactions();
+                    // Match program submission: publish the journal entry
+                    // first, then one bounded read-only status poll, only
+                    // when the exact submitted hash was recorded.
+                    if(state==QStringLiteral("submitted")&&code!=QStringLiteral("persistence_failed"))
+                        refreshWalletTransactionsAndPoll(requestId);
+                    else refreshWalletTransactions();
                     refreshPendingWalletTransactions();
                 }
             };
@@ -6888,12 +6897,17 @@ void FieldWalletBackend::receiptOperation(QString account, QString position, QSt
         if (outcome.ok() && parseObject(outcome.value,raw) &&
             raw.value("accountId").toString() == account && raw.value("position").toString() == position) {
             const auto reported = raw.value("state").toString();
-            if (reported == "included" || reported == "submitted" || reported == "indeterminate" ||
-                reported == "pending_review_required" || reported == "not_sent" || reported == "reverted")
-                state = reported;
+            if (reported == "indeterminate" || reported == "pending_review_required" || reported == "not_sent")
+                state=reported;
+            else if(reported=="included"||reported=="submitted"||reported=="reverted"){
+                const auto hash=raw.value("txHash").toString();
+                if(isHex64(hash)&&hash==hash.toLower())state=reported;
+            }
         }
+        const auto txHash=raw.value("txHash").toString();
         setPrivateReceiptOutcomeJson(compactReceiptJson({{"accountId",account},{"position",position},
-            {"state",state},{"code",raw.value("code").toString().left(64)}}));
+            {"state",state},{"code",raw.value("code").toString().left(64)},
+            {"txHash",state=="submitted"||state=="included"||state=="reverted"?txHash:QString()}}));
         if (state == "included") {
             // Check status has already synced and verified the claim. Read
             // the updated balance directly rather than starting a competing
@@ -6903,8 +6917,8 @@ void FieldWalletBackend::receiptOperation(QString account, QString position, QSt
                &&balance.value("ok").toBool()&&scope==storagePath()&&account==accountId().toLower())
                 setBalanceRaw(balance.value("balance").toString());
             refreshExecutionAvailability();
-            refreshWalletTransactions();
         }
+        refreshWalletTransactions();
         refreshPrivateInbox(account);
     };
     if (claim)
