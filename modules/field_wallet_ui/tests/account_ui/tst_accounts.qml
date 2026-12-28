@@ -1451,7 +1451,7 @@ Item {
             var token={state:"ready",accountId:owner,accountKind:"private",zoneId:zone,definitionId:definition,
                 programId:program,name:"Token A",symbol:"TKNA",decimals:18,holdingSource:"private_state_synced",
                 holdingStatus:"not_initialized",programVerified:true,tokenReviewAvailable:true,
-                programEvidence:"published_mutable_artifact",tokenReceiveLinkAvailable:true}
+                programEvidence:"published_mutable_artifact",tokenReceiveLinkAvailable:true,tokenReceiveLinkSetupState:"eligible"}
             try {
                 tryVerify(function(){return view.accountControlsEnabled && view.liveAccountId===owner})
                 view.openTokenAsset(definition,false);tryCompare(dialog,"opened",true)
@@ -1460,6 +1460,7 @@ Item {
                 var warning=findChild(dialog,"privateTokenPermanentBinding"), disclosure=findChild(dialog,"tokenReceiveLinkPrivacyWarning")
                 var choices=findChild(dialog,"privateTokenSetupChoices"), payers=findChild(dialog,"tokenReceiveLinkPayers")
                 var ownChoice=findChild(dialog,"privateTokenOwnTransfersChoice"), externalChoice=findChild(dialog,"privateTokenExternalReceiveChoice")
+                var unavailable=findChild(dialog,"privateTokenExternalSetupUnavailable")
                 tryVerify(function(){return choices.visible && own.visible && own.enabled})
                 verify(ownChoice.chosen);verify(!externalChoice.chosen)
                 verify(warning.visible && warning.text.indexOf("permanent")>=0)
@@ -1484,10 +1485,21 @@ Item {
                 compare(external.text,own.text)
                 external.clicked();compare(fakeBackend.linkPayer,payer)
                 compare(fakeBackend.holdingRequests,before+1)
+                token.tokenReceiveLinkAvailable=false
+                token.tokenReceiveLinkSetupState="requires_fresh_account"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return unavailable.visible && own.visible && own.enabled})
+                verify(!choices.visible && !external.visible && !disclosure.visible && payers.count===0)
+                verify(unavailable.text.indexOf("fresh, unused private account")>=0)
+                token.requestState="refused";token.requestCode="program_proposal_pending"
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                compare(dialog.requestRefusalText(),"This public fee payer already has an unresolved review for this program. Check its Drafts or Activity. Nothing was signed or sent.")
+                delete token.requestState;delete token.requestCode
                 token.holdingStatus="conflicting_token";fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 tryVerify(function(){return !choices.visible && !own.visible && !external.visible && !disclosure.visible})
                 // Initialized private holdings expose the link action only in Receive.
                 token.holdingStatus="initialized";token.balanceRaw="0"
+                token.tokenReceiveLinkAvailable=true;token.tokenReceiveLinkSetupState="unavailable"
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
                 verify(!findChild(dialog,"loadTokenReceiveLinkButton").visible)
                 dialog.close();tryCompare(dialog,"opened",false)
@@ -2853,6 +2865,53 @@ Item {
             verify(unverified.text.indexOf("ff".repeat(32)) >= 0, unverified.text)
             verify(unverified.text.indexOf("outcome unknown") >= 0, unverified.text)
             verify(!findChild(list.itemAtIndex(0), "activityCheckStatus").visible)
+        }
+        function test_activityReceiveLinkInitializationAppearsForOwnerAndPayer() {
+            var oldAccount=fakeBackend.accountId, oldKind=fakeBackend.accountKind, oldAccounts=fakeBackend.accountsJson, oldZone=fakeBackend.zoneBindingJson
+            var holder="11".repeat(32), payer="22".repeat(32), unrelated="33".repeat(32)
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            fakeBackend.accountsJson=JSON.stringify([{accountId:holder,accountKind:"private",name:"Private holder"},
+                {accountId:payer,accountKind:"public",name:"Public payer"},{accountId:unrelated,accountKind:"private"}])
+            fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+            fakeBackend.accountKind="private";fakeBackend.accountId=holder
+            var entry=activityEntry(36,"submitted","ab".repeat(32),true)
+            Object.assign(entry,{kind:"public_program_call_review",accountId:payer,feePayerId:payer,destinationAccountId:"",amountLe16Hex:"",
+                moduleName:"Field Wallet",programId:program,tokenRoute:"private_token_receive_link_v1",
+                tokenAction:"token_initialize",tokenActor:holder,tokenDefinition:definition,tokenAmountLe16:""})
+            try {
+                tryVerify(function(){return view.liveAccountId===holder})
+                fakeBackend.walletTransactionsJson=JSON.stringify([entry])
+                compare(view.visibleActivityEntries.length,1)
+                compare(view.activityAccountScope(entry),"involved")
+                compare(view.activityHeadline(entry),"Token holding initialization")
+                compare(view.activityCompactParty(entry),"For Private holder · Fee payer Public payer")
+                entry.outcome="pending"
+                fakeBackend.walletTransactionsJson=JSON.stringify([entry])
+                compare(view.visibleActivityEntries.length,0)
+                entry.outcome="applied";entry.pollable=false;entry.receiptZone=zone
+                fakeBackend.walletTransactionsJson=JSON.stringify([entry])
+                compare(view.visibleActivityEntries.length,1)
+                verify(view.activityDetail(entry).indexOf("Holding ·")===-1)
+                verify(view.activityDetail(entry).indexOf("Fee payer")>=0)
+                fakeBackend.accountKind="public";fakeBackend.accountId=payer
+                tryVerify(function(){return view.liveAccountId===payer})
+                compare(view.activityAccountScope(entry),"involved")
+                compare(view.activityHeadline(entry),"Token holding setup fee")
+                compare(view.activityCompactParty(entry),"For Private holder · Fee payer Public payer")
+                fakeBackend.accountKind="private";fakeBackend.accountId=unrelated
+                tryVerify(function(){return view.liveAccountId===unrelated})
+                compare(view.activityAccountScope(entry),"unrelated")
+                fakeBackend.accountId=holder
+                tryVerify(function(){return view.liveAccountId===holder})
+                entry.receiptZone="ff".repeat(32)
+                verify(!view.activityReceiveLinkInitialization(entry))
+                compare(view.activityAccountScope(entry),"unrelated")
+            } finally {
+                fakeBackend.walletTransactionsJson="[]";fakeBackend.accountId=oldAccount;fakeBackend.accountKind=oldKind
+                fakeBackend.accountsJson=oldAccounts;fakeBackend.zoneBindingJson=oldZone
+            }
         }
         function test_activityFormatsOnlyCanonicalFungibleAmounts() {
             var oldZone=fakeBackend.zoneBindingJson
@@ -7186,6 +7245,107 @@ Item {
                 if(view.approvalVisible)findChild(view,"approvalLaterButton").clicked()
                 fakeBackend.approvalTransactionsJson="[]"
                 tryCompare(dialog,"opened",false)
+            }
+        }
+
+        function test_privateTokenReceiveLinkRequiresExplicitPayerContinuation() {
+            var oldKind=fakeBackend.accountKind, oldAccount=fakeBackend.accountId, oldAccounts=fakeBackend.accountsJson
+            var oldZone=fakeBackend.zoneBindingJson
+            var holder="11".repeat(32), payer="22".repeat(32), wrongPayer="33".repeat(32), wrongHolder="44".repeat(32)
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            fakeBackend.accountKind="private";fakeBackend.accountId=holder
+            fakeBackend.accountsJson=JSON.stringify([{accountId:holder,accountKind:"private"},
+                {accountId:payer,accountKind:"public"},{accountId:wrongPayer,accountKind:"public"},{accountId:wrongHolder,accountKind:"private"}])
+            fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
+            var token={state:"ready",accountId:holder,accountKind:"private",zoneId:zone,definitionId:definition,
+                programId:program,name:"Token A",symbol:"TKNA",decimals:18,holdingSource:"private_state_synced",
+                holdingStatus:"not_initialized",programVerified:true,tokenReviewAvailable:true,
+                programEvidence:"published_mutable_artifact",tokenReceiveLinkAvailable:true,tokenReceiveLinkSetupState:"eligible"}
+            var record={requestId:"91",type:"public_program_proposal",walletToken:true,moduleName:"Field Wallet",
+                moduleInstance:"",accountKind:"public",accountId:payer,zoneId:zone,tokenDefinition:definition,
+                publicProgramId:program,tokenPrivateRecipient:holder,tokenRoute:"private_token_receive_link_v1",
+                initializationPrivacyLink:true,effectPreview:{kind:"raw_instruction",instructionHex:"01"+definition},instructionBytes:33}
+            var wrong=Object.assign({},record,{requestId:"90"})
+            var unrelated=Object.assign({},record,{requestId:"92",tokenPrivateRecipient:wrongHolder})
+            var wrongSameId=Object.assign({},record,{accountId:wrongPayer})
+            var executions=fakeBackend.privateTokenExecuteCalls
+            try {
+                tryVerify(function(){return view.accountControlsEnabled && view.liveAccountId===holder})
+                view.openTokenAsset(definition,false);tryCompare(dialog,"opened",true)
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                var external=findChild(dialog,"prepareTokenReceiveLinkButton"), payers=findChild(dialog,"tokenReceiveLinkPayers")
+                findChild(dialog,"privateTokenExternalReceiveChoice").clicked()
+                tryCompare(payers,"count",2)
+                payers.itemAt(0).clicked()
+                tryCompare(external,"enabled",true)
+                external.clicked();compare(fakeBackend.linkPayer,payer)
+                token.requestState="queued";token.queuedRequestId="91";token.queuedFeePayerId=payer
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                var continueButton=findChild(dialog,"continueReceivePayerDraftButton")
+                tryCompare(findChild(dialog,"savedReceiveLinkNotice"),"visible",true)
+                verify(findChild(dialog,"savedReceiveLinkNotice").text.indexOf("review request #91")>=0)
+                verify(!findChild(dialog,"tokenDialogScroll").visible)
+                fakeBackend.approvalTransactionsJson=JSON.stringify([wrong,unrelated,wrongSameId])
+                tryCompare(continueButton,"enabled",false)
+                verify(dialog.opened && !view.approvalVisible)
+                compare(view.walletProgramDrafts.length,0)
+                fakeBackend.approvalTransactionsJson=JSON.stringify([wrong,unrelated,record])
+                tryCompare(continueButton,"enabled",true)
+                // Nothing switches or opens simply because a draft was saved.
+                wait(100);verify(dialog.opened);verify(!view.approvalVisible)
+                compare(view.liveAccountId,holder)
+                compare(view.walletProgramDrafts.length,0)
+                continueButton.clicked()
+                tryCompare(dialog,"opened",false)
+                tryCompare(fakeBackend,"selected",payer)
+                // The fake account selector only sets id; real backend also
+                // supplies the verified public kind and loaded account data.
+                fakeBackend.accountKind="public"
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"91")
+                compare(view.activeApproval.accountId,payer)
+                compare(view.activeApproval.tokenPrivateRecipient,holder)
+                compare(view.liveAccountId,payer)
+                var summary=findChild(view,"programEffectSummary").text
+                verify(summary.indexOf("Network fee payer · "+view.transactionAccountLabel(payer,"public")+" (fee only)")>=0)
+                verify(summary.indexOf("Holding owner · "+view.transactionAccountLabel(holder,"private"))>=0)
+                compare(view.walletProgramDrafts.length,3)
+                compare(fakeBackend.privateTokenExecuteCalls,executions)
+                findChild(view,"approvalLaterButton").clicked()
+                tryVerify(function(){return !view.approvalVisible})
+                verify(findChild(view,"draftsButton").pending)
+                // Only the payer can reopen the draft. Holder cannot approve.
+                fakeBackend.accountKind="private";fakeBackend.accountId=holder
+                tryVerify(function(){return view.liveAccountId===holder})
+                compare(view.walletProgramDrafts.length,0)
+                view.openWalletProgramDraft("91")
+                wait(100);verify(!view.approvalVisible)
+                fakeBackend.accountKind="public";fakeBackend.accountId=payer
+                tryVerify(function(){return view.liveAccountId===payer})
+                view.openWalletProgramDraft("91")
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.accountId,payer)
+                compare(fakeBackend.privateTokenExecuteCalls,executions)
+                // While submission is being prepared, the selected payer
+                // sees the precise owner and payer attribution.
+                fakeBackend.approvalSubmitting=true;fakeBackend.approvalBusy=true
+                tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
+                var pendingDetail=findChild(view,"pendingProgramDetail").text
+                verify(pendingDetail.indexOf("Holding · "+view.transactionAccountLabel(holder,"private"))>=0)
+                verify(pendingDetail.indexOf("Fee payer · "+view.transactionAccountLabel(payer,"public"))>=0)
+                verify(!view.accountControlsEnabled)
+                fakeBackend.approvalSubmitting=false;fakeBackend.approvalBusy=false
+            } finally {
+                view.receivePayerHandoff=null
+                fakeBackend.approvalSubmitting=false;fakeBackend.approvalBusy=false
+                dialog.close();tryCompare(dialog,"opened",false)
+                if(view.approvalVisible)findChild(view,"approvalLaterButton").clicked()
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.accountKind=oldKind;fakeBackend.accountId=oldAccount;fakeBackend.accountsJson=oldAccounts
+                fakeBackend.zoneBindingJson=oldZone;fakeBackend.linkPayer=""
             }
         }
 

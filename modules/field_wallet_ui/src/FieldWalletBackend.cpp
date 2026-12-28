@@ -4599,6 +4599,9 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                 const auto units = r.value("tokenAmountLe16").toString();
                 const auto route=r.value("tokenRoute").toString();
                 const bool link=route=="private_token_receive_link_v1";
+                if(link&&(programId!="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"||
+                   module!="Field Wallet"||action!="token_initialize"||!units.isEmpty()||
+                   actor==r.value("accountId")||actor==definition||actor==programId))return std::nullopt;
                 if (!isHex64(actor) || !isHex64(definition) ||
                     !((action == "token_initialize" && (actor == definition || (link && actor!=r.value("accountId"))) && units.isEmpty()) ||
                       (action == "token_transfer" && units.size() == 32 && isHex64(units + units))))
@@ -5805,9 +5808,22 @@ std::optional<QJsonObject> verifiedTokenDiscovery(
         shown.value("programId")=="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9") {
         if (holding=="initialized" && r.value("foreignPrivateTokenReviewAvailable")==true)
             shown.insert("foreignPrivateTokenReviewAvailable",true);
-        if (accountKind=="private" && (holding=="initialized" || holding=="not_initialized") &&
-            r.value("tokenReceiveLinkAvailable")==true)
-            shown.insert("tokenReceiveLinkAvailable",true);
+        if (accountKind=="private") {
+            // Existing receipt-backed requests can be retrieved even though the
+            // initialized holder is no longer pristine. Creation must carry a
+            // separate affirmative setup-state check from the current Core.
+            if(holding=="initialized" && r.value("tokenReceiveLinkAvailable")==true)
+                shown.insert("tokenReceiveLinkAvailable",true);
+            if(holding=="not_initialized") {
+                const auto setup=r.value("tokenReceiveLinkSetupState").toString();
+                if(setup=="eligible" && r.value("tokenReceiveLinkAvailable")==true){
+                    shown.insert("tokenReceiveLinkSetupState",setup);
+                    shown.insert("tokenReceiveLinkAvailable",true);
+                } else if(setup=="requires_fresh_account"||setup=="unable_to_verify") {
+                    shown.insert("tokenReceiveLinkSetupState",setup);
+                }
+            }
+        }
     }
     if (holding == QStringLiteral("initialized") && r.value("programVerified").toBool())
         shown.insert(QStringLiteral("balanceRaw"), r.value(QStringLiteral("balanceRaw")));
@@ -6022,17 +6038,21 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
         const QString canonicalZone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         for(const auto& value:verified){
             const auto r=value.toObject();
+            const auto route=r.value("tokenRoute").toString();
+            const auto payer=r.value("accountId").toString();
+            const bool private_init=route=="private_token_initialize_v1"&&payer==account&&
+                r.value("tokenActor")==r.value("tokenDefinition");
+            const bool link=route=="private_token_receive_link_v1"&&payer!=account&&
+                r.value("tokenActor")==account&&ownedAccountKind(accountsJson(),payer)=="public";
             if(r.value("outcome")!="applied"||r.value("moduleName")!="Field Wallet"||
-               r.value("accountId")!=account||r.value("tokenAction")!="token_initialize"||
-               r.value("tokenRoute")!="private_token_initialize_v1"||r.value("programId")!=canonicalProgram||
+               r.value("tokenAction")!="token_initialize"||(!private_init&&!link)||r.value("programId")!=canonicalProgram||
                r.value("receiptZone")!=canonicalZone||m_readinessZone!=canonicalZone||
-               r.value("tokenActor")!=r.value("tokenDefinition")||
                !isHex64(r.value("txHash").toString()))continue;
             const auto entry=canonicalZone+":"+canonicalProgram+":"+r.value("tokenDefinition").toString();
             bool ok=false;const auto id=r.value("requestId").toString().toULongLong(&ok);
             if(!ok||!id||!parseTrackedEntry(entry)||suppressed.contains(entry)||
                settings->value(trackedAssetKey(wallet,account)).toStringList().contains(entry))continue;
-            const auto record=QString::number(id)+":"+entry+":private";
+            const auto record=QString::number(id)+":"+entry+(link?":link":":private");
             if(!pending.contains(record)&&pending.size()<128){
                 pending.append(record);settings->setValue(key,pending);settings->sync();
                 if(settings->status()!=QSettings::NoError)return;
@@ -6055,7 +6075,8 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
             if(r.value("requestId")!=parts[0]||r.value("tokenDefinition")!=identity->definition||
                r.value("tokenAction")!="token_initialize"||r.value("moduleName")!="Field Wallet")continue;
             const auto route=r.value("tokenRoute").toString();
-            const bool matches=mode=="link"?route=="private_token_receive_link_v1"&&r.value("tokenActor")==account:
+            const bool matches=mode=="link"?route=="private_token_receive_link_v1"&&r.value("tokenActor")==account&&
+                r.value("programId")==identity->program&&ownedAccountKind(accountsJson(),r.value("accountId").toString())=="public":
                 r.value("accountId")==account&&(mode=="associated"?route=="public_associated_token_v1":
                     mode=="private"?route=="private_token_initialize_v1":route.isEmpty());
             if(!matches)continue;
@@ -8172,7 +8193,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
     QJsonObject token;
     if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
        !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||token.contains("requestState")||
-       token.value("tokenReceiveLinkAvailable")!=true||token.value("holdingStatus")!="not_initialized"||
+       token.value("tokenReceiveLinkAvailable")!=true||token.value("tokenReceiveLinkSetupState")!="eligible"||token.value("holdingStatus")!="not_initialized"||
        token.value("accountKind")!="private"||accountKind()!="private"||
        token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
        !isHex64(payer)||ownedAccountKind(accountsJson(),payer)!="public")return;
@@ -8180,7 +8201,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
     const auto snapshot=compactJson(token), wallet=storagePath();
     const auto generation=m_requestContextGeneration;
     setTokenDiscoveryJson(snapshot);
-    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+    auto done=[this,wallet,snapshot,generation,token,payer](logos::AsyncResult<QString> reply) mutable {
         if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
         QJsonObject result;
         const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
@@ -8188,7 +8209,23 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
         if(saved)rememberHoldingInitialization(wallet,token,result.value("requestId").toVariant().toULongLong(),"link");
         if(snapshot==tokenDiscoveryJson()){
             token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
-                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
+            if (saved) {
+                token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
+                token.insert("queuedFeePayerId",payer);
+            }
+            if (known && result.value("ok")==false) {
+                const auto code=result.value("code").toString();
+                // Only stable local error codes cross into the QML message map.
+                static const QStringList safeCodes={"token_receive_link_requires_fresh_holder","token_receive_link_holder_unverified",
+                    "private_sync_stale","operation_in_progress","token_context_unverified","software_signer_required",
+                    "token_deployment_unverified","program_proposal_pending","request_failed","approval_not_authorized"};
+                if(safeCodes.contains(code))token.insert("requestCode",code);
+                if(code=="token_receive_link_requires_fresh_holder"||code=="token_receive_link_holder_unverified"){
+                    token.remove("tokenReceiveLinkAvailable");
+                    token.insert("tokenReceiveLinkSetupState",code=="token_receive_link_requires_fresh_holder"?
+                        "requires_fresh_account":"unable_to_verify");
+                }
+            }
             setTokenDiscoveryJson(compactJson(token));
         }
         refreshApprovals();
@@ -8523,6 +8560,10 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_quote_invalid")
                     setApprovalError(QStringLiteral("The holding fee did not match the reviewed operation. Nothing was signed or sent."));
+                else if(r.value("code")=="token_receive_link_requires_fresh_holder")
+                    setApprovalError(QStringLiteral("This account is no longer fresh. Cancel this draft and choose an unused private account for receiving from other wallets. Nothing was signed or sent."));
+                else if(r.value("code")=="token_receive_link_holder_unverified")
+                    setApprovalError(QStringLiteral("The private account could not be verified. Choose Later, sync and review this draft again. Nothing was signed or sent."));
                 else if(r.value("code")=="token_quote_private_sync_needed")
                     setApprovalError(QStringLiteral("Private state is not current. Choose Later, sync the wallet, then review this draft again. Nothing was signed or sent."));
                 else if(r.value("code")=="token_quote_head_changed")

@@ -5293,9 +5293,11 @@ std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::stri
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("wallet_prepare_token_receive_link");
     const auto scope=activeWalletScope();
-    if(scope.empty()||!wallet_open_||sync_incomplete_||!privateStateSynced()||zone_bound_pending_reopen_||
+    if(scope.empty()||!wallet_open_||zone_bound_pending_reopen_||
        !provider_state_.ready()||!transaction_state_.ready()||!account_persistence_.read().verified||
-       zone!=providerGrantZone()||payer==keycard_account_id_)return connectionRefusal("token_context_unverified");
+       zone!=providerGrantZone()||payer==keycard_account_id_||
+       !walletRuntime().lez_core.foreignTokenRuntimeAvailable())return connectionRefusal("token_context_unverified");
+    if(sync_incomplete_||!privateStateSynced())return connectionRefusal("private_sync_stale");
     const auto p=resolveSigningSource(walletRuntime(),payer,field::AccountKind::Public,keycard_account_id_);
     const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
     if(!p||!h||*p!=field::SigningSource::Software||*h!=field::SigningSource::Software)
@@ -5306,8 +5308,22 @@ std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::stri
     q.account_id=payer;q.account_kind=field::AccountKind::Public;q.signing_source=*p;
     q.program_zone_id=zone;q.program_id=program;q.token_definition=definition;q.token_route=field::token_review::kReceiveLinkRoute;
     q.token_private_recipient=holder;q.program_instruction_hex="01"+definition;
-    if(!field::receiveLinkTokenRequest(q)||!field::token_review::tokenTrustFromLookup(zone,program,programRegistryLookup(q))||
-       scope!=activeWalletScope()||zone!=providerGrantZone())return connectionRefusal("token_context_unverified");
+    if(!field::receiveLinkTokenRequest(q))return connectionRefusal("token_context_unverified");
+    // Discovery is only a snapshot. Refuse before creating a draft when the
+    // actual private state can no longer generate the legacy receive request.
+    // Repeat this prerequisite at unsigned fee review and actual submission.
+    logos::CallError holding_error;
+    const auto raw=walletRuntime().lez_core.get_account_private(holder,&holding_error);
+    if(scope!=activeWalletScope()||zone!=providerGrantZone()||!wallet_open_||zone_bound_pending_reopen_)
+        return connectionRefusal("token_context_unverified");
+    if(sync_incomplete_||!privateStateSynced())return connectionRefusal("private_sync_stale");
+    const std::string setup=field::privateTokenReceiveLinkSetupState(holding_error.ok()?raw:std::string{});
+    if(setup!="eligible")return connectionRefusal(setup=="requires_fresh_account"?
+        "token_receive_link_requires_fresh_holder":"token_receive_link_holder_unverified");
+    if(!field::token_review::tokenTrustFromLookup(zone,program,programRegistryLookup(q)))
+        return connectionRefusal("token_deployment_unverified");
+    if(scope!=activeWalletScope()||zone!=providerGrantZone()||!wallet_open_||zone_bound_pending_reopen_)
+        return connectionRefusal("token_context_unverified");
     const auto created=transaction_state_.createProgramCallReview(q);
     return created.id?nlohmann::json{{"ok",true},{"requestId",*created.id}}.dump():
         connectionRefusal(created.code?created.code:"request_failed");
@@ -5555,6 +5571,9 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
         auto reply=walletRuntime().lez_core.quoteReceiveLink(request,static_cast<unsigned>(buffer_percent),current,preview);
         if(!reply.operation.attempted){
             const auto now=transaction_state_.find(request_id);
+            if(now&&now->status==field::TransactionRequestStatus::Pending&&current()&&
+               (reply.refusal=="token_receive_link_requires_fresh_holder"||reply.refusal=="token_receive_link_holder_unverified"))
+                return connectionRefusal(reply.refusal.c_str());
             if(now&&now->status==field::TransactionRequestStatus::Pending&&current()&&reply.operation.error==FfiOperationError_InvalidArgument&&
                field::token_review::recipientVerificationPendingOperation(reply.operation.attempted,reply.operation.session_usable,reply.operation.payload))
                 return field::token_review::recipientVerificationPendingResponse();
@@ -9159,6 +9178,15 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
     // unable_to_verify, and only "initialized" carries a balance.
     const auto holding = field::inspectTokenHolding(
         holding_error.ok() ? holding_raw : std::string(), lower_id, program_id);
+    // Existing initialized holdings may retrieve previously captured evidence.
+    // Creating that evidence is a different capability, restricted to fresh
+    // private accounts; do not advertise it on a funded/spent account.
+    const bool link_runtime=walletRuntime().lez_core.foreignTokenRuntimeAvailable()&&program_verified&&
+        (registered||reviewed_mutable)&&private_holder&&same_context()&&
+        zone==field::kTokenDeployment.zone&&program_id==field::kTokenDeployment.program;
+    const std::string link_setup=link_runtime&&holding.status=="not_initialized"
+        ? field::privateTokenReceiveLinkSetupState(holding_error.ok()?holding_raw:std::string{})
+        : "unavailable";
 
     nlohmann::json out = {
         {"ok", true},
@@ -9171,8 +9199,8 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         {"tokenReviewAvailable", program_verified && (registered || reviewed_mutable) && (!private_holder || holding.status=="initialized" || holding.status=="not_initialized")},
         {"foreignPrivateTokenReviewAvailable",walletRuntime().lez_core.foreignTokenRuntimeAvailable()&&program_verified&&
             (registered||reviewed_mutable)&&holding.status=="initialized"&&same_context()},
-        {"tokenReceiveLinkAvailable",walletRuntime().lez_core.foreignTokenRuntimeAvailable()&&program_verified&&
-            (registered||reviewed_mutable)&&private_holder&&(holding.status=="initialized"||holding.status=="not_initialized")&&same_context()},
+        {"tokenReceiveLinkAvailable",link_runtime&&(holding.status=="initialized"||link_setup=="eligible")},
+        {"tokenReceiveLinkSetupState",link_setup},
         {"programEvidence", !program_verified ? "unverified" :
             registered && !published ? "registered_immutable_artifact" :
             published ? (published_immutable ? "published_immutable_artifact" :

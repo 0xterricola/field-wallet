@@ -278,6 +278,66 @@ Rectangle {
             && String(r.accountId).toLowerCase() === liveAccountId.toLowerCase()
             && r.accountKind === liveAccountKind
     })
+    // Continuation from a saved receive-link draft may switch to the public
+    // payer only after the user clicks Continue. The exact persisted draft
+    // must still match after normal account loading; no fee is approved here.
+    property var receivePayerHandoff: null
+    function receivePayerDraftMatches(h,r) {
+        return !!h && !!r && r.requestId === h.requestId && validProviderApprovalId(r.requestId)
+            && r.walletToken === true && r.type === "public_program_proposal"
+            && r.moduleName === "Field Wallet" && r.moduleInstance === ""
+            && r.tokenRoute === "private_token_receive_link_v1" && r.initializationPrivacyLink === true
+            && r.accountId === h.payer && r.accountKind === "public" && h.payer !== h.holder
+            && r.tokenPrivateRecipient === h.holder && r.tokenDefinition === h.definition
+            && r.zoneId === h.zone && h.zone === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            && r.publicProgramId === h.program && h.program === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            && r.instructionBytes === 33 && !!r.effectPreview && r.effectPreview.instructionHex === "01" + h.definition
+            && accounts.some(function(a){return a.accountId===h.payer && a.accountKind==="public"})
+            && accounts.some(function(a){return a.accountId===h.holder && a.accountKind==="private"})
+    }
+    function continueReceivePayerDraft(h) {
+        if (!h || !accountControlsEnabled || !accountsLoaded || backgroundSyncBusy || privacyMode
+            || liveAccountId !== h.holder || liveAccountKind !== "private"
+            || storagePath !== h.storage || !zoneBinding || zoneBinding.pendingReopen !== false
+            || zoneBinding.zoneId !== h.zone
+            || !approvalTransactions.some(function(r){return receivePayerDraftMatches(h,r)})) return
+        receivePayerHandoff = h
+        receivePayerHandoffTimer.ticks = 0
+        receivePayerHandoffTimer.restart()
+        selectDashboardAccount(h.payer)
+    }
+    Timer {
+        id: receivePayerHandoffTimer
+        interval: 100
+        repeat: true
+        property int ticks: 0
+        onTriggered: {
+            var h = root.receivePayerHandoff
+            if (!h || ++ticks > 150 || root.walletState !== "open" || root.privacyMode
+                || root.storagePath !== h.storage || !root.zoneBinding || root.zoneBinding.pendingReopen !== false
+                || root.zoneBinding.zoneId !== h.zone
+                || (root.liveAccountId !== h.holder && root.liveAccountId !== h.payer)) {
+                root.receivePayerHandoff = null;stop();return
+            }
+            if (root.liveAccountId !== h.payer || root.liveAccountKind !== "public"
+                || root.dashboardEntryHolding || root.operationPending || root.tokenDialogVisibleForReceiveHandoff)
+                return
+            // If the user starts another action after the switch, the saved
+            // draft stays in Drafts rather than opening over their new workflow.
+            if (root.foregroundActive) {
+                root.receivePayerHandoff = null;stop();return
+            }
+            if (!root.pendingListsAvailable || root.backgroundSyncBusy || root.approvalError.length || root.approvalBusy)
+                return
+            if (!root.walletProgramDrafts.some(function(r){return root.receivePayerDraftMatches(h,r)}))
+                return
+            root.receivePayerHandoff = null
+            stop()
+            root.openWalletProgramDraft(h.requestId)
+        }
+    }
+    // The popup must have completely closed before the payer's review opens.
+    readonly property bool tokenDialogVisibleForReceiveHandoff: tokenDialog.visible || tokenDialog.opened
     property string selectedApprovalRequestId: ""
     readonly property var activeApproval:
         approvalTransactions.find(function(r) {
@@ -1405,6 +1465,10 @@ Rectangle {
         dashboardMinimumHold.restart()
     }
     function selectDashboardAccount(selectedId) {
+        if (receivePayerHandoff && selectedId !== receivePayerHandoff.payer) {
+            receivePayerHandoff=null
+            receivePayerHandoffTimer.stop()
+        }
         if (!selectedId || selectedId === liveAccountId || operationPending || backgroundSyncBusy || !backend)
             return
         if (dashboardEntry) {
@@ -1967,6 +2031,8 @@ Rectangle {
 
     onPrivacyModeChanged: {
         if (privacyMode) {
+            receivePayerHandoff=null
+            receivePayerHandoffTimer.stop()
             walletMenu.close()
             accountMenu.close()
             accountManager.close()
@@ -1976,6 +2042,8 @@ Rectangle {
     }
 
     onStoragePathChanged: {
+        receivePayerHandoff=null
+        receivePayerHandoffTimer.stop()
         activityAllAccounts = false
         walletMenu.close()
         accountMenu.close()
@@ -2079,6 +2147,19 @@ Rectangle {
     // Scope only against the current verified selected account. A foreign
     // private recipient is a receive key, not an owned account identifier.
     // Older/malformed route information cannot prove an unrelated account.
+    function activityReceiveLinkInitialization(entry) {
+        return entry.kind === "public_program_call_review" && entry.tokenAction === "token_initialize"
+            && entry.tokenRoute === "private_token_receive_link_v1" && entry.moduleName === "Field Wallet"
+            && entry.programId === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            && !!zoneBinding && zoneBinding.pendingReopen === false
+            && zoneBinding.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            && (!(entry.outcome === "applied" || entry.outcome === "reverted") || entry.receiptZone === zoneBinding.zoneId)
+            && /^[0-9a-f]{64}$/.test(entry.tokenDefinition || "")
+            && /^[0-9a-f]{64}$/.test(entry.tokenActor || "") && entry.tokenActor !== entry.tokenDefinition
+            && entry.tokenActor !== entry.accountId
+            && accounts.some(function(a) { return a.accountId === entry.accountId && a.accountKind === "public" })
+            && accounts.some(function(a) { return a.accountId === entry.tokenActor && a.accountKind === "private" })
+    }
     function activityAccountScope(entry) {
         var id = String(liveAccountId || "").toLowerCase()
         var from = String(entry.accountId || "").toLowerCase()
@@ -2087,6 +2168,7 @@ Rectangle {
         var valid = /^[0-9a-f]{64}$/
         if (!valid.test(id) || !valid.test(from))
             return "ambiguous"
+        if (activityReceiveLinkInitialization(entry) && entry.outcome !== "pending" && entry.tokenActor === id) return "involved"
         if (entry.tokenAction === "token_transfer" && (entry.tokenActor === id ||
             (entry.tokenRoute==="public_associated_token_v1" && entry.destinationOwner===id) ||
             entry.activityAssociatedOwner===id)) return "involved"
@@ -2364,6 +2446,8 @@ Rectangle {
     function activityHeadline(entry) {
         if (entry.kind === "private_receipt")
             return isReceiptFeePayerView(entry) ? "Private claim fee" : entry.creditKind === "fee_refund" ? "Fee refund claim" : "Private payment claim"
+        if (activityReceiveLinkInitialization(entry) && !activityAllAccounts && liveAccountId === entry.accountId)
+            return "Token holding setup fee"
         if (entry.tokenAction === "token_initialize" || entry.kind === "token_initialize_holding")
             return "Token holding initialization"
         if (entry.tokenAction === "token_transfer" || entry.kind === "token_transfer") {
@@ -2396,6 +2480,8 @@ Rectangle {
         var from=activityNamedAccount(entry.accountId)
         var to=foreign ? "Another private wallet" : activityNamedAccount(receiver)
         if (entry.kind==="private_receipt") return isReceiptFeePayerView(entry) ? "For " + activityNamedAccount(entry.destinationAccountId) : "To " + activityNamedAccount(entry.destinationAccountId)
+        if (entry.tokenRoute==="private_token_receive_link_v1" && entry.tokenAction==="token_initialize")
+            return (activityReceiveLinkInitialization(entry) ? "For " + activityNamedAccount(entry.tokenActor) : "Holding unavailable") + " · Fee payer " + from
         if (entry.tokenAction==="token_initialize" || entry.kind==="token_initialize_holding") return "For " + from
         if (entry.kind==="public_program_call_review" && !entry.tokenAction || entry.kind==="public_program_proposal") return "By " + from
         var party=direction==="in" ? "From " + from : direction==="out" ? "To " + to : direction==="self" ? from : from + " → " + to
@@ -2435,8 +2521,11 @@ Rectangle {
                     + (foreign ? "Another private wallet" : root.activityAccountLabel(entry.tokenActor))
                     + (foreign && entry.outcome === "applied" ? " · Recipient claims separately" : "")
                     + (!root.activityFungibleSymbol(entry) ? " · Definition " + entry.tokenDefinition : "")
-            } else if (entry.tokenAction === "token_initialize")
+            } else if (entry.tokenAction === "token_initialize") {
                 detail += "Initialize holding · " + (root.activityFungibleSymbol(entry) || entry.tokenDefinition)
+                if (activityReceiveLinkInitialization(entry))
+                    detail += " · Holding " + root.activityAccountLabel(entry.tokenActor) + " · Fee payer " + root.activityAccountLabel(entry.accountId)
+            }
             else detail += "Program call" + (source ? " · " + source.charAt(0).toUpperCase() + source.slice(1) : "")
         }
         else if (entry.kind === "public_program_proposal")
@@ -5294,7 +5383,11 @@ Rectangle {
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "Awaiting submission confirmation. Keep Field Wallet open."
+                                    objectName: "pendingProgramDetail"
+                                    text: (root.tokenLinkApproval && root.activeApproval
+                                        ? "Holding · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private")
+                                            + "\nFee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public") + "\n"
+                                        : "") + "Awaiting submission confirmation. Keep Field Wallet open."
                                     wrapMode: Text.WordWrap
                                     color: root.secondary
                                     font.pixelSize: 11
@@ -8478,7 +8571,8 @@ Rectangle {
         readonly property bool privateHoldingUninitialized: !sendMode && privateSource && !!result
             && result.state === "ready" && result.programVerified === true
             && result.holdingStatus === "not_initialized"
-        readonly property bool privateSetupChoices: privateHoldingUninitialized && tokenLinkAvailable
+        readonly property bool privateSetupChoices: !!result && privateHoldingUninitialized && tokenLinkAvailable
+            && result.tokenReceiveLinkSetupState === "eligible"
             && reviewable && !matchingPendingInitialization && !result.initializationState
         readonly property bool externalPrivateSetup: privateSetupChoices && privateInitializationMode === "external"
         function choosePrivateInitialization(mode) {
@@ -8497,14 +8591,56 @@ Rectangle {
             !!root.backend.prepareTokenReceiveLink && !!root.backend.loadTokenReceiveLink
         readonly property bool tokenRequestSyntax: /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenTransferRecipient.text.trim())
         readonly property string requestStatus: result && result.requestState || ""
+        function requestRefusalText() {
+            switch (result ? result.requestCode : "") {
+            case "token_receive_link_requires_fresh_holder":
+                return "Receiving from other wallets requires a fresh, unused private account. Nothing was signed or sent."
+            case "token_receive_link_holder_unverified":
+                return "The private account could not be verified. Sync and inspect again. Nothing was signed or sent."
+            case "private_sync_stale":
+                return "Private state is not current. Close, sync, then inspect again. Nothing was signed or sent."
+            case "operation_in_progress":
+                return "Another wallet operation is in progress. Wait, then inspect again. Nothing was signed or sent."
+            case "token_context_unverified":
+                return "The wallet, network or account context could not be verified. Inspect again. Nothing was signed or sent."
+            case "software_signer_required":
+                return "Choose an owned public software account to pay the fee. Nothing was signed or sent."
+            case "token_deployment_unverified":
+                return "Token program evidence could not be verified. Inspect again. Nothing was signed or sent."
+            case "program_proposal_pending":
+                return "This public fee payer already has an unresolved review for this program. Check its Drafts or Activity. Nothing was signed or sent."
+            case "request_failed":
+                return "The draft could not be saved safely. Check Drafts before trying again. Nothing was signed or sent."
+            case "approval_not_authorized":
+                return "This wallet action is not authorized. Nothing was signed or sent."
+            default:
+                return "Request refused. Check the holding and program again."
+            }
+        }
         // A successful prepare returns the exact durable request ID. Wait for
         // the verified wallet-draft list before handing off, never choose a
         // different pending request based on list order.
         readonly property string queuedRequestId: result && typeof result.queuedRequestId === "string"
             && root.validProviderApprovalId(result.queuedRequestId) ? result.queuedRequestId : ""
         property bool reviewHandoffTimedOut: false
+        // A receive-link is paid by the selected public account, not by this
+        // private holder. Stop after saving and direct the user explicitly to
+        // that payer's Drafts; do not switch or approve on their behalf.
+        readonly property bool queuedReceiveLink: requestStatus === "queued" && !sendMode
+            && privateSource && privateInitializationMode === "external"
+        readonly property string queuedReceiveLinkPayer: !!result && result.queuedFeePayerId === tokenLinkPayer
+            && /^[0-9a-f]{64}$/.test(tokenLinkPayer || "")
+            && root.accounts.some(function(a){return a.accountKind==="public" && a.accountId===tokenLinkPayer})
+            ? tokenLinkPayer : ""
+        readonly property var receiveLinkHandoff: queuedReceiveLink && queuedRequestId && queuedReceiveLinkPayer && !!result
+            ? {requestId:queuedRequestId,holder:accountId,payer:queuedReceiveLinkPayer,storage:root.storagePath,
+               definition:result.definitionId,program:result.programId,zone:result.zoneId} : null
+        readonly property bool payerContinueAvailable: !!receiveLinkHandoff && contextValid && !root.backgroundSyncBusy
+            && !root.approvalBusy && !root.approvalError && root.approvalTransactions.some(function(r){
+                return root.receivePayerDraftMatches(receiveLinkHandoff,r)
+            })
         readonly property bool openingQueuedReview: requestStatus === "queued"
-            && !!queuedRequestId && !reviewHandoffTimedOut
+            && !!queuedRequestId && !queuedReceiveLink && !reviewHandoffTimedOut
         readonly property bool recipientChecking: !!associatedRecipient && associatedRecipient.state === "checking"
         readonly property bool compactLoading: tokenLoading || recipientChecking || openingQueuedReview || requestStatus === "saving"
         readonly property bool tokenLoading: (sendMode || receiveMode)
@@ -8545,7 +8681,8 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
         height: Math.min(
-            compactLoading ? 184 : tokenHeader.implicitHeight + tokenForm.implicitHeight
+            compactLoading ? 184 : tokenHeader.implicitHeight
+                + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight : tokenForm.implicitHeight)
                 + tokenFooter.implicitHeight + 32 + topPadding + bottomPadding,
             Math.max(0, root.height - 40))
         padding: 24
@@ -8829,13 +8966,13 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
+            title: tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
           }
 
           Text {
               Layout.fillWidth: true
-              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading
+              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink
               text: "Waiting for private state sync. Wallet operations resume when it finishes."
               color: root.secondary
               wrapMode: Text.Wrap
@@ -8860,9 +8997,22 @@ Rectangle {
               color: root.secondary
               font.pixelSize: 11
           }
+          Text {
+              id: savedReceiveLinkNotice
+              objectName: "savedReceiveLinkNotice"
+              Layout.fillWidth: true
+              visible: tokenDialog.queuedReceiveLink
+              textFormat: Text.PlainText
+              wrapMode: Text.WordWrap
+              color: root.primary
+              text: tokenDialog.queuedReceiveLinkPayer
+                  ? "Saved in Drafts for " + root.transactionAccountLabel(tokenDialog.queuedReceiveLinkPayer,"public")
+                      + ".\nContinue in the public fee payer to review request #" + tokenDialog.queuedRequestId + ". Or close, switch to that account and open Drafts."
+                  : "Saved in the selected public fee payer’s Drafts. Close, switch to that account, and review request #" + tokenDialog.queuedRequestId + "."
+          }
           Flickable {
             id: tokenScroll
-            visible: !tokenDialog.compactLoading
+            visible: !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink
             enabled: !root.backgroundSyncBusy
             objectName: "tokenDialogScroll"
             Layout.fillWidth: true
@@ -8973,7 +9123,7 @@ Rectangle {
                         : tokenDialog.requestStatus === "saving" ? "Saving request…"
                         : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
                         : tokenDialog.requestStatus === "verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent."
-                        : tokenDialog.requestStatus === "refused" ? "Request refused. Check the holding and program again." : ""
+                        : tokenDialog.requestStatus === "refused" ? tokenDialog.requestRefusalText() : ""
                 }
 
                 DialogActionButton {
@@ -9202,6 +9352,16 @@ Rectangle {
                     visible: tokenDialog.privateHoldingUninitialized
                     text: "One token per private account. This choice is permanent, even if the balance becomes zero. Use another private account for a different token."
                     color: fieldTheme.warning
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                }
+                Text {
+                    objectName: "privateTokenExternalSetupUnavailable"
+                    Layout.fillWidth: true
+                    visible: !!tokenDialog.result && tokenDialog.privateHoldingUninitialized && !root.privacyMode &&
+                        tokenDialog.result.tokenReceiveLinkSetupState === "requires_fresh_account"
+                    text: "This account can initialize the token for your own transfers. Receiving this token from other wallets requires a fresh, unused private account."
+                    color: root.secondary
                     wrapMode: Text.WordWrap
                     font.pixelSize: 11
                 }
@@ -10410,11 +10570,26 @@ Rectangle {
             }
 
             Item { Layout.fillWidth: true }
+            DialogActionButton {
+                objectName: "continueReceivePayerDraftButton"
+                Layout.fillWidth: true
+                visualRole: "primary"
+                visible: tokenDialog.queuedReceiveLink
+                enabled: visible && tokenDialog.payerContinueAvailable
+                text: tokenDialog.queuedReceiveLinkPayer
+                    ? "Continue in " + root.activityNamedAccount(tokenDialog.queuedReceiveLinkPayer)
+                    : "Continue in fee payer"
+                onClicked: {
+                    var h=tokenDialog.receiveLinkHandoff
+                    tokenDialog.close()
+                    Qt.callLater(function(){root.continueReceivePayerDraft(h)})
+                }
+            }
 
             DialogActionButton {
                 objectName: "hideTrackedTokenButton"
                 text: "Hide from Assets"
-                visible: !!tokenDialog.trackedRecord && !tokenDialog.sendMode && !tokenDialog.receiveMode
+                visible: !tokenDialog.queuedReceiveLink && !!tokenDialog.trackedRecord && !tokenDialog.sendMode && !tokenDialog.receiveMode
                 enabled: visible && root.accountControlsEnabled
                     && String(tokenDialog.trackedRecord.accountId).toLowerCase() === root.liveAccountId.toLowerCase()
                 onClicked: {
@@ -11616,6 +11791,8 @@ Rectangle {
                             Layout.fillWidth: true
                             text: "Review token " + (root.walletTokenIsInitialization(modelData)
                                 ? "holding creation" : "transaction") + " · #" + modelData.requestId
+                                + (modelData.tokenRoute === "private_token_receive_link_v1"
+                                    ? "\nHolding · " + root.transactionAccountLabel(modelData.tokenPrivateRecipient,"private") : "")
                             onClicked: root.openWalletProgramDraft(modelData.requestId)
                         }
                     }
@@ -15119,7 +15296,8 @@ Rectangle {
                         font.pixelSize: 12
                         text: visible && root.activeApproval
                             ? root.walletTokenInitialization && !providerApprovalDialogBox.programAdvancedOpen
-                            ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
+                            ? (root.tokenLinkApproval ? "Network fee payer · " : "Fee payer · ") + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
+                              + (root.tokenLinkApproval ? " (fee only)\nHolding owner · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private") : "")
                               + "\nInitialize an empty " + (root.associatedTokenApproval ? "associated " : "") + "holding. No tokens transferred or minted."
                               + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
                               + (root.associatedApprovalTerms ? "\nToken and associated program sources matched by Field." : "")
@@ -15162,7 +15340,7 @@ Rectangle {
                                       + "\nAllowance  ·  None"
                                     : "\nScope  ·  Only this signer's record in this program")
                                   + "\nNative spending  ·  Network fees only"
-                                : (root.privateTokenInitialize || root.tokenLinkApproval) ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee."
+                                : (root.privateTokenInitialize || root.tokenLinkApproval) ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee." + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private") : "")
                                 : root.ownedPrivateTokenApproval && root.activeApproval.effectPreview &&
                                     /^[0-9a-f]{98}$/.test(root.activeApproval.effectPreview.instructionHex) &&
                                     root.activeApproval.effectPreview.instructionHex.slice(0,66) === "02" + root.activeApproval.tokenPrivateRecipient

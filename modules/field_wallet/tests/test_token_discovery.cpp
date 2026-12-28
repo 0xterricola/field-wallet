@@ -341,3 +341,24 @@ LOGOS_TEST(token_published_header_accepts_only_exact_image_chain_and_freeze)
     wrong[66] = wrong[66] == 'a' ? 'b' : 'a';
     LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(wrong).has_value());
 }
+
+
+LOGOS_TEST(token_receive_link_setup_requires_entire_default_private_state)
+{
+    const auto state=[](const std::string& nonce, nlohmann::json actors) {
+        return nlohmann::json{{"nonce",nonce},{"actor_states",actors}}.dump();
+    };
+    const auto empty=nlohmann::json::array();
+    LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("0",empty))),std::string("eligible"));
+    // A spent account with zero residual balance, even without actors.
+    LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("1",empty))),std::string("requires_fresh_account"));
+    // The absence of the requested token actor does not prove a pristine
+    // account; even an empty unrelated actor must refuse.
+    for(const auto& data:{std::string{},std::string(32,'0'),std::string("01")}) {
+        const auto actors=nlohmann::json::array({{{"program",std::string(64,'0')},{"data",data}}});
+        LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("0",actors))),std::string("requires_fresh_account"));
+        LOGOS_ASSERT_EQ(field::inspectTokenHolding(state("0",actors),std::string(64,'a'),kProgram).status,std::string("not_initialized"));
+    }
+    for(const auto& raw:{std::string{},std::string("{}"),state("00",empty),state("0",nlohmann::json::object())})
+        LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(raw)),std::string("unable_to_verify"));
+}

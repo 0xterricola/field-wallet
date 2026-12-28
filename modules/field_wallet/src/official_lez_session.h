@@ -153,7 +153,7 @@ struct ReceiveLinkRequest {
 };
 struct ReceiveLinkQuoteReply {
     TransferReply operation;std::optional<token_review::ReceiveLinkIntent> review;
-    token_review::ReceiveLinkFreshQuote fresh;std::string next_reserve;
+    token_review::ReceiveLinkFreshQuote fresh;std::string next_reserve;std::string refusal;
 };
 struct ReceiveLinkDispatchReply {ReceiveLinkQuoteReply recheck;TransferReply submission;};
 struct ReceiveLinkCaptureReply {std::string link;token_review::ReceiveLinkCapture capture;};

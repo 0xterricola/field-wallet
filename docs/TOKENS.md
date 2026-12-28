@@ -83,7 +83,17 @@ mainnet mutable exception. Final packaged proof-enabled acceptance is pending.
 For the exact canonical testnet token deployment, a regular private account
 can prepare a token-specific receive request by initializing a fresh empty
 holding for the selected token with an explicitly reviewed owned public
-native fee payer. Initialization writes an empty holding, not a mint.
+native fee payer. This legacy receive-evidence path requires an unused
+private account whose synchronized actor list is empty and nonce is zero;
+a funded or spent account is not eligible even if its balance is zero.
+The existing private-funded initialization for owned transfers remains
+available on such an account. The receive-link setup names the public
+fee payer's saved draft. The user can choose Continue to switch to that
+public account through the ordinary account picker transition and open
+the exact verified draft, or Close and open its Drafts manually. The
+review names the private holding owner separately from the public fee
+payer (fee only); nothing is approved or submitted by this continuation.
+Initialization writes an empty holding, not a mint.
 After exact successful receipt and synchronized state verification, Field can
 store and share the versioned request through normal Receive. Existing holdings
 without captured initialization evidence need a new eligible private holding

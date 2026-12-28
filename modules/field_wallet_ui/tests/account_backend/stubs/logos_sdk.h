@@ -217,7 +217,7 @@ struct State {
     std::vector<std::function<void()>> pendingAssociatedRecipient;
     int foreignTokenPrepares=0,tokenLinkPrepares=0,tokenLinkReads=0;
     QStringList lastForeignToken;
-    QString linkReply;
+    QString linkReply,linkPrepareReply;
     std::function<void()> pendingTokenLink;
     std::vector<std::function<void()>> pendingTokenDiscovery;
 };
@@ -641,7 +641,8 @@ struct TestFieldWallet {
         const QString&,const QString&,Callback cb,Timeout)
     {
         ++account_test::state.tokenLinkPrepares;
-        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":91})"), {}});
+        const auto reply=account_test::state.linkPrepareReply;
+        cb(logos::AsyncResult<QString>{reply.isEmpty()?QStringLiteral(R"({"ok":true,"requestId":91})"):reply, {}});
     }
     template<class Callback>
     void wallet_get_token_receive_linkAsyncResult(const QString&,const QString&,const QString&,

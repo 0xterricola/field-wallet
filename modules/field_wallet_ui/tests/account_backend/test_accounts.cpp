@@ -3544,7 +3544,13 @@ private slots:
         backend.prepareOwnedPrivateTokenTransfer(external,"2");QCOMPARE(st.privateTokenPrepares,1);
     }
 
+    void recoveredPrivateInitializationTracksWithoutQueueResponseAndHonorsHide_data() {
+        QTest::addColumn<bool>("receiveLink");
+        QTest::newRow("private_fee_payer") << false;
+        QTest::newRow("public_link_fee_payer") << true;
+    }
     void recoveredPrivateInitializationTracksWithoutQueueResponseAndHonorsHide() {
+        QFETCH(bool,receiveLink);
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
         const QString definition(64,'2'),hash(64,'e');
@@ -3564,6 +3570,10 @@ private slots:
             {"pollable",true},{"txHash",hash},{"tokenAction","token_initialize"},
             {"tokenActor",definition},{"tokenDefinition",definition},{"tokenAmountLe16",""},
             {"tokenRoute","private_token_initialize_v1"}};
+        if(receiveLink){
+            activity.insert("accountId",publicId);activity.insert("feePayer",publicId);
+            activity.insert("tokenActor",privateId);activity.insert("tokenRoute","private_token_receive_link_v1");
+        }
         auto history=[&](){
             st.transactionsReply=account_test::encode(QJsonObject{{"ok",true},{"requests",QJsonArray{activity}},{"privateReceiptActivity",QJsonArray{}}});
             backend.refreshWalletTransactions();drainTokens();
@@ -3654,14 +3664,48 @@ private slots:
         reply.insert("programEvidence","published_mutable_artifact");reply.insert("tokenReviewAvailable",true);
         reply.insert("tokenReceiveLinkAvailable",true);
         auto discover=[&](){st.tokenReplies[definition]=account_test::encode(reply);backend.discoverToken(privateId,definition);drainTokens();};
+        // Legacy/contradictory capability must never re-enable creation.
+        discover();
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,0);
+        reply.insert("tokenReceiveLinkSetupState","requires_fresh_account");
+        discover();
+        QVERIFY(!tokenView(backend).contains("tokenReceiveLinkAvailable"));
+        QCOMPARE(tokenView(backend).value("tokenReceiveLinkSetupState"),QJsonValue("requires_fresh_account"));
+        QCOMPARE(tokenView(backend).value("tokenReviewAvailable"),QJsonValue(true));
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,0);
+        reply.insert("tokenReceiveLinkSetupState","eligible");
         discover();
         backend.prepareTokenReceiveLink(privateId);
         QCOMPARE(st.tokenLinkPrepares,0);
         backend.prepareTokenReceiveLink(publicId);
         QCOMPARE(st.tokenLinkPrepares,1);
+        QCOMPARE(tokenView(backend).value("queuedFeePayerId"),QJsonValue(publicId));
+        QCOMPARE(tokenView(backend).value("queuedRequestId"),QJsonValue("91"));
         backend.prepareTokenReceiveLink(publicId);
         QCOMPARE(st.tokenLinkPrepares,1);
+        // An immediate known refusal stays distinguished from failed transport
+        // or unknown save status, with no synthetic success or receipt.
+        discover();
+        st.linkPrepareReply=QStringLiteral(R"({"ok":false,"code":"program_proposal_pending"})");
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,2);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("refused"));
+        QCOMPARE(tokenView(backend).value("requestCode"),QJsonValue("program_proposal_pending"));
+        QVERIFY(!tokenView(backend).contains("queuedRequestId"));
+        discover();
+        st.linkPrepareReply=QStringLiteral(R"({"ok":false,"code":"token_receive_link_requires_fresh_holder"})");
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,3);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("refused"));
+        QCOMPARE(tokenView(backend).value("requestCode"),QJsonValue("token_receive_link_requires_fresh_holder"));
+        QVERIFY(!tokenView(backend).contains("tokenReceiveLinkAvailable"));
+        QCOMPARE(tokenView(backend).value("tokenReceiveLinkSetupState"),QJsonValue("requires_fresh_account"));
+        st.linkPrepareReply.clear();
+        // Loading previously captured evidence is independent from setup.
         reply.insert("holdingStatus","initialized");reply.insert("balanceRaw","0");
+        reply.insert("tokenReceiveLinkSetupState","unavailable");
         discover();
         QJsonObject link{{"ok",true},{"accountId",privateId},{"zoneId",testnet},{"programId",program},
             {"definitionId",definition},{"receiveRequest",request}};

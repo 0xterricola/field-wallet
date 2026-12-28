@@ -350,9 +350,12 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
         key.key_type!=FfiKeyType_Schnorr)return out;
     // Verify exact entire fresh default account, not just absence of target token actor.
     FfiAccount holder_state{};
-    if(rust::privateAccount(handle_,&holder,&holder_state)!=FfiOperationError_Success)return out;
+    if(rust::privateAccount(handle_,&holder,&holder_state)!=FfiOperationError_Success){
+        out.reply.refusal="token_receive_link_holder_unverified";return out;
+    }
     const bool default_holder=holder_state.actor_states_len==0&&u128LeToDecimal(holder_state.nonce.data)=="0";
-    rust::freeAccount(&holder_state);if(!default_holder)return out;
+    rust::freeAccount(&holder_state);
+    if(!default_holder){out.reply.refusal="token_receive_link_requires_fresh_holder";return out;}
     auto payer_state=ownedPrivateActorLocked(payer,zero,true,true),def=ownedPrivateActorLocked(definition,program,true);
     auto plan=buildTokenInitializationPlan(request.holder,request.definition,std::string(kTokenDeployment.program));
     if(!payer_state||!def||!plan||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return out;
