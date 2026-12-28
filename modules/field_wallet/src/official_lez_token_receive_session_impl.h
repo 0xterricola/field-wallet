@@ -439,7 +439,8 @@ inline ReceiveLinkDispatchReply Session::submitReceiveLink(const token_review::R
     return out;
 }
 inline std::optional<ReceiveLinkCaptureReply> Session::captureReceiveLink(
-    const token_review::ReceiveLinkIntent& review,const std::string& tx_hash){
+    const token_review::ReceiveLinkIntent& review,const std::string& tx_hash,FieldSessionStatus* status){
+    if(status)*status=FIELD_SESSION_SERIALIZATION;
     using namespace marshalling;using namespace token_review;
     std::lock_guard guard(mutex_);
     const auto current=[&]{return leaseUsableLocked();};
@@ -450,9 +451,11 @@ inline std::optional<ReceiveLinkCaptureReply> Session::captureReceiveLink(
     FfiBytes32 hash{};if(!init||!hexToBytes32(tx_hash,&hash))return std::nullopt;
     FieldTokenReceiveCapture req{};req.init=*init;std::memcpy(req.tx_hash,hash.data,32);
     FieldTokenReceiveLink encoded{};
-    if(field_session_token_receive_capture(handle_,&req,&encoded)!=FIELD_SESSION_SUCCESS)return std::nullopt;
+    const auto captured=field_session_token_receive_capture(handle_,&req,&encoded);
+    if(status)*status=captured;
+    if(captured!=FIELD_SESSION_SUCCESS)return std::nullopt;
     std::string link(reinterpret_cast<const char*>(encoded.bytes),sizeof(encoded.bytes));
-    auto e=verifyLinkLocked(link,review.definition,trust->trust);
+    auto e=verifyLinkLocked(link,review.definition,trust->trust,nullptr,status);
     if(!e||bytesToHex(e->init_tx,32)!=tx_hash||bytesToHex(e->recipient,32)!=review.holder||
         bytesToHex(e->init_payer,32)!=review.root.identity.signer)return std::nullopt;
     ReceiveLinkCapture capture{tx_hash,bytesToHex(e->init_block,32),

@@ -11,6 +11,7 @@
 #include <QString>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QDeadlineTimer>
 
 #include <memory>
 
@@ -189,6 +190,7 @@ public slots:
     void runAutoSync();
 
 private:
+    void loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlineTimer deadline);
     void queueTokenRequest(bool transfer);
     void reviewProgramFeeImpl(QString requestId, int bufferPercent, bool privateRoute);
     void executeProgramImpl(QString requestId, QString digest, bool privateRoute);

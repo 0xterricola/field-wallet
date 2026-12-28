@@ -8472,20 +8472,25 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
 }
 void FieldWalletBackend::loadTokenReceiveLink()
 {
+    loadTokenReceiveLinkAttempt(10,QDeadlineTimer(240000));
+}
+
+void FieldWalletBackend::loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlineTimer deadline)
+{
     QJsonObject token;
     if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
        !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||
        token.value("tokenReceiveLinkAvailable")!=true||token.value("holdingStatus")!="initialized"||
        token.value("accountKind")!="private"||accountKind()!="private"||
        token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
-       token.value("receiveLinkState")=="loading")return;
+       (remaining==10&&token.value("receiveLinkState")=="loading"))return;
     token.remove("receiveRequest");
     token.remove("receiveLinkCode");
     token.insert("receiveLinkState","loading");
     const auto snapshot=compactJson(token), wallet=storagePath();
     const auto generation=m_tokenDiscoveryGeneration;
     setTokenDiscoveryJson(snapshot);
-    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
+    auto done=[this,wallet,snapshot,generation,token,remaining,deadline](logos::AsyncResult<QString> reply) mutable {
         if(wallet!=storagePath()||generation!=m_tokenDiscoveryGeneration||snapshot!=tokenDiscoveryJson()||
            accountId().toLower()!=token.value("accountId")||m_readinessZone!=token.value("zoneId"))return;
         QJsonObject result;
@@ -8501,8 +8506,25 @@ void FieldWalletBackend::loadTokenReceiveLink()
             const auto code=result.value("code").toString();
             static const QStringList known={"token_receive_link_unavailable","token_context_unverified",
                 "private_sync_stale","operation_in_progress","permission_denied","approval_not_authorized",
-                "token_receive_history_pending","token_receive_history_unsupported","token_receive_history_storage_unverified",
-                "token_receive_history_unavailable","token_receive_link_holder_unverified"};
+                "token_receive_history_pending","token_receive_saved_history_pending","token_receive_history_unsupported","token_receive_history_storage_unverified",
+                "token_receive_history_unavailable","token_receive_link_holder_unverified","token_quote_sync_persistence_unverified"};
+            // A partial scan never exposes a link or asserts readiness. Give
+            // the core a short scheduling gap; closing the dialog clears this
+            // generation and prevents all subsequent slices.
+            if(reply.ok()&&result.value("ok")==false&&remaining>1&&!deadline.hasExpired()&&
+                (code=="token_receive_history_pending"||code=="token_receive_saved_history_pending"||code=="token_receive_history_unavailable")){
+                QTimer::singleShot(500,this,[this,wallet,snapshot,generation,token,remaining,deadline,code]() mutable {
+                    if(wallet!=storagePath()||generation!=m_tokenDiscoveryGeneration||snapshot!=tokenDiscoveryJson()||
+                       accountId().toLower()!=token.value("accountId")||m_readinessZone!=token.value("zoneId"))return;
+                    if(deadline.hasExpired()||m_autoSyncInFlight||m_autoSyncAwaitingStatus||!accountsLoaded()||walletState()!="open"){
+                        token.insert("receiveLinkState","unavailable");
+                        token.insert("receiveLinkCode",code);
+                        setTokenDiscoveryJson(compactJson(token));return;
+                    }
+                    loadTokenReceiveLinkAttempt(remaining-1,deadline);
+                });
+                return;
+            }
             token.insert("receiveLinkCode",reply.ok()&&result.value("ok")==false&&known.contains(code)
                 ?code:QStringLiteral("receive_request_unverified"));
         }

@@ -339,10 +339,23 @@ async fn verify_history<C:WalletSequencerClient>(client:&C,r:&TokenReceiveReques
     cache.store(&p);
     #[cfg(test)]
     if cache.take_pause(){return Err(ReceiveError::HistoryPending)}
+    // The pinned server supports 1024 blocks and services 16 concurrently.
+    // Cap at 16, switch to the established eight-block window after any
+    // transport/size failure or slow response. A malformed successful
+    // response still fails closed below; no block is skipped.
+    let mut width=16u64;
     while p.height<height{
         let next=p.height.checked_add(1).ok_or(ReceiveError::InvalidHistory)?;
-        let end=next.saturating_add(7).min(height);
-        let blocks=client.get_block_range(next,end).await.map_err(|_|ReceiveError::Network)?;
+        let mut end=next.saturating_add(width-1).min(height);
+        let blocks=if width>8&&end-next>=8 {
+            match tokio::time::timeout(Duration::from_secs(5),client.get_block_range(next,end)).await {
+                Ok(Ok(blocks))=>blocks,
+                _=>{
+                    width=8;end=next.saturating_add(width-1).min(height);
+                    client.get_block_range(next,end).await.map_err(|_|ReceiveError::Network)?
+                }
+            }
+        }else{client.get_block_range(next,end).await.map_err(|_|ReceiveError::Network)?};
         if blocks.len()!=usize::try_from(end-next+1).map_err(|_|ReceiveError::InvalidHistory)?{return Err(ReceiveError::MissingHistory)}
         for(index,block)in blocks.iter().enumerate(){
             let n=next+index as u64;

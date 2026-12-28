@@ -95,8 +95,8 @@ public:
         const std::function<bool(const token_review::ReceiveLinkIntent&,const token_review::ReceiveLinkFreshQuote&)>& consume,bool mutable_ack=false){
         return session_.submitReceiveLink(review,approved,current,preview,consume,mutable_ack);
     }
-    std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx){
-        return session_.captureReceiveLink(review,tx);
+    std::optional<ReceiveLinkCaptureReply> captureReceiveLink(const token_review::ReceiveLinkIntent& review,const std::string& tx,FieldSessionStatus* status=nullptr){
+        return session_.captureReceiveLink(review,tx,status);
     }
     std::optional<std::string> getReceiveLink(const std::string& holder,const std::string& definition,const std::string& link,FieldSessionStatus* status=nullptr){
         return session_.getReceiveLink(holder,definition,link,status);

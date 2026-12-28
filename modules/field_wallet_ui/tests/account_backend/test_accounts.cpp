@@ -3865,14 +3865,13 @@ private slots:
         QCOMPARE(tokenView(backend).value("tokenReceiveLinkEvidence"),QJsonValue("search_history"));
         st.linkReply=QStringLiteral(R"({"ok":false,"code":"token_receive_history_pending"})");
         backend.loadTokenReceiveLink();st.pendingTokenLink();
-        QCOMPARE(tokenView(backend).value("receiveLinkCode"),QJsonValue("token_receive_history_pending"));
+        QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("loading"));
         QVERIFY(!tokenView(backend).contains("receiveRequest"));
         QCOMPARE(st.tokenLinkPrepares,3); // no paid initialization for an existing holding
         QJsonObject link{{"ok",true},{"accountId",privateId},{"zoneId",testnet},{"programId",program},
             {"definitionId",definition},{"receiveRequest",request}};
         st.linkReply=account_test::encode(link);
-        backend.loadTokenReceiveLink();
-        QCOMPARE(st.tokenLinkReads,2);
+        QTRY_COMPARE(st.tokenLinkReads,2);
         st.pendingTokenLink();
         QCOMPARE(tokenView(backend).value("receiveRequest"),QJsonValue(request));
         QCOMPARE(tokenView(backend).value("tokenReceiveLinkEvidence"),QJsonValue("saved"));
@@ -3890,6 +3889,18 @@ private slots:
         backend.loadTokenReceiveLink();backend.clearTokenDiscovery();
         st.pendingTokenLink();
         QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+        // Cancel between automatic bounded slices: the timer must not issue
+        // another lookup or expose the result in the next view.
+        discover();
+        st.linkReply=QStringLiteral(R"({"ok":false,"code":"token_receive_saved_history_pending"})");
+        backend.loadTokenReceiveLink();st.pendingTokenLink();
+        QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("loading"));
+        const int readsBeforeCancel=st.tokenLinkReads;
+        backend.clearTokenDiscovery();
+        QTest::qWait(650);
+        QCOMPARE(st.tokenLinkReads,readsBeforeCancel);
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+
     }
     void tokenBalancesDistinguishVerifiedZeroFromUninitializedAndUnavailable() {
         FieldWalletBackend backend;

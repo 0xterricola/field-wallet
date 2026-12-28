@@ -8813,6 +8813,30 @@ Rectangle {
         readonly property bool receiveLinkReady: initializedReceiveLink && result.receiveLinkState === "ready"
             && /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(result.receiveRequest || "")
         property bool receiveLinkCopied: false
+        property bool receiveLinkStage: false
+        property string receiveHoldingChoice: ""
+        readonly property string receiveTokenName: transferSymbol || safeDiscoveredName || "token"
+        readonly property bool receiveAssociatedReady: !!associatedHolding && associatedHolding.holdingStatus === "initialized"
+        readonly property bool receivePublicBoth: receiveMode && !privateSource && directReady && receiveAssociatedReady
+        readonly property string receivePublicChoice: receivePublicBoth ? receiveHoldingChoice
+            : receiveAssociatedReady ? "associated" : directReady ? "direct" : ""
+        function startReceivePreparation() {
+            if (!opened || !initializedReceiveLink || receiveLinkStage || !contextValid ||
+                root.backgroundSyncBusy || root.privacyMode) return
+            receiveLinkStage = true
+            receiveLinkCopied = false
+            root.backend.loadTokenReceiveLink()
+        }
+        onInitializedReceiveLinkChanged: {
+            if (initializedReceiveLink) Qt.callLater(startReceivePreparation)
+        }
+        Connections {
+            target: root
+            function onBackgroundSyncBusyChanged() {
+                if (!root.backgroundSyncBusy) Qt.callLater(tokenDialog.startReceivePreparation)
+            }
+        }
+
         onReceiveLinkReadyChanged: if (!receiveLinkReady) receiveLinkCopied = false
         function receiveLinkUnavailableText() {
             switch (result ? result.receiveLinkCode : "") {
@@ -8825,9 +8849,11 @@ Rectangle {
             case "approval_not_authorized":
                 return "This wallet action is not authorized."
             case "token_receive_history_pending":
-                return "History verification is still in progress. Continue checking to resume the same local search. Nothing has been sent."
+            case "token_receive_saved_history_pending":
+                return "The history check reached its time limit. Retry to resume the verified progress. Nothing was sent."
             case "token_receive_history_unsupported":
                 return "No compatible public-fee initialization was found for this holding. You can keep using it; external receiving requires compatible initialization evidence."
+            case "token_quote_sync_persistence_unverified":
             case "token_receive_history_storage_unverified":
                 return "Recovered evidence could not be saved safely. No receive request was shared."
             case "token_receive_history_unavailable":
@@ -8934,8 +8960,9 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(addMode ? 460 : 520, root.width - 40)
         height: Math.min(
-            compactLoading ? 184 : tokenHeader.implicitHeight
+            compactLoading ? (receiveLinkStage ? 242 : 184) : tokenHeader.implicitHeight
                 + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight
+                    : receiveLinkStage ? receiveRequestStage.implicitHeight
                     : addAddressStage ? tokenAddressLabel.implicitHeight + tokenDefinitionInput.implicitHeight + 9
                         + (tokenDiscoveryError.visible ? tokenDiscoveryError.implicitHeight + 9 : 0)
                         + (root.backgroundSyncBusy ? tokenSyncNotice.implicitHeight + 16 : 0) : tokenForm.implicitHeight)
@@ -9172,6 +9199,7 @@ Rectangle {
             pendingReceive = false
             tokenDetailsExpanded = false
             receiveLinkCopied = false
+            receiveHoldingChoice = ""
             reviewHandoffTimedOut = false
             sourceHoldingChoice = ""
             resetPublicDestination()
@@ -9200,6 +9228,7 @@ Rectangle {
         }
 
         onClosed: {
+            receiveLinkStage = false
             if (root.backend)
                 root.backend.clearTokenDiscovery()
             tokenDefinitionInput.text = ""
@@ -9223,14 +9252,14 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.receiveLinkPreparing ? "Preparing receive request…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? (tokenDialog.privateSource ? "Prepare a verified request to receive this token." : "Share your verified token holding address.") : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
+            title: tokenDialog.receiveLinkPreparing ? "Checking token program history…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.tokenLoading && tokenDialog.receiveMode ? "Checking token holding…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.receiveMode && tokenDialog.result && tokenDialog.result.state === "ready" ? "Receive " + tokenDialog.receiveTokenName : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading || tokenDialog.receiveLinkStage ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "" : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
           }
 
           Text {
               id: tokenSyncNotice
               Layout.fillWidth: true
-              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink
+              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage
               text: "Waiting for private state sync. Wallet operations resume when it finishes."
               color: root.secondary
               wrapMode: Text.Wrap
@@ -9270,7 +9299,7 @@ Rectangle {
           }
           Flickable {
             id: tokenScroll
-            visible: !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink
+            visible: !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage
             enabled: !root.backgroundSyncBusy
             objectName: "tokenDialogScroll"
             Layout.fillWidth: true
@@ -9296,7 +9325,7 @@ Rectangle {
                 Text {
                     id: tokenAddressLabel
                     Layout.fillWidth: true
-                    visible: !tokenDialog.sendMode && !tokenDialog.addReady
+                    visible: !tokenDialog.sendMode && !tokenDialog.receiveMode && !tokenDialog.addReady
                     text: "Token address"
                     color: root.secondary
                     font.pixelSize: 13
@@ -9306,7 +9335,7 @@ Rectangle {
                     id: tokenDefinitionInput
                     objectName: "tokenDefinitionInput"
                     Layout.fillWidth: true
-                    visible: !tokenDialog.sendMode && !tokenDialog.addReady
+                    visible: !tokenDialog.sendMode && !tokenDialog.receiveMode && !tokenDialog.addReady
                     placeholderText: "Base58 or 64-character hex address"
                     maximumLength: 128
                     readOnly: !!tokenDialog.executionAttempt
@@ -9360,7 +9389,7 @@ Rectangle {
                 Text {
                     objectName: "tokenHoldingSourceText"
                     Layout.fillWidth: true
-                    visible: text.length > 0
+                    visible: !tokenDialog.receiveMode && text.length > 0
                     text: tokenDialog.result && tokenDialog.result.state === "ready"
                         ? (tokenDialog.result.holdingSource === "private_state_synced"
                             ? (tokenDialog.result.programVerified === true
@@ -9380,7 +9409,7 @@ Rectangle {
                 ColumnLayout {
                     objectName: "tokenDetailsCard"
                     Layout.fillWidth: true
-                    visible: tokenDialog.result !== null
+                    visible: !tokenDialog.receiveMode && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                     spacing: 8
 
@@ -9468,7 +9497,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     objectName: "tokenProgramTrustStatus"
-                    visible: tokenDialog.result !== null
+                    visible: !tokenDialog.receiveMode && tokenDialog.result !== null
                         && tokenDialog.result.state === "ready"
                     text: tokenDialog.result
                         && tokenDialog.result.programVerified === true
@@ -9488,7 +9517,7 @@ Rectangle {
                 DialogActionButton {
                     objectName: "tokenDetailsAdvancedButton"
                     Layout.fillWidth: true
-                    visible: !!tokenDialog.result && tokenDialog.result.state === "ready"
+                    visible: !tokenDialog.receiveMode && !!tokenDialog.result && tokenDialog.result.state === "ready"
                     visualRole: "secondary"
                     text: tokenDialog.tokenDetailsExpanded ? "Hide advanced details" : "Advanced details"
                     onClicked: tokenDialog.tokenDetailsExpanded = !tokenDialog.tokenDetailsExpanded
@@ -9497,7 +9526,7 @@ Rectangle {
                 Text {
                     objectName: "tokenDetailsAdvanced"
                     Layout.fillWidth: true
-                    visible: tokenDialog.tokenDetailsExpanded && !!tokenDialog.result && tokenDialog.result.state === "ready"
+                    visible: !tokenDialog.receiveMode && tokenDialog.tokenDetailsExpanded && !!tokenDialog.result && tokenDialog.result.state === "ready"
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     color: root.secondary
@@ -9526,54 +9555,66 @@ Rectangle {
                     }
                 }
 
+                Text {
+                    Layout.fillWidth: true
+                    visible: tokenDialog.receiveMode && !!tokenDialog.result && tokenDialog.result.state === "ready" &&
+                        (!tokenDialog.result.programVerified || (!tokenDialog.privateHoldingUninitialized &&
+                            !tokenDialog.initializedReceiveLink && !tokenDialog.directReady && !tokenDialog.receiveAssociatedReady) ||
+                         (tokenDialog.privateSource && tokenDialog.directReady && !tokenDialog.initializedReceiveLink))
+                    text: tokenDialog.result && tokenDialog.result.holdingStatus === "conflicting_token"
+                        ? "This account already holds another token. Use a separate private account."
+                        : "No verified receive address or request is available for this holding."
+                    color: root.secondary
+                    wrapMode: Text.WordWrap
+                }
                 ColumnLayout {
                     objectName: "publicTokenReceiveControls"
                     Layout.fillWidth: true
-                    visible: tokenDialog.receiveMode && !tokenDialog.privateSource
-                        && !!tokenDialog.result && tokenDialog.result.programVerified === true
-                        && root.hasTokenHolding(tokenDialog.result) && !root.privacyMode
+                    visible: tokenDialog.receiveMode && !tokenDialog.privateSource &&
+                        !!tokenDialog.result && tokenDialog.result.programVerified === true &&
+                        root.hasTokenHolding(tokenDialog.result) && !root.privacyMode
                     spacing: 6
                     Text {
                         Layout.fillWidth: true
-                        text: "Share the address of the token holding you want to receive into."
+                        text: tokenDialog.receivePublicBoth ? "Choose which holding receives this token." : "Share this token holding address."
                         color: root.secondary
                         wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: tokenDialog.receivePublicBoth
+                        OwnedRecipientButton {
+                            objectName: "receiveAssociatedChoice"
+                            Layout.fillWidth: true
+                            text: "Associated"
+                            chosen: tokenDialog.receiveHoldingChoice === "associated"
+                            onClicked: tokenDialog.receiveHoldingChoice = "associated"
+                        }
+                        OwnedRecipientButton {
+                            objectName: "receiveDirectChoice"
+                            Layout.fillWidth: true
+                            text: "Direct"
+                            chosen: tokenDialog.receiveHoldingChoice === "direct"
+                            onClicked: tokenDialog.receiveHoldingChoice = "direct"
+                        }
                     }
                     Text {
                         objectName: "associatedReceiveAddress"
                         Layout.fillWidth: true
-                        visible: !!tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized"
-                        text: visible ? "Associated token holding · " + root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId) : ""
+                        visible: tokenDialog.receivePublicChoice === "associated"
+                        text: visible ? root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId) : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         color: root.primary
-                    }
-                    DialogActionButton {
-                        objectName: "copyAssociatedTokenAddress"
-                        Layout.fillWidth: true
-                        visualRole: tokenDialog.directReady ? "secondary" : "primary"
-                        visible: !!tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized"
-                        text: "Copy associated token holding address"
-                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
-                        onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId))
                     }
                     Text {
                         objectName: "directReceiveAddress"
                         Layout.fillWidth: true
-                        visible: tokenDialog.directReady
-                        text: visible ? "Direct token holding · " + root.base58FromAccountHex(tokenDialog.result.accountId) : ""
+                        visible: tokenDialog.receivePublicChoice === "direct"
+                        text: visible ? root.base58FromAccountHex(tokenDialog.result.accountId) : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         color: root.primary
-                    }
-                    DialogActionButton {
-                        objectName: "copyDirectTokenAddress"
-                        Layout.fillWidth: true
-                        visualRole: tokenDialog.associatedHolding && tokenDialog.associatedHolding.holdingStatus === "initialized" ? "secondary" : "primary"
-                        visible: tokenDialog.directReady
-                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
-                        text: "Copy direct token holding address"
-                        onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.result.accountId))
                     }
                 }
                 Text {
@@ -9680,63 +9721,15 @@ Rectangle {
                         text: "Review holding initialization"
                         onClicked: root.backend.prepareTokenReceiveLink(tokenDialog.tokenLinkPayer)
                     }
-                    Text {
-                        objectName: "tokenReceiveEvidenceSearchNotice"
-                        Layout.fillWidth: true
-                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady && !tokenDialog.receiveLinkPreparing
-                            && tokenDialog.result.tokenReceiveLinkEvidence === "search_history"
-                            && !tokenDialog.result.receiveLinkCode
-                        text: "Find compatible initialization evidence in public history. No transaction or fee is required."
-                        color: root.secondary
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
                     DialogActionButton {
                         objectName: "loadTokenReceiveLinkButton"
                         Layout.fillWidth: true
                         visualRole: "primary"
-                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady && !tokenDialog.receiveLinkPreparing
+                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkStage
                         enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy && !root.privacyMode
-                            && tokenDialog.result.receiveLinkCode !== "token_receive_history_unsupported"
-                        text: tokenDialog.result && tokenDialog.result.receiveLinkCode === "token_receive_history_pending" ? "Continue history check"
-                            : tokenDialog.result && tokenDialog.result.receiveLinkState === "unavailable" ? "Retry preparation"
-                            : tokenDialog.result && tokenDialog.result.tokenReceiveLinkEvidence === "search_history" ? "Find receive evidence"
-                            : "Prepare receive request"
+                        text: "Prepare receive request"
                         onClicked: {
-                            tokenDialog.receiveLinkCopied = false
-                            root.backend.loadTokenReceiveLink()
-                        }
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        objectName: "tokenReceiveLinkUnavailable"
-                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady &&
-                            (tokenDialog.result.receiveLinkState === "unavailable" || tokenDialog.result.receiveLinkState === "ready")
-                        text: tokenDialog.receiveLinkUnavailableText()
-                        wrapMode: Text.WordWrap
-                        color: root.secondary
-                        font.pixelSize: 11
-                    }
-                    Text {
-                        objectName: "tokenReceiveLinkReadyStatus"
-                        Layout.fillWidth: true
-                        visible: tokenDialog.receiveLinkReady
-                        text: tokenDialog.receiveLinkCopied ? "Copied to clipboard" : "Ready to share"
-                        color: fieldTheme.success
-                        font.pixelSize: 12
-                        font.bold: true
-                    }
-                    DialogActionButton {
-                        objectName: "copyTokenReceiveLinkButton"
-                        Layout.fillWidth: true
-                        visualRole: "primary"
-                        visible: tokenDialog.receiveLinkReady
-                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
-                        text: "Copy receive request"
-                        onClicked: {
-                            if (!tokenDialog.receiveLinkReady || !tokenDialog.contextValid || root.privacyMode) return
-                            root.copyToClipboard(tokenDialog.result.receiveRequest)
-                            tokenDialog.receiveLinkCopied = true
+                            tokenDialog.startReceivePreparation()
                         }
                     }
                 }
@@ -10832,10 +10825,45 @@ Rectangle {
             }
           }
 
+          ColumnLayout {
+              id: receiveRequestStage
+              objectName: "receiveRequestStage"
+              Layout.fillWidth: true
+              visible: tokenDialog.receiveLinkStage && !tokenDialog.compactLoading
+              spacing: 10
+              Text {
+                  objectName: "tokenReceiveLinkUnavailable"
+                  Layout.fillWidth: true
+                  visible: !tokenDialog.receiveLinkReady
+                  text: tokenDialog.receiveLinkUnavailableText()
+                  wrapMode: Text.WordWrap
+                  color: root.secondary
+                  font.pixelSize: 12
+              }
+              Text {
+                  objectName: "tokenReceiveLinkReadyStatus"
+                  Layout.fillWidth: true
+                  visible: tokenDialog.receiveLinkReady
+                  text: tokenDialog.receiveLinkCopied ? "Copied to clipboard" : "Ready to share"
+                  color: fieldTheme.success
+                  font.pixelSize: 12
+                  font.bold: true
+              }
+              Text {
+                  Layout.fillWidth: true
+                  visible: tokenDialog.receiveLinkReady
+                  text: "Shares the initialization transaction and public fee payer with the sender. Claim incoming payments in Inbox."
+                  color: fieldTheme.warning
+                  font.pixelSize: 11
+                  wrapMode: Text.WordWrap
+              }
+
+          }
+
           // Footer: Close left, Track in Assets right; always visible.
           RowLayout {
             id: tokenFooter
-            visible: !tokenDialog.compactLoading
+            visible: !tokenDialog.compactLoading || tokenDialog.receiveLinkStage
             objectName: "tokenFooter"
             Layout.fillWidth: true
             spacing: 10
@@ -10843,19 +10871,63 @@ Rectangle {
             DialogActionButton {
                 id: closeTokenAction
                 objectName: "closeTokenButton"
+                visualRole: "secondary"
                 Layout.preferredWidth: 100
                 enabled: !root.backend.sendExecuteBusy
-                text: tokenDialog.addAddressStage ? "Cancel" : "Close"
+                text: tokenDialog.addAddressStage || tokenDialog.receiveLinkPreparing ? "Cancel" : "Close"
                 onClicked: tokenDialog.close()
             }
 
             Item { Layout.fillWidth: true; visible: !discoverTokenAction.visible }
+              DialogActionButton {
+                  objectName: "copyTokenReceiveLinkButton"
+                  Layout.fillWidth: true
+                  visualRole: "primary"
+                  visible: tokenDialog.receiveLinkStage && tokenDialog.receiveLinkReady && !tokenDialog.compactLoading
+                  enabled: visible && tokenDialog.contextValid && !root.privacyMode
+                  text: "Copy receive request"
+                  onClicked: {
+                      if (!tokenDialog.receiveLinkReady || !tokenDialog.contextValid || root.privacyMode) return
+                      root.copyToClipboard(tokenDialog.result.receiveRequest)
+                      tokenDialog.receiveLinkCopied = true
+                  }
+              }
+              DialogActionButton {
+                  objectName: "retryTokenReceiveLinkButton"
+                  Layout.fillWidth: true
+                  visualRole: "primary"
+                  visible: tokenDialog.receiveLinkStage && !tokenDialog.compactLoading && !tokenDialog.receiveLinkReady && tokenDialog.initializedReceiveLink &&
+                      tokenDialog.result.receiveLinkCode !== "token_receive_history_unsupported"
+                  enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy && !root.privacyMode
+                  text: "Retry preparation"
+                  onClicked: root.backend.loadTokenReceiveLink()
+              }
+            DialogActionButton {
+                objectName: "copyAssociatedTokenAddress"
+                Layout.fillWidth: true
+                visualRole: "primary"
+                visible: tokenDialog.receiveMode && !tokenDialog.privateSource && tokenDialog.receivePublicChoice === "associated" &&
+                    tokenDialog.result && tokenDialog.result.programVerified === true && !root.privacyMode
+                enabled: visible && tokenDialog.contextValid
+                text: "Copy address"
+                onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.associatedHolding.holdingAccountId))
+            }
+            DialogActionButton {
+                objectName: "copyDirectTokenAddress"
+                Layout.fillWidth: true
+                visualRole: "primary"
+                visible: tokenDialog.receiveMode && !tokenDialog.privateSource && tokenDialog.receivePublicChoice === "direct" &&
+                    tokenDialog.result && tokenDialog.result.programVerified === true && !root.privacyMode
+                enabled: visible && tokenDialog.contextValid
+                text: "Copy address"
+                onClicked: root.copyToClipboard(root.base58FromAccountHex(tokenDialog.result.accountId))
+            }
             DialogActionButton {
                 id: discoverTokenAction
                 objectName: "discoverTokenButton"
                 Layout.fillWidth: true
                 visualRole: "primary"
-                visible: !tokenDialog.sendMode && !tokenDialog.addReady && !tokenDialog.queuedReceiveLink
+                visible: !tokenDialog.sendMode && !tokenDialog.receiveMode && !tokenDialog.addReady && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage
                 enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy
                     && tokenDefinitionInput.text.trim().length > 0 && !tokenDialog.executionAttempt
                     && (!tokenDialog.result || !tokenDialog.result.initializationState && tokenDialog.result.state !== "checking")

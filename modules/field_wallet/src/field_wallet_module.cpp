@@ -5340,11 +5340,12 @@ std::string FieldWalletModule::wallet_get_token_receive_link(const std::string& 
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("wallet_get_token_receive_link");
     const auto scope=activeWalletScope();
-    if(scope.empty()||!wallet_open_||sync_incomplete_||!privateStateSynced()||zone_bound_pending_reopen_||
+    if(scope.empty()||!wallet_open_||sync_incomplete_||zone_bound_pending_reopen_||
        zone!=providerGrantZone()||program!=field::kTokenDeployment.program||!account_persistence_.read().verified)
         return connectionRefusal("token_context_unverified");
     const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
     if(!h||*h!=field::SigningSource::Software)return connectionRefusal("permission_denied");
+    if(auto reason=ensureReceiveLinkPrivateState(scope,zone,0,false))return connectionRefusal(reason);
     // Same exact currently synchronized token definition, not merely an
     // owned receive key. A positive or zero token balance is equally valid.
     logos::CallError holding_error;
@@ -5353,29 +5354,53 @@ std::string FieldWalletModule::wallet_get_token_receive_link(const std::string& 
         return connectionRefusal("token_receive_link_holder_unverified");
     const auto current=[&]{return scope==activeWalletScope()&&zone==providerGrantZone()&&wallet_open_&&
         !sync_incomplete_&&!zone_bound_pending_reopen_;};
-    auto refusal=[&](FieldSessionStatus status){
-        return connectionRefusal(status==FIELD_SESSION_HISTORY_PENDING?"token_receive_history_pending":
+    auto refusal=[&](FieldSessionStatus status,bool known=false){
+        return connectionRefusal(status==FIELD_SESSION_HISTORY_PENDING?(known?"token_receive_saved_history_pending":"token_receive_history_pending"):
             status==FIELD_SESSION_NO_COMPATIBLE_HISTORY?"token_receive_history_unsupported":
             status==FIELD_SESSION_STORAGE?"token_receive_history_storage_unverified":
             status==FIELD_SESSION_NETWORK?"token_receive_history_unavailable":"token_receive_link_unavailable");
     };
-    for(const auto& q:transaction_state_.all()){
-        if(!field::receiveLinkTokenRequest(q)||q.wallet_storage_path!=scope||q.program_zone_id!=zone||
-           q.program_id!=program||q.token_private_recipient!=holder||q.token_definition!=definition||!q.token_link_metadata)continue;
+    const auto matching=[&](const auto& q){
+        return field::receiveLinkTokenRequest(q)&&q.wallet_storage_path==scope&&q.program_zone_id==zone&&
+            q.program_id==program&&q.token_private_recipient==holder&&q.token_definition==definition;
+    };
+    const auto requests=transaction_state_.all();
+    for(const auto& q:requests){
+        if(!matching(q)||!q.token_link_metadata)continue;
         FieldSessionStatus status=FIELD_SESSION_SERIALIZATION;
         auto link=walletRuntime().lez_core.getReceiveLink(holder,definition,q.token_link_metadata->value("tokenReceiveLink",std::string{}),&status);
         if(!current())return connectionRefusal("token_context_unverified");
+        if(link&&!receiveLinkStateCurrent(0))return refusal(FIELD_SESSION_HISTORY_PENDING,true);
         if(link&&field::sha256Hex(*link)==q.token_link_metadata->value("tokenReceiveLinkSha256",std::string{}))
             return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
                 {"definitionId",definition},{"receiveRequest",*link},{"receiveLinkSource","saved"}}.dump();
-        // Do not silently swap known persisted evidence for a different link.
-        return refusal(status);
+        // Never substitute another link for recorded exact evidence.
+        return refusal(status,true);
+    }
+    // A reviewed initialization may have a recorded exact transaction hash
+    // before its local capture becomes durable. Verify that exact historical
+    // transaction with the existing canonical capture, not a whole-zone search.
+    // This read does not record a receipt or change the transaction outcome.
+    for(const auto& q:requests){
+        if(!matching(q)||!q.token_link_approval||transaction_state_.isQuarantined(q.id))continue;
+        const auto hash=field::receiptLookupHash(q);
+        if(!hash)continue;
+        const auto receipt=field::recordedSequencerReceipt(q,zone);
+        if(receipt&&receipt->value("success",false)==false)continue; // known reverted initialization
+        FieldSessionStatus status=FIELD_SESSION_SERIALIZATION;
+        auto capture=walletRuntime().lez_core.captureReceiveLink(*q.token_link_approval,*hash,&status);
+        if(!current())return connectionRefusal("token_context_unverified");
+        if(capture&&!receiveLinkStateCurrent(0))return refusal(FIELD_SESSION_HISTORY_PENDING,true);
+        if(capture)return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
+            {"definitionId",definition},{"receiveRequest",capture->link},{"receiveLinkSource","reviewed"}}.dump();
+        return refusal(status,true);
     }
     const bool saved=walletRuntime().lez_core.recoveredReceiveLinkSaved(holder,definition);
     FieldSessionStatus status=FIELD_SESSION_SERIALIZATION;
     auto link=walletRuntime().lez_core.recoverReceiveLink(holder,definition,&status);
     if(!current())return connectionRefusal("token_context_unverified");
-    if(!link)return refusal(status);
+    if(!link)return refusal(status,saved);
+    if(!receiveLinkStateCurrent(0))return refusal(FIELD_SESSION_HISTORY_PENDING,saved);
     return nlohmann::json{{"ok",true},{"accountId",holder},{"zoneId",zone},{"programId",program},
         {"definitionId",definition},{"receiveRequest",*link},{"receiveLinkSource",saved?"saved":"recovered"}}.dump();
 }
@@ -9261,7 +9286,7 @@ nlohmann::json FieldWalletModule::discoverTokenImpl(
         if(!saved)for(const auto& q:transaction_state_.all()){
             if(field::receiveLinkTokenRequest(q)&&q.wallet_storage_path==scope&&q.program_zone_id==zone&&
                 q.program_id==program_id&&q.token_private_recipient==lower_account&&q.token_definition==lower_id&&
-                q.token_link_metadata){saved=true;break;}
+                (q.token_link_metadata||(q.token_link_approval&&field::receiptLookupHash(q)&&!transaction_state_.isQuarantined(q.id)))){saved=true;break;}
         }
         link_evidence=saved?"saved":"search_history";
     }
