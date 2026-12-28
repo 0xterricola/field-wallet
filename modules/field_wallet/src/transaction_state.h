@@ -661,6 +661,23 @@ public:
         });
     }
 
+    // Certify only the exact wallet-origin Public ATA -> foreign-private
+    // draft, after a refused preflight or lost response, without authorizing
+    // execution. The caller holds the wallet lease and exclusive operation.
+    bool certifiedUnsignedAssociatedForeign(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           q->token_route!=token_review::kAssociatedForeignPrivateRoute||!keylessPublicForeignPreview(*q)||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
     // Trusted local presentation only. The caller must hold the wallet
     // lease and exclusive operation; this reads no network or wallet keys.
     const char* keylessForeignPreviewRecoveryBlocker(uint64_t id,const std::string& scope,const std::string& zone) const {

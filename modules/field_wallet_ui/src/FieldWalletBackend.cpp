@@ -342,6 +342,7 @@ FieldWalletBackend::FieldWalletBackend(
 
     setApprovalTransactionsJson(QStringLiteral("[]"));
     setApprovalSubmitting(false);
+    m_uncertainAssociatedRequest.clear();
     setApprovalStatusUncertain(false);
     setApprovalBusy(false);
     setApprovalError(QString());
@@ -645,6 +646,7 @@ void FieldWalletBackend::clearAccountData()
     ++m_requestContextGeneration;
     setApprovalTransactionsJson(QStringLiteral("[]"));
     setApprovalSubmitting(false);
+    m_uncertainAssociatedRequest.clear();
     setApprovalStatusUncertain(false);
     setApprovalBusy(false);
     setApprovalError(QString());
@@ -1295,7 +1297,12 @@ void FieldWalletBackend::refreshSelectedAssets()
                 setWalletError(QString());
                 setAssetsRefreshError(QString());
                 setAccountBusy(false);
+                const auto beforeTokens=m_assetRefreshGeneration;
                 refreshTrackedAssets();
+                if(assetsRefreshInFlight()&&beforeTokens==m_assetRefreshGeneration){
+                    setAssetsRefreshError(QStringLiteral("Token refresh delayed · retry Refresh."));
+                    setAssetsRefreshInFlight(false);
+                }
                 return;
             }
             const auto code=parsed?resultCode(result,QStringLiteral("invalid_response"))
@@ -2014,10 +2021,11 @@ void FieldWalletBackend::selectAccount(QString selectedAccountId)
     const bool privateSelection=std::any_of(inventory.begin(),inventory.end(),[&](const QJsonValue& v){
         const auto a=v.toObject();return a.value("accountId")==selectedAccountId&&a.value("accountKind")==QStringLiteral("private");});
     if(privateSelection&&(sendReviewBusy()||sendBusy()||approvalBusy()||m_sendPreparedForContext||!sendFeeReviewJson().isEmpty()))return;
-    // Keep the pre-existing public selection invalidation/fail-closed behavior.
-    invalidateSendPreparation();
+    // A refused selection still invalidates reviewed send terms (fail closed),
+    // but it did not change the dashboard's actual wallet/account scope.
     if (accountBusy() || walletBusy() || walletSwitchBusy() ||
         walletState() != QStringLiteral("open") || !accountsLoaded()) {
+        invalidateSendPreparation(false);
         return;
     }
 
@@ -2031,10 +2039,12 @@ void FieldWalletBackend::selectAccount(QString selectedAccountId)
         }
     }
     if (!owned) {
+        invalidateSendPreparation(false);
         setWalletError(QStringLiteral("Account is not in the current wallet."));
         return;
     }
 
+    invalidateSendPreparation();
     setAccountBusy(true);
     setWalletError(QString());
     loadAccountsAndBalance(selectedAccountId,true);
@@ -2514,14 +2524,24 @@ void FieldWalletBackend::refreshApprovalsImpl(bool preserveOutcome, qulonglong a
                     return;
                 }
 
-                setApprovalTransactionsJson(
-                    QString::fromUtf8(
-                        QJsonDocument(
-                            candidateApprovalShape(requests.toArray()))
-                            .toJson(
-                                QJsonDocument::Compact)));
-
-                setApprovalStatusUncertain(false);
+                const auto shaped=candidateApprovalShape(requests.toArray());
+                setApprovalTransactionsJson(QString::fromUtf8(QJsonDocument(shaped).toJson(QJsonDocument::Compact)));
+                if(!m_uncertainAssociatedRequest.isEmpty()){
+                    for(const auto& value:shaped){
+                        const auto row=value.toObject();
+                        if(row.value("requestId").toString()==m_uncertainAssociatedRequest&&
+                           row.value("tokenRoute")==QJsonValue("public_associated_to_foreign_private_token_v1")&&
+                           row.value("walletToken")==QJsonValue(true)&&row.value("unsignedRetryCertified")==QJsonValue(true)){
+                            m_uncertainAssociatedRequest.clear();
+                            setApprovalError(QStringLiteral("Not sent. The saved draft is verified unsigned. Review the fee again."));
+                            setApprovalStatusUncertain(false);
+                            break;
+                        }
+                    }
+                    // A successful list alone is not evidence about the
+                    // exact uncertain operation. Activity reconciliation
+                    // may independently prove a durable non-pending record.
+                }else setApprovalStatusUncertain(false);
                 setApprovalBusy(false);
                 refreshOutcome();
             },
@@ -2808,7 +2828,7 @@ void FieldWalletBackend::refreshAssets()
     }
     if (accountKind() != QStringLiteral("public"))
         return;
-    invalidateSendPreparation();
+    invalidateSendPreparation(false);
     setWalletError(QString());
     setAssetsRefreshInFlight(true);
     ++m_assetRefreshGeneration;
@@ -2829,7 +2849,7 @@ void FieldWalletBackend::syncPrivateBalance()
         m_autoSyncInFlight || m_autoSyncAwaitingStatus || m_executionStatusInFlight)
         return;
 
-    invalidateSendPreparation();
+    invalidateSendPreparation(false);
     m_privateEntryPending=false;
     setAssetsRefreshInFlight(true);
     ++m_assetRefreshGeneration;
@@ -3097,13 +3117,13 @@ void FieldWalletBackend::refreshPendingWalletTransactions()
             Timeout(30000));
 }
 
-void FieldWalletBackend::invalidateSendPreparation()
+void FieldWalletBackend::invalidateSendPreparation(bool scopeChanged)
 {
-    // Every wallet or account context change also drops Receive details.
+    // A balance refresh invalidates reviewed send terms, not the current
+    // wallet/account's existing Activity or verified zone presentation.
     clearReceiveDetails();
     ++m_sendContextGeneration;
     m_sendRecoveryRefreshQueued = false;
-    clearRemoteActivity();
     m_sendPreparedForContext = false;
     setSendRecipientKeysError(QString());
     setSendCancelBusy(false);
@@ -3119,16 +3139,20 @@ void FieldWalletBackend::invalidateSendPreparation()
     setSendReviewError(QString());
     setSendFeeReviewJson(QString());
     setSendReviewUnresolvedJson(QString());
-    setWalletHistoryInspection(QString());
-    setWalletTransactionsJson(QStringLiteral("[]"));
-    setWalletTransactionsError(QString());
-    setWalletActivityLoaded(false);
-    setWalletExecutionUnsafe(false);
-    setWalletUnmatchedQuarantine(0);
-    setZoneBindingJson(QString());
-    setZoneBindingError(QString());
-    setZoneBindingResult(QString());
-    setZoneBindingBusy(false);
+    if(scopeChanged){
+        ++m_dashboardContextGeneration;
+        clearRemoteActivity();
+        setWalletHistoryInspection(QString());
+        setWalletTransactionsJson(QStringLiteral("[]"));
+        setWalletTransactionsError(QString());
+        setWalletActivityLoaded(false);
+        setWalletExecutionUnsafe(false);
+        setWalletUnmatchedQuarantine(0);
+        setZoneBindingJson(QString());
+        setZoneBindingError(QString());
+        setZoneBindingResult(QString());
+        setZoneBindingBusy(false);
+    }
 }
 
 namespace {
@@ -4957,10 +4981,10 @@ void FieldWalletBackend::inspectWalletHistory(QString attempt)
     if (attempt.isEmpty() || attempt.size() > 64 || walletState() != QStringLiteral("open"))
         return;
 
-    const quint64 generation = m_sendContextGeneration;
+    const quint64 generation = m_dashboardContextGeneration;
     m_logos->field_wallet.wallet_list_transactionsAsyncResult(
         [this, generation, attempt](logos::AsyncResult<QString> outcome) {
-            if (generation != m_sendContextGeneration || walletState() != QStringLiteral("open"))
+            if (generation != m_dashboardContextGeneration || walletState() != QStringLiteral("open"))
                 return;
 
             QJsonObject result;
@@ -5051,14 +5075,14 @@ void FieldWalletBackend::refreshRemoteActivity()
     if (remoteActivityBusy())
         return;
 
-    const quint64 generation = m_sendContextGeneration;
+    const quint64 generation = m_dashboardContextGeneration;
 
     setRemoteActivityBusy(true);
 
     const bool dispatched = requestRemoteActivity(
         m_logos->field_wallet, nullptr, false,
         [this, generation](logos::AsyncResult<QString> reply) {
-            if (generation != m_sendContextGeneration)
+            if (generation != m_dashboardContextGeneration)
                 return;
 
             setRemoteActivityBusy(false);
@@ -5114,7 +5138,7 @@ void FieldWalletBackend::syncRemoteActivityImpl(
         return;
     }
 
-    const quint64 generation = m_sendContextGeneration;
+    const quint64 generation = m_dashboardContextGeneration;
 
     setRemoteActivityBusy(true);
     setRemoteActivitySyncStatus(QStringLiteral("Synchronizing network history..."));
@@ -5122,7 +5146,7 @@ void FieldWalletBackend::syncRemoteActivityImpl(
     const bool dispatched = requestRemoteActivity(
         m_logos->field_wallet, &firstBlock, rescan,
         [this, generation, firstBlock, rescan](logos::AsyncResult<QString> reply) {
-            if (generation != m_sendContextGeneration)
+            if (generation != m_dashboardContextGeneration)
                 return;
 
             setRemoteActivityBusy(false);
@@ -5227,19 +5251,17 @@ void FieldWalletBackend::refreshWalletTransactions()
 
 void FieldWalletBackend::refreshWalletTransactionsAndPoll(qulonglong autoPollId)
 {
-    if (m_privateEntryPending || m_autoSyncInFlight || m_autoSyncAwaitingStatus)
-        return;
     const auto series=++m_historyRefreshGeneration;
     setWalletActivityLoaded(false);
     setWalletTransactionsError(QString());
-    refreshWalletTransactionsAttempt(m_sendContextGeneration,series,0,autoPollId);
+    refreshWalletTransactionsAttempt(m_dashboardContextGeneration,series,0,autoPollId);
 }
 
 void FieldWalletBackend::refreshWalletTransactionsAttempt(
     quint64 generation, quint64 series, unsigned retry, qulonglong autoPollId)
 {
     const auto current=[this,generation,series]{
-        return generation==m_sendContextGeneration&&series==m_historyRefreshGeneration;
+        return generation==m_dashboardContextGeneration&&series==m_historyRefreshGeneration;
     };
     if(!current())return;
     const auto finish=[this,current,autoPollId]{
@@ -5248,7 +5270,7 @@ void FieldWalletBackend::refreshWalletTransactionsAttempt(
         // Never race receipt polling against the journal read. The exact
         // submitted request is visible before the one automatic status poll.
         if(autoPollId)pollWalletTransaction(autoPollId);
-        else refreshRemoteActivity();
+        else if(!m_privateEntryPending&&!m_autoSyncInFlight&&!m_autoSyncAwaitingStatus) refreshRemoteActivity();
     };
     const auto retryBusy=[this,current,generation,series,retry,autoPollId]{
         if(!current()||retry>=6)return false;
@@ -5258,7 +5280,7 @@ void FieldWalletBackend::refreshWalletTransactionsAttempt(
         });
         return true;
     };
-    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus){
+    if(m_privateEntryPending||m_autoSyncInFlight||m_autoSyncAwaitingStatus){
         if(!retryBusy()){
             setWalletTransactionsError(QStringLiteral("Activity refresh is waiting for wallet sync. Showing last recorded activity."));
             finish();
@@ -5323,6 +5345,19 @@ void FieldWalletBackend::refreshWalletTransactionsAttempt(
                 setWalletTransactionsError(receipts ? QString() : QStringLiteral("Private receipt history failed verification."));
                 setWalletTransactionsJson(QString::fromUtf8(
                     QJsonDocument(shown).toJson(QJsonDocument::Compact)));
+                if(!m_uncertainAssociatedRequest.isEmpty()&&!walletExecutionUnsafe()&&!walletUnmatchedQuarantine()){
+                    for(const auto& value:*verified){
+                        const auto row=value.toObject();
+                        const auto id=row.value("requestId").toVariant().toString();
+                        const auto status=row.value("outcome").toString();
+                        if(id==m_uncertainAssociatedRequest&&row.value("tokenRoute")==QJsonValue("public_associated_to_foreign_private_token_v1")&&
+                           QStringList{"submitted","included","applied","reverted","indeterminate","executing"}.contains(status)){
+                            // A non-draft durable row prevents reopening the
+                            // uncertain send; its Activity status is authoritative.
+                            m_uncertainAssociatedRequest.clear();setApprovalStatusUncertain(false);break;
+                        }
+                    }
+                }
                 autoTrackCreatedHoldings(*verified);
                 finish();
             },
@@ -5339,7 +5374,7 @@ void FieldWalletBackend::pollWalletTransaction(
 
     setWalletPollBusy(true);
     const auto expectedStorage=storagePath();
-    const auto generation=m_sendContextGeneration;
+    const auto generation=m_dashboardContextGeneration;
 
     // A bounded, one-shot observation. Absence or an unavailable receipt
     // never marks anything failed.
@@ -5349,7 +5384,7 @@ void FieldWalletBackend::pollWalletTransaction(
             requestId,
             [this,expectedStorage,generation](logos::AsyncResult<QString> outcome) {
                 setWalletPollBusy(false);
-                if(expectedStorage!=storagePath()||generation!=m_sendContextGeneration)return;
+                if(expectedStorage!=storagePath()||generation!=m_dashboardContextGeneration)return;
                 QJsonObject result;
                 if (outcome.ok())
                     parseLogged("poll_transaction", outcome.value, result);
@@ -5593,13 +5628,13 @@ void FieldWalletBackend::refreshZoneBinding()
 {
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
-    const quint64 generation = m_sendContextGeneration;
+    const quint64 generation = m_dashboardContextGeneration;
 
     m_logos
         ->field_wallet
         .wallet_zone_binding_previewAsyncResult(
             [this, generation](logos::AsyncResult<QString> outcome) {
-                if (generation != m_sendContextGeneration)
+                if (generation != m_dashboardContextGeneration)
                     return;
 
                 QJsonObject result;
@@ -5641,7 +5676,7 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
         return;
     }
 
-    const quint64 generation = m_sendContextGeneration;
+    const quint64 generation = m_dashboardContextGeneration;
     // The verified zone may change: Receive details belong to the old one.
     clearReceiveDetails();
     setZoneBindingBusy(true);
@@ -5652,7 +5687,7 @@ void FieldWalletBackend::bindWalletZone(QString zoneId)
         .wallet_bind_zoneAsyncResult(
             zoneId,
             [this, generation](logos::AsyncResult<QString> outcome) {
-                if (generation != m_sendContextGeneration)
+                if (generation != m_dashboardContextGeneration)
                     return;
                 setZoneBindingBusy(false);
                 clearReceiveDetails();
@@ -6266,7 +6301,14 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                 if(generation!=m_autoTrackGeneration)return;
                 m_autoTrackInFlight=false;
                 if(wallet!=storagePath()||account!=accountId().toLower()||kind!=accountKind()||
-                   walletState()!="open"||m_readinessZone!=identity->zone)return;
+                   walletState()!="open")return;
+                if(m_readinessZone!=identity->zone){
+                    setTrackedAssetsError(QStringLiteral("Token zone changed during refresh."));
+                    setAssetsRefreshError(QStringLiteral("Token refresh incomplete · retry Refresh."));
+                    setTrackedAssetsLoaded(true);
+                    setAssetsRefreshInFlight(false);
+                    return;
+                }
                 setTrackedAssetsLoaded(true);
                 const auto settingsNow=openDisplaySettings();
                 if(!settingsNow)return;
@@ -6468,8 +6510,13 @@ void FieldWalletBackend::resolveTrackedAsset(
                 && envelope.value(QStringLiteral("results")).isArray();
             const auto results = envelope.value(QStringLiteral("results")).toArray();
             QJsonArray assets = QJsonDocument::fromJson(trackedAssetsJson().toUtf8()).array();
-            if (end > assets.size())
+            if (end > assets.size()) {
+                setTrackedAssetsError(QStringLiteral("Token list changed during refresh."));
+                setAssetsRefreshError(QStringLiteral("Token refresh incomplete · retry Refresh."));
+                setTrackedAssetsLoaded(true);
+                setAssetsRefreshInFlight(false);
                 return;
+            }
             for (int i=index; i<end; ++i) {
                 const auto asset=assets.at(i).toObject();
                 const auto definition=asset.value(QStringLiteral("definitionId")).toString();
@@ -9025,7 +9072,17 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
     setApprovalSubmitting(true);forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
     auto wallet=storagePath();
     const auto requestContext=m_requestContextGeneration;
-    auto callback=[this,wallet,requestText,requestContext,privateRoute](logos::AsyncResult<QString> outcome){
+    bool associatedForeign=false;
+    if(route=="public_associated_to_foreign_private_token_v1"){
+        for(const auto& value:QJsonDocument::fromJson(approvalTransactionsJson().toUtf8()).array()){
+            const auto row=value.toObject();
+            if(row.value("requestId").toString()==requestText&&row.value("tokenRoute").toString()==route&&
+               row.value("accountId")==shown.value("accountId")&&row.value("walletToken")==QJsonValue(true)){
+                associatedForeign=true;break;
+            }
+        }
+    }
+    auto callback=[this,wallet,requestText,requestContext,privateRoute,associatedForeign](logos::AsyncResult<QString> outcome){
         if(wallet!=storagePath()||requestContext!=m_requestContextGeneration)return;
         setApprovalSubmitting(false);setApprovalBusy(false);
         QJsonObject r;
@@ -9036,6 +9093,25 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             setApprovalResult(outcome.value);
             setApprovalStatusUncertain(true);
             autoPollId=requestText.toULongLong();
+        } else if(associatedForeign&&outcome.ok()&&parseObject(outcome.value,r)&&
+           r.value("code")==QJsonValue("associated_private_not_sent")&&r.value("ok")==QJsonValue(false)&&
+           r.value("status")==QJsonValue("not_sent")&&r.value("requestId").toVariant().toString()==requestText){
+            const auto reason=r.value("reason").toString();
+            QString explanation=QStringLiteral("The final checks could not be completed.");
+            if(reason=="token_quote_head_changed")explanation=QStringLiteral("The network advanced during confirmation.");
+            else if(reason=="recipient_verification_in_progress"||reason=="ata_private_receiver_unverified"||reason=="ata_private_history_unverified")explanation=QStringLiteral("The recipient could not be verified at the current head.");
+            else if(reason=="ata_private_approved_fee_changed"||reason=="ata_private_fee_invalid"||reason=="fee_exceeds_review"||reason=="generic_quote_changed"||reason=="insufficient_balance")explanation=QStringLiteral("Fee or gas terms changed.");
+            else if(reason=="ata_private_terms_changed"||reason=="ata_private_context_changed"||reason=="generic_context_changed")explanation=QStringLiteral("The reviewed transaction terms changed.");
+            else if(reason=="ata_private_program_unverified")explanation=QStringLiteral("The token program could not be verified.");
+            else if(reason=="ata_private_account_unverified"||reason=="ata_private_holding_unverified")explanation=QStringLiteral("The source account or holding could not be verified.");
+            else if(reason=="token_nonce_already_attempted"||reason=="ata_private_attempt_barrier_unverified")explanation=QStringLiteral("The local attempt check did not permit sending.");
+            setApprovalError(QStringLiteral("Not sent. ")+explanation+QStringLiteral(" Review the fee again."));
+        } else if(associatedForeign){
+            // Never infer no-send from a legacy generic refusal or failure
+            // to obtain the exact certified response.
+            m_uncertainAssociatedRequest=requestText;
+            setApprovalStatusUncertain(true);
+            setApprovalError(QStringLiteral("Outcome not confirmed. Check request status before taking further action."));
         } else if(outcome.ok()&&recipientVerificationPending(r)){
             setApprovalError(QStringLiteral("Not sent. Recipient verification is still in progress. Review the fee again before confirming."));
         } else if(outcome.ok()&&parseObject(outcome.value,r)&&r.value("code")=="token_quote_head_changed"){

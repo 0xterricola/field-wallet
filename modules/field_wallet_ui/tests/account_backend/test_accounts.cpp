@@ -182,8 +182,10 @@ private slots:
 
     // Network activity is fetched only from the core's read endpoints and
     // never dispatches a review, execution, cancellation or preparation.
-    void remoteActivityIsReadOnlyAndScopedToTheSendContext() {
+    void remoteActivityIsReadOnlyAndScopedToTheDashboardContext() {
         auto& st = account_test::state;
+        // A real scope transition requires an owned account in this wallet.
+        st.inventories[st.storage].append(account_test::account(privateId, "public"));
         FieldWalletBackend backend;
         backend.refreshWallet();
 
@@ -225,7 +227,12 @@ private slots:
         // A wallet or account change drops the evidence and any late reply.
         if (st.pendingActivity) st.pendingActivity();
         backend.refreshRemoteActivity();
-        backend.selectAccount(otherId);
+        backend.selectAccount(otherId); // belongs to another wallet, no scope change
+        QCOMPARE(backend.accountId(),publicId);
+        QVERIFY(!backend.remoteActivityJson().isEmpty());
+        // Actual owned-account transition clears the evidence and late replies.
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountId(),privateId);
         QVERIFY(backend.remoteActivityJson().isEmpty());
         st.pendingActivity();
         QVERIFY(backend.remoteActivityJson().isEmpty());
@@ -713,6 +720,78 @@ private slots:
         backend.reviewApprovalProgramFee("9",10);
         QVERIFY(backend.approvalError().contains("network advanced"));
         QVERIFY(!QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
+        // Foreign associated confirmation: an exact certified no-send is
+        // a fresh-review refusal; an ambiguous callback cannot re-enable
+        // review/cancel merely because the draft list returned successfully.
+        const QString foreignRoute="public_associated_to_foreign_private_token_v1";
+        const QString foreignId(64,'f'), foreignAmount="05"+QString(30,'0');
+        const QString foreignBytes="01"+tokenProgram+definition+foreignId+foreignAmount;
+        auto foreignRequest=request;
+        foreignRequest.insert("tokenRoute",foreignRoute);foreignRequest.insert("associatedOperation","transfer");
+        foreignRequest.insert("destinationKind","foreign_private");foreignRequest.insert("destinationHolding",foreignId);
+        foreignRequest.insert("destinationInput",foreignId);foreignRequest.insert("tokenPrivateRecipient",foreignId);
+        foreignRequest.insert("tokenAmountLe16",foreignAmount);foreignRequest.insert("tokenAmountRaw","5");
+        foreignRequest.insert("ataImageBound",false);foreignRequest.insert("tokenImageBound",false);
+        foreignRequest.insert("deliveryMode","clear");foreignRequest.insert("asyncDeliveryRisk",true);
+        foreignRequest.insert("tokenReceiveRequestSha256",QString(64,'a'));foreignRequest.insert("recipientInitializationTx",QString(64,'b'));
+        foreignRequest.insert("recipientInitializationPayer",QString(64,'c'));
+        foreignRequest.insert("unsignedRetryCertified",true);
+        foreignRequest.insert("effectPreview",QJsonObject{{"decodeStatus","decoded"},{"effectScope",foreignRoute},{"instructionHex",foreignBytes}});
+        const auto listForeign=[&](bool certified){
+            foreignRequest.insert("unsignedRetryCertified",certified);
+            st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{foreignRequest}}});
+            backend.refreshApprovals();
+        };
+        auto foreignSource=foreignRequest;
+        foreignSource.insert("ok",true);foreignSource.insert("zoneId",tokenZone);foreignSource.insert("programId",ataProgram);
+        foreignSource.insert("executionAuthorized",false);foreignSource.insert("associatedTokenReviewAvailable",true);
+        foreignSource.insert("associatedPrivateTokenReviewAvailable",true);foreignSource.insert("ownedPrivateReviewAvailable",true);
+        foreignSource.insert("registry",ataRegistry);foreignSource.insert("tokenTrust",trust);foreignSource.insert("ataTrust",ataTrust);
+        auto foreignQuote=initQuote;
+        for(auto it=foreignRequest.begin();it!=foreignRequest.end();++it)foreignQuote.insert(it.key(),it.value());
+        foreignQuote.insert("instructionHex",foreignBytes);foreignQuote.insert("effectScope",foreignRoute);
+        foreignQuote.insert("associatedPrivateTokenReviewAvailable",true);foreignQuote.insert("payer",publicId);
+        foreignQuote.insert("payerKind","public");foreignQuote.insert("publicFeePayerVisible",true);
+        foreignQuote.insert("recipient",foreignId);foreignQuote.insert("recipientKind","foreign_private");
+        const auto foreignReview=[&](){
+            listForeign(true);st.programSourceReply=account_test::encode(foreignSource);
+            backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+            st.programQuoteReply=account_test::encode(foreignQuote);backend.reviewOwnedPrivateTokenFee("9",10);
+            return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview");
+        };
+        QVERIFY(foreignReview());
+        st.privateTokenExecuteReply=account_test::encode({{"ok",false},{"requestId",9},{"status","not_sent"},
+            {"code","associated_private_not_sent"},{"reason","token_quote_head_changed"}});
+        backend.executeOwnedPrivateToken("9","mutable-ata-private-v1/"+QString(64,'d'));
+        QVERIFY(!backend.approvalStatusUncertain());QVERIFY(backend.approvalError().contains("Not sent."));
+        QVERIFY(backend.approvalError().contains("network advanced"));
+        QVERIFY(foreignReview());
+        foreignRequest.insert("unsignedRetryCertified",false);
+        st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{foreignRequest}}});
+        st.privateTokenExecuteReply=account_test::encode({{"ok",false},{"requestId",9},{"status","indeterminate"},{"code","execution_indeterminate"}});
+        backend.executeOwnedPrivateToken("9","mutable-ata-private-v1/"+QString(64,'d'));
+        QVERIFY(backend.approvalStatusUncertain());
+        const auto attempted=st.privateTokenExecutes,rejected=st.approvalRejects;
+        backend.executeOwnedPrivateToken("9","mutable-ata-private-v1/"+QString(64,'d'));
+        backend.rejectTransaction("9");
+        QCOMPARE(st.privateTokenExecutes,attempted);QCOMPARE(st.approvalRejects,rejected);
+        listForeign(false);QVERIFY(backend.approvalStatusUncertain());
+        listForeign(true);QVERIFY(!backend.approvalStatusUncertain());
+        QVERIFY(backend.approvalError().contains("verified unsigned"));
+        // Provider-origin associated foreign review retains its prior
+        // behavior and is never stuck waiting for a wallet-only certificate.
+        foreignRequest.insert("walletToken",false);
+        foreignRequest.remove("unsignedRetryCertified");
+        st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{foreignRequest}}});
+        backend.refreshApprovals();st.programSourceReply=account_test::encode(foreignSource);
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        st.programQuoteReply=account_test::encode(foreignQuote);backend.reviewOwnedPrivateTokenFee("9",10);
+        QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
+        st.privateTokenExecuteReply=account_test::encode({{"ok",false},{"code","associated_private_token_review_again"}});
+        const auto providerBefore=st.privateTokenExecutes;
+        backend.executeOwnedPrivateToken("9","mutable-ata-private-v1/"+QString(64,'d'));
+        QCOMPARE(st.privateTokenExecutes,providerBefore+1);QVERIFY(!backend.approvalStatusUncertain());
+        st.privateTokenExecutes=0;st.privateTokenReviews=0;st.privateTokenExecuteReply.clear();
         st.approvalListReply.clear();
 
         // Distinct route accepts only a matching owned-private recipient; generic
@@ -3176,6 +3255,15 @@ private slots:
         FieldWalletBackend backend;
         backend.refreshWallet();
         const auto inventory=backend.accountsJson(),oldBalance=backend.balanceRaw();
+        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
+            {"privateReceiptActivity",QJsonArray{}},{"executionUnsafe",true},{"unmatchedQuarantine",2}});
+        st.zonePreviewReply=account_test::encode(zonePreview("zone_already_bound"));
+        backend.refreshWalletTransactions();
+        backend.refreshZoneBinding();
+        const auto history=backend.walletTransactionsJson(),zone=backend.zoneBindingJson();
+        QVERIFY(backend.walletActivityLoaded());
+        QVERIFY(!zone.isEmpty());
+        QVERIFY(backend.walletExecutionUnsafe());
         st.deferBalance=true;
         st.balanceReply=account_test::encode({{"ok",true},{"accountId",publicId},{"accountKind","public"},{"balance","17"}});
         backend.refreshAssets();
@@ -3184,6 +3272,11 @@ private slots:
         QCOMPARE(backend.accountId(),publicId);
         QCOMPARE(backend.accountsJson(),inventory);
         QCOMPARE(backend.balanceRaw(),oldBalance);
+        QVERIFY(backend.walletActivityLoaded());
+        QCOMPARE(backend.walletTransactionsJson(),history);
+        QCOMPARE(backend.zoneBindingJson(),zone);
+        QVERIFY(backend.walletExecutionUnsafe());
+        QCOMPARE(backend.walletUnmatchedQuarantine(),2);
         backend.refreshTrackedAssets();
         backend.selectAccount(privateId);
         QCOMPARE(backend.accountId(),publicId);
@@ -3192,11 +3285,25 @@ private slots:
         QVERIFY(!backend.accountBusy());
         QCOMPARE(backend.balanceRaw(),QString("17"));
         QVERIFY(!backend.assetsRefreshInFlight());
+        QVERIFY(backend.walletActivityLoaded());
+        QCOMPARE(backend.walletTransactionsJson(),history);
+        QCOMPARE(backend.zoneBindingJson(),zone);
         st.balanceReply.clear();st.deferBalance=false;
         backend.selectAccount(privateId);
         QCOMPARE(backend.accountId(),privateId);
         QCOMPARE(backend.balanceRaw(),QString("22"));
         QVERIFY(backend.assetsRefreshError().isEmpty());
+        backend.refreshWalletTransactions();
+        backend.refreshZoneBinding();
+        const auto privateHistory=backend.walletTransactionsJson(),privateZone=backend.zoneBindingJson();
+        QVERIFY(backend.walletActivityLoaded());
+        st.autoSyncReply=account_test::encode({{"ok",false},{"code","chain_sync_failed"}});
+        backend.refreshAssets();
+        QVERIFY(!backend.assetsRefreshInFlight());
+        QVERIFY(backend.walletActivityLoaded());
+        QCOMPARE(backend.walletTransactionsJson(),privateHistory);
+        QCOMPARE(backend.zoneBindingJson(),privateZone);
+        QVERIFY(backend.walletExecutionUnsafe());
     }
 
     void scopedAssetsRefreshRetainsVerifiedIdentityOnTransientReadFailure() {

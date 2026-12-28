@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #include "transaction_request_persistence.h"
+#include "transaction_state.h"
 #include "token_attempt_journal.h"
 #ifdef NDEBUG
 #undef NDEBUG // These regression assertions are required in Release too.
@@ -73,6 +74,14 @@ int main()
     assert(associatedPrivateReceiptMatches(foreign,hash,dispatch,receipt,foreignEvidence));
     foreignEvidence["deliveryEvidence"]="clear_publication";assert(!associatedPrivateReceiptMatches(foreign,hash,dispatch,receipt,foreignEvidence));
     assert(attemptName(foreign)==attemptNameForIdentity(foreign.root.identity));
+    assert(retryAssociatedForeignHead(false,true,"token_quote_head_changed",0,true));
+    assert(retryAssociatedForeignHead(false,true,"token_quote_head_changed",1,true));
+    assert(!retryAssociatedForeignHead(true,true,"token_quote_head_changed",0,true));
+    assert(!retryAssociatedForeignHead(false,false,"token_quote_head_changed",0,true));
+    assert(!retryAssociatedForeignHead(false,true,"ata_private_approved_fee_changed",0,true));
+    assert(!retryAssociatedForeignHead(false,true,"token_quote_head_changed",2,true));
+    assert(!retryAssociatedForeignHead(false,true,"token_quote_head_changed",0,false));
+
     r.token_route=foreign.route;r.token_receive_request=link;r.token_receive_request_sha256=sha256Hex(link);
     TransactionRequestStore previewStore;auto previewId=previewStore.createProgramCallReview(r);assert(previewId);
     assert(previewStore.beginOwnedPrivatePreview(*previewId));
@@ -90,6 +99,25 @@ int main()
     assert(previewStore.beginAssociatedPrivateExecution(*previewId,foreign,*digest(foreign)));
     assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
     assert(!previewStore.recoverKeylessForeignPreview(*previewId)); // actual execution never reset
+    // Durable no-send certificate is only for the exact unsigned Pending
+    // request. Preview/actual attempt/scope mismatch cannot release it.
+    char temp[]="/tmp/field-ata-confirmation-XXXXXX";assert(::mkdtemp(temp));
+    const auto dir=std::filesystem::canonical(temp);
+    r.wallet_storage_path=(dir/"wallet.json").string();
+    TransactionState state;state.initialize(dir);
+    auto certId=state.createProgramCallReview(r).id;assert(certId);
+    assert(state.certifiedUnsignedAssociatedForeign(*certId,r.wallet_storage_path,r.program_zone_id));
+    assert(!state.certifiedUnsignedAssociatedForeign(*certId,"/wrong",r.program_zone_id));
+    assert(state.beginOwnedPrivatePreview(*certId));
+    assert(!state.certifiedUnsignedAssociatedForeign(*certId,r.wallet_storage_path,r.program_zone_id));
+    assert(state.completeOwnedPrivatePreview(*certId));
+    assert(state.certifiedUnsignedAssociatedForeign(*certId,r.wallet_storage_path,r.program_zone_id));
+    auto attempt=foreign;attempt.root.identity.request_id=*certId;
+    attempt.root.identity.wallet_scope_hash=sha256Hex(r.wallet_storage_path);
+    auto fee=q;fee.quote.identity=attempt.root.identity;fee.canonical_request_bytes=link;
+    assert(recordAttempt(dir,attempt,*digest(attempt),attempt,fee,true,true,true));
+    assert(!state.certifiedUnsignedAssociatedForeign(*certId,r.wallet_storage_path,r.program_zone_id));
+    std::filesystem::remove_all(dir);
 
     std::cout<<"ATA private model, V13 restart and foreign binding PASS\n";
 }

@@ -5751,16 +5751,36 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
             if(!synced)return connectionRefusal("token_quote_private_sync_needed");
         }
         if(!current())return connectionRefusal("token_context_unverified");
+        const bool foreign=token_review::associatedPrivateForeign(*review)&&async_q->origin==TransactionOrigin::Wallet;
+        const auto certified=[&](){
+            return foreign&&current()&&walletRuntime().lez_core.hasWalletLock()&&
+                transaction_state_.certifiedUnsignedAssociatedForeign(request_id,async_q->wallet_storage_path,async_q->program_zone_id);
+        };
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+        // Repeat only a proven head-change refusal, while the user's exact
+        // approved digest, limits, scope and recipient remain unchanged.
+        // Every repetition starts before dispatch, after durable no-attempt
+        // certification; no new quote or approval is substituted.
+        for(unsigned attempt=0;;++attempt){
         const auto reply=walletRuntime().lez_core.submitAssociatedPrivateToken(*review,async_q->token_receive_request,digest,current,preview,consume,true);
         const auto& result=reply.submission;
         if(!result.attempted){
             const auto now=transaction_state_.find(request_id);
-            if(now&&now->status==TransactionRequestStatus::Pending&&current()&&reply.recheck.operation.error==FfiOperationError_InvalidArgument&&
+            if(!foreign&&now&&now->status==TransactionRequestStatus::Pending&&current()&&reply.recheck.operation.error==FfiOperationError_InvalidArgument&&
                token_review::recipientVerificationPendingOperation(reply.recheck.operation.attempted,reply.recheck.operation.session_usable,reply.recheck.operation.payload))
                 return token_review::recipientVerificationPendingResponse();
             if(now&&now->status==TransactionRequestStatus::Executing){
                 if(now->private_token_preview){if(!finishOwnedPrivatePreview(request_id,reply.recheck.operation))return connectionRefusal("token_fee_check_unverified");}
                 else if(!transaction_state_.markIndeterminate(request_id,"associated_private_attempt_barrier_failed"))transaction_state_.quarantine(request_id,"associated_private_attempt_barrier_failed");
+            }
+            if(foreign){
+                const bool unsignedNow=result.session_usable&&reply.recheck.operation.session_usable&&certified();
+                const auto reason=reply.recheck.refusal.empty()?"ata_private_context_unverified":reply.recheck.refusal;
+                if(token_review::retryAssociatedForeignHead(result.attempted,unsignedNow,reason,attempt,std::chrono::steady_clock::now()<deadline))
+                    continue;
+                if(unsignedNow)return nlohmann::json{{"ok",false},{"requestId",request_id},{"status","not_sent"},
+                    {"code","associated_private_not_sent"},{"reason",reason}}.dump();
+                return connectionRefusal("associated_private_confirmation_unverified");
             }
             return connectionRefusal("associated_private_token_review_again");
         }
@@ -5770,6 +5790,7 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
         if(!recorded)transaction_state_.quarantine(request_id,result.payload);
         return nlohmann::json{{"ok",accepted&&recorded},{"requestId",request_id},{"status",accepted&&recorded?"submitted":"indeterminate"},
             {"txHash",classification.tx_hash},{"code",recorded?(accepted?"submitted":"execution_indeterminate"):"persistence_failed"}}.dump();
+        }
     }
     if(async_q&&(field::foreignPrivateTokenRequest(*async_q)||field::receiveLinkTokenRequest(*async_q))){
         auto foreign=std::exchange(active_foreign_token_review_,std::nullopt);
@@ -7530,6 +7551,18 @@ std::string FieldWalletModule::approval_list_transaction_requests()
                 row["effectPreview"]={{"decodeStatus","decoded"},{"instructionHex",request.program_instruction_hex},{"effectScope",request.token_route}};
                 row["publicationBlocker"]="owned_private_token_dedicated_review_required";
                 if(request.token_route==field::token_review::kAssociatedForeignPrivateRoute){
+                    // This is a read-only draft status assertion, not a fee
+                    // quote or permission to dispatch. Legacy UI may ignore it.
+                    if(owner_token){
+                        bool unsignedCertified=false;
+                        if(wallet_open_&&!sync_incomplete_&&!zone_bound_pending_reopen_&&
+                           account_persistence_.read().verified&&walletRuntime().lez_core.hasWalletLock()){
+                            field::ExclusiveOperation exclusive(transaction_state_);
+                            if(exclusive.acquired()&&scope==activeWalletScope()&&zone==providerGrantZone())
+                                unsignedCertified=transaction_state_.certifiedUnsignedAssociatedForeign(request.id,scope,zone);
+                        }
+                        row["unsignedRetryCertified"]=unsignedCertified;
+                    }
                     auto meta=field::token_review::foreignTokenClaimedMetadata(request.token_receive_request);
                     if(!meta){requests.erase(requests.end()-1);continue;}
                     row["tokenReceiveRequestSha256"]=request.token_receive_request_sha256;row["recipientInitializationTx"]=meta->init_tx;
@@ -7649,6 +7682,14 @@ std::string FieldWalletModule::approval_reject_transaction(
         return out.dump();
     }
 
+    std::optional<field::ExclusiveOperation> unsigned_cancel;
+    if(request->token_route==field::token_review::kAssociatedForeignPrivateRoute&&field::keylessPublicForeignPreview(*request)){
+        unsigned_cancel.emplace(transaction_state_);
+        if(!unsigned_cancel->acquired()||!wallet_open_||sync_incomplete_||zone_bound_pending_reopen_||
+           !account_persistence_.read().verified||!walletRuntime().lez_core.hasWalletLock()||
+           !transaction_state_.certifiedUnsignedAssociatedForeign(request_id,activeWalletScope(),providerGrantZone()))
+            return connectionRefusal("associated_private_confirmation_unverified");
+    }
     if (!transaction_state_.reject(request_id)) {
         out["ok"] = false;
         out["code"] = "request_state_failed";

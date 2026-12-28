@@ -68,6 +68,7 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     const token_review::AssociatedPrivateIntent* pinned,const std::function<bool()>& current,const std::function<bool()>& preview){
     using namespace marshalling;using namespace token_review;
     AssociatedPrivatePrepared out;out.reply.operation=ownedPrivateFailure("ata_private_context_unverified");
+    out.reply.refusal="ata_private_context_unverified";
     const auto source=associatedHoldingId(request.owner,request.definition);
     const auto instruction=associatedPrivateInstruction(request.owner,request.recipient,request.definition,request.amount_le16);
     if(!source||!instruction||!current||!preview||!current()||!request.request_id||!request.session_generation||
@@ -84,10 +85,12 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     if(!request.foreign&&!ownedPrivateSyncLocked(before)){out.reply.refusal="token_quote_private_sync_needed";return out;}
     if(field_session_head_identity(handle_,&out.height,&out.head)!=FIELD_SESSION_SUCCESS||!out.height)return out;
     if(before.height!=out.height){out.reply.refusal="token_quote_head_changed";return out;}
+    out.reply.refusal="ata_private_program_unverified";
     auto common=tokenCommonLocked(current,true);if(!common||common->trust.category!=kMutableTestnet)return out;
     auto read=[&](std::string_view id){return ownedPrivatePublicReadLocked(id);};
     std::vector<uint8_t> ata_elf;auto ata=verifyAtaTrust(read,current,&ata_elf);if(!ata)return out;
     auto packed=ataCatalogLocked(ata_elf);if(!packed)return out;
+    out.reply.refusal="ata_private_account_unverified";
     FfiAccountList inventory{};if(rust::listAccounts(handle_,&inventory)!=FfiOperationError_Success)return out;
     struct Free{FfiAccountList* a;~Free(){rust::freeAccounts(a);}} free{&inventory};
     if((inventory.count&&!inventory.entries)||inventory.count>100000)return out;
@@ -101,6 +104,7 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     FfiSigningKeyState key{};
     if(owner_count!=1||!public_source||rust::initialKey(handle_,&owner,&key)!=FfiOperationError_Success||key.key_type!=FfiKeyType_Schnorr||
         (request.foreign?recipient_count!=0:recipient_count!=1||!private_recipient))return out;
+    out.reply.refusal="ata_private_holding_unverified";
     auto root=ownedPrivateActorLocked(owner,ata_program,true,true),holding=ownedPrivateActorLocked(source_id,program,true),
         def=ownedPrivateActorLocked(definition,program,true);
     if(!root||!holding||!def||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return out;
@@ -114,7 +118,9 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     i.root.identity={request.request_id,request.session_generation,request.caller_key,scope_hash_,zone_,request.owner,
         std::string(kAtaDeployment.program),std::string(kAtaDeployment.image),std::string(kAtaIdlSha256),
         *instruction,root->nonce,programArtifactSha256(root->data)};
+    out.reply.refusal="token_nonce_already_attempted";
     if(!tokenNonceAvailable(storage_dir_,i.root.identity,false))return out;
+    out.reply.refusal="ata_private_receiver_unverified";
     if(request.foreign){
         // Reuse authenticated contiguous reviewed-history prefix logic. This
         // temporary anchor carries only the old verified head and digest.
@@ -124,7 +130,11 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
         auto evidence=verifyLinkLocked(request.link,request.definition,common->trust,pinned?&anchor:nullptr,&verification);
         if(!evidence||evidence->head_height!=out.height||std::memcmp(evidence->head_hash,out.head,32)||
             bytesToHex(evidence->recipient,32)!=request.recipient){
-            if(verification==FIELD_SESSION_HISTORY_PENDING)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+            if(verification==FIELD_SESSION_HISTORY_PENDING){
+                out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+                out.reply.refusal="recipient_verification_in_progress";
+            }else if(evidence&&(evidence->head_height!=out.height||std::memcmp(evidence->head_hash,out.head,32)))
+                out.reply.refusal="token_quote_head_changed";
             return out;
         }
         out.evidence=*evidence;i.request_hash=bytesToHex(evidence->link_hash,32);i.init_hash=bytesToHex(evidence->init_tx,32);
@@ -140,6 +150,7 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
         std::string domain="Field/ata-private-catalog/v1";domain.push_back('\0');
         i.catalog_sha256=sha256Hex(domain+programArtifactSha256(*packed)+programArtifactSha256(common->packed));
     }
+    out.reply.refusal="ata_private_network_unverified";
     FfiU128 funds{};uint64_t now=0;uint8_t head[32]{};
     if(rust::balance(handle_,&owner,true,&funds.data)!=FfiOperationError_Success||
         rust::feeState(handle_,&after)!=FfiOperationError_Success||
@@ -148,6 +159,7 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
         out.reply.refusal="token_quote_head_changed";return out;
     }
     if(!request.foreign&&!ownedPrivateSyncLocked(after)){out.reply.refusal="token_quote_private_sync_needed";return out;}
+    out.reply.refusal="ata_private_terms_changed";
     if(pinned){
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;
         // Exact reviewed prefix was independently verified against this head.
@@ -156,14 +168,19 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     }
     out.ata_packed=std::move(*packed);out.token_packed=std::move(common->packed);out.balance=u128LeToDecimal(funds.data);out.state=after;
     out.reply.review=i;
+    out.reply.refusal="ata_private_quote_unavailable";
     out.reply.operation=associatedPrivateInvokeLocked(out,request,true,pinned?pinned->root.gas_limit:0,
         pinned?pinned->root.approved_maximum:"",[&]{return current()&&preview();});
     out.reply.review.reset();
     if(!out.reply.operation.attempted||!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success){
         const auto failure=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
-        if(!out.reply.operation.attempted&&out.reply.operation.session_usable&&failure.is_object()&&
-           failure.value("error",std::string{})=="ata_private_context_changed")
-            out.reply.refusal="token_quote_head_changed";
+        if(out.reply.operation.session_usable){
+            FfiFeeState observed{};uint64_t observedHeight=0;uint8_t observedHead[32]{};
+            if(rust::feeState(handle_,&observed)==FfiOperationError_Success&&
+               field_session_head_identity(handle_,&observedHeight,&observedHead)==FIELD_SESSION_SUCCESS&&
+               (feeStateToJson(observed)!=feeStateToJson(after)||observedHeight!=out.height||std::memcmp(observedHead,out.head,32)))
+                out.reply.refusal="token_quote_head_changed";
+        }
         return out;
     }
     auto q=parseFeeReview(out.reply.operation.payload);auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
@@ -178,7 +195,9 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     }
     if(!request.foreign&&!ownedPrivateSyncLocked(post)){out.reply.refusal="token_quote_private_sync_needed";return out;}
     const bool proof=!request.foreign||!i.recovery_bound;
+    out.reply.refusal="ata_private_approved_fee_changed";
     if(!fillAsyncRootQuote(i.root,*q.review,after,out.balance,buffer,false,proof,pinned?&pinned->root:nullptr,0,"0",out.reply.next_reserve))return out;
+    out.reply.refusal="ata_private_terms_changed";
     if(!canonicalTerms(i)||!current())return out;
     auto& fresh=out.reply.fresh;fresh.quote={i.root.identity,i.root.height,
         std::stoull(q.review->report.cycles)+(proof?kPrivateVerifyGas:0),i.root.wire_bytes,i.root.reserve_at_head,out.balance,true,true,true,true};
@@ -189,9 +208,13 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
     if(pinned){
         if(request.foreign){fresh.reviewed_prefix_verified=true;fresh.reviewed_head=pinned->verified_head;
             fresh.reviewed_history=pinned->history_hash;fresh.reviewed_height=pinned->root.height;}
-        auto approved=digest(*pinned);if(!approved||refusal(*pinned,*approved,i,fresh,false,true,true,true))return out;
+        auto approved=digest(*pinned);if(!approved)return out;
+        if(const auto rejected=refusal(*pinned,*approved,i,fresh,false,true,true,true)){
+            // Only fixed categorical validators; never raw chain data.
+            out.reply.refusal=rejected;return out;
+        }
     }
-    out.reply.review=i;return out;
+    out.reply.refusal.clear();out.reply.review=i;return out;
 }
 inline AssociatedPrivateQuoteReply Session::quoteAssociatedPrivateToken(const AssociatedPrivateRequest& request,unsigned buffer,
     const std::function<bool()>& current,const std::function<bool()>& preview){
@@ -214,7 +237,17 @@ inline AssociatedPrivateDispatchReply Session::submitAssociatedPrivateToken(cons
     out.submission=associatedPrivateInvokeLocked(prepared,request,false,review.root.gas_limit,review.root.approved_maximum,[&]{
         return current()&&consume(*out.recheck.review,out.recheck.fresh);
     });
-    if(!out.submission.attempted)return out;
+    if(!out.submission.attempted){
+        out.recheck.refusal="ata_private_attempt_barrier_unverified";
+        // An actual dispatch attempt is never retried. The Core separately
+        // certifies absence of durable attempt before honoring this reason.
+        FfiFeeState observed{};uint64_t height=0;uint8_t head[32]{};
+        if(out.submission.session_usable&&rust::feeState(handle_,&observed)==FfiOperationError_Success&&
+           field_session_head_identity(handle_,&height,&head)==FIELD_SESSION_SUCCESS&&
+           (feeStateToJson(observed)!=feeStateToJson(prepared.state)||height!=prepared.height||std::memcmp(head,prepared.head,32)))
+            out.recheck.refusal="token_quote_head_changed";
+        return out;
+    }
     const auto raw=nlohmann::json::parse(out.submission.payload,nullptr,false);
     const auto hash=raw.is_object()?raw.value("tx_hash",std::string{}):std::string{};
     const bool recorded=isProgramCallId(hash)&&recordSubmissionHash(storage_dir_,review,hash);

@@ -2927,6 +2927,19 @@ Item {
                 fakeBackend.remoteActivityBusy = false
                 compare(activity.text, "Refresh")
                 verify(!activity.refreshing && activity.enabled)
+                // A clickable control must not silently delegate to a guard that refuses.
+                fakeBackend.privateReceiptBusy = true
+                verify(!activity.enabled)
+                var blockedCalls=fakeBackend.historyRefreshes
+                view.refreshActivity()
+                compare(fakeBackend.historyRefreshes,blockedCalls)
+                fakeBackend.privateReceiptBusy = false
+                fakeBackend.approvalSubmitting = true
+                verify(!activity.enabled)
+                view.refreshActivity()
+                compare(fakeBackend.historyRefreshes,blockedCalls)
+                fakeBackend.approvalSubmitting = false
+                verify(activity.enabled)
                 verify(activity.tooltipLabel.indexOf("not a network scan") >= 0)
                 view.privacyMode = true
                 verify(!asset.refreshing && !asset.enabled && !activity.enabled)
@@ -2941,6 +2954,8 @@ Item {
                 fakeBackend.assetsRefreshInFlight = false
                 fakeBackend.backgroundSyncInFlight = false
                 fakeBackend.remoteActivityBusy = false
+                fakeBackend.privateReceiptBusy = false
+                fakeBackend.approvalSubmitting = false
                 fakeBackend.remoteActivityJson = ""
                 fakeBackend.privateSyncState = ""
             }
@@ -4407,6 +4422,19 @@ Item {
                 fakeBackend.approvalStatusUncertain=true
                 tryCompare(submit,"text","Check status")
                 verify(!findChild(view,"approvalRejectButton").enabled)
+                compare(findChild(view,"approvalLaterButton").text,"Close")
+                verify(!confirm.enabled)
+                if(data.foreign) {
+                    request.unsignedRetryCertified=false
+                    fakeBackend.approvalTransactionsJson=JSON.stringify([request])
+                    fakeBackend.approvalStatusUncertain=false
+                    tryCompare(submit,"text","Check status")
+                    verify(!findChild(view,"approvalRejectButton").enabled)
+                    verify(!confirm.enabled)
+                    request.unsignedRetryCertified=true
+                    fakeBackend.approvalTransactionsJson=JSON.stringify([request])
+                    tryCompare(submit,"text","Retry fee review")
+                }
                 tryCompare(findChild(view,"programApprovalReadiness"),"text","Read the result above before proceeding.")
             }finally{
                 fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false;fakeBackend.approvalStatusUncertain=false;fakeBackend.approvalError=""

@@ -1253,6 +1253,7 @@ Rectangle {
         return amount + " · From " + source + " → " + destination
     }
     readonly property bool approvalStatusUncertain: !!(backend && backend.approvalStatusUncertain)
+        || !!(activeApproval && activeApproval.unsignedRetryCertified === false)
 
     readonly property string approvalError:
         backend && backend.approvalError
@@ -3268,8 +3269,10 @@ Rectangle {
         return "Transfer details unavailable"
     }
 
+    readonly property bool activityRefreshBlocked: backgroundSyncBusy || pendingDashboardSubmission || !!(backend && backend.privateReceiptBusy)
+
     function refreshActivity() {
-        if (backgroundSyncBusy || pendingDashboardSubmission || (backend && backend.privateReceiptBusy))
+        if (activityRefreshBlocked)
             return
         if (root.backend && root.walletState === "open"
                 && root.backend.refreshWalletTransactions)
@@ -5558,7 +5561,7 @@ Rectangle {
                             busyLabel: "Activity operation in progress"
                             refreshing: (root.remoteActivityBusy || !!root.backend && root.backend.walletActivityLoaded === false) && !root.privacyMode
                             enabled: root.walletState === "open" && !!root.backend
-                                && !root.backgroundSyncBusy && !refreshing && !root.privacyMode
+                                && !root.activityRefreshBlocked && !refreshing && !root.privacyMode
                             onClicked: root.refreshActivity()
                         }
                     }
@@ -16305,12 +16308,13 @@ Rectangle {
 
                     Text {
                         objectName: "providerApprovalError"
-                        visible: root.approvalError.length > 0
+                        visible: root.approvalError.length > 0 || root.approvalStatusUncertain
                             || (root.walletTokenApproval && root.walletFeeAttemptKey === root.providerApprovalKey
                                 && !root.programSourceVerifying && !root.approvalBusy && !root.genericProgramFee)
                         Layout.fillWidth: true
 
                         text: root.approvalError.length ? root.approvalError
+                            : root.approvalStatusUncertain ? "Draft status not verified. Check status before taking further action."
                             : "Fee could not be verified. Retry fee review. Nothing signed or sent."
                         color: fieldTheme.error
                         font.pixelSize: 9
@@ -16806,7 +16810,7 @@ Rectangle {
                         Layout.minimumWidth: root.walletTokenApproval ? Math.max(64, Math.min(100, implicitWidth)) : 64
                         Layout.fillWidth: providerApprovalDialogBox.narrow
                         Layout.fillHeight: true
-                        text: root.walletTokenApproval ? "Keep draft" : "Later"
+                        text: root.walletTokenApproval ? (root.approvalStatusUncertain ? "Close" : "Keep draft") : "Later"
                         enabled: !root.approvalBusy
                         onClicked: root.openedProviderApprovalKey = ""
                     }

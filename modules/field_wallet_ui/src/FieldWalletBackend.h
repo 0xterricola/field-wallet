@@ -260,6 +260,7 @@ private:
     QString m_displaySettingsFile;
     LogosModules* m_logos;
     quint64 m_requestContextGeneration = 0;
+    QString m_uncertainAssociatedRequest;
 
     // Tokens: each discovery, refresh and invalidation advances its
     // generation, so a late reply never restores an old view.
@@ -319,6 +320,9 @@ private:
                              QString account, int index, unsigned retry=0);
 
     quint64 m_historyRefreshGeneration = 0;
+    // Wallet/account changes invalidate dashboard reads; same-scope asset
+    // refresh invalidates send terms only.
+    quint64 m_dashboardContextGeneration = 0;
     void refreshWalletTransactionsAndPoll(qulonglong autoPollId);
     void refreshWalletTransactionsAttempt(quint64 context, quint64 series,
                                           unsigned retry, qulonglong autoPollId);
@@ -326,7 +330,7 @@ private:
     void clearCanceledPreparation(qulonglong requestId);
     bool m_sendPreparedForContext = false;
 
-    void invalidateSendPreparation();
+    void invalidateSendPreparation(bool scopeChanged = true);
 
     // Receive details: every request and every invalidation advances the
     // generation, so only the reply to the latest request, for the account

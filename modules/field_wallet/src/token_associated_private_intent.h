@@ -110,6 +110,13 @@ inline const char* refusal(const AssociatedPrivateIntent& review,const std::stri
        q.cycles>fresh.root.gas_limit)return "ata_private_fee_invalid";
     auto root=generic_approval::digest(review.root);return root?generic_approval::refusal(review.root,*root,q,false,true):"ata_private_fee_invalid";
 }
+// Recheck is permitted only for observed head changes before any attempt,
+// with the same reviewed terms certified by the durable state boundary.
+inline bool retryAssociatedForeignHead(bool attempted,bool certified,std::string_view reason,
+                                       unsigned attempt,bool within_deadline){
+    return !attempted&&certified&&reason=="token_quote_head_changed"&&attempt<2&&within_deadline;
+}
+
 inline nlohmann::json associatedPrivatePresentation(std::string_view route,const std::string& owner,
     const std::string& recipient,const std::string& definition,const std::string& amount){
     const bool foreign=route==kAssociatedForeignPrivateRoute;
